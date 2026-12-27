@@ -4,8 +4,8 @@
 //! [`decide`] is the storage-independent entry point: given a
 //! [`VerificationRequest`], the candidate documents a caller found, Git, and
 //! report availability, it returns exactly one [`CellDecision`] per
-//! requested cell. `EvidenceClient::evaluate` finds the candidates with R2
-//! point lookups and calls it. See `evidence-client/docs/qualification.md`.
+//! requested cell. `EvidenceClient::evaluate` finds the candidates in R2
+//! and calls it. See `evidence-client/docs/qualification.md`.
 
 mod advisory;
 mod commands;
@@ -44,7 +44,7 @@ use execution::ARCHIVE_PATH_GUARD;
 pub(crate) use execution::feature_list;
 pub use maintenance::{MAINTENANCE_IDENTITY_DOMAIN, maintenance_gate_identity};
 pub use plan::{
-    MaintenanceAttachment, NativeLint, PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts,
+    MaintenanceAttachment, PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts,
 };
 pub use plan::environment::ExecutionContract;
 pub use plan::reporting::{
@@ -858,8 +858,7 @@ fn command_decision(
 }
 
 /// A direct command acceptance: linked to its observation, with no test
-/// counts. One another environment's lint supplies names it in `supplied_by`
-/// and in `measurements`; the observation itself is never restated as Linux.
+/// counts.
 fn command_evidence(cell: &CellKey, observation: &str, commands: &Commands<'_>) -> Object {
     let body = commands
         .candidates
@@ -871,7 +870,6 @@ fn command_evidence(cell: &CellKey, observation: &str, commands: &Commands<'_>) 
         .find(|candidate| candidate.id() == observation)
         .map(|candidate| candidate.body().clone());
     let exact = body.as_ref().zip(commands.tree.as_ref()).is_some_and(|(body, tree)| body.tree == tree.0);
-    let ran_on = body.as_ref().map_or(cell.environment.as_str(), |body| body.environment.as_str());
     let mut linked = Object::new();
     if let Some((reference, revision)) = commands.candidates.locators.get(observation) {
         linked.insert("ref", Json::string(reference));
@@ -894,12 +892,9 @@ fn command_evidence(cell: &CellKey, observation: &str, commands: &Commands<'_>) 
         .insert("covered_by", "command")
         .insert(
             "measurements",
-            Json::string(&format!("{} command passed on {ran_on}; no test counts", cell.gate)),
+            Json::string(&format!("{} command passed on {}; no test counts", cell.gate, cell.environment)),
         )
         .insert("evidence", Json::Object(linked));
-    if ran_on != cell.environment {
-        evidence.insert("supplied_by", Json::string(ran_on));
-    }
     evidence
 }
 

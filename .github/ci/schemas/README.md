@@ -179,30 +179,14 @@ own tests or backend.
   path) at the plan's head. Both sorted lists or neither: absent when the head
   could not be read well enough to say. A verifier recomputes them and refuses
   equivalence when they differ ([input identity](../../../evidence-client/docs/input-identity.md)).
-- `reductions[]` and `reduced_packages[]` — **versions 14 and 15 only**, and
-  required there: which cells the plan narrowed (`state: "filtered"`) or left
-  out (`"omitted"`) because of what changed, each with its `reasons`, and the
-  packages among them on `ubuntu-latest`. Both are empty when nothing was.
-  The optional `restored[]` names packages whose Linux work a push plans
-  again: all of it when their pull request ran only part, and only the lint
-  when no other system's lint may stand for Linux's. The package's
-  `ubuntu-latest` cells say which.
-- `native_lint` on a cell — **versions 14 and 15 only**, optional, and only on
-  a pull request's `ubuntu-latest` lint cell: for `macos-latest` and
-  `windows-latest`, whether a lint there checks the same code as Linux's
-  (`state: "eligible"`, or `"refused"` with a `reason`). An evidence record's
-  `supplied_by` names the eligible environment whose lint satisfied the cell;
-  it is absent when Linux's own did.
+- `reductions[]` — **versions 14 and 15 only**, and required there: which cells
+  the plan narrowed (`state: "filtered"`) or left out (`"omitted"`) because of
+  what changed, each with its `reasons`. Empty when nothing was.
 - `clippy_evidence` on a cell — **versions 14 and 15 only**, optional: the
-  passing evidence that satisfied Clippy on an
-  `ubuntu-latest` lint cell that still executes its companions
-  (`companions_only: true`). An object whose `outcome` is `pass` and whose
-  `package`, `environment`, and `gate` are the cell's own; `supplied_by`, when
-  present, names a native lint the cell's `native_lint` calls eligible.
-- `lint_suppliers[]` — **versions 14 and 15 only**, optional, and
-  only on a pull request: the environment records of the native lints
-  (`macos-latest`, `windows-latest`) the plan schedules nothing for. Never
-  empty, sorted by name, and never naming one of the plan's `environments`.
+  passing evidence that satisfied Clippy on a lint cell, of any environment,
+  that still executes its companions (`companions_only: true`). An object whose
+  `outcome` is `pass` and whose `package`, `environment`, and `gate` are the
+  cell's own.
 - `evidence_rejections[]` — one coded reason per receipt cell that was refused,
   so a reviewer can tell a missing receipt from a rejected one. Optional.
 - `cells[]` — one record per `{package, environment, gate}`, carrying
@@ -229,11 +213,10 @@ own tests or backend.
   versions 14 and 15 the filter is derived text: beside it the cell carries
   `filter_kind` and `selectors`, and a validator rebuilds the filter from them
   ([below](#filter-selectors)). `filter_kind` says why the tests were chosen:
-  `test-input` (they read a changed file; L1 on `ubuntu-latest` only) or
+  `test-input` (they read a changed file; L1 on any environment) or
   `test-code` (they use changed test code; L1, L2, or browser on any
   environment; only in a pull request's plan). Only an exact-tree receipt cell carrying the same filter for
-  the same reason satisfies it, from any host for `test-input` and from the
-  cell's own environment for `test-code`
+  the same reason satisfies it, from the cell's own environment
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). Optional;
   absent means the whole tier.
 - **Checks-only L1 cells and maintenance attachments — version 12 and
@@ -333,8 +316,7 @@ are refused.
 
 Versions 14 and 15 are versions 12 and 13 plus the change-aware members:
 `filter_kind` and `selectors`, `input_exclusions` and `input_additions`,
-`reductions`, `reduced_packages`, `restored`, `native_lint`, `supplied_by`,
-`clippy_evidence`, and `lint_suppliers`. An earlier generation that carries one is refused:
+`reductions`, and `clippy_evidence`. An earlier generation that carries one is refused:
 
 ```text
 malformed-receipt: resolved plan version 12: package beta carries input_exclusions, which no version before 14 defines

@@ -203,8 +203,6 @@ an equal result compile the guarded code alike in every build. A custom
 option is always an error, even beside one that would decide the result, and a
 condition that cannot be read is listed with no predicate.
 `TargetFacts::applies` answers the same for a manifest's `[target.…]` key.
-The planner uses these to find [the packages that lint the same
-everywhere](ci-planner/docs/overview.md#which-packages-lint-the-same-everywhere).
 
 ## What a recipe runs
 

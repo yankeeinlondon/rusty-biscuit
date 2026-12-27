@@ -51,6 +51,7 @@ SOURCE = {
 }
 
 EXCLUDED = {
+    "CLAUDE.md": "rewritten since, so the branch's edit no longer applies",
     "scripts/ci/affected_scope.py": "the Python planner is retired",
     "scripts/ci/test_affected_scope.py": "the Python planner is retired",
 }

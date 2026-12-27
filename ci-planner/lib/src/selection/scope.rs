@@ -43,14 +43,13 @@ use crate::selection::cells::{
     Members, Overlay, accepted_passes, add_test_code, archive_guard_lint_reason, archive_guard_only_selection, check_arguments,
     cell_key, closure_directories, dependent_seam, feature_args, maintenance_only_reason, maintenance_only_selection,
     native_closure, non_gating_package_record, package_cells,
-    project_cell, seam_native, select_test_inputs, string_list, test_code_selection, whole_environment_evidence,
+    project_cell, seam_native, select_test_inputs, shared_by_every_environment, string_list, test_code_selection, whole_environment_evidence,
 };
-use crate::selection::portability::{Portability, SUPPLIERS, Verdict};
 use crate::selection::readers::repr_str;
-use crate::selection::schedule::{producing_environments, restore_environment, schedule_environments};
+use crate::selection::schedule::{producing_environments, schedule_environments};
 use crate::selection::test_code::{Analysis, Decision, PackageTests, TestCode, Unavailable};
 use crate::tables::{
-    ARCHIVE_GUARD_SUITE, AREA_DRIFT_MANIFEST, AREA_DRIFT_PATHS, AREA_DRIFT_PREFIXES, GATES, LINT_ENVIRONMENT, MATRIX_LIMIT,
+    ARCHIVE_GUARD_SUITE, AREA_DRIFT_MANIFEST, AREA_DRIFT_PATHS, AREA_DRIFT_PREFIXES, GATES, MATRIX_LIMIT,
     TEST_INPUT_ENVIRONMENT, suite_registry,
 };
 
@@ -92,12 +91,6 @@ pub struct ScopeInputs {
     /// The `(files, deleted)` the change inventory reports when the selection
     /// reads a narrower diff (a conforming release comparison).
     pub inventory_changes: Option<(Vec<String>, Vec<String>)>,
-    /// Packages whose Linux work the proven run only did in part, sorted;
-    /// their ordinary Linux cells are planned beside a `proven_event`.
-    pub restored: Vec<String>,
-    /// Packages that get only their Linux lint cell there, because no other
-    /// system's lint may stand for it; sorted, and none of `restored`.
-    pub restored_lint: Vec<String>,
 }
 
 impl Default for ScopeInputs {
@@ -122,8 +115,6 @@ impl Default for ScopeInputs {
             plan_generation: RESOLVED_PLAN_SCHEMA_VERSION,
             selected_environments: None,
             inventory_changes: None,
-            restored: Vec::new(),
-            restored_lint: Vec::new(),
         }
     }
 }
@@ -172,11 +163,8 @@ struct Comparison<'a> {
     files: &'a [String],
     deleted: &'a [String],
     renamed_from: &'a [String],
-    /// Every package, or every one of `only`.
+    /// Every package.
     full: bool,
-    only: Option<&'a BTreeSet<String>>,
-    /// The ones among `only` that get only their lint cell.
-    lint_only: Option<&'a BTreeSet<String>>,
     inventory: Option<&'a (Vec<String>, Vec<String>)>,
     /// The commit `files` is the difference from, when one is known.
     base: Option<&'a str>,
@@ -196,8 +184,6 @@ impl<'a> Comparison<'a> {
             deleted: &group.deleted,
             renamed_from: &group.renamed_from,
             full: group.full,
-            only: group.packages.as_ref(),
-            lint_only: Some(&group.lint_only),
             inventory: group.inventory.as_ref(),
             test_code: None,
         }
@@ -343,7 +329,7 @@ impl Selector<'_> {
     /// It reads no evidence and no constraint: its cells are the pre-overlay
     /// requirements, and projection decides their execution afterwards.
     fn select_group(&mut self, comparison: Comparison<'_>, cell_environments: &[Object]) -> Result<Selection> {
-        let Comparison { files, deleted, renamed_from, full: full_scope, only, lint_only, inventory: inventory_of, base, test_code } = comparison;
+        let Comparison { files, deleted, renamed_from, full: full_scope, inventory: inventory_of, base, test_code } = comparison;
         let root = self.members.root;
         let packages: &Packages = self.members.packages;
         let pairs = packages.pairs();
@@ -439,11 +425,8 @@ impl Selector<'_> {
             suite_paths.iter().map(|(id, _)| id.clone()).filter(|id| !source_ids.contains(id)).collect();
         let reverse_map = reverse_dependency_map(self.members.graph, packages);
 
-        let affected_ids: BTreeSet<String> = match (full_scope, only) {
-            (true, None) => packages.ids().map(str::to_owned).collect(),
-            (true, Some(only)) => only.iter().map(|name| self.members.id_of(name).map(str::to_owned)).collect::<Result<_>>()?,
-            (false, _) => source_ids.union(&suite_ids).cloned().collect(),
-        };
+        let affected_ids: BTreeSet<String> =
+            if full_scope { packages.ids().map(str::to_owned).collect() } else { source_ids.union(&suite_ids).cloned().collect() };
         // Anything else that selects the package covers all of its tests.
         let mut narrowed: BTreeMap<String, &PackageTests> = BTreeMap::new();
         for (package, tests) in test_code.iter().flat_map(|code| &code.narrowed) {
@@ -460,7 +443,10 @@ impl Selector<'_> {
         // against the changed package, which is the seam; it is never also
         // compiled as an unselected dependent.
         let mut input_reader_ids = BTreeSet::new();
-        if cell_environments.iter().any(|entry| entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT)) {
+        let runs_readers = |entry: &Object| {
+            shared_by_every_environment(self.generation) || entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT)
+        };
+        if cell_environments.iter().any(runs_readers) {
             for reference in &references {
                 if reference.product || reference.unit.is_none() {
                     continue;
@@ -476,9 +462,7 @@ impl Selector<'_> {
         // record and must never be compiled as an unselected dependent.
         let scheduled: BTreeSet<String> =
             cell_environments.iter().map(|entry| str_field(entry, "name").map(str::to_owned)).collect::<Result<_>>()?;
-        // A restored package's pull request ran the guard over this tree.
-        let guard_reason =
-            only.is_none().then(|| archive_guard_selection_reason(files, full_scope, deleted, &scheduled)).flatten();
+        let guard_reason = archive_guard_selection_reason(files, full_scope, deleted, &scheduled);
         let guard_owner = suite_registry()
             .object_of(ARCHIVE_GUARD_SUITE)
             .and_then(|entry| entry.str_of("owner"))
@@ -567,12 +551,7 @@ impl Selector<'_> {
             let mut record = self.members.policy_of(name)?.clone();
             let metadata = self.members.by_id(package_id)?;
             let area = package_area(&manifest_directory(root, metadata)?)?;
-            let lint_only = lint_only.is_some_and(|names| names.contains(name));
-            let reason = if lint_only {
-                "restored after the merge: a lint on another system does not check all that Linux lint does".to_owned()
-            } else if only.is_some() {
-                "restored after the merge: the pull request ran only part of its Linux work".to_owned()
-            } else if full_scope {
+            let reason = if full_scope {
                 "explicit full-scope request".to_owned()
             } else if self.release_ids.contains(package_id) {
                 "release candidate named by the release package list".to_owned()
@@ -597,13 +576,8 @@ impl Selector<'_> {
                 continue;
             }
 
-            if lint_only {
-                record.insert("tiers", Json::Array(Vec::new()));
-            }
             let target_kinds = declared_target_kinds(metadata)?;
-            // A restored package gets the cells full scope would plan for it,
-            // and full scope attributes no dependent to any package.
-            let seam = if suite_ids.contains(package_id) || only.is_some() {
+            let seam = if suite_ids.contains(package_id) {
                 None
             } else {
                 dependent_seam(&attributed_dependents(package_id)?, &self.members)?
@@ -623,7 +597,7 @@ impl Selector<'_> {
                 Some(seam) => string_list(seam, "dependents")?,
                 None => Vec::new(),
             };
-            let mut owned = package_cells(
+            let owned = package_cells(
                 &record,
                 &area,
                 &target_kinds,
@@ -632,14 +606,6 @@ impl Selector<'_> {
                 &dependents,
                 self.generation,
             )?;
-            if lint_only {
-                owned.retain(|cell| cell.str_of("gate") == Some("lint"));
-                // The package's record keeps another environment's reason.
-                for cell in &mut owned {
-                    let gate = str_field(cell, "selection_reason")?.to_owned();
-                    cell.insert("selection_reason", format!("{gate}; {reason}"));
-                }
-            }
             let features = feature_args(&record)?;
             let gates: Vec<&str> = SCHEMA_GATES
                 .iter()
@@ -786,7 +752,7 @@ impl Selector<'_> {
             reductions,
             reverse_ids,
             full_scope,
-            full_gates: full_scope && only.is_none(),
+            full_gates: full_scope,
             inventory,
             guard_reason: if guard_owner_id.is_some() || guard_joins_maintenance { guard_reason } else { None },
         })
@@ -818,7 +784,7 @@ impl Selector<'_> {
             let held = cells.iter().find(|held| cell_key(held).is_ok_and(|held| held == key));
             let (state, reasons) = match held {
                 Some(held) if held.contains("test_filter") => {
-                    let read = input.filter(|_| gate == "L1" && key.1 == TEST_INPUT_ENVIRONMENT);
+                    let read = input.filter(|_| gate == "L1");
                     let changed = tests.tiers.get(gate).into_iter().flat_map(|tier| &tier.reasons);
                     ("filtered", changed.chain(read).cloned().collect())
                 }
@@ -1062,19 +1028,13 @@ pub fn calculate_scope(
     if inputs.selected_environments.is_some() && inputs.coverage_groups.is_some() {
         return Err(PlanError::runtime("an explicit environment selection takes no coverage anchors"));
     }
-    let mut schedule = schedule_environments(
+    let schedule = schedule_environments(
         table,
         inputs.event.as_deref(),
         inputs.all_environments,
         inputs.proven_event.as_deref(),
         inputs.selected_environments.as_deref(),
     )?;
-    let mut restored = [inputs.restored.as_slice(), &inputs.restored_lint].concat();
-    restored.sort();
-    if !restored.is_empty() {
-        check_restored(inputs, &restored, &packages)?;
-        restore_environment(&mut schedule, table, TEST_INPUT_ENVIRONMENT)?;
-    }
     let cell_environments = schedule.scheduled;
     // Producers by demand: a scheduled archive-only guest keeps its producer
     // in the plan's table for builds and preflight, cell-less, listed once in
@@ -1134,8 +1094,6 @@ pub fn calculate_scope(
             deleted: inputs.deleted.clone(),
             renamed_from: inputs.renamed_from.clone(),
             inventory: inputs.inventory_changes.clone(),
-            packages: None,
-            lint_only: BTreeSet::new(),
         }],
         Some(groups) => {
             let mut grouped: Vec<String> = groups.iter().flat_map(|group| group.environments.iter().cloned()).collect();
@@ -1149,7 +1107,7 @@ pub fn calculate_scope(
                     python_list(&scheduled)
                 )));
             }
-            if restored.is_empty() { groups.clone() } else { with_restored_group(groups, &restored, &inputs.restored_lint) }
+            groups.clone()
         }
     };
     let mut withheld = None;
@@ -1199,16 +1157,6 @@ pub fn calculate_scope(
         // incremental group's environments, at this run's date and policy.
         for (group, chosen) in groups.iter().zip(&selections) {
             if group.full {
-                // A restored group plans some packages; its environment still
-                // requires every one.
-                let whole = match group.packages {
-                    None => None,
-                    Some(_) => Some(selector.select_group(
-                        Comparison { full: true, ..Comparison::default() },
-                        &group_environments(group),
-                    )?),
-                };
-                let chosen = whole.as_ref().unwrap_or(chosen);
                 for name in &group.environments {
                     let entry = group
                         .anchors
@@ -1307,8 +1255,7 @@ pub fn calculate_scope(
         if inputs.event.as_deref() == Some("pull_request") && !deferred_names.is_empty() && !anchored {
             // The same comparison over every environment the pull request
             // covers, deferred ones included. Only the deferred environments'
-            // cells are read from it, and nothing narrows those: the merge
-            // owes them whole.
+            // cells are read from it.
             let group = &groups[0];
             let wide_environments: Vec<Object> = table
                 .iter()
@@ -1317,7 +1264,9 @@ pub fn calculate_scope(
                 })
                 .cloned()
                 .collect();
-            let wide = selector.select_group(Comparison { inventory: None, ..Comparison::of(group, &inputs.base) }, &wide_environments)?;
+            let comparison =
+                Comparison { inventory: None, test_code: test_code.as_ref(), ..Comparison::of(group, &inputs.base) };
+            let wide = selector.select_group(comparison, &wide_environments)?;
             let deferred_cells: Vec<Object> = wide
                 .cells
                 .iter()
@@ -1388,24 +1337,6 @@ pub fn calculate_scope(
     }
 
     let refined = REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation);
-    let mut lint_suppliers = Vec::new();
-    if refined && inputs.event.as_deref() == Some("pull_request") && inputs.release_packages.is_none() {
-        let stated = state_native_lint(&mut cells, || selector.tree(None, &inputs.head))?;
-        if let Some(why) = stated.unavailable {
-            diagnostics.push(format!("no local lint stands for Linux's, and the selection is not shared: {why}"));
-            withheld.get_or_insert(why);
-        }
-        if stated.any {
-            lint_suppliers = table
-                .iter()
-                .filter(|entry| entry.str_of("name").is_some_and(|name| SUPPLIERS.iter().any(|(supplier, _)| *supplier == name)))
-                .filter(|entry| !environments.iter().any(|planned| planned.str_of("name") == entry.str_of("name")))
-                .cloned()
-                .collect();
-            lint_suppliers.sort_by(|left, right| left.str_of("name").cmp(&right.str_of("name")));
-        }
-    }
-
     // After every cell's execution is decided: a satisfied or gap cell
     // creates no consumer demand.
     let builds = derive_build_records(&mut cells, &package_records, &environments, workspace, &inputs.head)?;
@@ -1488,16 +1419,7 @@ pub fn calculate_scope(
             .into_iter()
             .filter(|reduction| cell_key(reduction).is_ok_and(|key| !prohibited.contains(&key)))
             .collect();
-        let reduced: BTreeSet<&str> = reductions
-            .iter()
-            .filter(|reduction| reduction.str_of("environment") == Some(TEST_INPUT_ENVIRONMENT))
-            .filter_map(|reduction| reduction.str_of("package"))
-            .collect();
-        plan.insert("reduced_packages", strings(reduced));
         plan.insert("reductions", objects(reductions));
-    }
-    if !restored.is_empty() {
-        plan.insert("restored", strings(&restored));
     }
     update(&mut plan, reporting);
     // Absent rather than empty: a plan resolved without an event is
@@ -1509,9 +1431,6 @@ pub fn calculate_scope(
     // their bytes are unchanged.
     if select_first || refined {
         plan.insert("rust_toolchain", rust_channel(workspace)?);
-    }
-    if !lint_suppliers.is_empty() {
-        plan.insert("lint_suppliers", objects(lint_suppliers));
     }
     if !deferred_environments.is_empty() {
         plan.insert("deferred_environments", objects(deferred_environments));
@@ -1573,99 +1492,6 @@ pub fn calculate_scope(
         withheld.get_or_insert(why);
     }
     Ok(ScopePlan { plan, withheld })
-}
-
-/// Refuses restored-package lists this request cannot plan. `restored` is both
-/// lists of `inputs`, sorted.
-fn check_restored(inputs: &ScopeInputs, restored: &[String], packages: &Packages) -> Result<()> {
-    if !REFINED_PLAN_SCHEMA_VERSIONS.contains(&inputs.plan_generation) {
-        return Err(PlanError::Runtime(format!(
-            "resolved plan version {} cannot record restored packages",
-            inputs.plan_generation
-        )));
-    }
-    if inputs.proven_event.is_none() || inputs.coverage_groups.is_none() {
-        return Err(PlanError::runtime(
-            "restored packages are planned beside a proven event, in a plan whose environments have their own anchors",
-        ));
-    }
-    if let Some(pair) = restored.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(PlanError::Runtime(format!(
-            "restored packages name {} both for all of its Linux work and for its lint alone",
-            repr_str(&pair[0])
-        )));
-    }
-    let names: BTreeSet<&str> = packages.iter().filter_map(|(_, package)| package.str_of("name")).collect();
-    let unknown: Vec<String> = restored.iter().filter(|name| !names.contains(name.as_str())).cloned().collect();
-    if unknown.is_empty() {
-        return Ok(());
-    }
-    Err(PlanError::Runtime(format!("restored packages name {}, which are not workspace members", python_list(&unknown))))
-}
-
-/// `groups` with the restored environment in a group of its own that plans
-/// only `restored`, and of the packages in `lint_only` only the lint. It comes
-/// last: a merged package record keeps the tiers of the first group that has
-/// the package, and a lint-only record has none.
-fn with_restored_group(groups: &[Group], restored: &[String], lint_only: &[String]) -> Vec<Group> {
-    let mut split = Vec::with_capacity(groups.len() + 1);
-    for group in groups {
-        let (mine, rest): (Vec<String>, Vec<String>) =
-            group.environments.iter().cloned().partition(|name| name == TEST_INPUT_ENVIRONMENT);
-        if !rest.is_empty() {
-            split.push(Group { environments: rest, ..group.clone() });
-        }
-        if !mine.is_empty() {
-            split.push(Group { environments: mine, packages: Some(restored.iter().cloned().collect()), lint_only: lint_only.iter().cloned().collect(), ..group.clone() });
-        }
-    }
-    split.sort_by_key(|group| group.packages.is_some());
-    split
-}
-
-/// What [`state_native_lint`] did.
-struct NativeLint {
-    /// Some cell carries verdicts.
-    any: bool,
-    /// Why every verdict is a refusal, when the head's files cannot be read.
-    unavailable: Option<String>,
-}
-
-/// Writes `native_lint` on every Linux lint cell that runs Clippy: whether
-/// each [`SUPPLIERS`] environment's local lint of the package stands for it,
-/// and why not. A plan states no accident of the host that made it, so why
-/// the files cannot be read is returned rather than written.
-fn state_native_lint(cells: &mut [Object], head: impl FnOnce() -> Side) -> Result<NativeLint> {
-    let lints: Vec<&mut Object> = cells
-        .iter_mut()
-        .filter(|cell| cell.str_of("gate") == Some("lint") && cell.str_of("environment") == Some(LINT_ENVIRONMENT))
-        .filter(|cell| !cell.get("companions_only").is_some_and(truthy))
-        .collect();
-    if lints.is_empty() {
-        return Ok(NativeLint { any: false, unavailable: None });
-    }
-    let head = head();
-    let (tree, unavailable) = match &*head {
-        Ok(tree) => (Some(tree), None),
-        Err(why) => (None, Some(why.clone())),
-    };
-    let mut portability = tree.map(Portability::new);
-    for cell in lints {
-        let package = str_field(cell, "package")?.to_owned();
-        let mut verdicts = Object::new();
-        for (supplier, _) in SUPPLIERS {
-            let verdict = match portability.as_mut() {
-                Some(portability) => portability.verdict(&package, supplier)?,
-                None => Verdict::Refused("the head's files were not available to compare".to_owned()),
-            };
-            verdicts.insert(supplier, match verdict {
-                Verdict::Eligible => crate::obj! { "state" => "eligible" },
-                Verdict::Refused(reason) => crate::obj! { "state" => "refused", "reason" => reason },
-            });
-        }
-        cell.insert("native_lint", verdicts);
-    }
-    Ok(NativeLint { any: true, unavailable })
 }
 
 /// Writes `input_exclusions` and `input_additions` on a package record: what

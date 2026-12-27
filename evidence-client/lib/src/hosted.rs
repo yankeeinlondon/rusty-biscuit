@@ -117,14 +117,9 @@ pub fn observation_artifact(package: &str, gate: &str, environment: &str) -> Str
     format!("observation-{package}-{gate}-{environment}")
 }
 
-/// `cell_contract.py`'s `status_artifact`: a lint status names no
-/// environment.
+/// `cell_contract.py`'s `status_artifact`.
 pub fn status_artifact(package: &str, gate: &str, environment: &str) -> String {
-    if gate == "lint" {
-        format!("status-{package}-lint")
-    } else {
-        format!("status-{package}-{gate}-{environment}")
-    }
+    format!("status-{package}-{gate}-{environment}")
 }
 
 /// A lint or check cell's attempt proof. It is its own artifact because it

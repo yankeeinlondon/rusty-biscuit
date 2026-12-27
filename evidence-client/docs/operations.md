@@ -67,8 +67,11 @@ Operator commands read two environment variables and nothing else:
 | `CLOUDFLARE_ACCOUNT_ID` | the account ID |
 | `CLOUDFLARE_API_TOKEN` | a management API token |
 
-Create the management token in the dashboard (**My Profile → API Tokens** or
-the account's **API Tokens** page) with these account permissions:
+Create the management token on the account's own **API Tokens** page in the
+Cloudflare dashboard (**Manage Account → Account API Tokens**), which makes
+an account token. A token from **My Profile → API Tokens** is a user token:
+it belongs to a person, and `preflight` and `apply` refuse it whatever its
+permissions are. Give the account token these account permissions:
 `Workers R2 Storage: Edit` (bucket, domains, lifecycle),
 `Account API Tokens: Edit` (create and list tokens), and
 `Account Analytics: Read` (usage). Keep it out of shell history, for example

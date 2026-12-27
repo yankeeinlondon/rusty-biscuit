@@ -6,23 +6,12 @@
 #   just _lint <pkg>                      clippy, --all-targets, NO features
 #   just _test <pkg> --no-fail-fast <test_args>   L1 with the declared CI features
 #   just _test_l2 <pkg> <test_args>        declared L2 on a hostable backend
-#   cargo check <check_args>               check-ONLY packages (see below)
+#   cargo check <check_args>               example and bench targets, then the
+#                                          package's unchanged dependents
 #
-# The `cargo check` branch is CURRENTLY UNREACHABLE and deliberately left that
-# way. It fires only for a package whose sole selected gate is `check`, which
-# was the old unchanged-reverse-dependency shape. Those are no longer selected
-# at all, and every gating package now owns a `lint` cell, so no package can
-# carry `check` alone. The live consequence: CI schedules a `check` cell for a
-# package declaring `example` or `bench` targets, and on `ubuntu-latest` for a
-# package with unchanged direct reverse dependencies (compiled inside that
-# cell; Open Question 1, Option B), and this recipe executes neither, so an
-# examples-only compile break or a broken unchanged consumer surfaces in CI
-# rather than pre-push. On this host's own OS the package's passing L1 receipt
-# satisfies the check cell, so such a break surfaces only on the other OSes.
-# Widening the condition would add a compile pass to every push, which is a
-# cost decision, not a drift fix. A check that does run here is recorded like a
-# lint, with or without a test report beside it, unless the authority is
-# `notes`: a Git note carries lints alone.
+# A fed plan decides which of these run: only this environment's cells. A check
+# is recorded like a lint, unless the authority is `notes`: a Git note carries
+# lints alone.
 #
 # The lint gate deliberately builds without features: that is CI's invocation,
 # and it is where incomplete `terminal-tests`/`daemon-tests`-style gating
@@ -132,9 +121,7 @@
 # `status.json`, the `argv.json` it ran, and, for a pass, `completion.py`'s
 # record bound to the capture session (`BISCUIT_CI_RUN_ID`, attempt 1). The
 # record of a lint lists only the companion suites that passed here; CI runs
-# the others without Clippy. A lint on macOS or Windows is recorded only when
-# the plan says it checks what Linux's does (the Linux lint cell's
-# `native_lint`), and stays a record of the environment it ran on. The hook
+# the others without Clippy. The hook
 # turns those into local command observations
 # (`evidence-client/docs/recording.md#local-commands`). `1` stages everything
 # a bucket proof cites; `commands` stages lints alone, which is all a Git note
@@ -753,15 +740,13 @@ ci-local *args="":
               | if .reductions then .reductions |= map(select(.environment as $name | $started | index($name))) else . end
             end' "${plan_view}" > "${accepted_file}"
         plan_view="${accepted_file}"
-        # Whose recorded lint satisfied a Linux lint, when that is not simply
-        # the cell's own reused result. After either renderer, as below.
-        lint_credits="$(jq -r '.cells[] | select(.gate == "lint")
-            | (.clippy_evidence // (.evidence // {} | select(.supplied_by))) as $credit
-            | "  \(.package): lint satisfied by \($credit.supplied_by // .environment) (\($credit.origin // .origin))"
-              + (if .clippy_evidence then "; still to run: \([.companions[].name] | join(", "))" else "" end)' "${plan_view}")"
+        # A lint whose Clippy a recorded run satisfied, and what is left of it.
+        # After either renderer, as below.
+        lint_credits="$(jq -r '.cells[] | select(.gate == "lint" and .clippy_evidence)
+            | "  \(.package)/\(.environment): Clippy already passed (\(.clippy_evidence.origin // .origin)); still to run: \([.companions[].name] | join(", "))"' "${plan_view}")"
         if [[ -n "${lint_credits}" ]]; then
             echo
-            echo "Linux lint satisfied by a recorded lint"
+            echo "Lint partly satisfied by a recorded run"
             printf '%s\n' "${lint_credits}"
         fi
         # What a test-only change leaves out, after either renderer: neither
@@ -929,30 +914,31 @@ ci-local *args="":
     fi
     # Which of a plan's cells this host runs, for every `jq` below. `runs` is
     # an executing cell, or one reused from a failure. `stands_in` is the one
-    # cell of another environment a host runs: a `test-input` L1 cell, whose
-    # question does not depend on the OS, and only where this host has no L1
-    # tests of its own for the package. `scripts/ci-push/capture.rs` binds the
-    # same cells.
+    # cell of another environment a host runs, and only under a plan that gives
+    # it to one environment (before version 14): a `test-input` L1 cell, whose
+    # question does not depend on the OS, where this host has no L1 tests of
+    # its own for the package. `scripts/ci-push/capture.rs` binds the same
+    # cells.
+    input_tests_run_once="$(jq -r '(.schema_version // 0) < 14' "${plan_file}" 2>/dev/null || true)"
     plan_defs='
         def narrowed: (.test_filter // "") != "";
         def kind: .filter_kind // "test-input";
         def runs: .execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail");
         def own_l1($all; $e): . as $c | first($all[] | select(.package == $c.package and .gate == "L1" and .environment == $e)) // null;
-        def stands_in($all; $e): narrowed and .gate == "L1" and .environment != $e and kind == "test-input"
+        def stands_in($all; $e): '"${input_tests_run_once:-false}"' and narrowed and .gate == "L1" and .environment != $e and kind == "test-input"
             and .execution == "execute" and (own_l1($all; $e) | . == null or .companions_only == true);'
     # A fed plan's local bans, rechecked (see the header) on exactly the work
-    # the loop below will run on this host: lint for every package the plan
-    # gives a lint gate, the L1/L2 cells it runs or reruns here, and the
+    # the loop below will run on this host: the cells it runs or reruns here and the
     # narrowed L1 cells this host stands in for. Each becomes an executing cell of this host's environment, so a
     # constraint on this environment (and gate) binds it. A detached worktree
     # names no branch, and a record bound to a branch then applies.
     if [[ -n "${plan_in}" ]]; then
         local_work="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-work.XXXXXX")"
-        jq --arg e "${local_environment}" --argjson lint "${run_lint}" --argjson test "${run_test}" --argjson l2 "${run_l2}" "${plan_defs}"'
+        jq --arg e "${local_environment}" --argjson lint "${run_lint}" --argjson check "${run_check}" --argjson test "${run_test}" --argjson l2 "${run_l2}" "${plan_defs}"'
             .cells as $all | {cells: (
-              [if $lint == 1 then .packages[] | select(any(.gates[]; . == "lint")) | {environment: $e, gate: "lint", execution: "execute"} else empty end]
-              + [.cells[]
-                 | select(((.gate == "L1" and $test == 1) or (.gate == "L2" and $l2 == 1))
+              [.cells[]
+                 | select(((.gate == "lint" and $lint == 1) or (.gate == "check" and $check == 1)
+                           or (.gate == "L1" and $test == 1) or (.gate == "L2" and $l2 == 1))
                      and ((.environment == $e and runs) or stands_in($all; $e)))
                  | {environment: $e, gate, execution: "execute"}]
               | unique)}' "${plan_file}" > "${local_work}"
@@ -1020,8 +1006,7 @@ ci-local *args="":
     }
     # The status, completion record, and argv of a lint or check this host
     # ran, for the hook to record as a command observation of its capture
-    # session (`BISCUIT_CI_RUN_ID`). A lint is recorded only for an executing
-    # Linux lint cell this environment may stand for. A companion suite that
+    # session (`BISCUIT_CI_RUN_ID`). A companion suite that
     # did not pass here is left out of a lint's completion record, so CI runs
     # it; a check whose suites did not all pass is not recorded at all, since
     # a local tool gap must not publish a failure.
@@ -1032,10 +1017,9 @@ ci-local *args="":
         if [[ "${gate}" == "lint" ]]; then
             (( lint_staging == 1 )) || return 0
             [[ "$(jq -r --arg p "${package}" --arg e "${local_environment}" 'any(.cells[];
-                .package == $p and .gate == "lint" and .environment == "ubuntu-latest" and .execution == "execute"
-                and .companions_only != true and ($e == "ubuntu-latest" or .native_lint[$e].state? == "eligible"))' "${plan_file}")" == "true" ]] || return 0
-            cell="${package}/ubuntu-latest/lint"
-            command_only=(--command-only --ran-on "${local_environment}")
+                .package == $p and .gate == "lint" and .environment == $e and .execution == "execute"
+                and .companions_only != true)' "${plan_file}")" == "true" ]] || return 0
+            command_only=(--command-only)
         else
             (( proof_staging == 1 )) || return 0
         fi
@@ -1194,7 +1178,7 @@ ci-local *args="":
         echo "------------------------------------------------"
     fi
 
-    # With a fed plan, the L1/L2 cells this host runs: the ones the plan left
+    # With a fed plan, the cells this host runs: the ones the plan left
     # executing in this environment, plus the ones reused from a FAILURE, which
     # are rerun (D2). A cell reused from a pass, omitted, or resolved elsewhere
     # is skipped and named. Without a plan every gate of every package runs.
@@ -1205,8 +1189,6 @@ ci-local *args="":
         # cell is named and left to CI.
         # One `jq` reads both: each cell's listing line (`P `), preceded by
         # `R ` and the cell's name when it runs here.
-        # A lint cell is listed only when it carries a maintenance attachment;
-        # every lint runs anyway (see above).
         cell_lines="$(jq -r --arg e "${local_environment}" "${plan_defs}"'.cells as $all | $all[]
             | [(.companions // [])[] | select(.maintenance != null) | .name] as $checks
             | (if narrowed | not then "" elif kind == "test-code" then "  (only the tests that use changed test code)"
@@ -1214,10 +1196,10 @@ ci-local *args="":
             | if stands_in($all; $e) then "P   run    \(.package)/\(.gate)  (for \(.environment))\($only)"
               elif .environment == $e and .gate == "browser" and runs then "P   skip   \(.package)/\(.gate)  (not run locally; CI runs it)\($only)"
               else
-              select(.environment == $e and (.gate == "L1" or .gate == "L2" or (.gate == "lint" and ($checks | length > 0))))
+              select(.environment == $e and .gate != "browser")
             | (if .companions_only == true then "  (checks only: \($checks | join(", ")); no Cargo work)"
                elif ($checks | length > 0) then "  (with checks: \($checks | join(", ")))" else "" end + $only) as $note
-            | (select(.gate != "lint" and (narrowed | not)) | select(runs) | "R \(.package)/\(.gate)"),
+            | (select(narrowed | not) | select(runs) | "R \(.package)/\(.gate)"),
               "P " + (if .execution == "execute" then "  run    \(.package)/\(.gate)\($note)"
                       elif .execution == "reuse" and .evidence.outcome == "fail" then "  rerun  \(.package)/\(.gate)  (prior evidence is a failure; a fresh result supersedes it)\($note)"
                       elif .execution == "reuse" then "  skip   \(.package)/\(.gate)  (reused: \(.origin) \(.evidence.outcome // "") on \((.evidence.evidence.commit // .evidence.commit // "this tree")[0:9]))"
@@ -1266,11 +1248,14 @@ ci-local *args="":
         package_facts="$(jq -r --arg p "${package}" --arg e "${local_environment}" "${plan_defs}"'
             def selection: if . == null then "", "", "", "" else .test_filter, (.selectors // [] | tojson), kind, .credited end;
             [.cells[]? | select(.package == $p)] as $cells
+            | (first($cells[] | select(.gate == "check" and .environment == $e)) // null) as $check
             | (first(.packages[] | select(.package == $p)) // null) as $record
             | ($record | if . == null then "" else tojson end),
               ($record | if . == null then "" else .test_args // "" end),
               ($record | if . == null then "" else [.gates[] | if . == "lint" or . == "check" then . else "test" end] | unique | join(" ") end),
-              ([.cells[] | select(.package == $p and .gate == "lint") | .companions_only // false] | any),
+              ([$cells[] | select(.gate == "lint")] as $lints
+               | [$lints[] | select(.environment == $e)] as $here
+               | any((if $here == [] then $lints else $here end)[]; .companions_only == true)),
               ([.cells[]? | select(.package == $p and .gate == "lint" and .environment == "ubuntu-latest" and .execution == "execute") | (.companions // [])[] | select(.name == "archive-path-guard")] | length > 0),
               ([$cells[] | select(.gate == "L1")] as $l1
                | ($l1 | map(select(.environment == $e))) as $here
@@ -1282,7 +1267,9 @@ ci-local *args="":
               (first(($cells[] | select(.gate == "L1" and .environment == $e and narrowed and runs) | .credited = "own"),
                      ($cells[] | select(stands_in($cells; $e))
                       | .credited = (own_l1($cells; $e) == null and all((.companions // [])[]; .maintenance == null)))) // null | selection),
-              (first($cells[] | select(.gate == "L2" and .environment == $e and narrowed and runs)) // null | selection)
+              (first($cells[] | select(.gate == "L2" and .environment == $e and narrowed and runs)) // null | selection),
+              ($check != null),
+              (if (($check // {}).dependents // []) != [] then $record.dependent_seam.check_args // "" else "" end)
         ' "${plan_file}")"
         package_fact=()
         while IFS= read -r line; do
@@ -1311,20 +1298,23 @@ ci-local *args="":
         l2_filter="${package_fact[11]:-}"
         l2_selectors="${package_fact[12]:-}"
         l2_kind="${package_fact[13]:-}"
-        # A package whose sole gate is `check`. The planner selects none (see
-        # the recipe header), but a plan that did would have its result kept.
-        if (( run_check == 1 )) && [[ " ${gates} " == " check " ]]; then
+        # `l2_selection` prints four lines, so the check's facts follow at 15.
+        check_planned="${package_fact[15]:-false}"
+        dependents_args="${package_fact[16]:-}"
+        # The target kinds no test builds, then the unchanged dependents
+        # compiled against this package, as CI's check job runs them.
+        if (( run_check == 1 )) && [[ "${check_planned}" == "true" ]] && cell_runs_here "${package}" check; then
             check_args="$(jq -r '.check_args' <<< "${record}")"
             check_argv="$(jq -cn --arg args "${check_args}" '["cargo", "check"] + ($args | split(" ") | map(select(. != "")))')"
             check_started=${SECONDS}
             # shellcheck disable=SC2086
-            if cargo check ${check_args}; then
+            if cargo check ${check_args} && { [[ -z "${dependents_args}" ]] || cargo check ${dependents_args}; }; then
                 record_time check "${package}" "$((SECONDS - check_started))"
-                passed+=("check ${package} (check-only selection)")
+                passed+=("check ${package}")
                 record_command check "${package}" success "${check_argv}"
             else
                 abort_if_interrupted "$?"
-                failed+=("check ${package} (check-only selection)")
+                failed+=("check ${package}")
                 record_command check "${package}" failure "${check_argv}"
             fi
         fi
@@ -1334,7 +1324,7 @@ ci-local *args="":
         # will not run and report a gate that does not exist. Its maintenance
         # attachment still runs, and so does an ordinary lint cell's, before
         # the lint's completion is recorded.
-        if (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]] && [[ "${companions_only}" != "true" ]]; then
+        if (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]] && [[ "${companions_only}" != "true" ]] && cell_runs_here "${package}" lint; then
             lint_argv="$(jq -cn --arg p "${package}" '["just", "_lint", $p]')"
             lint_env=()
             if (( lint_staging == 1 )); then
@@ -1547,8 +1537,3 @@ test-ci-local-only:
 # Usage: just test-evidence [--all | <package>...] [--verbose] [--base <ref>]
 test-evidence *args:
     @just ci-local --plan {{ args }}
-
-# List which packages lint the same code on macOS or Windows as on Linux, and
-# what stops each other package: the file and condition that differ.
-lint-portability:
-    @bash scripts/ci/ci-planner.sh calc lint-portability

@@ -53,13 +53,11 @@ pub const CI_FIELDS: &[&str] = &["exclusion-class", "expiry", "gates", "native",
 pub const CI_TEST_FIELDS: &[&str] = &["all-features", "archive-includes", "companion-suites", "features", "just-recipes", "l1-include-slow", "l2-backends", "l2-serial-reason", "local-features", "requires-toolchain", "runner-tools", "sidecars", "source-inputs", "tiers", "unimplemented"];
 pub const EXCLUSION_FIELDS: &[&str] = &["exclusion-class", "expiry", "owner", "reason"];
 pub const LINT_ENVIRONMENT: &str = "ubuntu-latest";
-pub const CHECK_ENVIRONMENT: &str = "ubuntu-latest";
 pub const L1_TARGET_KINDS: &[&str] = &["lib", "bin", "test"];
 /// `CHECK_SELECTORS`, in insertion order.
 pub const CHECK_SELECTORS: &[(&str, &str)] = &[("example", "--examples"), ("bench", "--benches")];
 /// `DEPENDENT_SELECTORS`, in insertion order.
 pub const DEPENDENT_SELECTORS: &[(&str, &str)] = &[("lib", "--lib"), ("bin", "--bins"), ("test", "--tests")];
-pub const DEPENDENTS_ENVIRONMENT: &str = "ubuntu-latest";
 pub const TARGET_KINDS: &[&str] = &["lib", "bin", "test", "example", "bench"];
 pub const LIBRARY_TARGET_KINDS: &[&str] = &["cdylib", "dylib", "lib", "proc-macro", "rlib", "staticlib"];
 pub const ROOT_AREA: &str = "root";

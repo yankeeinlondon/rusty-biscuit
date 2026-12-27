@@ -19,7 +19,6 @@ mod lint_credit;
 mod maintenance;
 mod notes;
 mod policy;
-mod portability;
 mod projection;
 mod recipes;
 mod reference;

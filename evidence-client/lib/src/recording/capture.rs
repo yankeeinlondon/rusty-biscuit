@@ -51,7 +51,10 @@ use crate::pending::{BundleTarget, MemberRef, PendingBundle, PendingManifest, Pe
 use crate::qualification::maintenance;
 use crate::qualification::{CoverageMode, PLAN_SIZE_LIMIT, Plan, ProofFile, feature_list};
 
-use super::{CommandEvidence, NativeFiles, RecordingRequest, RetryChain, TestOutcome, record_carrying};
+use super::{
+    CommandEvidence, NativeFiles, PlannedCollection, RecordingRequest, RetryChain, TestOutcome, planned_collection,
+    record_carrying, test_outcome,
+};
 
 /// The session document's file in staging.
 pub const SESSION_FILE: &str = "session.json";
@@ -578,8 +581,12 @@ pub struct FinishRequest {
 pub struct Finished {
     pub bundle: PendingBundle,
     /// The recorded test outcome, never `Passed` for an attempt that did not
-    /// complete.
+    /// complete. It describes the whole run, results outside the plan
+    /// included.
     pub test: TestOutcome,
+    /// The cells the run has results for and the plan does not, sorted. The
+    /// bundle holds nothing of them, and they do not affect `reusable`.
+    pub outside_plan: Vec<CellKey>,
     /// Whether the session was reusable, the attempt completed, every after
     /// check passed, and every observation got a proof of every planned
     /// activity.
@@ -906,7 +913,9 @@ fn sorted_unique(mut references: Vec<SupplementalRef>) -> Vec<SupplementalRef> {
 /// Re-reads the bound session, checks the checkout again, and records the
 /// run from validated copies, with an attempt proof per original
 /// observation ID. Failed, cancelled, and incomplete attempts are recorded
-/// too; none of them can prove a pass.
+/// too; none of them can prove a pass. A test result of a cell the plan does
+/// not hold is not recorded, and is named in [`Finished::outside_plan`]; one
+/// of a planned cell the session did not bind is refused.
 ///
 /// A session may be finished again, for example with its commands alone
 /// after its tests were refused: each call copies the bytes it reads into a
@@ -1003,6 +1012,9 @@ pub async fn finish(
             document.tree
         )));
     }
+    let ran = test_outcome(&parsed);
+    let PlannedCollection { bytes: collection, parsed, outside: outside_plan } =
+        planned_collection(&session.plan, collection, parsed)?;
     let mut carried = BTreeSet::new();
     for chain in &request.retried {
         if document.predecessors.binary_search(&chain.predecessor().to_owned()).is_err() {
@@ -1295,17 +1307,18 @@ pub async fn finish(
             let scratch = PendingStore::open(&request.staging.join(SCRATCH_DIR), &request.context)?;
             let staged = record_carrying(&recording, &evidence, &request.retried, git, &reader, &scratch).await?;
             let (manifest, members) = upgraded(&staged.bundle, &proofs, &copies, true)?;
-            super::Recorded { bundle: pending.stage(manifest, &members)?, test: staged.test }
+            super::Recorded { bundle: pending.stage(manifest, &members)?, ..staged }
         }
     };
 
-    let test = match (recorded.test, completed) {
+    let test = match (ran, completed) {
         (TestOutcome::Passed, false) => TestOutcome::Incomplete,
         (test, _) => test,
     };
     Ok(Finished {
         bundle: recorded.bundle,
         test,
+        outside_plan: outside_plan.into_iter().collect(),
         reusable: session.reusable() && completed && after.all_pass() && unproved.is_empty(),
         smoke: document.smoke.clone(),
         after,

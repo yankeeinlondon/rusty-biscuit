@@ -103,9 +103,7 @@ pub struct Generation {
 /// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`). Versions 14 and 15 are 12 and
 /// 13 plus the change-aware members: `filter_kind` and `selectors` beside a
 /// `test_filter`, `input_exclusions` and `input_additions` beside
-/// `input_paths`, `reductions`, `reduced_packages`, `restored`,
-/// `lint_suppliers`, a lint cell's `native_lint` and `clippy_evidence`, and
-/// an evidence record's `supplied_by`.
+/// `input_paths`, `reductions`, and a lint cell's `clippy_evidence`.
 pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 14;
 
 /// The plan generation that carries the reporting facts

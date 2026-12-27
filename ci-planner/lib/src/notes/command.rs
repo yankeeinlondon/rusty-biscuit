@@ -13,12 +13,11 @@ use evidence_client::qualification::{BlockingEvidence, CellDecision, PLAN_SIZE_L
 use super::{invalid, is_hex, text};
 use crate::doc::{Json, Object};
 use crate::obj;
-use crate::selection::portability::SUPPLIERS;
 
 const MEMBERS: &[&str] = &["command", "head", "notes", "plan"];
 const NOTE_MEMBERS: &[&str] = &["blob", "commit", "environment"];
-/// The environment whose lint cells a plan schedules.
-const LINUX: &str = "ubuntu-latest";
+/// The environments that lint, so whose notes can hold a lint.
+const LINTING: &[&str] = &["macos-latest", "ubuntu-latest", "windows-latest"];
 
 /// One question: how the lint cells of the plan in a file are decided by the
 /// command records of some version-4 notes.
@@ -96,12 +95,14 @@ impl CommandRequest {
             }
         }
         let mut decided = Vec::new();
-        for planned in plan.cells().iter().filter(|cell| cell.cell.gate == "lint" && cell.cell.environment == LINUX) {
+        for planned in plan.cells().iter().filter(|cell| cell.cell.gate == "lint") {
             let concerning: Vec<_> = records
                 .iter()
                 .filter(|(record, _)| {
                     let body = record.observation.body();
-                    body.package == planned.cell.package && body.gate == planned.cell.gate
+                    body.package == planned.cell.package
+                        && body.environment == planned.cell.environment
+                        && body.gate == planned.cell.gate
                 })
                 .cloned()
                 .collect();
@@ -111,8 +112,8 @@ impl CommandRequest {
             match read_now(decide_lint(plan, &self.head, &planned.cell, &concerning, git)) {
                 Ok((decision, blocking)) => decided.push(Json::Object(decision_object(&decision, blocking.as_ref()))),
                 Err(error) => rejections.push(format!(
-                    "malformed-receipt: {}/{LINUX}/lint could not be decided from its command records: {error}",
-                    planned.cell.package
+                    "malformed-receipt: {}/{}/lint could not be decided from its command records: {error}",
+                    planned.cell.package, planned.cell.environment
                 )),
             }
         }
@@ -125,9 +126,8 @@ impl Note {
         let note = value.as_object().ok_or_else(|| invalid(at, "must be an object"))?;
         members(note, at, NOTE_MEMBERS, "a note")?;
         let environment = note.get("environment").and_then(Json::as_str).unwrap_or_default();
-        if environment != LINUX && !SUPPLIERS.iter().any(|(name, _)| *name == environment) {
-            let names: Vec<&str> = std::iter::once(LINUX).chain(SUPPLIERS.iter().map(|(name, _)| *name)).collect();
-            return Err(invalid(&child_pointer(at, "environment"), &format!("must be one of {}", names.join(", "))));
+        if !LINTING.contains(&environment) {
+            return Err(invalid(&child_pointer(at, "environment"), &format!("must be one of {}", LINTING.join(", "))));
         }
         Ok(Self {
             environment: environment.to_owned(),

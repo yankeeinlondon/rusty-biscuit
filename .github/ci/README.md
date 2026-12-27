@@ -26,7 +26,7 @@ An unchanged direct reverse dependent is reported in the plan's
 `reverse_dependencies` and selected nowhere — no area, no job, no result cell.
 It used to receive a compile-check entry, which presented an untested area as a
 green top-level result (PR #76). Its seam is compiled instead inside the
-changed package's own `ubuntu-latest` check cell (Open Question 1, ruled
+changed package's own check cell on each environment with a toolchain (Open Question 1, ruled
 Option B 2026-09-12): the changed package's record carries `dependent_seam`
 — the sorted dependent names and one explicit `cargo check` argument string —
 and a failure lands on the changed package's area.
@@ -188,11 +188,11 @@ even when its pull request's run lets it leave Linux out.
 
 Mode 1 renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded
-companion counts, the Linux lint command duration explicitly labeled
+companion counts, the lint command durations explicitly labeled
 as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
-as `0`. There is no `cicd` origin. A lint another environment supplied reads
-`lint satisfied by macos-latest (local)`.
+as `0`. There is no `cicd` origin. A lint cell whose Clippy already passed
+reads `lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI`.
 
 With a reporting-generation plan (version 15, or its predecessors 13 and 11), Mode 1 also renders the scope job's
 `ci-evidence-advisory` artifact through `ci-rollup summarize
@@ -242,7 +242,7 @@ the package for. A package owning a changed source file carries `lint` and
 `test` always, and `check` when it declares example or bench targets or has
 unchanged direct reverse dependents to compile: the L1 build already compiles
 the library, binary, and test targets, so a separate compile job is scheduled
-on `ubuntu-latest` only, for the kinds no test gate produces and for the
+on each environment with a toolchain, for the kinds no test gate produces and for the
 dependents' seam. Unchanged reverse dependents, their dependencies, and
 transitive reverse dependencies are not selected. Documentation, manifests, lockfiles, Just recipes, workflows,
 and other CI configuration select no package jobs; CI's own suites run in their
@@ -250,9 +250,9 @@ owning packages' cells (see [CI's own tooling](#cis-own-tooling)). Only an expli
 selects every package.
 
 The one exception is a file compiled code reads: embedded into shipped code it
-is that package's source, and read by a test it schedules one narrowed
-`{package, ubuntu-latest, L1}` cell, which an exact-tree local run from any host
-may satisfy. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md).
+is that package's source, and read by a test it schedules one narrowed L1 cell
+on each environment, which an exact-tree local run on that environment may
+satisfy. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md).
 
 A registered maintenance script works the other way round: it is not its
 directory owner's source, so a change to `scripts/sweep.sh` plans only the
@@ -323,10 +323,10 @@ The **validation receipt** is what a host measured. The pre-push hook runs
 lint plus L1 and hostable L2 for source-changed packages. On a clean outgoing
 `HEAD` with no `RUSTY_BISCUIT_PRE_PUSH_AREAS` override it runs them FROM the
 reviewed plan above (`just ci-local --plan-in`, handed over as
-`BISCUIT_CI_PLAN_IN`): the planner does not run again, an L1/L2 cell that
-qualifying prior *passing* evidence already covers is skipped, a cell whose
-newest prior evidence is a failure is rerun (ruling D2), and lint runs as
-always. A dirty checkout or an override replans from the working tree for
+`BISCUIT_CI_PLAN_IN`): the planner does not run again, and only this
+environment's lint, check, L1, and L2 cells run. A cell that qualifying prior
+*passing* evidence already covers is skipped, and one whose newest prior
+evidence is a failure is rerun (ruling D2). A dirty checkout or an override replans from the working tree for
 wider feedback and publishes nothing. It uses `sniff os --json` to identify macOS, Linux, native Windows,
 or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt** under
 `refs/notes/ci-local/<environment>`: schema version 2, carrying the reviewed
@@ -360,8 +360,8 @@ required actually drove a test: an absent backend makes a Level 2 suite *skip*,
 and nextest prints PASS in about 0.02 s, which is indistinguishable from
 evidence unless the proof is read. The receipt covers
 L1, L2, and browser only: `lint` and `check` stage no report. The hook records
-its lints beside the receipt instead, and a passing one can satisfy the Linux
-lint cell ([a lint you already ran](docs/cicd/evidence.md#a-lint-you-already-ran)).
+its lints beside the receipt instead, and a passing one can satisfy the lint
+cell of the same environment ([a lint you already ran](docs/cicd/evidence.md#a-lint-you-already-ran)).
 An environment needed by a companion suite is retained even if
 that duplicates its Rust L1 run. Manual full-scope runs ignore local receipts.
 
@@ -519,9 +519,9 @@ fallback. WSL2 still uses the one Linux archive producer. The
 `ci:all-os` label takes effect on the next push to a pull request.
 See [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md).
 
-`lint` and `check` are single-environment gates hosted on `ubuntu-latest`, so
-a plan that does not carry Linux lints and checks nowhere; every event plans
-Linux today. Without `--event` (a developer's
+`lint` and `check` run on every planned environment with a toolchain
+(`cargo_toolchain`): Linux, macOS, and Windows. WSL2 has no such cell; the Linux
+one answers for it. Without `--event` (a developer's
 `just test-evidence --all`, or a smoke run) every environment is planned;
 `just test-evidence` over a diff plans `pull_request`, as the hook does.
 
@@ -690,7 +690,7 @@ would silently exempt a package and miss its first test.
 | `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is the companion half of the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`) plus the maintenance registrations compiled into the planner (`ci-planner/lib/src/maintenance/`), each of which is in force only while its owner names it here |
 | `archive-includes` | string[] | `[]` | build outputs the producer must add to this package's archive, relative to the profile output directory |
 | `sidecars` | string[] | `[]` | named build sidecars from [`sidecars.json`](sidecars.json) — another package's binaries, compiled by the producer |
-| `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed `ubuntu-latest` L1 cell for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
+| `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed L1 cell on each environment for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
 | `just-recipes` | table[] | `[]` | tests that examine only some recipes of a Just file: `path`, `binary`, `test`, and a nonempty `recipes`, all required. A change to the file runs the test only when it alters what those recipes do. See [a test of one Just recipe](../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes) |
 | `requires-toolchain` | bool | `false` | this package's L1 shells out to `cargo` or `just`, so its consumer provisions the pinned toolchain where the environment has `cargo_toolchain`, and an environment without it renders a governed `ACCEPTED GAP` rather than a red cell |
 | `unimplemented` | string | absent | why a package that is not built yet has no tests. While its source holds no test, it gets no test cell; lint still runs. The first test schedules it normally, and the plan reports the marker as stale |
@@ -712,7 +712,8 @@ unimplemented = "not implemented yet, so there are no tests to run"
 The plan records `unimplemented: {reason, tests_found}` on the package. With
 `tests_found: false` the package's tiers are empty; with `true` it runs its
 declared tiers and the marker should be deleted. Until its first test, the
-package's compile coverage is Linux's lint (`clippy --all-targets`) alone.
+package's compile coverage is each environment's lint (`clippy --all-targets`)
+alone.
 
 `requires-toolchain` is for the minority of suites that test the repository's
 own tooling — they open the workspace with `cargo metadata` or drive real
@@ -834,6 +835,7 @@ command surface:
   the editor backend.
 - **`zed-extension`** — provisions the digest-verified official Zed extension
   packager and the `wasm32-wasip2` target for a package-owned companion check.
+  The packager is a Linux program, so only the `ubuntu-latest` lint cell gets it.
   It is a lint-producer verification tool, not an L2 backend, and never uses
   terminal backend-proof evidence.
 
@@ -1396,7 +1398,7 @@ failure twice.
 ## The cache key — per package
 
 `Swatinem/rust-cache` is keyed per package and per job kind:
-`package-ci-<package>-check-<os>`, `package-ci-<package>-lint-ubuntu-latest`,
+`package-ci-<package>-check-<os>`, `package-ci-<package>-lint-<os>`,
 and `build-<package>-<producer>` for the native build owner. The owner's entry
 covers both the workspace and `scripts/` in one action invocation, because
 `scripts/` has no cache anywhere else in the workflow and a second `rust-cache`
@@ -1433,33 +1435,32 @@ A compile-check job exists for the target kinds no test gate produces and for
 the seam with unchanged direct reverse dependents. The planner reads each
 package's declared Cargo targets from `cargo metadata` and records them on its
 plan record; the L1 build is credited with `lib`, `bin`, and `test`, so a
-check cell is scheduled on `ubuntu-latest` where `example` or `bench` targets
-exist. Every cell states which gate its compile coverage came from, and
+check cell is scheduled on each environment with a toolchain where `example` or
+`bench` targets exist. Every cell states which gate its compile coverage came from, and
 an archive-only environment names the runner that built its archive rather than
 claiming to have compiled anything.
 
 A changed package's unchanged direct reverse dependents (workspace members
 that gate something and are not themselves selected) are compiled inside that
-package's own check cell on `ubuntu-latest` only (Open Question 1, Option B).
-A package with no example or bench kinds therefore still owns one Linux check
-cell when it has such dependents; no other environment's check cell is added
-for them. The plan record's `dependent_seam` carries the sorted names and one
+package's own check cell on each of those environments (Open Question 1,
+Option B). A package with no example or bench kinds therefore still owns check
+cells when it has such dependents. The plan record's `dependent_seam` carries the sorted names and one
 `cargo check` argument string — one `-p` per dependent plus the explicit
 `--lib`/`--bins`/`--tests` selectors their declared kinds need (the kinds that
 consume the public API; never their examples or benches, never
 `--all-targets`, no feature flags). `_package-ci.yml` runs it as a second gate
 step, `Compile unchanged dependents`, and the cell's status records
 the names plus which half failed; the rollup renders "also compiled N
-dependent(s): …" on the cell. The local `just ci-local` runs do not execute
-check cells, this half included.
+dependent(s): …" on the cell. Only Linux needs system packages for the
+dependents. `just ci-local` runs its own environment's planned check cells, this
+half included.
 
 The check job runs `cargo check -p <package>` with an explicit selector per
 uncovered kind — `--examples`, `--benches`, or both — plus the declared feature
 flags, never `--all-targets`; the planner renders that string as `check_args`.
-It runs on `ubuntu-latest` only, like lint (fixes/2026-09-18-ci-cadence,
-decision 3): compiling the example and bench kinds once is the coverage, and
-the WSL2 guest, which compiles nothing, names that same `ubuntu-latest`
-archive build as its compile coverage. There is no per-package canonical
+Like lint, it runs on each environment with a toolchain, because each compiles
+different code. The WSL2 guest, which compiles nothing, names the
+`ubuntu-latest` archive build as its compile coverage. There is no per-package canonical
 check recipe. The job
 deliberately does **not** deny warnings; `lint` does, through clippy, where
 `just lint` enforces the same bar locally.

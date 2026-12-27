@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::CellKey;
+use evidence_client::plan_contract::REFINED_PLAN_SCHEMA_VERSIONS;
 use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, ProofWrites, Session, SmokeCode};
 use evidence_client::recording::observe;
 
@@ -153,11 +154,11 @@ pub(super) struct Selected {
 
 /// The plan's head and the cells a host of `environment` runs, as
 /// `just ci-local` selects them: every executing cell of its own, an L1/L2
-/// cell reused from a failure, which is rerun, and two kinds of another
-/// environment's executing cell: a `test-input` cell where the plan has no
-/// L1 cell of its own here, and a lint the plan says one of this environment
-/// stands for (`native_lint`). A cell whose maintenance checks prove only
-/// their own environment is not bound: its reader runs here as feedback.
+/// cell reused from a failure, which is rerun, and, in a plan before version
+/// 14, which gives a `test-input` cell to one environment, another
+/// environment's executing one where the plan has no L1 cell of its own here.
+/// A cell whose maintenance checks prove only their own environment is not
+/// bound: its reader runs here as feedback.
 pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, String> {
     let plan: serde_json::Value = serde_json::from_slice(plan).map_err(|error| format!("the reviewed plan is not JSON: {error}"))?;
     let head = plan.get("head").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
@@ -165,6 +166,8 @@ pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, Stri
     let (mut cells, mut filters) = (Vec::new(), BTreeMap::new());
     let planned: Vec<&serde_json::Value> = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten().collect();
     let own = |cell: &serde_json::Value| text(cell, "environment") == environment;
+    let version = plan.get("schema_version").and_then(serde_json::Value::as_u64);
+    let planned_everywhere = REFINED_PLAN_SCHEMA_VERSIONS.iter().any(|refined| version == Some(u64::from(*refined)));
     for cell in &planned {
         let filter = text(cell, "test_filter");
         let gate = text(cell, "gate");
@@ -174,15 +177,12 @@ pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, Stri
                 && text(cell, "execution") == "reuse"
                 && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
             executes || rerun
-        } else if gate == "lint" {
-            executes
-                && cell.get("companions_only").and_then(serde_json::Value::as_bool) != Some(true)
-                && cell.get("native_lint").and_then(|suppliers| suppliers.get(environment)?.get("state")?.as_str()) == Some("eligible")
         } else {
             let maintenance = cell.get("companions").and_then(serde_json::Value::as_array).into_iter().flatten()
                 .any(|companion| companion.get("maintenance").is_some_and(|value| !value.is_null()));
             // A plan written before filters had kinds holds only `test-input` ones.
             executes
+                && !planned_everywhere
                 && gate == "L1"
                 && !filter.is_empty()
                 && matches!(text(cell, "filter_kind").as_str(), "" | "test-input")

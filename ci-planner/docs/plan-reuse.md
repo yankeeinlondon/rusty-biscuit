@@ -367,7 +367,6 @@ It takes every `select` option except `--plan-out`, plus:
 | `--repository-id N`, `--integration-ref REF` | the forge's verified repository identity (required) |
 | `--request-mode recheck\|full` | an admitted manual request's mode |
 | `--whole-run-proof SHA256` | the verified whole-run proof's digest; given exactly when `--proven-event` is. `--proven-event` combines with `--full-recovery-anchors`, which then plans no fallback for the proven environments, but not with `--anchors` |
-| `--reduced-packages-file FILE`, `--lint-packages-file FILE` | the packages whose Linux work, or only whose Linux lint, is planned although Linux is proven ([restoring](overview.md#restoring-what-a-pull-request-left-out)). Only with the proof, whose digest covers both lists |
 | `--partial-paths` | the change list is a partial list, so the request never shares |
 | `--context-out FILE` | where to write the `ci_planning_context` document (required) |
 

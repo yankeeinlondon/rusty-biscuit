@@ -346,8 +346,7 @@ accepted gaps and constraints, coverage anchors and contracts, and the plan's
 repository identity, base, and tree (the request carries the repository and
 head explicitly). Release readiness additionally reads each cell's `gap`
 (an object with a boolean `governed` and an optional string `reason`; any
-other shape is `InvalidInput`) and refuses a `lint` cell off `ubuntu-latest`;
-see the release rows below. Coverage anchors and contracts are read
+other shape is `InvalidInput`); see the release rows below. Coverage anchors and contracts are read
 only when an anchor advances: `anchors::certification_document` reads the
 plan's `coverage_anchors` entry for the environment (`required_cells`,
 `inherited_cells`, `reopened_cells`) and each cell's `execution`, `state`, and
@@ -643,7 +642,7 @@ each cross-field rule is a located `invalid-field`.
 | candidate `/tag` | exactly `<package>-v<version>` | | `robustness_release_document_fields` [tag-not-derived] [candidate-tag-not-derived] |
 | candidate `/previous_tag` | an earlier `<package>-v*` tag, not the tag itself | absent for a first release | `robustness_release_document_fields` [previous-tag-other-package] [previous-tag-is-the-tag] [previous-tag-null] [previous-tag-absent] |
 | request `/repository_id` | equals the client's repository | | `evidence-client-cli` `release::an_invalid_request_is_refused_with_exit_2_and_empty_stdout` |
-| plan `lint` cells | `ubuntu-latest` only | | `release::lint_is_required_on_linux_only` |
+| plan `lint` cells | any environment; each needs its own proof | | `release::each_planned_lint_needs_its_own_proof` |
 | `release_manifest` `/batch` | non-empty, sorted by tag, one per package | | `robustness_release_document_fields` [batch-empty] [batch-unsorted] |
 | `release_manifest` `/batch/{i}/previous_target` | `git_object`, present exactly when `previous_tag` is | | `robustness_release_document_fields` [previous-target-without-tag] [previous-target-absent] [previous-target-short] |
 | `release_manifest` `/lead_tag` | the batch's first tag | | `robustness_release_document_fields` [lead-tag-not-first] |

@@ -37,18 +37,22 @@ let request = RecordingRequest {
     scope,             // main, a pull request, or a branch
     source,            // the source repository, ref, head, and tree
     plan,              // the plan the run executed
-    collection,        // the producer's bytes, unchanged
+    collection,        // the producer's bytes
     run_root,          // absolute; relative report paths resolve against it
 };
 let recorded = recording::record(&request, &git, &NativeFiles, &pending).await?;
 println!("tests: {:?}, bundle {}", recorded.test, recorded.bundle.id());
+for cell in &recorded.outside_plan {
+    eprintln!("not recorded: {cell:?}");
+}
 ```
 
 Recording does this, in order, and stages nothing until every step passes:
 
 1. Checks the request: the collection is valid, its head and tree are the
-   source's, every cell it names is in the plan, the run root is absolute,
-   and a branch scope is the digest of the source branch.
+   source's, the run root is absolute, and a branch scope is the digest of
+   the source branch. Results of cells the plan does not hold are then
+   [left out](#results-outside-the-plan).
 2. Works out each cell's input keys with the same function the reader uses to
    look evidence up, so a recording is always stored where a later lookup
    probes. A cell gets one record under its exact tree and, when its gate
@@ -64,11 +68,43 @@ root and may not leave it; an absolute path for this host is read as is; an
 absolute path native to another operating system (for example `C:\...` on
 Linux) is never translated and is recorded as unavailable.
 
+### Results outside the plan
+
+A run can produce results its plan never asked for. Every macOS push does:
+the pre-push hook's archive-path guard stages results of a package named
+`archive-portability`, which no plan holds. Such a result does not fail the
+recording, and it is not stored:
+
+- The plan is what says which inputs a result proves (a closure, or a test
+  filter), and those inputs are its storage key. Without a planned cell there
+  is no truthful key, and recording never invents one.
+- The bundle's collection is written again without those observations, in
+  canonical JSON; the others keep their bytes and IDs. No record, index, or
+  report of a left-out result exists anywhere, so it can never satisfy a
+  cell, now or under a later plan. When every result is planned, the
+  collection is stored exactly as the producer wrote it.
+- `Recorded::outside_plan` (and `Finished::outside_plan` of a
+  [capture](cli.md#capture-begin-and-capture-finish)) names each left-out
+  cell, sorted. The CLI prints them on stderr and as `outside_plan` in its
+  JSON line.
+
+For example, a push that ran `sniff/macos-latest/L1` under a plan holding
+only that cell stores one record and reports
+`archive-portability/macos-latest/L1`, `…/L2`, and `…/browser`.
+
+A result of a *planned* cell gets no such leniency: a test filter the plan
+does not name, or a planned cell the capture session did not bind, still
+refuses the whole recording. A run whose every result is outside the plan
+stages a bundle with no targets, and `inbox submit` refuses that bundle
+because it has nothing to submit.
+
 ### Test outcome and publication outcome are separate
 
 A run's **test outcome** (`Passed`, `Failed`, or `Incomplete`) is fixed when
 it is recorded. Publishing is a second, advisory step whose result never
-changes the test outcome:
+changes the test outcome. It describes the whole run, results
+[outside the plan](#results-outside-the-plan) included, so a failure there
+is still a failed run:
 
 ```rust,ignore
 let outcome = recording::publish(&client, &recorded).await;
@@ -292,15 +328,9 @@ commands of one capture never collide in the run root. A `CommandCapture`
 whose `build` is set is proved with that build instead of the run's test
 build, which is how one capture holds both its test and its lint proofs.
 
-**A lint on macOS or Windows.** A pull request's plan has a lint cell for Linux
-only. Bind that cell in the session when its `native_lint` calls this host's
-environment `eligible`, and pass `local_command` the cell with this host's
-environment. The observation, its status, and its proof then say
-`macos-latest`: a record is never rewritten as Linux's. Qualification decides
-later whether it can stand for Linux
-([lints from another environment](qualification.md#lints-from-another-environment)).
-`completion.py --command-only --ran-on macos-latest` writes the matching
-completion record and refuses an environment the plan does not accept.
+**Each system lints for itself.** Bind the lint or check cell of this host's own
+environment. A macOS lint proves `alpha/macos-latest/lint` and nothing on
+Linux. WSL2 has no lint or check cell, because Linux's answers for it.
 
 **A lint whose checks did not all pass.** A lint cell can carry *companion
 suites*, such as a frontend's own linter. `completion.py --command-only` lists
@@ -492,9 +522,8 @@ reason.
 #### Running another environment's cell
 
 A result is recorded under the environment it ran on. Usually that is the
-cell's own. The exception is a Linux cell narrowed to the tests that read a
-changed file: any host may run it
-([why](../../docs/cicd/test-inputs.md#when-a-local-run-stands-in-for-ci)). A
+cell's own. The exception is a plan of version 10 to 13, whose one Linux cell
+narrowed to the tests that read a changed file may run on any host. A
 macOS host that does so names the planned cell and says where it is:
 
 ```rust,ignore
@@ -504,14 +533,15 @@ native_environment: Some("macos-latest".into()),  // --native-environment macos-
 
 The session and the record then say `alpha/macos-latest/L1` with the filter,
 which is what happened. A later lookup for `alpha/ubuntu-latest/L1` finds that
-record, because a `test-input` filter is looked up in all four environments.
+record, because such a plan looks a `test-input` filter up in all four
+environments.
 
 `begin` refuses the request, and writes nothing, when the result could satisfy
 nothing or would be mistaken for something else:
 
 | The planned cell | Why it is refused |
 | --- | --- |
-| is a whole tier, or narrowed to changed test code | only its own environment can prove it |
+| is a whole tier, narrowed to changed test code, or in a plan of version 14 or later | only its own environment can prove it |
 | also carries maintenance checks | those prove only the environment they ran in |
 | has a counterpart: the plan already has this package and gate on the named environment | that cell decides what a run here is; bind it instead |
 

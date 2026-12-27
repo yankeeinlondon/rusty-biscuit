@@ -149,6 +149,18 @@ fn printed_path(run: &Run, prefix: &str) -> PathBuf {
 //   real evidence helpers ([`Evidence::record_evidence`]), which
 //   `seeded_evidence_is_what_a_hook_push_records` pins to a hook push.
 
+/// [`relabel`]ed `plan`, with its lint cells given to `environment`: a host
+/// runs only the lints its plan gives it.
+fn with_own_lints(plan: &str, environment: &str) -> String {
+    let mut plan: Value = serde_json::from_str(&relabel(plan)).unwrap();
+    for cell in plan["cells"].as_array_mut().unwrap() {
+        if cell["gate"] == "lint" {
+            cell["environment"] = json!(environment);
+        }
+    }
+    plan.to_string()
+}
+
 /// `plan` with `package`'s L1 cell on `environment` as the hook's overlay
 /// leaves a cell that verified prior evidence covers: reused from the
 /// passing local evidence of `commit`, with its build pruned.
@@ -233,9 +245,10 @@ fn the_real_recipe_stages_the_modeled_outcome_of_a_fed_plan(
             .unwrap()
             .join("just/ci-local.just"),
     );
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    ));
+    let plan = with_own_lints(
+        include_str!("../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"),
+        fixture.environment,
+    );
     fixture.recipe_just(alpha, beta);
     fixture.add_stub("python3", fixture.interpreter_stub(&[]));
 
@@ -274,9 +287,10 @@ fn the_real_recipe_skips_a_cell_its_plan_reuses() {
     );
     let commit = "5f36f201bf45384d2889e34be0c22ce91b8fdc6a";
     let plan = reused(
-        &relabel(include_str!(
-            "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-        )),
+        &with_own_lints(
+            include_str!("../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"),
+            fixture.environment,
+        ),
         "alpha",
         fixture.environment,
         commit,

@@ -85,13 +85,18 @@ fn assert_shipped(plan: &Object, why: &str) {
     assert!(reason(plan, "alpha").contains(why), "{}", reason(plan, "alpha"));
 }
 
-/// One Linux L1 cell of `package`, running `tests`, and nothing else at all.
+/// One L1 cell of `package` per scheduled environment, each running `tests`,
+/// and nothing else at all.
 #[track_caller]
 fn assert_reader(plan: &Object, package: &str, tests: &[&str]) {
-    let cells: Vec<_> = cell_keys(plan);
-    assert_eq!(cells, [(package.to_owned(), LINUX.to_owned(), "L1".to_owned())]);
-    assert_eq!(selected(plan, package, LINUX, "L1"), tests);
-    assert_eq!(cell(plan, package, LINUX, "L1").unwrap().str_of("filter_kind"), Some("test-input"));
+    let environments: Vec<&str> = list(plan, "environments").iter().filter_map(|entry| entry.str_of("name")).collect();
+    assert!(environments.len() > 1);
+    let cells: BTreeSet<_> = cell_keys(plan).into_iter().collect();
+    assert_eq!(cells, environments.iter().map(|name| (package.to_owned(), (*name).to_owned(), "L1".to_owned())).collect());
+    for environment in environments {
+        assert_eq!(selected(plan, package, environment, "L1"), tests, "{environment}");
+        assert_eq!(cell(plan, package, environment, "L1").unwrap().str_of("filter_kind"), Some("test-input"), "{environment}");
+    }
     assert_eq!(texts(plan, "source_packages"), Vec::<String>::new());
 }
 
@@ -334,7 +339,7 @@ fn deferred_requirements_name_the_consumers() {
                 .filter(|row| row.str_of("package") == Some("beta") && row.str_of("environment") == Some(environment) && row.str_of("gate") == Some("L1"))
                 .map(|row| row.object_of("coverage").unwrap().contains("test_filter"))
                 .collect();
-            assert_eq!(owed, [false], "{environment}: the whole tier, once");
+            assert_eq!(owed, [narrowed], "{environment}: what the pull request runs, once");
         }
         assert_eq!(cell(&plan, "beta", LINUX, "L1").unwrap().contains("test_filter"), narrowed);
     }
@@ -622,7 +627,7 @@ fn a_file_shipped_and_read_by_a_test_is_shipped() {
     assert_shipped(&on(&touched(IMAGE, &extra), "pull_request"), "compiles it into shipped code");
 }
 
-/// An embed joins test code the same pull request narrows, on Linux alone.
+/// An embed joins test code the same pull request narrows.
 #[test]
 fn an_unseen_reader_joins_a_narrowed_package() {
     let main = l1_root("include!(\"image.inc\");");
@@ -633,8 +638,9 @@ fn an_unseen_reader_joins_a_narrowed_package() {
     );
     let plan = on(&change, "pull_request");
     assert_eq!(gates(&plan, "alpha"), ["lint", "L1", "L2"]);
-    assert_eq!(selected(&plan, "alpha", LINUX, "L1"), ["binary alpha::l1"]);
-    assert_eq!(cell(&plan, "alpha", MACOS, "L1"), None);
+    for environment in [LINUX, MACOS] {
+        assert_eq!(selected(&plan, "alpha", environment, "L1"), ["binary alpha::l1"], "{environment}");
+    }
 }
 
 /// The scripts of a registration are not their directory owner's source, and

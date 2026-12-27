@@ -385,11 +385,11 @@ fn assert_ordinary(plan: &Object, why: &str) {
 }
 
 #[test]
-fn an_edited_assertion_runs_its_test_and_linux_lint_alone() {
+fn an_edited_assertion_runs_its_test_and_lint_alone() {
     let plan = Change::edit("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)").plan();
     assert_eq!(
         cell_keys(&plan).into_iter().map(|(package, environment, gate)| format!("{package} {environment} {gate}")).collect::<Vec<_>>(),
-        ["alpha ubuntu-latest lint", "alpha ubuntu-latest L1", "alpha macos-latest L1"],
+        ["alpha ubuntu-latest lint", "alpha macos-latest lint", "alpha ubuntu-latest L1", "alpha macos-latest L1"],
         "no compile check, no other tier, and no consumer"
     );
     for environment in [LINUX, MACOS] {
@@ -401,12 +401,12 @@ fn an_edited_assertion_runs_its_test_and_linux_lint_alone() {
     assert_eq!(selected(&plan, "alpha", LINUX, "lint"), ["whole"]);
     assert_eq!(texts(&plan, "source_packages"), Vec::<String>::new());
     assert_eq!(texts(&plan, "reverse_dependencies"), Vec::<String>::new());
-    assert_eq!(texts(&plan, "reduced_packages"), ["alpha"]);
     assert_eq!(
         reductions(&plan, "alpha"),
         [
             "macos-latest L1 filtered",
             "macos-latest L2 omitted",
+            "macos-latest check omitted",
             "ubuntu-latest L1 filtered",
             "ubuntu-latest L2 omitted",
             "ubuntu-latest browser omitted",
@@ -414,13 +414,12 @@ fn an_edited_assertion_runs_its_test_and_linux_lint_alone() {
         ]
     );
     assert_eq!(list(&plan, "areas")[0].str_of("selection_reason"), Some("changed test code of package(s) alpha"));
-    // What a merge still owes on the environments this run defers is whole.
     let deferred: Vec<&Object> = list(&plan, "deferred_environments");
     assert_eq!(deferred.len(), 2);
 }
 
 #[test]
-fn deferred_requirements_stay_whole() {
+fn deferred_environments_owe_the_same_tests() {
     let change = Change::edit("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)");
     let plan = plan_of(&change.select(&SelectRequest { plan_generation: Some(15), ..change.request() }));
     let filtered = |environment: &str| -> Vec<(String, bool)> {
@@ -430,8 +429,10 @@ fn deferred_requirements_stay_whole() {
             .map(|row| (row.str_of("gate").unwrap().to_owned(), row.object_of("coverage").unwrap().contains("test_filter")))
             .collect()
     };
-    assert_eq!(filtered(LINUX), [("L1".to_owned(), true), ("lint".to_owned(), false)]);
-    assert!(filtered("windows-latest").contains(&("L1".to_owned(), false)), "{:?}", filtered("windows-latest"));
+    for environment in [LINUX, MACOS, "windows-latest"] {
+        assert_eq!(filtered(environment), [("L1".to_owned(), true), ("lint".to_owned(), false)], "{environment}");
+    }
+    assert_eq!(filtered("wsl2-ubuntu"), [("L1".to_owned(), true)]);
 }
 
 #[test]
@@ -507,7 +508,6 @@ fn a_test_file_two_packages_compile_selects_both() {
     // beta reaches the file from outside its directory, so its search cannot
     // say which of its tests use it.
     assert_eq!(selected(&plan, "beta", LINUX, "L1"), ["binary beta::l1"]);
-    assert_eq!(texts(&plan, "reduced_packages"), ["alpha", "beta"]);
 }
 
 #[test]
@@ -600,7 +600,6 @@ fn a_rust_file_no_target_compiles_stays_source() {
 fn a_target_ci_never_builds_requires_no_test() {
     let plan = Change::edit("alpha/lib/tests/prompts/main.rs", "true", "1 < 2").plan();
     assert_eq!(gates(&plan, "alpha"), ["lint"]);
-    assert_eq!(texts(&plan, "reduced_packages"), ["alpha"]);
     assert!(reason(&plan, "alpha").contains("it reaches no test CI runs"), "{}", reason(&plan, "alpha"));
 }
 
@@ -697,33 +696,33 @@ fn a_document_reader_that_overflows_the_filter_says_the_binary_runs() {
         &[("alpha/lib/tests/l1/long.rs", Some(&suite("2"))), ("docs/note.md", Some("another note\n"))],
     )
     .plan();
-    assert_eq!(selected(&plan, "alpha", MACOS, "L1").len(), names.len());
+    assert_eq!(selected(&plan, "alpha", MACOS, "L1"), ["binary alpha::l1"]);
     assert_eq!(selected(&plan, "alpha", LINUX, "L1"), ["binary alpha::l1"]);
     let why = "a 16384-byte filter cannot name them, so every test of their binaries runs";
     let because = cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("selection_reason").unwrap().to_owned();
     assert!(because.ends_with(why), "{because}");
-    assert!(reduced_because(&plan, LINUX, "L1").iter().any(|reason| reason.ends_with(why)));
-    assert!(!reduced_because(&plan, MACOS, "L1").iter().any(|reason| reason.contains("cannot name")));
+    for environment in [LINUX, MACOS] {
+        assert!(reduced_because(&plan, environment, "L1").iter().any(|reason| reason.ends_with(why)), "{environment}");
+    }
 }
 
 #[test]
-fn a_document_reader_joins_the_linux_cell_alone() {
+fn a_document_reader_joins_the_changed_tests_on_every_environment() {
     let common = edited("alpha/lib/tests/l1/common.rs", "    6\n", "    3 + 3\n");
     let plan = Change::new(&[("alpha/lib/tests/l1/common.rs", Some(&common)), ("docs/note.md", Some("another note\n"))]).plan();
-    assert_eq!(
-        selected(&plan, "alpha", LINUX, "L1"),
-        ["exact alpha::l1 cases::three", "exact alpha::l1 documents::the_note_is_a_note"]
-    );
-    assert_eq!(selected(&plan, "alpha", MACOS, "L1"), ["exact alpha::l1 cases::three"]);
     for environment in [LINUX, MACOS] {
+        assert_eq!(
+            selected(&plan, "alpha", environment, "L1"),
+            ["exact alpha::l1 cases::three", "exact alpha::l1 documents::the_note_is_a_note"]
+        );
         assert_eq!(cell(&plan, "alpha", environment, "L1").unwrap().str_of("filter_kind"), Some("test-code"), "{environment}");
     }
     let because = cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("selection_reason").unwrap().to_owned();
     assert!(because.contains("only test code of alpha changed") && because.contains("test input docs/note.md changed"), "{because}");
     let read = "test input docs/note.md changed; runs only the 1 test unit(s) of alpha that read it";
     let [linux, macos] = [LINUX, MACOS].map(|environment| reduced_because(&plan, environment, "L1"));
-    assert_eq!(linux, [macos.clone(), vec![read.to_owned()]].concat(), "both reasons, on the one system that has both");
-    assert!(!macos.is_empty() && macos.iter().all(|why| why != read), "{macos:?}");
+    assert_eq!(linux, macos);
+    assert!(linux.len() > 1 && linux.last().map(String::as_str) == Some(read), "{linux:?}");
 }
 
 #[test]
@@ -732,8 +731,9 @@ fn a_document_reader_adds_l1_to_a_package_whose_test_code_reaches_only_l2() {
     let plan =
         Change::new(&[("alpha/lib/tests/level2/level2_terminal.rs", Some(&terminal)), ("docs/note.md", Some("another note\n"))]).plan();
     assert_eq!(gates(&plan, "alpha"), ["lint", "L1", "L2"]);
-    assert_eq!(cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("filter_kind"), Some("test-input"));
-    assert_eq!(cell(&plan, "alpha", MACOS, "L1"), None);
+    for environment in [LINUX, MACOS] {
+        assert_eq!(cell(&plan, "alpha", environment, "L1").unwrap().str_of("filter_kind"), Some("test-input"), "{environment}");
+    }
     assert_eq!(record(&plan, "alpha").unwrap().strings_of("tiers").unwrap(), ["L1", "L2"]);
 }
 
@@ -840,7 +840,7 @@ fn two_commits_plan_what_the_same_trees_in_memory_do() {
     assert_eq!(selected(&real, "alpha", LINUX, "L2"), ["exact alpha::level2 level2_terminal::draws"]);
     let cells = |plan: &Object| -> Vec<Object> { list(plan, "cells").iter().map(|cell| cell.without("build")).collect() };
     assert_eq!(cells(&real), cells(&memory));
-    let kept = |plan: &Object| -> Vec<Vec<String>> { ["reduced_packages", "source_packages"].map(|key| texts(plan, key)).to_vec() };
+    let kept = |plan: &Object| -> Vec<Vec<String>> { ["reverse_dependencies", "source_packages"].map(|key| texts(plan, key)).to_vec() };
     assert_eq!(kept(&real), kept(&memory));
 }
 
@@ -979,8 +979,7 @@ fn one_cell_keeps_a_helper_a_document_reader_and_a_maintenance_check() {
     );
     assert!(companions(LINUX).contains(&"sweep".to_owned()), "{:?}", companions(LINUX));
     assert_eq!(companions(LINUX).iter().filter(|name| *name == "sweep").count(), 1);
-    // The document is a Linux input; the check runs wherever its suite does.
-    assert_eq!(selected(&plan, "repo-deps", MACOS, "L1"), ["exact repo-deps::l1 helped"]);
+    assert_eq!(selected(&plan, "repo-deps", MACOS, "L1"), selected(&plan, "repo-deps", LINUX, "L1"));
     assert_eq!(companions(MACOS), ["sweep"]);
     for environment in [LINUX, MACOS] {
         let held = cell(&plan, "repo-deps", environment, "L1").unwrap();
@@ -1264,160 +1263,5 @@ fn a_reader_that_needs_the_whole_tier_widens_a_narrowed_cell() {
     )
     .plan();
     assert_eq!(selected(&plan, "alpha", LINUX, "L1"), [WHOLE]);
-    assert_eq!(selected(&plan, "alpha", MACOS, "L1"), ["exact alpha::l1 cases::three"]);
-}
-
-// ---------------------------------------------------------------------------
-// What the merge of a narrowed pull request restores
-// ---------------------------------------------------------------------------
-
-/// The push that merges a change: its pull request proved Linux on this tree,
-/// except for `reduced`'s ordinary work.
-pub(crate) fn push(reduced: Option<&str>) -> SelectRequest {
-    SelectRequest {
-        today: Some(today()),
-        resolved_plan: true,
-        head: HEAD.to_owned(),
-        base: ci_planner::NULL_OID.to_owned(),
-        event: Some("push".to_owned()),
-        proven_event: Some("pull_request".to_owned()),
-        full_recovery_anchors: Some("policy-uncertified".to_owned()),
-        reduced_packages: reduced.map(|text| text.as_bytes().to_vec()),
-        ..SelectRequest::default()
-    }
-}
-
-/// `request` with `lint`, the packages whose Linux lint alone it plans again.
-pub(crate) fn with_lint(request: SelectRequest, lint: &str) -> SelectRequest {
-    SelectRequest { lint_packages: Some(lint.as_bytes().to_vec()), ..request }
-}
-
-#[test]
-fn a_narrowed_packages_whole_linux_work_is_restored_beside_the_proven_rest() {
-    let change = Change::edit("alpha/lib/tests/l1/cases.rs", "alpha::double(3)", "alpha::double(1 + 2)");
-    let list_of = ci_planner::doc::canonical(change.plan().get("reduced_packages").unwrap());
-    assert_eq!(list_of, r#"["alpha"]"#);
-    let plan = plan_of(&change.select(&push(Some(&list_of))));
-
-    assert_eq!(texts(&plan, "restored"), ["alpha"]);
-    // Exactly what a push without the proof plans for the package on Linux,
-    // the browser tier and compile check the pull request left out included.
-    let unproven = plan_of(&change.select(&SelectRequest { proven_event: None, ..push(None) }));
-    let linux = |plan: &Object, package: &str| -> Vec<Object> {
-        let mine = |cell: &&&Object| cell.str_of("package") == Some(package) && cell.str_of("environment") == Some(LINUX);
-        list(plan, "cells").iter().filter(mine).map(|cell| cell.without("selection_reason")).collect()
-    };
-    assert_eq!(gates(&plan, "alpha"), ["lint", "check", "L1", "L2", "browser"]);
-    assert_eq!(linux(&plan, "alpha"), linux(&unproven, "alpha"));
-    assert_eq!(linux(&plan, "beta"), Vec::<Object>::new(), "its Linux work was proven whole");
-    assert!(list(&plan, "cells").iter().all(|cell| !cell.contains("test_filter")));
-    let windows = |package: &str| cell(&plan, package, "windows-latest", "L1").is_some();
-    assert!(windows("alpha") && windows("beta"), "every other environment is planned as before");
-
-    let names = |member: &str| -> Vec<&str> { list(&plan, member).iter().filter_map(|entry| entry.str_of("name")).collect() };
-    assert!(names("environments").contains(&LINUX) && !names("proven_environments").contains(&LINUX));
-    assert_eq!(names("proven_environments"), [MACOS]);
-    assert!(!names("producing_environments").contains(&LINUX), "it is scheduled, not a producer alone");
-
-    // Restored cells reach the archive builds and the dispatch rows.
-    let build = cell(&plan, "alpha", LINUX, "L1").unwrap().str_of("build").expect("a build").to_owned();
-    assert!(list(&plan, "builds").iter().any(|record| record.str_of("key") == Some(build.as_str())));
-    let rows = ci_planner::doc::canonical(plan.get("rows").unwrap());
-    assert!(rows.contains(r#""environment":"ubuntu-latest","gate":"browser""#), "{rows}");
-    // One package is not the environment's coverage: its anchor still names
-    // what every package owes, so nothing certifies Linux from this run.
-    let anchors = list(&plan, "coverage_anchors");
-    let linux = anchors.iter().find(|row| row.str_of("environment") == Some(LINUX)).expect("a Linux row");
-    let owed: BTreeSet<&str> = list(linux, "required_cells").iter().filter_map(|cell| cell.str_of("package")).collect();
-    assert_eq!(owed, BTreeSet::from(["alpha", "beta"]));
-}
-
-/// `alpha` declares every tier and an example, none of which its lint needs.
-#[test]
-fn a_lint_only_package_gets_its_ordinary_linux_lint_cell_and_nothing_else_there() {
-    let change = Change::edit("docs/note.md", "a note", "another note");
-    let unproven = plan_of(&change.select(&SelectRequest { proven_event: None, ..push(None) }));
-    let linux = |plan: &Object, package: &str| -> Vec<Object> {
-        let mine = |cell: &&&Object| cell.str_of("package") == Some(package) && cell.str_of("environment") == Some(LINUX);
-        list(plan, "cells").iter().filter(mine).map(|cell| cell.without("selection_reason")).collect()
-    };
-    let lints = |plan: &Object, package: &str| -> Vec<Object> {
-        linux(plan, package).into_iter().filter(|cell| cell.str_of("gate") == Some("lint")).collect()
-    };
-    let names = |plan: &Object, member: &str| -> Vec<String> {
-        list(plan, member).iter().filter_map(|entry| entry.str_of("name").map(str::to_owned)).collect()
-    };
-    assert!(linux(&unproven, "alpha").len() > 1);
-
-    // The lint list alone brings Linux back.
-    let plan = plan_of(&change.select(&with_lint(push(None), r#"["alpha"]"#)));
-    assert_eq!(texts(&plan, "restored"), ["alpha"]);
-    assert_eq!(linux(&plan, "alpha"), lints(&unproven, "alpha"));
-    assert_eq!(linux(&plan, "beta"), Vec::<Object>::new());
-    assert!(names(&plan, "environments").contains(&LINUX.to_owned()));
-    assert_eq!(names(&plan, "proven_environments"), [MACOS]);
-    let why = cell(&plan, "alpha", LINUX, "lint").unwrap().str_of("selection_reason").unwrap();
-    assert!(why.ends_with("; restored after the merge: a lint on another system does not check all that Linux lint does"), "{why}");
-    let rows = ci_planner::doc::canonical(plan.get("rows").unwrap());
-    assert!(rows.contains(r#""environment":"ubuntu-latest","gate":"lint""#) && !rows.contains(r#""environment":"ubuntu-latest","gate":"L1""#), "{rows}");
-    // Windows is planned as before, from the package's whole record.
-    assert!(cell(&plan, "alpha", "windows-latest", "L1").is_some());
-    let record = |plan: &Object| {
-        list(plan, "packages").iter().find(|entry| entry.str_of("package") == Some("alpha")).map(|entry| texts(entry, "tiers"))
-    };
-    assert_eq!(record(&plan), record(&unproven));
-
-    // Beside a package restored in full, each gets its own.
-    let plan = plan_of(&change.select(&with_lint(push(Some(r#"["beta"]"#)), r#"["alpha"]"#)));
-    assert_eq!(texts(&plan, "restored"), ["alpha", "beta"]);
-    assert_eq!(linux(&plan, "alpha"), lints(&unproven, "alpha"));
-    assert_eq!(linux(&plan, "beta"), linux(&unproven, "beta"));
-}
-
-#[test]
-fn empty_or_absent_lists_keep_the_whole_shortcut() {
-    let change = Change::edit("docs/note.md", "a note", "another note");
-    let absent = plan_of(&change.select(&push(None)));
-    assert!(!absent.contains("restored"));
-    assert!(gates(&absent, "alpha").is_empty() && cell(&absent, "alpha", "windows-latest", "L1").is_some());
-    assert_eq!(plan_of(&change.select(&with_lint(push(Some("[]")), "[]"))), absent);
-}
-
-#[test]
-fn a_list_that_cannot_be_planned_is_refused_where_it_is_wrong() {
-    let change = Change::edit("docs/note.md", "a note", "another note");
-    let refused = |request: &SelectRequest| -> String {
-        change.try_select(request).expect_err("refused").to_string()
-    };
-    let list = |text: &str| refused(&push(Some(text)));
-    for (text, why) in [
-        ("null", "reduced packages: must be an array, found"),
-        ("7", "reduced packages: must be an array, found"),
-        ("{}", "reduced packages: must be an array, found"),
-        (r#"["alpha", 7]"#, "reduced packages: [1] must be a package name, found 7"),
-        (r#"[null, 7]"#, "reduced packages: [0] must be a package name, found None"),
-        (r#"["alpha", ""]"#, "reduced packages: [1] must be a package name"),
-        (r#"["beta", "alpha"]"#, "reduced packages: [1] 'alpha' is out of order or repeated"),
-        (r#"["alpha", "alpha"]"#, "reduced packages: [1] 'alpha' is out of order or repeated"),
-        (r#"["alpha"] x"#, "reduced packages: invalid JSON"),
-        ("", "reduced packages: invalid JSON"),
-        (r#"["alpha", "gone"]"#, "restored packages name ['gone'], which are not workspace members"),
-    ] {
-        let message = list(text);
-        assert!(message.contains(why), "{text}: {message}");
-    }
-    let bytes = SelectRequest { reduced_packages: Some(b"[\"\xff\"]".to_vec()), ..push(None) };
-    assert!(refused(&bytes).contains("reduced packages: invalid JSON"));
-    // The lint list is read by the same reader and held to the same request.
-    let lint = |text: &str| refused(&with_lint(push(Some(r#"["alpha"]"#)), text));
-    assert!(lint(r#"["beta", "alpha"]"#).contains("lint packages: [1] 'alpha' is out of order or repeated"));
-    assert!(lint(r#"["gone"]"#).contains("restored packages name ['gone'], which are not workspace members"));
-    let both = lint(r#"["alpha", "beta"]"#);
-    assert!(both.contains("name 'alpha' both for all of its Linux work and for its lint alone"), "{both}");
-    let unproven = SelectRequest { proven_event: None, ..with_lint(push(None), r#"["beta"]"#) };
-    assert!(refused(&unproven).contains("no proven event excused it"), "{}", refused(&unproven));
-    let earlier = SelectRequest { plan_generation: Some(12), ..push(Some(r#"["alpha"]"#)) };
-    assert!(refused(&earlier).contains("resolved plan version 12 cannot record restored packages"));
-    let unproven = SelectRequest { proven_event: None, ..push(Some(r#"["alpha"]"#)) };
-    assert!(refused(&unproven).contains("no proven event excused it"), "{}", refused(&unproven));
+    assert_eq!(selected(&plan, "alpha", MACOS, "L1"), [WHOLE]);
 }

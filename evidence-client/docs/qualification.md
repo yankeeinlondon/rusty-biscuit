@@ -160,7 +160,7 @@ full history.
 | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
-| `environments`, `reporting_environments`, `lint_suppliers` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
+| `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
 | `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 11) |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
@@ -171,21 +171,34 @@ is valid: `evaluate` returns an empty result and makes no store call.
 
 ## How evaluation finds evidence
 
-`evaluate` reads the bucket by point lookups only: every read is a `get` of
-a key it can compute, or a `head` of a key it already read, and nothing is
-ever listed or read from version history. For each cell it computes the
-cell's input keys, reads each key's *cell index* (a small pointer naming the
-current record revision), then the *cell record* itself, then the blobs a
-pass rests on. [Release readiness](release.md) finds its evidence through
-these same point lookups, with no listing either.
+For each cell, `evaluate` computes the cell's input keys. Each key names a
+*cell index*: a small pointer to the current *cell record* revision. Most
+computed keys hold nothing, so instead of asking for each one, `evaluate`
+lists each scope's indexes once, matches the keys against the listing
+itself, and fetches only the indexes that exist, then their records, then the
+blobs a pass rests on. At most 16 requests run at once; their answers are
+used in the order the plan gives, so the result (or the error) never depends
+on which one finished first. Nothing is read from version history.
+[Release readiness](release.md) finds its evidence the same way.
+
+For example, 176 cells looked up on `main/` and a branch are 352 keys. With
+12 of them recorded, evaluation makes 48 requests: 4 listings (two scopes,
+before and after), 36 `get`s for the 12 records, and 8 requests for the four
+environments' legacy receipts. Asking for every key and checking it again
+would take 736.
+
+A listing starts from the longest prefix a scope's keys share, so a request
+for one package does not page through the others. A page holds 1000 indexes
+and pages are read one after another, so a request for many packages costs
+one more request per listing for each 1000 indexes the scope has.
 
 ```mermaid
 flowchart TD
     request[VerificationRequest] --> scopes[Scopes to read]
     scopes --> keys[Input keys per cell]
-    keys --> index[get cell index]
-    index -->|absent| absence[record the absence]
-    index -->|present| revision[get the revision it names]
+    keys --> list[list each scope's indexes once]
+    list -->|key not listed| absence[record the absence]
+    list -->|key listed| revision[get the index and the revision it names]
     revision --> verify[verify digest, header, and schema]
     verify -->|invalid| integrity[malformed-record: the cell is refused]
     verify -->|valid| blobs[get the report and proof blobs of complete passes]
@@ -194,7 +207,7 @@ flowchart TD
     decide --> legacy{an environment still without a pass?}
     legacy -->|yes| probe[get legacy/env/tree.json, decide again]
     legacy -->|no| fresh
-    probe --> fresh{every consulted version unchanged?}
+    probe --> fresh{list again: every consulted version unchanged?}
     fresh -->|yes| result[VerificationResult]
     fresh -->|no, rounds left| keys
     fresh -->|no, 3 rounds used| unavailable[Unavailable]
@@ -214,15 +227,15 @@ the head's gate-input identity can be computed, it is also looked up by that
 identity, which finds evidence from older commits whose inputs did not
 change. A narrowed cell (one with a `test_filter`) is looked up only under
 its filter, its kind, and the head's tree, because a narrowed run proves only
-its exact tree. Its kind decides where the lookup happens:
+its exact tree:
 
 | `filter_kind` | Selected because | Looked up in |
 | --- | --- | --- |
-| `test-input` | these tests read a changed file | all four environments |
+| `test-input` | these tests read a changed file | the cell's own environment; in a plan of version 10 to 13, all four |
 | `test-code` | these tests use changed test code | the cell's own environment |
 
-[Changed files that tests read](../../docs/cicd/test-inputs.md) explains why
-the two differ.
+[Changed files that tests read](../../docs/cicd/test-inputs.md) explains the
+two kinds.
 
 **One observation, one candidate.** A writer records a cell under each of
 its input keys, and a pull-request reader reads several prefixes, so the same
@@ -291,8 +304,12 @@ bucket nothing shows that a newer durable failure does not supersede the
 inbox pass.
 
 **Freshness.** Every index and legacy key read is recorded with its entity
-tag, or its absence. Before returning, `evaluate` checks each one again with
-`head`. If any changed, a writer published while the evaluation read, so the
+tag, or its absence. Before returning, `evaluate` lists the scopes again
+and compares the version (or absence) of each key it probed with the first
+listing; a legacy receipt is checked with `head`. An index is rewritten only
+with a new version, so two equal listings mean that nothing changed between
+them, while the records were read. A key the plan does not probe may change
+freely. If any probed key changed, a writer published while the evaluation read, so the
 whole evaluation runs again. An absence counts too: when a failure is
 published at a pull request's key that was absent when it was read, the
 recheck sees the key appear, and the next round decides with that failure.
@@ -413,7 +430,7 @@ A recorded pass may carry an *attempt proof*: the checkout isolation, the
 execution mode, platform, tools, and build settings, and the coverage the
 attempt ran. The proof is compared with the plan, never with the producer's
 name. The environment's contract comes from the plan's `environments` and
-`reporting_environments` records, then its `lint_suppliers` records
+`reporting_environments` records
 (`environments.json` version 3; the first record of a name wins): whether
 it runs only archives (`capabilities.archive_only`), and the build target,
 profile, `rustflags`, `cargo_config`, linker, nextest version, and
@@ -440,7 +457,7 @@ nextest, and a proof records each in `execution.tools.others`:
 | `l2-serial` | `provided` | L2 cells of a package that declares it |
 | `neovim` | `nvim --version`'s first line | L2 cells of a package that declares it |
 | `node-22`, `pnpm-10` | the program's `--version`, whose major must be 22 or 10 | L1, L2, browser, and lint cells of a declaring package, on an environment that provisions Node and pnpm (`capabilities.node_pnpm`) |
-| `zed-extension` | the pinned commit the provisioning step installed | lint cells of a package that declares it |
+| `zed-extension` | the pinned commit the provisioning step installed | `ubuntu-latest` lint cells of a package that declares it |
 | `browser` | the browser's `--version` (`Google Chrome …` or `Chromium …`) | every browser cell |
 
 The package's declarations reach the verifier through the version-11
@@ -453,11 +470,9 @@ always `provided`: it is there or not, and has nothing to compare.
 | native-capable (`archive_only: false`) | a compatible native run, or a verified archive of the planned build |
 | archive-only (WSL2) | only a verified, relocated archive of the planned build |
 
-A narrowed `test-input` cell may be proved from any environment, but the
-attempt must still satisfy the contract of the environment it ran on. So a
-WSL2 run counts only when it ran a verified, relocated archive, whichever
-cell it is offered for. A `test-code` cell is proved only in its own
-environment.
+A narrowed cell is proved only in its own environment. A plan of version 10 to
+13 also accepts a `test-input` run from another environment, and the attempt
+must then satisfy the contract of the environment it ran on.
 
 A pass without a proof (an observation no proof supplements, a receipt, or a
 version-1 receipt) proves nothing under a version-11 plan: no field it
@@ -586,9 +601,9 @@ execution-filter: sniff/ubuntu-latest/L1 observation 1a2b3c4d5e6f selected "test
 
 A filter the planner narrowed the cell to (the cell's `test_filter`) is the
 one exception: a run of exactly that filter, for the same reason
-(`filter_kind`), proves the narrowed cell. A `test-input` run may come from
-any environment, as long as it satisfies the contract of the environment it
-ran on; a `test-code` run must come from the cell's own.
+(`filter_kind`), proves the narrowed cell. The run must come from
+the cell's own environment, except for a `test-input` cell of a plan of version
+10 to 13.
 
 The exception works in one direction only. A run of selected tests never
 satisfies a whole tier, a `check` cell, a release's readiness, or a coverage
@@ -853,35 +868,6 @@ let decision =
     resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git, CommandPolicy::Release).await?;
 ```
 
-### Lints from another environment
-
-CI lints on Linux only. On a pull request, a lint from macOS or Windows can
-stand for it when both systems compile the same code. Three things must hold:
-
-1. the plan is a pull request's, of version 14 or 15;
-2. the Linux lint cell's `native_lint` calls that environment `eligible`
-   ([how the planner decides](ci-planner/docs/overview.md#which-packages-lint-the-same-everywhere));
-3. the record qualifies by every rule above *for the environment it ran on*:
-   a macOS lint must have macOS's target, build settings, and compiler.
-
-The accepted entry is for the Linux cell and says who supplied it:
-
-```json
-{"package": "alpha", "environment": "ubuntu-latest", "gate": "lint",
- "outcome": "pass", "covered_by": "command", "supplied_by": "macos-latest"}
-```
-
-| Recorded | Decision for the Linux lint |
-| --- | --- |
-| a macOS pass, `eligible` | satisfied, `supplied_by: macos-latest` |
-| a macOS pass, `refused` | runs; the rejection repeats the plan's reason |
-| a macOS pass, then a macOS or Linux failure at a later commit | runs; the failure is newer |
-| a WSL2 pass | runs; WSL2 never supplies a lint |
-| any macOS or Windows pass, on a push, a full run, or a release | runs |
-
-A companion suite's result never crosses environments, so every suite of the
-Linux cell still runs there.
-
 ## How this is tested
 
 The resolver is a port of the Python qualification code, and the frozen
@@ -918,7 +904,7 @@ matching and retry ordering to the original groups from both sources. A
 newer unresolved durable failure still requires execution when an older
 inbox submission passed.
 
-A durable absence verified by point reads leaves the inbox pass eligible.
+A durable absence verified by listing leaves the inbox pass eligible.
 When durable ordering is unreadable, pending passes stay unproved and
 verified failures remain visible. Inbox diagnostics distinguish pending
 sources, refused submissions, and unavailable capability. Reuse results

@@ -65,7 +65,7 @@ Suppose the change is in the left column, and nothing else changed:
 | `docs/guide.md` | the library of `beta`, with `include_str!` | `beta` as if its own source changed, on every event |
 | `docs/guide.md` | a file the library of `beta` pulls in with `include!` | the same |
 | `alpha/data/case.txt` | an example, benchmark, or build script of `alpha` | `alpha` as if its own source changed |
-| `alpha/data/case.txt` | one test binary of `beta` | [one narrowed Linux cell](#what-a-changed-test-input-schedules) for `beta` |
+| `alpha/data/case.txt` | one test binary of `beta` | [one narrowed cell per system](#what-a-changed-test-input-schedules) for `beta` |
 | `README.md` | nobody | nothing |
 
 This does not depend on the event. A push, a dispatch, and a pull request
@@ -231,15 +231,10 @@ the cell's `filter_kind` says which:
 
 | `filter_kind` | Why only some tests run | Where such a cell may be planned | Whose run satisfies it |
 |---|---|---|---|
-| `test-input` | a file that is not source changed, and these tests read it | L1 on `ubuntu-latest` | a run on any host (see [below](#when-a-local-run-stands-in-for-ci)) |
+| `test-input` | a file that is not source changed, and these tests read it | L1, on any environment | a run in the cell's own environment only |
 | `test-code` | only test code changed, and these tests use it | L1, L2, or browser, on any environment | a run in the cell's own environment only |
 
-A cell with both reasons is `test-code`, the stricter of the two.
-
-The kinds differ in whose run counts because they ask different questions.
-"Does this document still say what the test expects?" has one answer on every
-operating system. "Does this changed test pass?" does not: the test is new
-code, and it can behave differently on each one.
+A cell with both reasons is `test-code`.
 
 For example, this cell runs one test and every generated case of another in
 the L2 tier on macOS:
@@ -262,14 +257,14 @@ nextest. The three ways to select are described in
 Editing an assertion cannot break anything the package ships, and it cannot
 break the packages that depend on it, because neither compiles the test. So a
 pull request that changes only test code runs the tests that use the change, and
-Clippy. After the merge, `main` runs the package's whole Linux suite
-([below](#what-the-merge-still-owes)).
+Clippy, on each system.
 
 For example, a pull request that edits one assertion in `darkmatter`'s tests
 plans this, and nothing else for that package:
 
 ```text
 darkmatter/ubuntu-latest/lint
+darkmatter/macos-latest/lint
 darkmatter/ubuntu-latest/L1   only absent_property_contract::an_absent_property_is_a_null_whole_value
 darkmatter/macos-latest/L1    only absent_property_contract::an_absent_property_is_a_null_whole_value
 ```
@@ -407,19 +402,20 @@ that plan with other runs.
 
 A narrowed cell proves only the tests it ran. It never counts as the package's
 whole suite, as a compile check, or as part of a release's proof. The plan
-lists every ordinary cell it narrowed or left out in `reductions`, and the
-packages whose Linux work that touched in `reduced_packages`.
+lists every ordinary cell it narrowed or left out in `reductions`.
 
-After the merge, the push to `main` plans each of those packages' ordinary
-Linux work again, even when the pull request passed on exactly the same files
-([When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux)).
-Windows and WSL2 are planned whole, as for any merge. No push runs macOS, so a
-macOS failure outside the selected tests is found by the next ordinary run of
-the package there.
+The merge does not run the rest of the suite on Linux when the pull request
+passed on exactly the same files
+([When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux)). The
+push to `main` still plans whole suites on Windows and WSL2. **Planned:** the
+merge will run the pull request's own selection there too. A failure outside
+the selected tests on Linux or macOS is found by the next ordinary run of the
+package there.
 
 The search does not list the tests a macro writes. The pull request runs them
 when an edit makes it run [every test of their binary](#tests-that-a-macro-writes).
-When an edit selects only named tests, this push is what runs the macro's.
+When an edit selects only named tests, the macro's run in the package's next
+ordinary run.
 
 ### Preview it
 
@@ -434,7 +430,7 @@ Work narrowed for this change
   darkmatter
     L1 filtered on macos-latest, ubuntu-latest: test `absent_property_contract::…` of darkmatter::l1 changed (darkmatter/lib/tests/l1/absent_property_contract.rs:43)
     browser omitted on ubuntu-latest: no changed test code reaches the browser tier
-    check omitted on ubuntu-latest: only test code changed, which no example, benchmark, or dependent compiles
+    check omitted on macos-latest, ubuntu-latest: only test code changed, which no example, benchmark, or dependent compiles
 ```
 
 ## What a changed test input schedules
@@ -448,13 +444,13 @@ source, plus any source file a package declares as a `source-inputs` entry
   and selected normally, with its lint, L1, and compile checks. For example, a
   change to an image that `src/lib.rs` embeds with `include_bytes!` plans the
   same work as a change to `src/lib.rs`.
-- **In test code:** the package gets **one** L1 cell on `ubuntu-latest` whose
+- **In test code:** the package gets an L1 cell on each environment the event
+  schedules, whose
   `test_filter` names exactly the tests that read the file, or that has no
   filter when [only a macro may write them](#how-the-tests-that-read-a-file-are-found). No lint, no compile
-  check, no other operating system, no dependent packages. If the plan already
+  check, no dependent packages. If the plan already
   runs that package's whole L1 suite, nothing is added. If the package's own
-  test code changed too, its Linux L1 cell runs the tests of both, and its
-  cells on other systems run only the ones test code selected. If the package is also
+  test code changed too, each L1 cell runs the tests of both. If the package is also
   an unchanged dependent of a changed one, it is not compiled a second time in
   that package's dependents check: its own test build already compiles it
   against the change.
@@ -586,7 +582,7 @@ just/distribution.just changed, but not what `distribution-test` runs, so it sel
 
 One recorded pull request changed 122 files: tests in four packages, about fifty
 Just files, prompts, documents, and the helper script `scripts/sync-recipe.sh`.
-No library or program that ships changed. Its plan has 21 cells:
+No library or program that ships changed. It plans:
 
 | Change | What it plans |
 |---|---|
@@ -595,12 +591,10 @@ No library or program that ships changed. Its plan has 21 cells:
 | a helper module every test of `claudine-cli` includes | all of its L1 and L2 tests, and Clippy |
 | `scripts/sync-recipe.sh` | its syntax check, `bash -n`, and nothing else of `repo-deps` |
 | comments and groups in `just/distribution.just`, help text in `tools/test-audit/justfile` | nothing |
-| Just files and documents that tests read | those tests, in one Linux cell for each of five packages |
+| Just files and documents that tests read | those tests, on both systems, for each of five packages |
 | paths the archive guard watches | that guard alone |
 
-Before test code, scripts, and recipes were told apart, the same change planned
-29 executing cells. The other eight compiled or tested code the change could not
-affect. You can plan it again on your checkout, in about a minute:
+You can plan it again on your checkout, in about a minute:
 
 ```sh
 just example-replay    # from ci-planner/
@@ -672,23 +666,20 @@ Developers push through a pre-push hook that plans the same way CI does, runs
 the cells for their own machine, and publishes the results as a **receipt** (a
 Git note). CI then skips any cell a qualifying receipt already proves.
 
-The general rule is that a receipt only counts for its own operating system: a
-macOS run never stands in for Linux. **Narrowed `test-input` cells are the one
-exception.** Such a cell run on any machine satisfies the planned
-`ubuntu-latest` cell, if and only if:
+A receipt counts only for its own operating system: a macOS run never stands in
+for Linux. A narrowed cell is satisfied when, in addition:
 
 1. the receipt's cell carries the **identical** `test_filter`,
 2. for the same reason (`filter_kind`), and
 3. the receipt was recorded on the head's **exact** file tree.
 
-A `test-code` cell keeps the general rule: conditions 1 to 3 hold for it too,
-and the run must also come from the cell's own environment. For WSL2 that
-means a test archive built elsewhere and unpacked there, for either kind.
+For WSL2 the run must use a test archive built elsewhere and unpacked there.
 
 | The plan asks for | The run was | Satisfied? |
 |---|---|---|
-| `test-input`, Linux L1, filter F | macOS L1, `test-input`, F, same tree | yes |
-| `test-input`, Linux L1, filter F | macOS L1, `test-code`, F, same tree | no: another reason |
+| `test-input`, macOS L1, filter F | macOS L1, `test-input`, F, same tree | yes |
+| `test-input`, macOS L1, filter F | macOS L1, `test-code`, F, same tree | no: another reason |
+| `test-input`, Linux L1, filter F | macOS L1, `test-input`, F, same tree | no: another environment |
 | `test-code`, macOS L2, filter F | macOS L2, `test-code`, F, same tree | yes |
 | `test-code`, macOS L2, filter F | Linux L2, `test-code`, F, same tree | no: another environment |
 | any narrowed cell | the whole tier | no: another selection |
@@ -702,59 +693,25 @@ later commit when the package's compiled inputs are unchanged. A document is
 not a compiled input, so that equivalence would vouch for a run against the
 old wording. Only the exact tree counts.
 
-The receipt stays honest about where it ran: its evidence names the host's
-notes ref (for example `refs/notes/ci-local/macos-latest`), and the report says
-"narrowed, on macos-latest". A narrowed receipt never stands in for any
-machine's whole test suite.
+A narrowed receipt never stands in for any machine's whole test suite.
 
-When a machine's own plan already has a cell for that package and tier, that
-cell decides what the machine ran: a macOS host with a macOS L1 cell runs and
-records *its* selection, and the Linux cell is left to CI. The pre-push hook
-runs the Linux `test-input` tests only where the host has no such cell. It
-prints them as
+The pre-push hook runs the narrowed cells planned for its own system and
+leaves the others to CI. It never runs browser cells, narrowed or not. If no
+qualifying receipt exists, because the push skipped the hook or the tree
+differs, CI runs the cell.
 
-```text
-run    darkmatter/L1  (for ubuntu-latest)  (only the tests that read a changed file)
-```
-
-Browser cells never run in the hook, narrowed or not. If no qualifying receipt exists — the push skipped
-the hook, or the tree differs — CI runs the cell on Linux as usual.
-
-### Why this is safe without classifying tests
-
-Whether a *test* behaves identically on every OS cannot be decided reliably
-from its code, and a hand-maintained "OS-independent" marker would drift. So
-the exception is justified by the *change*, which the planner knows exactly: a
-`test-input` cell exists only when none of the package's source changed. The test
-code is therefore the same code that last passed on every OS; the only new
-input is the content of the file it reads, and whether that content satisfies
-the test does not depend on the OS.
-
-The remaining risk is new content that drives an OS-specific branch
-differently — say, a fixture that gains a Windows-style path. That risk is the
-same one the repository already accepts for Windows and WSL2, which are tested
-after merge: the post-merge run on `main` runs the full L1 of every package
-whose source changed on native Windows and WSL2, so a narrowed cell's test
-reaches those environments the next time its package's source changes. Linux
-and macOS run the full L1 of every package whose shipped code a change selects
-on its pull request.
-
-A declared `source-inputs` file weakens the argument: a script can branch on
-the operating system itself, so a narrowed run on macOS does not show what the
-changed script does on Linux. The same exception applies anyway, and the same
-post-merge run is the backstop. The script's owning package is also selected by
-the change, on every environment the event schedules, unless the script is a
-[registered maintenance script](#registered-maintenance-scripts), whose
-registered checks take the owner's place.
+Plans of versions 10 to 13 gave a changed test input one cell, on Linux, and
+accepted a run of it from any system. Readers keep that rule for those plans
+only.
 
 ## Cost
 
-Measured on the same history, the rule adds about 49 narrowed cells per 62
+Measured when each changed input was planned on Linux alone, the rule adds about 49 narrowed cells per 62
 merges (roughly seven a week). Each one's cost is dominated by compiling the
 package's tests: about 7–10 runner-minutes for the CI-tooling package that
 accounts for most of them, and 10–12 for the largest library. That is 50–80
-runner-minutes a week before local receipts are counted; every push that goes
-through the hook satisfies its cells locally and costs CI nothing. Planning
+runner-minutes a week before local receipts are counted; a push that goes
+through the hook satisfies its own system's cells locally. Planning
 takes 1.3–1.7 s longer when a non-source file changed.
 
 For comparison, treating Markdown as source would have cost 25–30
@@ -807,11 +764,9 @@ checks:
 
 A pull request that changed `scripts/sweep.sh`, the root `justfile`, and two
 documents shows the difference on a mixed change. Before the registration it
-planned 5 executing cells and 4 builds, including `repo-deps`' full Clippy and
-L1 and the 28 Python suites. With it, the plan is still 5 cells but 3 builds:
-`repo-deps`' lint is `bash -n` alone, its macOS L1 runs the Bash cases with no
-build, and its Linux L1 runs the Bash cases beside the one narrowed test binary
-that reads the `justfile`.
+planned `repo-deps`' full Clippy and L1 and the 28 Python suites. With it,
+`repo-deps`' lint is `bash -n` alone, and its L1 on each system runs the Bash
+cases beside the one narrowed test binary that reads the `justfile`.
 
 ### Register a script's checks
 
@@ -908,7 +863,7 @@ moving `scripts/sweep.sh` away selects the checks as well.
 | only a trigger | checks-only cells: the lint gate and the L1 gate on each registered environment the event schedules |
 | `repo-deps` Rust source, with or without a trigger | its full lint and L1, with the Bash checks attached to the same cells |
 | a file another rule selects `repo-deps` for (for example `.github/workflows/_package-ci.yml`) | the same as Rust source: the owner's ordinary cells always carry every suite it claims |
-| a document a `repo-deps` test reads, plus a trigger | one Linux L1 cell that runs both the narrowed tests and the Bash cases |
+| a document a `repo-deps` test reads, plus a trigger | one L1 cell per environment that runs both the narrowed tests and the Bash cases |
 
 A **checks-only** cell (`companions_only: true` in the plan) runs the attached
 checks and nothing else: no build, no Clippy, no nextest, no target kinds. There
@@ -971,16 +926,14 @@ toolchain and runs only the Bash checks.
 
 ### How evidence for the checks is reused
 
-A Bash-case result proves only the environment it ran in. That is the
-ordinary rule for receipts, and it is deliberately stricter than the
-[narrowed test-input exception](#when-a-local-run-stands-in-for-ci): what the
+A Bash-case result proves only the environment it ran in, like every other
+[receipt](#when-a-local-run-stands-in-for-ci): what the
 sweep does depends on the host's Bash and its real `find`, `awk`, and `rm`, and
 that is the very thing its cases on macOS, Linux, and WSL2 exist to prove. A WSL2 Bash
 run therefore proves the WSL2 cell and nothing else.
 
 | | Narrowed test-input cell | Maintenance check |
 |---|---|---|
-| Which host's run counts | any host's | only a run in the cell's own environment |
 | Bound to | the exact file tree and the identical `test_filter` | the content of the check's bound inputs (scripts, record, supporting files) and the registration; a merged narrowed cell also needs the exact tree and filter |
 | Reused on a later commit | no | yes, while none of the bound inputs changed |
 | Never stands in for | the package's whole L1 suite | any Cargo work: a checks-only result compiles nothing, so it never satisfies a `check` cell or a plain L1 |

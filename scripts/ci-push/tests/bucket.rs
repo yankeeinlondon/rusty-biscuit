@@ -68,7 +68,8 @@ struct State {
     objects: BTreeMap<String, (Bytes, u64)>,
     version: u64,
     outage: bool,
-    gets: Vec<String>,
+    /// Every key fetched and every prefix listed.
+    reads: Vec<String>,
     writes: Vec<String>,
 }
 
@@ -118,8 +119,8 @@ impl MemoryStore {
         self.state.lock().unwrap().writes.clone()
     }
 
-    pub(super) fn gets(&self) -> Vec<String> {
-        self.state.lock().unwrap().gets.clone()
+    pub(super) fn reads(&self) -> Vec<String> {
+        self.state.lock().unwrap().reads.clone()
     }
 
     fn write(&self, key: &ObjectKey, body: Bytes, expected: Option<&ETag>) -> Result<PutOutcome, EvidenceError> {
@@ -141,7 +142,7 @@ impl MemoryStore {
 impl ObjectStore for MemoryStore {
     async fn get(&self, key: &ObjectKey, limit: u64) -> Result<Option<ObjectBody>, EvidenceError> {
         let mut state = self.state.lock().unwrap();
-        state.gets.push(key.0.clone());
+        state.reads.push(key.0.clone());
         if state.outage {
             return Err(EvidenceError::Unavailable(format!("the bucket did not answer for {}", key.0)));
         }
@@ -169,7 +170,11 @@ impl ObjectStore for MemoryStore {
     }
 
     async fn list_page(&self, prefix: &ObjectKey, _: Option<&str>) -> Result<ListPage, EvidenceError> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.reads.push(prefix.0.clone());
+        if state.outage {
+            return Err(EvidenceError::Unavailable(format!("the bucket did not list {}", prefix.0)));
+        }
         let objects = state
             .objects
             .iter()
@@ -234,7 +239,7 @@ fn notes_keeps_the_git_note_helpers_and_writes_nothing_to_the_bucket(#[case] sto
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
     assert!(pending_bundles(&fake).is_empty());
     if let Some(store) = store {
-        assert!(store.gets().is_empty());
+        assert!(store.reads().is_empty());
         assert!(store.writes().is_empty());
     }
 }
@@ -320,7 +325,9 @@ fn r2_withholds_a_push_to_main_and_writes_nothing() {
     assert!(store.writes().is_empty());
     // A push to main reads main's scope only.
     let digest = feature_digest();
-    assert!(store.gets().iter().all(|key| !key.contains(&digest)));
+    let reads = store.reads();
+    assert!(reads.iter().any(|key| key.starts_with("rb/main/")), "{reads:?}");
+    assert!(reads.iter().all(|key| !key.contains(&digest)), "{reads:?}");
 }
 
 #[test]
@@ -382,8 +389,8 @@ fn an_r2_outage_schedules_every_cell_and_local_constraints_still_refuse() {
 fn r2_reads_the_pushed_branch_scope_and_no_environment_note() {
     let store = MemoryStore::with_state("r2");
     let (_, fake) = push(bucket_fake(&store), "scope-only", None, &feature(HEAD));
-    let gets = store.gets();
-    assert!(gets.iter().any(|key| key.contains(&feature_digest())), "{gets:?}");
-    assert!(gets.iter().any(|key| key.starts_with("rb/main/")), "{gets:?}");
+    let reads = store.reads();
+    assert!(reads.iter().any(|key| key.contains(&feature_digest())), "{reads:?}");
+    assert!(reads.iter().any(|key| key.starts_with("rb/main/")), "{reads:?}");
     assert!(fake.python_args("local_evidence.py verify").is_empty());
 }

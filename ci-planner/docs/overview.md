@@ -60,7 +60,6 @@ that install it fail at the install step
 | Re-project an existing plan onto workflow rows | `ci_planner::project_workflow` | `ci-planner project --plan FILE` |
 | Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
 | Ask what a cell reads at a commit, one JSON line at a time | `ci_planner::notes::serve` | `ci-planner notes-helper` |
-| Ask whether linting a package on macOS or Windows checks what linting it on Linux does | `ci_planner::selection::portability::Portability` | `ci-planner lint-portability` |
 | Print what an install check pins (the `ci_planner_compatibility` report) | — | `ci-planner compatibility --json` |
 
 `select` and `apply` take the same flags the retired Python planner
@@ -168,86 +167,18 @@ wrote. It has its own 120-second budget, writes a reason instead of an answer
 for a package it cannot search, and cannot change the plan. How to read the
 result is in [Candidate selections](operations.md#candidate-selections).
 
-### Restoring what a pull request left out
+## Which systems get which cells
 
-`context` and `resolve` accept `--reduced-packages-file FILE`, a JSON array of
-package names, together with `--proven-event` and `--whole-run-proof`. The
-proven event excuses Linux; the listed packages get their full Linux cells back:
+| Cell | Planned on |
+| --- | --- |
+| `lint`, `check` | each scheduled environment that has a toolchain: Linux, macOS, and Windows. The Linux cell also answers for WSL2, which runs what Linux builds |
+| L1 cells for a [changed test input](../../docs/cicd/test-inputs.md#what-a-changed-test-input-schedules) | every scheduled environment that runs the package's L1 |
+| repository-wide script checks, such as the archive-path guard | Linux alone |
 
-```sh
-ci-planner resolve … --event push --full-recovery-anchors policy-uncertified \
-  --proven-event pull_request --whole-run-proof <sha256> \
-  --reduced-packages-file reduced-packages.json   # ["darkmatter"]
-```
-
-`--lint-packages-file FILE` is a second list of the same shape, for packages
-that need only their Linux lint again because
-[no other system's lint can stand for it](#which-packages-lint-the-same-everywhere).
-Each gets its ordinary lint cell on Linux, with the cell's other checks, and no
-compile check or test there. For `["biscuit-file"]` the plan's only Linux cell
-is:
-
-```text
-biscuit-file/ubuntu-latest/lint  … restored after the merge: a lint on another system does not check all that Linux lint does
-```
-
-Either list alone brings Linux back. The plan then names the packages of both in
-`restored`, and Linux is no longer among its `proven_environments`. A list that
-is malformed, out of order, or names a package the head does not have is an
-error that says which element is wrong, and so is a package in both lists; the
-caller plans again without the proof. An empty list restores nothing.
-
-## Which packages lint the same everywhere
-
-Clippy sees only the code that the current system compiles. For a package
-with a `#[cfg(target_os = "linux")]` function, a clean lint on a Mac says
-nothing about that function. For a package without such conditions, a Mac and
-Linux lint the same code. That package is *portable*. To list the portable
-packages, and what stops each other one:
-
-```sh
-just lint-portability
-```
-
-```text
-macos-latest: 2 of 4 packages portable
-  alpha: eligible
-  beta: beta/lib/src/open.rs:12: cfg(target_os = "linux") is true on Linux and false on macOS
-  delta: eligible
-  gamma: beta (a workspace dependency): beta/lib/src/open.rs:12: cfg(target_os = "linux") is true on Linux and false on macOS
-```
-
-The report covers macOS and then Windows, and includes your uncommitted
-changes. Each package shows only the first thing found, so fixing it can
-reveal another. The planner reads the package's files, tests included, and the
-library code of the workspace packages it depends on:
-
-| In the code or manifest | On macOS | On Windows |
-| --- | --- | --- |
-| `#[cfg(unix)]`, `cfg!(unix)`, `[target.'cfg(unix)'.dependencies]` | portable | refused |
-| `#[cfg(target_os = "linux")]` | refused | refused |
-| `#[cfg(windows)]` | portable, since neither system compiles it | refused |
-| `#[cfg(feature = "x")]`, `#[cfg(test)]` | portable | portable |
-| a custom condition, such as `#[cfg(tokio_unstable)]` | refused | refused |
-| a build script, a procedural macro, or code the planner cannot follow | refused | refused |
-
-Crates from the registry are not read. Both systems use the version in
-`Cargo.lock`, and a manifest that selects one for only one system is refused.
-
-On a pull request, the plan states this answer for each package it lints, in
-the Linux lint cell's `native_lint`:
-
-```json
-{"package": "alpha", "environment": "ubuntu-latest", "gate": "lint",
- "native_lint": {"macos-latest": {"state": "eligible"},
-                 "windows-latest": {"state": "refused", "reason": "alpha/lib/src/lib.rs:5: cfg(windows) is false on Linux and true on Windows"}}}
-```
-
-A recorded lint from an `eligible` system then satisfies the Linux lint, so CI
-does not run Clippy again. The
-[evidence guide](docs/cicd/evidence.md#a-lint-you-already-ran) shows what
-you see when that happens. A push, a full run, and a release never state it:
-only Linux's own lint counts there.
+For example, a pull request that changes `alpha`'s library plans
+`alpha/ubuntu-latest/lint` and `alpha/macos-latest/lint`, and each is satisfied
+only by a lint on its own system. Plan versions 10 to 13 keep lint, `check`, and
+changed test inputs on Linux alone.
 
 ## Rules for applying evidence
 
@@ -329,7 +260,8 @@ Every member is required in every identity request:
 
 A Git note can also hold **command records**: what a developer's machine
 recorded when it ran `just _lint`. The same helper decides which lint cells
-they satisfy, so no rule about a lint is written in Python. One request covers
+they satisfy, so no rule about a lint is written in Python. A note's lint
+satisfies only the cell of its own environment. One request covers
 every lint cell of a plan:
 
 ```json
@@ -341,7 +273,7 @@ is attached to, and the Git blob that holds it. The answer has one entry per
 lint cell the notes say something about:
 
 ```json
-{"cells":[{"package":"alpha","environment":"ubuntu-latest","gate":"lint","state":"accepted","evidence":{"outcome":"pass","supplied_by":"macos-latest"},"blocking":null,"reasons":[]}],"rejections":[]}
+{"cells":[{"package":"alpha","environment":"macos-latest","gate":"lint","state":"accepted","evidence":{"outcome":"pass"},"blocking":null,"reasons":[]}],"rejections":[]}
 ```
 
 | Member | Meaning |
@@ -416,7 +348,7 @@ drop a file that no longer matters.
 | `inputs` | path ownership, change inventory, test-input scanning, and whether an edited Just file altered the recipes a test or a suite names (`recipes`, [details](../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)) |
 | `maintenance` | maintenance-script registrations: their exact triggers, the paths removed from directory ownership, the checks they attach, and the check that refuses a plan when a bound file is missing ([details](../../docs/cicd/test-inputs.md#registered-maintenance-scripts)) |
 | `policy` | the environment table, skip baseline, sidecars, package CI policy, and the suite ownership check that refuses a plan when a companion or maintenance suite is not claimed exactly once, by its owner |
-| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`), or that a shipped change reaches (`test_code::shipped`); whether a lint on another system checks the same code (`portability`) |
+| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`), or that a shipped change reaches (`test_code::shipped`) |
 | `decisions` | validated selections and decisions bound to them |
 | `context` | planning contexts, the implementation and policy digests, approval state, selection claims |
 | `admission` | lookup admission, named misses, `resolve_selection` |

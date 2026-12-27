@@ -712,7 +712,6 @@ def record_rig_cell(
             attempt=1,
             out=completion_file,
             command_only=False,
-            ran_on="",
             root=Path(root),
         )
         proven = False

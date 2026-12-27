@@ -1138,7 +1138,7 @@ def _producer_job(cell: dict[str, Any], jobs: list[dict[str, Any]]) -> dict[str,
     wanted = {
         "package": cell["package"],
         "job": cell["gate"],
-        "environment": None if cell["gate"] == "lint" else cell["environment"],
+        "environment": cell["environment"],
     }
     matches = [job for job in jobs if runner_loss.parse_job_name(job["name"]) == wanted]
     return matches[0] if len(matches) == 1 else None

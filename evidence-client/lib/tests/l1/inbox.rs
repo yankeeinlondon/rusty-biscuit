@@ -2620,7 +2620,9 @@ mod maintenance {
             write(staged_listing(&private, &cell).unwrap(), &serde_json::to_vec(&selected).unwrap());
             write(private.join("L1/queue.xml"), &queue_report(setup));
             let record = json!({"tier": "L1", "package": "queue", "xml": "L1/queue.xml", "exit_code": 0, "environment": UBUNTU, "duration_s": 2});
-            write(private.join("manifest.jsonl"), format!("{record}\n").as_bytes());
+            // The archive-path guard stages a package no plan holds.
+            let guard = json!({"tier": "L1", "package": "archive-portability", "xml": "L1/archive-portability.xml", "exit_code": 0, "environment": UBUNTU, "duration_s": 1});
+            write(private.join("manifest.jsonl"), format!("{record}\n{guard}\n").as_bytes());
         }
 
         let value = lossless(&plan_value);
@@ -2675,6 +2677,7 @@ mod maintenance {
         let pending = PendingStore::open(&temp.path().join("evidence"), &RepositoryContext::rusty_biscuit()).unwrap();
         let finished = ready(capture::finish(&request, &checkout, &fixture.git, &NativeFiles, &pending)).unwrap();
         assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+        assert_eq!(finished.outside_plan.iter().map(|cell| cell.package.as_str()).collect::<Vec<_>>(), if shape.cargo() { vec!["archive-portability"] } else { Vec::new() });
         save_listings(finished.bundle.path(), &listings).unwrap();
         // `inbox submit` prepares from what the bundle kept, not from memory.
         let kept = load_listings(&finished.bundle).unwrap();

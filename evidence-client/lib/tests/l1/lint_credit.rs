@@ -1,4 +1,4 @@
-//! L1: crediting a recorded local lint to a planned Linux lint cell
+//! L1: crediting a recorded local lint to the planned lint cell it ran
 //! (`qualification::decide_lint`). Every refusal is one edit of a record that
 //! is credited, so its reason names exactly what the edit broke.
 
@@ -9,7 +9,7 @@ use evidence_client::contracts::{
     CompanionActivity, Invocation, OriginalContext, SupplementalRef,
 };
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::qualification::{COMMAND_PASS, CellDecision, CommandArtifacts, CommandPolicy, Plan, decide_lint, resolve_command_proofs};
+use evidence_client::qualification::{COMMAND_PASS, CellDecision, Plan, decide_lint};
 use evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW;
 use evidence_client::{CellKey, CellState, RepositoryContext};
 use serde_json::{Value, json};
@@ -19,7 +19,6 @@ use crate::execution::{HEAD, TREE, command_proof, environments, lossless};
 
 const LINUX: &str = "ubuntu-latest";
 const MACOS: &str = "macos-latest";
-const WINDOWS: &str = "windows-latest";
 /// A commit on top of [`HEAD`] with another tree.
 const LATER: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const COMPANION_RECORD: &str = "companions.json";
@@ -39,23 +38,21 @@ fn suite(name: &str) -> Value {
     json!({"name": name, "environment": LINUX, "recipe": format!("just {name}"), "counts": null, "counts_reason": "a lint gate reports no test counts"})
 }
 
-/// A pull request's plan of `alpha`'s Linux lint, eligible from macOS and
-/// refused from Windows, with `edit` applied last.
+/// A plan of `alpha`'s Linux lint, with `edit` applied last.
 fn plan(edit: impl FnOnce(&mut Value)) -> Plan {
-    let mut plan = plan_document();
+    let mut plan = plan_document(LINUX);
     edit(&mut plan);
     Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
 }
 
-fn plan_document() -> Value {
+fn plan_document(environment: &str) -> Value {
     json!({
         "schema_version": 14, "head": HEAD, "rust_toolchain": crate::execution::TOOLCHAIN,
         "packages": [{"package": "alpha", "check_args": "-p alpha"}],
         "environments": environments(),
         "cells": [{
-            "package": "alpha", "environment": LINUX, "gate": "lint", "reusable": true, "execution": "execute",
+            "package": "alpha", "environment": environment, "gate": "lint", "reusable": true, "execution": "execute",
             "target_kinds": ["lib", "test"],
-            "native_lint": {MACOS: {"state": "eligible"}, WINDOWS: {"state": "refused", "reason": "alpha compiles build.rs"}},
         }],
     })
 }
@@ -165,10 +162,14 @@ impl Run {
 }
 
 fn decide_at(head: &str, plan: &Plan, records: impl IntoIterator<Item = CommandRecord>) -> CellDecision {
+    decide_cell(head, plan, &lint(LINUX), records)
+}
+
+fn decide_cell(head: &str, plan: &Plan, cell: &CellKey, records: impl IntoIterator<Item = CommandRecord>) -> CellDecision {
     let records: Vec<(CommandRecord, String)> =
         records.into_iter().map(|record| (record, "refs/notes/ci-local/fixture".to_owned())).collect();
     let (decision, blocking) =
-        ready(decide_lint(plan, &ObjectId(head.to_owned()), &lint(LINUX), &records, &commits())).expect("decides");
+        ready(decide_lint(plan, &ObjectId(head.to_owned()), cell, &records, &commits())).expect("decides");
     assert_eq!(decision.blocker.as_ref(), blocking.as_ref().map(|blocking| &blocking.reason));
     decision
 }
@@ -198,7 +199,6 @@ fn a_passing_linux_lint_with_the_planned_command_satisfies_the_cell() {
     let decided = decide(&plan(|_| {}), Run::on(LINUX).record());
     assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
     assert_eq!((member(&decided, "outcome"), member(&decided, "covered_by")), (Some("pass"), Some("command")));
-    assert_eq!(member(&decided, "supplied_by"), None);
 }
 
 #[test]
@@ -321,96 +321,36 @@ fn a_cell_that_runs_only_its_companions_is_never_credited() {
         plan["cells"][0]["companions"] = json!([suite("frontend")]);
         plan["cells"][0]["companions_only"] = json!(true);
     });
-    for environment in [LINUX, MACOS] {
-        let decided = decide(&plan, Run::on(environment).record());
-        refused(&decided, "not-reusable");
-    }
+    refused(&decide(&plan, Run::on(LINUX).record()), "not-reusable");
 }
 
 #[test]
-fn an_eligible_macos_lint_supplies_the_linux_cell_and_says_so() {
-    let decided = decide(&plan(|_| {}), Run::on(MACOS).record());
-    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
-    assert_eq!((member(&decided, "environment"), member(&decided, "supplied_by")), (Some(LINUX), Some(MACOS)));
-    assert_eq!(member(&decided, "measurements"), Some("lint command passed on macos-latest; no test counts"));
-}
-
-#[test]
-fn a_macos_lint_leaves_every_companion_to_execute() {
-    let plan = with_companions(&["frontend"]);
-    let decided = decide(&plan, Run::on(MACOS).ran(&plan, &["frontend"]).record());
-    assert_eq!(member(&decided, "supplied_by"), Some(MACOS));
-    assert_eq!(remaining(&decided), ["frontend"]);
+fn a_lint_proves_only_the_environment_it_ran_on() {
+    let on_macos = plan(|plan| *plan = plan_document(MACOS));
+    let proven = decide_cell(HEAD, &on_macos, &lint(MACOS), [Run::on(MACOS).record()]);
+    assert_eq!(proven.state, CellState::Accepted, "{proven:?}");
+    assert_eq!(member(&proven, "environment"), Some(MACOS));
+    let elsewhere = decide(&plan(|_| {}), Run::on(MACOS).record());
+    assert_eq!((elsewhere.state, elsewhere.blocker.is_none()), (CellState::Missing, true), "{elsewhere:?}");
 }
 
 #[test]
 fn a_macos_lint_is_held_to_the_macos_contract() {
     type Edit = fn(&mut CommandObservationBody, &mut AttemptProof);
+    let on_macos = plan(|plan| *plan = plan_document(MACOS));
     let cases: [(&str, Edit); 2] = [
         ("execution-platform", |_, proof| proof.execution.platform.architecture = "x86_64".to_owned()),
         ("execution-build", |_, proof| proof.execution.build.as_mut().unwrap().linker = "zld".to_owned()),
     ];
     for (code, edit) in cases {
-        refused(&decide(&plan(|_| {}), Run::on(MACOS).record_with(edit)), code);
+        refused(&decide_cell(HEAD, &on_macos, &lint(MACOS), [Run::on(MACOS).record_with(edit)]), code);
     }
-}
-
-#[test]
-fn a_native_lint_the_plan_does_not_admit_is_refused_with_its_reason() {
-    let refusal = decide(&plan(|_| {}), Run::on(WINDOWS).record());
-    refused(&refusal, "native-lint-refused");
-    assert!(refusal.reasons[0].contains("alpha compiles build.rs"), "{:?}", refusal.reasons);
-
-    // A push, a full run, and a release plan state no verdict at all.
-    let push = plan(|plan| drop(plan["cells"][0].as_object_mut().unwrap().remove("native_lint")));
-    let refusal = decide(&push, Run::on(MACOS).record());
-    refused(&refusal, "native-lint-refused");
-    assert!(refusal.reasons[0].contains("only a pull request's plan"), "{:?}", refusal.reasons);
-}
-
-#[test]
-fn a_native_failure_denies_the_credit_without_blocking_linux() {
-    let failed = || Run { outcome: "fail", ..Run::on(MACOS) }.record();
-    let decided = decide(&plan(|_| {}), failed());
-    refused(&decided, "native-lint-failed");
-    assert!(decided.blocker.is_none(), "Linux lint runs: {decided:?}");
-
-    let eligible = plan(|plan| plan["cells"][0]["native_lint"][WINDOWS] = json!({"state": "eligible"}));
-    let mixed = decide_at(HEAD, &eligible, [failed(), Run::on(WINDOWS).record()]);
-    refused(&mixed, "native-lint-failed");
-
-    let linux = decide_at(HEAD, &eligible, [failed(), Run::on(LINUX).record()]);
-    assert_eq!(linux.state, CellState::Accepted, "Linux's own pass decides: {linux:?}");
-    assert_eq!(member(&linux, "supplied_by"), None);
 }
 
 #[test]
 fn a_lint_of_another_tree_proves_nothing_without_equal_inputs() {
     let plan = plan(|_| {});
     refused(&decide_at(LATER, &plan, [Run::on(LINUX).record()]), "gate-inputs-changed");
-}
-
-#[test]
-fn release_readiness_never_reads_a_native_lint() {
-    let record = Run::on(MACOS).record();
-    let artifacts = BTreeMap::from([(record.observation.id().to_owned(), CommandArtifacts {
-        status: Some(record.members["status.json"].clone().into_bytes()),
-        completion: Some(record.members["completion.json"].clone().into_bytes()),
-        proof: Some(record.proof.clone()),
-        ..CommandArtifacts::default()
-    })]);
-    let groups = [evidence_client::contracts::CommandGroup::new(vec![record.observation]).expect("a group")];
-    let decided = ready(resolve_command_proofs(
-        &plan(|_| {}),
-        &ObjectId(HEAD.to_owned()),
-        &lint(LINUX),
-        &groups,
-        &artifacts,
-        &commits(),
-        CommandPolicy::Release,
-    ))
-    .expect("resolves");
-    assert_eq!(decided.state, CellState::Missing, "{decided:?}");
 }
 
 /// `ci-planner`'s `notes-helper` tests and the Python note verifier's build
@@ -422,6 +362,5 @@ fn the_shared_command_record_fixture_is_the_credited_macos_lint() {
     let record: Value =
         serde_json::from_str(&evidence_client::canonical::canonical(&Run::on(MACOS).record().to_json())).expect("JSON");
     assert_eq!(shared["record"], record);
-    assert_eq!(shared["plan"], plan_document());
-    assert_eq!(decide(&plan(|_| {}), Run::on(MACOS).record()).state, CellState::Accepted);
+    assert_eq!(shared["plan"], plan_document(MACOS));
 }

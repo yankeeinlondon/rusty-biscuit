@@ -292,38 +292,6 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
 // Readers
 // ---------------------------------------------------------------------------
 
-/// What the messages of [`read_package_list`] call each list.
-pub const REDUCED_PACKAGES: &str = "reduced packages";
-pub const LINT_PACKAGES: &str = "lint packages";
-
-/// One of a verified run receipt's package lists: a JSON array of package
-/// names, sorted and unique. An empty one names none. `what` names the list in
-/// every message.
-///
-/// # Errors
-///
-/// A runtime error naming the element that is not a package name or is out of
-/// order, and for undecodable bytes, invalid JSON, or anything but an array.
-pub fn read_package_list(what: &str, bytes: &[u8]) -> Result<Vec<String>> {
-    let fail = |message: String| Err(PlanError::Runtime(format!("{what}: {message}")));
-    let items = match load_strict(bytes, INPUT_SIZE_LIMIT) {
-        Ok(Json::Array(items)) => items,
-        Ok(other) => return fail(format!("must be an array, found {}", type_name(&other))),
-        Err(problem) => return fail(format!("invalid JSON: {}", problem.message)),
-    };
-    let mut names: Vec<String> = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(name) = item.as_str().filter(|name| !name.trim().is_empty()) else {
-            return fail(format!("[{index}] must be a package name, found {}", repr(Some(item))));
-        };
-        if names.last().is_some_and(|earlier| earlier.as_str() >= name) {
-            return fail(format!("[{index}] {} is out of order or repeated", repr_str(name)));
-        }
-        names.push(name.to_owned());
-    }
-    Ok(names)
-}
-
 /// `read_release_packages`: the release candidates of a
 /// `{"kind": "release_packages", "schema_version": 1, "packages": [...]}`
 /// document, in document order. `source` is the path the caller read, which

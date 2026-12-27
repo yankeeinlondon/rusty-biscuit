@@ -1238,8 +1238,8 @@ yourself and ask the kernel who holds it.
 
 ## Clippy findings only Windows produces
 
-CI runs `lint` on Linux only, so a clippy failure that exists only on Windows
-reaches `main` unnoticed and accumulates. Before handing off a change, run
+CI lints on Windows only after the merge, so a clippy failure that exists only
+there reaches `main`. Before handing off a change, run
 `cargo clippy -p <pkg> --all-targets -- -D warnings` here for every package it
 touches. Three shapes recur:
 

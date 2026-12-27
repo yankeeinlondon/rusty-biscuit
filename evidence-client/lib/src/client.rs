@@ -64,9 +64,9 @@ impl EvidenceClient {
     /// Decide every requested cell: exactly one decision each, plus the
     /// accepted, rejected, and blocker projections.
     ///
-    /// Reads only by point lookup (indexes, their revisions, attachment
-    /// blobs, and `legacy/` receipts), rechecks every consulted version
-    /// before returning, and reevaluates when one changed. See
+    /// Lists each scope's indexes, reads only the ones the request needs
+    /// (with their revisions, attachment blobs, and `legacy/` receipts),
+    /// lists again before returning, and reevaluates when one changed. See
     /// `evidence-client/docs/qualification.md`.
     ///
     /// # Errors

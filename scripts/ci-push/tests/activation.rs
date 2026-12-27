@@ -91,7 +91,7 @@ fn a_refusal_verifies_and_writes_nothing_and_leaves_the_gates_status_alone(
     assert!(advised(&fake, &format!("Evidence generations: {announced}")), "{:#?}", fake.emitted);
     assert!(advised(&fake, "Evidence reuse and publication are refused"), "{:#?}", fake.emitted);
     // No credit: nothing was read to verify, and the reviewed plan carries no evidence.
-    assert!(store.gets().is_empty(), "{:?}", store.gets());
+    assert!(store.reads().is_empty(), "{:?}", store.reads());
     assert!(fake.python_args("local_evidence.py verify").is_empty());
     assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
     assert_eq!(requested_generations(&fake), [None]);

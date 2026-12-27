@@ -86,12 +86,6 @@ pub struct SelectRequest {
     pub evidence_rejections: Option<Vec<u8>>,
     /// `--artifact-repo OWNER/NAME`.
     pub artifact_repo: Option<String>,
-    /// `--reduced-packages-file FILE`, as bytes
-    /// ([`readers::read_package_list`]). Only the adapter's commands
-    /// offer it, because only a planning context binds the proof it is from.
-    pub reduced_packages: Option<Vec<u8>>,
-    /// `--lint-packages-file FILE`, as bytes, offered and read likewise.
-    pub lint_packages: Option<Vec<u8>>,
 }
 
 /// One evidence application to a carried plan (`--apply-to`).
@@ -532,8 +526,6 @@ pub fn parse_legacy_argv(
             accepted_environments,
             evidence_rejections,
             artifact_repo: text("--artifact-repo"),
-            reduced_packages: None,
-            lint_packages: None,
         }),
     })
 }

@@ -675,10 +675,7 @@ jobs:
       # On the Git-note path nothing certifies a coverage anchor, so a push
       # plans every environment in full. The pull request already tested
       # Linux, so when its run succeeded on this exact tree and base, the plan
-      # below leaves Linux out, except for the packages whose Linux work that
-      # run did only in part, whose names land in `reduced-packages.json`, and
-      # the lint of those no other system may lint for Linux, whose names land
-      # in `lint-packages.json`. Each file is absent when it has none. On `r2`,
+      # below leaves Linux out. On `r2`,
       # promotion reuses that run cell by cell instead. Any doubt or error
       # means Linux is planned.
       # The wait is for the jobs that finish after `ci-gate` lets the merge
@@ -690,7 +687,7 @@ jobs:
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10 --reduced-packages-out reduced-packages.json --lint-packages-out lint-packages.json
+        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10
 
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
@@ -821,9 +818,7 @@ jobs:
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
-          # The pull request's own run as proof for Linux, with the packages
-          # whose Linux work it did only in part, which this plan restores, and
-          # those it only lints on Linux again.
+          # The pull request's own run as proof for Linux.
           pull_request_proved=0
           proof_args=()
           proof_refused=""
@@ -831,12 +826,6 @@ jobs:
             && "${EVIDENCE_CREDIT:-}" == "true" && "${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$ ]]; then
             pull_request_proved=1
             proof_args=(--proven-event pull_request --whole-run-proof "$PULL_REQUEST_PROOF")
-            if [[ -s reduced-packages.json ]]; then
-              proof_args+=(--reduced-packages-file reduced-packages.json)
-            fi
-            if [[ -s lint-packages.json ]]; then
-              proof_args+=(--lint-packages-file lint-packages.json)
-            fi
           fi
           # The planner set up above: main's pinned one, or this checkout's
           # while main has no pin.
@@ -877,10 +866,8 @@ jobs:
             context_report="$("${credential_free[@]}" "$planner" context --context-out context.json "${request_args[@]}")" || return
             context_key="$(jq -r '.context_sha256 // empty' <<<"$context_report")" || return
           }
-          # A planner that cannot plan with the pull request's proof (an older
-          # pinned one without `--lint-packages-file`, an unreadable list,
-          # a listed package this head no longer has) plans Linux like every
-          # other environment instead. The context binds the proof, so both
+          # A planner that cannot plan with the pull request's proof plans Linux
+          # like every other environment instead. The context binds the proof, so both
           # are planned again.
           drop_proof() {
             proof_refused="the planner's $1 failed with the pull request's Linux proof, so Linux is planned in full"
@@ -1227,11 +1214,7 @@ jobs:
             fi
           fi
 
-          # The Linux work the plan puts back because the pull request's run
-          # did only part of it or no other system may lint for Linux, and the
-          # cells this plan narrowed or left out.
-          restored_packages="$(jq -r '[.cells[] | select(.environment == "ubuntu-latest" and .gate != "lint") | .package] as $more
-            | (.restored // []) | map(if IN($more[]) then . else "\(.) (lint only)" end) | join(", ")' resolved-plan.json)"
+          # The cells this plan narrowed or left out.
           narrowed="$(jq -r '(.reductions // []) | if length == 0 then "none"
             else "\(length): \(map("\(.package)/\(.environment)/\(.gate) \(.state)") | join(", "))" end' resolved-plan.json)"
 
@@ -1247,9 +1230,6 @@ jobs:
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
             echo "| scope source | ${scope_source//|/\\|} |"
-            if [[ -n "$restored_packages" ]]; then
-              echo "| restored Linux packages | ${restored_packages} |"
-            fi
             echo "| narrowed cells | ${narrowed} |"
             echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${plan_generation}: ${ACTIVATION_DETAIL//|/\\|} |"
             echo "| evidence advisory | ${advisory_row} |"
@@ -1420,13 +1400,12 @@ jobs:
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
 
       # What the post-merge `reuse` step looks for: the artifact's name is the
-      # tested tree, its base, and the head, and its document lists the
-      # packages this plan runs only part of on Linux and those the push lints
-      # there again. It counts only if this whole run then succeeds.
+      # tested tree, its base, and the head. It counts only if this whole run
+      # then succeeds.
       - name: Record the tested pull request tree
         id: receipt
         if: github.event_name == 'pull_request'
-        run: python3 scripts/ci/reuse_validation.py record --plan resolved-plan.json
+        run: python3 scripts/ci/reuse_validation.py record
       - name: Upload the tested pull request tree
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v6

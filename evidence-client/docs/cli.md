@@ -364,8 +364,11 @@ receipt they build and the bundle they stage.
   `GITHUB_TOKEN` or `GH_TOKEN`; `--branch` needs a full `refs/heads/<name>`.
   `--report-dir` must be absolute and must already hold every report a
   complete cell names. It reads no evidence authority and writes no bucket
-  object. Stdout is one line, `{"bundle":"<id>","test":"passed|failed|incomplete"}`;
-  exit 0, 2 for invalid input (nothing staged), 7 when GitHub or Git
+  object. Stdout is one line, `{"bundle":"<id>","outside_plan":["<pkg>/<env>/<gate>",…],"test":"passed|failed|incomplete"}`;
+  `outside_plan` names the cells whose results were
+  [not recorded](recording.md#results-outside-the-plan) because the plan does
+  not hold them, each also on stderr (`record-cells: not recorded: …`).
+  Exit 0, 2 for invalid input (nothing staged), 7 when GitHub or Git
   cannot answer.
 - **`publish-receipt`** (`--kind hook`, the default) publishes the bundle
   `--receipt` (a file holding `record-cells`' stdout) names. `--head` and
@@ -548,8 +551,10 @@ or the bucket.
   mode. `--cargo-config` is the effective Cargo configuration list (default
   `[]`); the proof records its SHA-256 identity. `--pull-request` and
   `--branch` choose the scope as for `record-cells`. Diagnostics go to
-  stderr (`capture: after: …`, `capture: unproved: …`); stdout is one line,
-  `{"after":{…},"bundle":"<id>","proof_writes":"legacy|attempt-proof","proofs":[…],"reusable":<bool>,"smoke":[…],"test":"passed|failed|incomplete"}`.
+  stderr (`capture: after: …`, `capture: unproved: …`,
+  `capture: not recorded: …` for each cell
+  [outside the plan](recording.md#results-outside-the-plan)); stdout is one line,
+  `{"after":{…},"bundle":"<id>","outside_plan":[…],"proof_writes":"legacy|attempt-proof","proofs":[…],"reusable":<bool>,"smoke":[…],"test":"passed|failed|incomplete"}`.
   `--proof-writes legacy`, the default, stages exactly what recording the
   same collection without capture stages; `attempt-proof` stages version-2 cell records with the proofs. The
   staging directory is left in place; delete it when you no longer need it.
@@ -557,7 +562,7 @@ or the bucket.
 | Exit | Meaning |
 | --- | --- |
 | 0 | the session was written, or the run was staged (smoke or not) |
-| 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation the session did not bind; nothing new is staged |
+| 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation of a planned cell the session did not bind; nothing new is staged |
 | 7 | Git, the host, GitHub, or the disk could not answer |
 
 ### `capture observe`

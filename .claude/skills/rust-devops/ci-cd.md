@@ -47,12 +47,9 @@ scoped request (a push, or a main dispatch in the default `mode: recheck`)
 plans every environment but macOS from current evidence. Under `notes` alone, a
 push omits Linux when `reuse_validation.py check` finds its pull request's
 successful run on the same tree and base and the previous merge's run finished
-(`--proven-event pull_request` beside `--full-recovery-anchors`). The run
-receipt (`ci-validation-v2-…`, `docs/topics/ci-cd.md`) lists the packages whose
-Linux work that run did only in part, and the push restores them
-(`--reduced-packages-file`); its `lint_packages` lists those it only lints on
-Linux again (`--lint-packages-file`); a receipt or planner that refuses means Linux in
-full. A scoped request carries coverage forward from each environment's R2
+(`--proven-event pull_request` beside `--full-recovery-anchors`), even when
+that run was narrowed. A run receipt (`ci-validation-v2-…`,
+`docs/topics/ci-cd.md`) or planner that refuses means Linux in full. A scoped request carries coverage forward from each environment's R2
 anchor, keeps a same-input qualifying failure as a `known-failure` cell
 instead of executing it again, and ends with the advisory `post-merge-record`
 (`ci-post-merge-record-<attempt>`), outside `ci-gate`. `mode: full` validates
@@ -191,17 +188,16 @@ deliberately narrow:
   tiers — and `check` when it declares `example` or `bench` targets or has
   unchanged direct reverse dependents. The L1 build already compiles the
   `lib`, `bin`, and `test` kinds, so a separate compile job exists for the
-  kinds no test gate produces: one check cell on `CHECK_ENVIRONMENT`
-  (`ubuntu-latest`, like lint), running `cargo check -p <pkg>` with explicit
+  kinds no test gate produces: a check cell on every environment with a
+  toolchain (like lint; `command_environments` in `selection/cells.rs`), running `cargo check -p <pkg>` with explicit
   `--examples`/`--benches` selectors (`check_args`), never `--all-targets`.
-  A plan that does not carry that environment lints and checks nowhere. The
+  WSL2 gets neither: the Linux cell answers for it. The
   check cell is satisfied by the package's passing per-cell L1 receipt on the
   same environment (`check_evidence`), so a host that just built and tested
   the package there is not compile-checked again. The reused cell links that
   receipt with no test counts; a version-1 whole-environment note never
   satisfies it, and the cell that compiles unchanged dependents is never
-  reusable. That dependents-only cell exists only when the event schedules
-  `DEPENDENTS_ENVIRONMENT` (`ubuntu-latest`).
+  reusable.
 - `schema.validate_resolved_plan` refuses (`malformed-receipt:`) any cell
   naming an environment outside the plan's cell-bearing environments: one
   absent from `environments`, or one listed in `producing_environments`.
@@ -217,14 +213,14 @@ deliberately narrow:
   `reverse_dependencies` and selected nowhere: no area, no job, no result cell.
   It used to receive a compile-check entry, which presented an untested area as
   a green top-level result (PR #76). Its seam is compiled inside the changed
-  package's own `ubuntu-latest` check cell instead (Open Question 1, ruled
+  package's own check cell on each toolchain host instead (Open Question 1, ruled
   Option B 2026-09-12): the package record's `dependent_seam` carries the
   sorted names and one `cargo check` string (`-p` per dependent plus the
   `--lib`/`--bins`/`--tests` selectors their declared kinds need), the cell's
   status records the names and which half failed, and the rollup renders
   "also compiled N dependent(s)" on the cell. A dependent that is itself
-  selected, or gates nothing, is not compiled there; local `ci-local` runs
-  execute no check cell. Neither ordinary dependencies nor transitive reverse
+  selected, or gates nothing, is not compiled there; `ci-local` runs
+  its own environment's planned check cells. Neither ordinary dependencies nor transitive reverse
   dependencies are selected.
 - `dependent_seam.native` carries the sorted Ubuntu prerequisites of the
   consumers' complete build closures. The projection's `dependents_native`
@@ -491,9 +487,8 @@ Reusable lessons from closing a "docs change ran no test" gap
   `#[ignore]`d or `cfg`-ed-out test therefore fails its cell; select the
   binary instead.
 - **A filter and its reason travel together.** `test-input` (reads a changed
-  file) is Linux L1 only and may be proved on any host; `test-code` (uses
-  changed test code) may be any test tier and environment and is proved only
-  in its own. Compare both, never the text alone: an absent `filter_kind` is
+  file) is L1 only; `test-code` (uses changed test code) may be any test tier.
+  Both run on every environment and are proved only in their own. Compare both, never the text alone: an absent `filter_kind` is
   `test-input`, and it is written only for `test-code`.
 - **Who compiles a changed file is asked on every incremental plan.**
   `Selector::compiled` classifies a change over both sides' routes for every
@@ -511,20 +506,15 @@ Reusable lessons from closing a "docs change ran no test" gap
   known tests are all conditional or ignored runs whole, because a binary
   selector that matches nothing fails its cell. See
   [`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md#when-only-test-code-changed).
-- **Deferred environments are never narrowed.** The reporting view of a pull
-  request states what the merge owes, which is whole.
+- **Deferred environments are narrowed like scheduled ones** in a pull
+  request's reporting view. A push still plans its own diff, whole.
 - **A narrowed plan must say what it left out.** `reductions` compares the
-  final cells with the package's ordinary ones; `reduced_packages` feeds the
-  run receipt, and the push restores those packages
-  (`--reduced-packages-file`, a `Group` with `packages`; `lint_only` in it for
-  `--lint-packages-file`). Never put a lint-only package in the plan's
-  `reduced_packages`: validators derive that list from `reductions`. The restored
-  environment's anchor row still lists every package's requirements, so it
-  cannot certify from one package's run.
+  final cells with the package's ordinary ones.
 - **A search that fails or times out must not be shared.**
   `Outcome::withheld` keeps the claim unpublished; put the cause in the
   diagnostics, never in the plan.
-- **A host's own cell decides what its run was.** It runs or records another
+- **A host runs and records its own cells.** Only under a plan older than
+  version 14 does it run another
   environment's `test-input` cell only when the plan has no test cell of that
   package and tier here (`Plan::test_filter_here`, `stands_in` in
   `just/ci-local.just`).
@@ -710,28 +700,17 @@ semantics:
   them through the command decision (lint alone under `notes`, both under an
   `active` activation). A receipt is keyed by environment, so it never stands
   in for another OS, for Level 3, or for a companion suite it did not execute.
-  The two exceptions are a macOS or Windows lint (next item) and a narrowed
-  test-input cell, satisfied by an exact-tree
-  run carrying the same filter from any host
-  ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). A
-  maintenance check's Bash result gets no such exception: it proves only its
+  A maintenance check's Bash result proves only its
   own environment (a WSL2 run proves the WSL2 cell), is bound to the content
   of its registration's inputs, and never supplies compile coverage.
-- **A recorded lint satisfies Linux's Clippy, never the cell's other checks.**
+- **A recorded lint satisfies its own environment's Clippy, never the cell's
+  other checks.**
   `evidence-client`'s `decide_lint` is the only judge; Python asks it through
   `ci-planner notes-helper` (`{"command":"lint",…}`) and holds no lint rule.
   Clippy proved with a suite unproved (always so for `archive-path-guard` and
   maintenance checks) is `outcome: command-pass`: `apply` makes the cell
-  `companions_only` and records `clippy_evidence`. A macOS or Windows lint
-  needs a pull-request plan of generation 14 or 15 whose Linux lint cell's
-  `native_lint` says `eligible` (`selection/portability.rs`); the evidence then
-  carries `supplied_by`, and `reuse_validation.py` adds the package to the run
-  receipt's `reduced_packages` so the merge's push lints it on Linux. A Linux
-  lint that ran in CI and is `refused` for either system goes to the receipt's
-  `lint_packages`, so the push lints it too. The verdict decides, because the
-  hook never records a refused lint (`scripts/ci-push/capture.rs`). Never
-  rewrite the record's environment, and never write `native_lint` for another
-  event. See [`docs/cicd/evidence.md`](docs/cicd/evidence.md#a-lint-you-already-ran).
+  `companions_only` and records `clippy_evidence`. Never rewrite the record's
+  environment. See [`docs/cicd/evidence.md`](docs/cicd/evidence.md#a-lint-you-already-ran).
 - Once the activation is `active`, the environment is the one the attempt
   proof shows the run had, never the producer kind or host: the verifier
   compares the proof's Sniff platform (OS, WSL2, architecture, target),
@@ -1122,7 +1101,7 @@ tiers bind to `ARCHIVE_WORKSPACE`.
 configurations.** Clippy is another compiler driver with its own flags, and
 check-only example/bench kinds may emit no executable, so neither consumes an
 archive. Both jobs now carry the command-scoped compiler-work counter under
-`check <environment>` / `lint ubuntu-latest`, so a post-cutover measurement
+`check <environment>` / `lint <environment>`, so a post-cutover measurement
 shows one archive plus two *named* configurations rather than an unexplained
 second compile.
 
@@ -1394,13 +1373,13 @@ another group, or a reopened or policy-delta cell (`apply_policy_delta`),
 selects. `reconcile_selected_dependents` runs once on the final selection,
 before any reporting-generation (15, 13, or 11) projection: a package holding a record leaves
 `reverse_dependencies`, every `dependent_seam`, and every check cell's
-`dependents`. Where an Ubuntu check cell really compiled it, its own Ubuntu
-lint cell (Clippy over its declared kinds) takes that compile over: an
+`dependents`. Where a check cell really compiled it, its own lint cell on that
+environment (Clippy over its declared kinds) takes that compile over: an
 existing one already does, a guard-only cell is turned into a compiling one,
 otherwise its ordinary lint cell is added. A seam from a group without the
 check host compiled nothing, so nothing is added. A dependents-only check
 cell left empty is dropped. The merged record keeps the first group's seam,
-which need not match the Ubuntu check cell, so the check cells are reconciled
+which need not match every check cell, so the check cells are reconciled
 on their own. On a single-group plan the pass is a no-op
 (`SelectedDependentReconciliationTests`, `ReopenedDependentReconciliationTests`).
 
@@ -1612,7 +1591,7 @@ Three modes, chosen from its `needs` results:
 
 Mode 2 renders the change inventory, the direct and reverse dependency sets,
 per-environment test counts and durations including machine-recorded companion
-counts, the Linux-only `ci` lint **command** duration labeled as such, and each
+counts, the `ci` lint **command** durations labeled as such, and each
 cell's literal `ci` / `local` / `prior-local` origin. An unavailable measurement
 renders as `not recorded` with its reason — never `0`. There is no `cicd`
 origin literal, and `check` and `lint` stay CI-origin. A reporting-generation plan (15, 13, or 11) also
@@ -1686,7 +1665,7 @@ The local gates consume evidence too (ruling D2, audit W14): on a clean
 checkout the hook feeds HEAD's reviewed, evidence-overlaid plan to `just
 pre-push` (`just ci-local --plan-in`, via `BISCUIT_CI_PLAN_IN`), so the
 planner never selects twice, a cell prior passing evidence covers is skipped,
-a cell whose newest evidence is a failure is rerun, lint always runs, and the
+a cell whose newest evidence is a failure is rerun, and the
 receipt — recorded against that same plan and base, so its `scope_identity`
 is the reviewed plan's identity — lists only the cells that ran. A dirty
 checkout or `RUSTY_BISCUIT_PRE_PUSH_AREAS` keeps the working-tree replan and

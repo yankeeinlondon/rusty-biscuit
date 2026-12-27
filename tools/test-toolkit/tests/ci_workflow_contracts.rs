@@ -767,12 +767,10 @@ fn the_reusable_workflow_invokes_the_canonical_recipes() {
 
 /// Open Question 1, ruled Option B (2026-09-12): a changed package's unchanged
 /// direct reverse dependencies are compiled as a second step of its own check
-/// cell, on `ubuntu-latest` only, with the planner's explicit arguments. The
-/// consumer gets no job of its own; the planner's environment constant and the
-/// step's condition must spell the same label, or the planner would give a
-/// package a cell whose compile step never runs.
+/// cell, on every environment that has one, with the planner's explicit
+/// arguments. The consumer gets no job of its own.
 #[test]
-fn unchanged_dependents_are_compiled_inside_the_changed_packages_linux_check() {
+fn unchanged_dependents_are_compiled_inside_the_changed_packages_check() {
     // The seam travels on the PLAN, so the reader is what must name it — a
     // workflow input would be a second place to keep it aligned.
     let reader = read("scripts/ci/cell_contract.py");
@@ -815,20 +813,9 @@ fn unchanged_dependents_are_compiled_inside_the_changed_packages_linux_check() {
         condition.contains("steps.cell.outputs.dependents_check_args != ''"),
         "the step must skip when the planner attributed no dependent: {condition}"
     );
-    // The ubuntu-only rule is spelled twice — once by the planner, once here —
-    // and both spellings must be the same literal.
-    let planner = planner_tables();
-    let constant = planner
-        .lines()
-        .find_map(|line| line.strip_prefix("pub const DEPENDENTS_ENVIRONMENT: &str = "))
-        .expect("the planner must define DEPENDENTS_ENVIRONMENT")
-        .trim()
-        .trim_end_matches(';')
-        .trim_matches('"');
-    assert_eq!(constant, "ubuntu-latest");
     assert!(
-        condition.contains(&format!("matrix.environment == '{constant}'")),
-        "the step condition must name the planner's dependents environment: {condition}"
+        !condition.contains("matrix.environment"),
+        "every planned check compiles its dependents: {condition}"
     );
 
     // The status fold names what was compiled and which half broke.
@@ -5282,10 +5269,6 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     );
     assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
     assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
-    assert!(
-        reuse.contains("--reduced-packages-out reduced-packages.json --lint-packages-out lint-packages.json"),
-        "the check names the packages whose Linux work or lint the push restores"
-    );
 
     let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
     assert!(plan.contains(
@@ -5306,19 +5289,9 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     ] {
         assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
     }
-    // Each list travels only with the proof, inside the same guard, so a
-    // package the pull request tested in part is never left out silently.
-    // `test_ci_local.py` runs the step, the planner's refusals included.
-    let guard_end = narrowed + plan[narrowed..].find("\n          fi\n").expect("the guard ends");
-    for list in ["reduced-packages", "lint-packages"] {
-        let handover = format!("if [[ -s {list}.json ]]; then\n              proof_args+=(--{list}-file {list}.json)\n");
-        let handover = plan.find(&handover).expect("the restored packages");
-        assert!(narrowed < handover && handover < guard_end, "{list} is passed only beside the proof, whatever the other holds");
-    }
-
     let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
     assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
-    assert!(receipt.contains("reuse_validation.py record --plan resolved-plan.json"));
+    assert!(receipt.contains("reuse_validation.py record"));
     let upload = step_named(&scope_steps, "Upload the tested pull request tree").expect("the receipt upload");
     assert!(upload.contains("path: ci-validation.json") && upload.contains("overwrite: true"));
     assert_eq!(step_guard(upload).as_deref(), Some("github.event_name == 'pull_request'"));

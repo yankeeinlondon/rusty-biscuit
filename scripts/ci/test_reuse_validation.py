@@ -37,23 +37,10 @@ RUN = {
 }
 
 
-#: What a plan says of a Linux lint: which other systems' lint may stand for it.
-PORTABLE = {"macos-latest": {"state": "eligible"}, "windows-latest": {"state": "eligible"}}
-LINUX_ONLY = {name: {"state": "refused", "reason": "cfg(target_os = \"linux\")"} for name in PORTABLE}
-
-
-def lint_cell(package: str, native_lint: object = LINUX_ONLY, **members: object) -> dict:
-    return {"package": package, "environment": "ubuntu-latest", "gate": "lint", "execution": "execute",
-            "native_lint": native_lint, **members}
-
-
-def written_receipt(reduced=(), lint=(), *, plan=None, run_id: int = 295, attempt: int = 2) -> dict:
+def written_receipt(*, run_id: int = 295, attempt: int = 2) -> dict:
     """The document the real writer makes for the merged pull request's run."""
-    if plan is None:
-        plan = {"schema_version": 14, "head": HEAD, "reduced_packages": list(reduced),
-                "cells": [lint_cell(package) for package in lint]}
     with patch("reuse_validation.git_revision", side_effect=[HEAD, TREE]):
-        return record_receipt({"pull_request": PR}, plan, run_id, attempt)[1]
+        return record_receipt({"pull_request": PR}, run_id, attempt)[1]
 
 
 def resealed(document: dict, **edits) -> dict:
@@ -180,13 +167,9 @@ class ValidationTests(unittest.TestCase):
     def validate(self) -> reuse_validation.Validation:
         return find_validation(REPO, MERGE, BASE, TREE, self.api)
 
-    def test_a_matching_receipt_names_the_packages_to_restore(self) -> None:
-        for reduced in ([], ["alpha", "beta"]):
-            with self.subTest(reduced=reduced):
-                self.document = written_receipt(reduced)
-                found = self.validate()
-                self.assertEqual(("295", tuple(reduced), self.document["digest"]),
-                                 (found.run_id, found.reduced_packages, found.digest))
+    def test_a_matching_receipt_grants_its_run(self) -> None:
+        found = self.validate()
+        self.assertEqual(("295", self.document["digest"]), (found.run_id, found.digest))
         self.download.assert_called_with(REPO, 7)
 
     def test_a_receipt_from_an_earlier_attempt_of_the_run_counts(self) -> None:
@@ -196,20 +179,20 @@ class ValidationTests(unittest.TestCase):
 
     def test_a_receipt_that_is_not_this_runs_grants_nothing_and_says_why(self) -> None:
         other = "e" * 40
-        good = written_receipt(["alpha"])
+        good = written_receipt()
         for name, document, named in (
-            ("edited list", {**good, "reduced_packages": []}, "digest"),
+            ("edited run", {**good, "attempt": 1}, "digest"),
             ("another tree", resealed(good, tree=other), "tree"),
             ("another base", resealed(good, base=other), "base"),
             ("another head", resealed(good, head=other), "head"),
-            ("another run", written_receipt(["alpha"], run_id=294), "run_id"),
-            ("a later attempt", written_receipt(["alpha"], attempt=3), "attempt"),
+            ("another run", written_receipt(run_id=294), "run_id"),
+            ("a later attempt", written_receipt(attempt=3), "attempt"),
             ("another generation", resealed(good, schema_version=3), "schema_version"),
         ):
             with self.subTest(name):
                 self.document = document
                 found = self.validate()
-                self.assertEqual(("", (), ""), (found.run_id, found.reduced_packages, found.digest))
+                self.assertEqual(("", ""), (found.run_id, found.digest))
                 self.assertIn(f"run receipt {named}", found.reason)
 
     def test_a_run_without_an_attempt_number_grants_nothing(self) -> None:
@@ -287,11 +270,9 @@ class PendingWaiterTests(unittest.TestCase):
 
 
 class ReceiptTests(unittest.TestCase):
-    PLAN = {"schema_version": 14, "head": HEAD, "reduced_packages": [], "cells": []}
-
     def test_receipt_records_the_tree_of_the_pr_head_checkout(self) -> None:
         with patch("reuse_validation.git_revision", side_effect=[HEAD, TREE]):
-            name, document = record_receipt({"pull_request": PR}, self.PLAN, 295, 1)
+            name, document = record_receipt({"pull_request": PR}, 295, 1)
         self.assertEqual(RECEIPT, name)
         self.assertEqual((TREE, BASE, HEAD), (document["tree"], document["base"], document["head"]))
 
@@ -304,86 +285,11 @@ class ReceiptTests(unittest.TestCase):
                 "reuse_validation.git_revision", return_value=checkout
             ):
                 with self.assertRaises(ValueError):
-                    record_receipt({"pull_request": PR}, self.PLAN, 295, 1)
+                    record_receipt({"pull_request": PR}, 295, 1)
 
-    def test_a_plan_that_could_not_narrow_reduces_nothing(self) -> None:
-        for version in (10, 11, 12, 13):
-            with self.subTest(version=version):
-                document = written_receipt(plan={"schema_version": version, "head": HEAD})
-                self.assertEqual(([], []), (document["reduced_packages"], document["lint_packages"]))
-
-    def test_a_plan_that_does_not_say_what_it_narrowed_records_nothing(self) -> None:
-        def without(field: str) -> dict:
-            return {key: value for key, value in self.PLAN.items() if key != field}
-
-        for name, plan, named in (
-            ("not an object", [], "object"),
-            ("no version", without("schema_version"), "schema_version"),
-            ("boolean version", {**self.PLAN, "schema_version": True}, "schema_version"),
-            ("unreadable version", {**self.PLAN, "schema_version": 99}, "schema_version"),
-            ("no head", without("head"), "head"),
-            ("another head", {**self.PLAN, "head": BASE}, "head"),
-            ("no list", without("reduced_packages"), "reduced_packages"),
-            ("null list", {**self.PLAN, "reduced_packages": None}, "reduced_packages"),
-            ("a bad element", {**self.PLAN, "reduced_packages": ["alpha", 3]}, "reduced_packages[1]"),
-            ("no cells", without("cells"), "cells"),
-            ("null cells", {**self.PLAN, "cells": None}, "cells"),
-            ("a cell that is no object", {**self.PLAN, "cells": [7]}, "cells"),
-            ("a list its generation lacks", {**self.PLAN, "schema_version": 13}, "reduced_packages"),
-        ):
-            with self.subTest(name), self.assertRaises(ValueError) as refused:
-                written_receipt(plan=plan)
-            self.assertIn(named, str(refused.exception), name)
-
-    def test_a_lint_another_environment_supplied_is_work_the_push_restores(self) -> None:
-        def lint(package: str, **members: object) -> dict:
-            return {"package": package, "environment": "ubuntu-latest", "gate": "lint", **members}
-
-        plan = {**self.PLAN, "reduced_packages": ["delta"], "cells": [
-            lint("whole", evidence={"outcome": "pass", "supplied_by": "macos-latest"}),
-            lint("partial", clippy_evidence={"outcome": "pass", "supplied_by": "windows-latest"}),
-            lint("linux", evidence={"outcome": "pass"}),
-            lint("executed", execution="execute", native_lint=PORTABLE),
-            lint("delta", evidence={"outcome": "pass", "supplied_by": "macos-latest"}),
-        ]}
-        written = written_receipt(plan=plan)
-        self.assertEqual((["delta", "partial", "whole"], []), (written["reduced_packages"], written["lint_packages"]))
-
-    def test_a_lint_no_other_system_may_stand_for_runs_again_after_the_merge(self) -> None:
-        def one_refused(supplier: str) -> dict:
-            return {**PORTABLE, supplier: LINUX_ONLY[supplier]}
-
-        supplied = {"outcome": "pass", "supplied_by": "macos-latest"}
-        for name, cell, listed in (
-            ("both systems refused", lint_cell("alpha"), True),
-            ("only macOS refused", lint_cell("alpha", one_refused("macos-latest")), True),
-            ("only Windows refused", lint_cell("alpha", one_refused("windows-latest")), True),
-            ("no verdict", lint_cell("alpha", None), True),
-            ("an empty verdict", lint_cell("alpha", {}), True),
-            ("a verdict of another shape", lint_cell("alpha", {"macos-latest": "eligible"}), True),
-            ("an unknown state", lint_cell("alpha", {"macos-latest": {"state": "maybe"}}), True),
-            ("portable", lint_cell("alpha", PORTABLE), False),
-            ("only its other checks run", lint_cell("alpha", companions_only=True), False),
-            ("Linux's own evidence", lint_cell("alpha", execution="reuse", evidence={"outcome": "pass"}), False),
-            ("another gate", lint_cell("alpha", gate="L1"), False),
-            ("another environment", lint_cell("alpha", environment="macos-latest"), False),
-        ):
-            with self.subTest(name):
-                written = written_receipt(plan={**self.PLAN, "reduced_packages": [], "cells": [cell]})
-                self.assertEqual([], written["reduced_packages"])
-                self.assertEqual(["alpha"] if listed else [], written["lint_packages"])
-        with self.subTest("restored in full anyway"):
-            written = written_receipt(plan={**self.PLAN, "reduced_packages": ["alpha"], "cells": [
-                lint_cell("beta"), lint_cell("alpha"),
-                lint_cell("gamma", one_refused("windows-latest"), execution="reuse", evidence=supplied),
-            ]})
-            self.assertEqual(["alpha", "gamma"], written["reduced_packages"])
-            self.assertEqual(["beta"], written["lint_packages"])
-
-    def run_record(self, root: Path, plan: str) -> dict[str, str]:
+    def run_record(self, root: Path) -> dict[str, str]:
         """`record` run for real in `root` for run 295, attempt 2; its outputs."""
         (root / "event.json").write_text(json.dumps({"pull_request": PR}), encoding="utf-8")
-        (root / "plan.json").write_text(plan, encoding="utf-8")
         (root / "output").write_text("", encoding="utf-8")
         environment = {
             "GITHUB_EVENT_PATH": str(root / "event.json"), "GITHUB_OUTPUT": str(root / "output"),
@@ -393,7 +299,7 @@ class ReceiptTests(unittest.TestCase):
         os.chdir(root)
         try:
             with patch.dict(os.environ, environment), \
-                    patch("sys.argv", ["reuse_validation.py", "record", "--plan", "plan.json"]), \
+                    patch("sys.argv", ["reuse_validation.py", "record"]), \
                     patch("reuse_validation.git_revision", side_effect=[HEAD, TREE]):
                 main()
         finally:
@@ -401,43 +307,35 @@ class ReceiptTests(unittest.TestCase):
         return dict(line.split("=", 1) for line in (root / "output").read_text(encoding="utf-8").splitlines())
 
     def test_what_record_writes_check_reads_back(self) -> None:
-        for reduced, lint in (([], []), (["alpha", "beta"], []), ([], ["gamma"]), (["alpha"], ["gamma"])):
-            with self.subTest(reduced=reduced, lint=lint), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp).resolve()
-                outputs = self.run_record(root, json.dumps({
-                    **self.PLAN, "reduced_packages": reduced, "cells": [lint_cell(package) for package in lint],
-                }))
-                self.assertEqual({"receipt": RECEIPT}, outputs)
-                archive = zip_of(("ci-validation.json", (root / "ci-validation.json").read_bytes()))
-                answers = iter([
-                    [PR], {"workflow_runs": [RUN]},
-                    {"artifacts": [{"name": outputs["receipt"], "expired": False, "id": 7}]},
-                ])
-                with patch("reuse_validation.git_revision", side_effect=[MERGE, TREE]), \
-                        patch("reuse_validation.subprocess.run", return_value=Mock(stdout=archive)):
-                    found = check_validation(
-                        "push", "refs/heads/main", {"before": BASE}, REPO, MERGE, lambda _endpoint: next(answers),
-                    )
-                self.assertEqual(
-                    ("295", tuple(reduced), tuple(lint)), (found.run_id, found.reduced_packages, found.lint_packages),
-                    found.reason,
-                )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            outputs = self.run_record(root)
+            self.assertEqual({"receipt": RECEIPT}, outputs)
+            archive = zip_of(("ci-validation.json", (root / "ci-validation.json").read_bytes()))
+        answers = iter([
+            [PR], {"workflow_runs": [RUN]},
+            {"artifacts": [{"name": outputs["receipt"], "expired": False, "id": 7}]},
+        ])
+        with patch("reuse_validation.git_revision", side_effect=[MERGE, TREE]), \
+                patch("reuse_validation.subprocess.run", return_value=Mock(stdout=archive)):
+            found = check_validation(
+                "push", "refs/heads/main", {"before": BASE}, REPO, MERGE, lambda _endpoint: next(answers),
+            )
+        self.assertEqual("295", found.run_id, found.reason)
 
     def test_a_refused_record_leaves_no_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             (root / "ci-validation.json").write_text("stale", encoding="utf-8")
-            for plan in ('{"schema_version": 14, "schema_version": 14}', "not json", json.dumps({**self.PLAN, "head": BASE})):
-                with self.subTest(plan), self.assertRaises(SystemExit) as refused:
-                    self.run_record(root, plan)
-                self.assertIn("no receipt is written", str(refused.exception))
-                self.assertFalse((root / "ci-validation.json").exists())
-                self.assertEqual("", (root / "output").read_text(encoding="utf-8"))
+            with patch(f"{__name__}.HEAD", BASE), self.assertRaises(SystemExit) as refused:
+                self.run_record(root)
+            self.assertIn("no receipt is written", str(refused.exception))
+            self.assertFalse((root / "ci-validation.json").exists())
+            self.assertEqual("", (root / "output").read_text(encoding="utf-8"))
 
     def test_every_wrong_field_shape_is_refused_by_name(self) -> None:
-        good = written_receipt(["alpha", "beta"], ["gamma"])
+        good = written_receipt()
         self.assertEqual([], validate_run_receipt(good))
-        self.assertEqual([], validate_run_receipt(written_receipt()), "an empty list means none")
         for field in good:
             with self.subTest(field, shape="absent"):
                 self.assertIn(field, " ".join(validate_run_receipt({k: v for k, v in good.items() if k != field})))
@@ -454,22 +352,11 @@ class ReceiptTests(unittest.TestCase):
             ("uppercase head", {"head": "C" * 40}, "head"),
             ("old generation", {"schema_version": 1}, "schema_version"),
             ("float generation", {"schema_version": 2.0}, "schema_version"),
-            ("wrong element", {"reduced_packages": ["alpha", 3]}, "reduced_packages[1]"),
-            ("null element", {"reduced_packages": [None, "beta"]}, "reduced_packages[0]"),
-            ("empty element", {"reduced_packages": ["", "beta"]}, "reduced_packages[0]"),
-            ("lone surrogate", {"reduced_packages": ["alpha\ud800"]}, "reduced_packages[0]"),
-            ("every element wrong", {"reduced_packages": [1, 2]}, "reduced_packages[0]"),
-            ("unsorted", {"reduced_packages": ["beta", "alpha"]}, "reduced_packages"),
-            ("duplicate", {"reduced_packages": ["alpha", "alpha"]}, "reduced_packages"),
-            ("text for a list", {"reduced_packages": "alpha"}, "reduced_packages"),
-            ("wrong lint element", {"lint_packages": ["gamma", 3]}, "lint_packages[1]"),
-            ("unsorted lint", {"lint_packages": ["gamma", "delta"]}, "lint_packages must be sorted"),
-            ("in both lists", {"lint_packages": ["beta", "gamma"]}, "lint_packages names 'beta'"),
             ("unknown member", {"extra": 1}, "'extra'"),
         ):
             with self.subTest(name):
                 self.assertIn(named, " ".join(validate_run_receipt(resealed(good, **edit))))
-        unsealed = {**good, "lint_packages": []}
+        unsealed = {**good, "attempt": 1}
         self.assertEqual(["run receipt digest does not match its contents"], validate_run_receipt(unsealed))
         for document in (None, [], "text", 2):
             with self.subTest(document=document):
@@ -477,18 +364,18 @@ class ReceiptTests(unittest.TestCase):
 
     def test_every_wrong_document_shape_is_refused_while_loading(self) -> None:
         member = "ci-validation.json"
-        good = schema.canonical(written_receipt(["alpha"])).encode()
+        good = schema.canonical(written_receipt()).encode()
 
         def load(*members: tuple[str, bytes]) -> dict:
             with patch("reuse_validation.subprocess.run", return_value=Mock(stdout=zip_of(*members))):
                 return reuse_validation.download_run_receipt(REPO, 7)
 
-        self.assertEqual(written_receipt(["alpha"]), load((member, good)))
+        self.assertEqual(written_receipt(), load((member, good)))
         for name, members in (
             ("duplicate key", [(member, good.replace(b'{', b'{"attempt":1,', 1))]),
             ("trailing content", [(member, good + b"{}")]),
             ("NaN", [(member, good.replace(b'"attempt":2', b'"attempt":NaN'))]),
-            ("not UTF-8", [(member, good.replace(b"alpha", b"\xff"))]),
+            ("not UTF-8", [(member, good.replace(b"digest", b"\xff"))]),
             ("over the size limit", [(member, good + b" " * reuse_validation.RUN_RECEIPT_MAX_BYTES)]),
             ("extra member", [(member, good), ("other.json", b"{}")]),
             ("another member", [("other.json", good)]),
@@ -498,11 +385,8 @@ class ReceiptTests(unittest.TestCase):
                 load(*members)
 
     def test_the_proof_covers_the_receipt(self) -> None:
-        proofs = {
-            proof_digest(TREE, BASE, "295", written_receipt(*lists)["digest"])
-            for lists in ([], [["alpha"]], [["beta"]], [[], ["alpha"]], [["alpha"], ["beta"]])
-        }
-        self.assertEqual(5, len(proofs))
+        proofs = {proof_digest(TREE, BASE, "295", written_receipt(attempt=attempt)["digest"]) for attempt in (1, 2, 3)}
+        self.assertEqual(3, len(proofs))
 
     def test_check_writes_reuse_output_and_original_run_link(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -518,93 +402,20 @@ class ReceiptTests(unittest.TestCase):
             }
             with patch.dict(os.environ, env), patch("sys.argv", ["reuse_validation.py", "check"]), \
                     patch("reuse_validation.check_validation",
-                          return_value=reuse_validation.Validation("295", "Matched.", (), "f" * 64)), \
+                          return_value=reuse_validation.Validation("295", "Matched.", "f" * 64)), \
                     patch("reuse_validation.superseded", side_effect=["", "Replaced.", OSError("no API")]), \
                     patch("reuse_validation.git_revision", return_value=TREE):
                 main()
                 proof = proof_digest(TREE, BASE, "295", "f" * 64)
                 self.assertRegex(proof, r"^[0-9a-f]{64}$")
-                self.assertEqual(output.read_text(encoding="utf-8"), f"reuse=true\nrun_id=295\nproof={proof}\nreduced=0\nlint=0\n")
+                self.assertEqual(output.read_text(encoding="utf-8"), f"reuse=true\nrun_id=295\nproof={proof}\n")
                 self.assertIn("https://github.com/owner/repo/actions/runs/295",
                               summary.read_text(encoding="utf-8"))
                 for case in ("the previous merge was replaced", "its run could not be read"):
                     with self.subTest(case):
                         output.unlink()
                         main()
-                        self.assertEqual(output.read_text(encoding="utf-8"), "reuse=false\nrun_id=\nproof=\nreduced=0\nlint=0\n")
-
-    def run_check(self, root: Path, found: reuse_validation.Validation, *options: str, unproved: str = "") -> tuple[str, str]:
-        """`check` run for real over what validation `found`; `(outputs, summary)`."""
-        event, output, summary = root / "event.json", root / "output", root / "summary"
-        event.write_text(json.dumps({"before": BASE}), encoding="utf-8")
-        for path in (output, summary):
-            path.write_text("", encoding="utf-8")
-        environment = {
-            "GITHUB_EVENT_PATH": str(event), "GITHUB_SHA": MERGE,
-            "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
-            "GITHUB_REPOSITORY": REPO, "GITHUB_SERVER_URL": "https://github.com",
-            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
-        }
-        with patch.dict(os.environ, environment), patch("sys.argv", ["reuse_validation.py", "check", *options]), \
-                patch("reuse_validation.check_validation", return_value=found), \
-                patch("reuse_validation.superseded", return_value=unproved), \
-                patch("reuse_validation.git_revision", return_value=TREE):
-            main()
-        return output.read_text(encoding="utf-8"), summary.read_text(encoding="utf-8")
-
-    def test_check_hands_over_the_packages_to_restore_only_when_it_grants_reuse(self) -> None:
-        granted = reuse_validation.Validation("295", "Matched.", ("alpha", "beta"), "f" * 64)
-        refused = reuse_validation.Validation("", "No receipt.")
-        for name, found, unproved, reuse, handed in (
-            ("a nonempty list", granted, "", "true", ["alpha", "beta"]),
-            ("an empty list", granted._replace(reduced_packages=()), "", "true", None),
-            ("no receipt", refused, "", "false", None),
-            ("an unproved previous merge", granted, "Replaced.", "false", None),
-        ):
-            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                listed = root / "reduced.json"
-                listed.write_text('["stale"]', encoding="utf-8")
-                output, summary = self.run_check(root, found, "--reduced-packages-out", str(listed), unproved=unproved)
-                self.assertIn(f"reuse={reuse}\n", output)
-                self.assertIn(f"reduced={len(handed or [])}\n", output)
-                self.assertEqual(handed, json.loads(listed.read_text(encoding="utf-8")) if listed.exists() else None)
-                self.assertEqual(bool(handed), "Linux work this push restores: `alpha`, `beta`" in summary)
-
-    def test_check_hands_over_the_packages_to_lint_again(self) -> None:
-        both = reuse_validation.Validation("295", "Matched.", ("alpha",), "f" * 64, ("beta",))
-        for name, found, unproved, handed in (
-            ("both lists", both, "", (["alpha"], ["beta"])),
-            ("only lint", both._replace(reduced_packages=()), "", (None, ["beta"])),
-            ("an unproved previous merge", both, "Replaced.", (None, None)),
-        ):
-            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                files = (root / "reduced.json", root / "lint.json")
-                for file in files:
-                    file.write_text('["stale"]', encoding="utf-8")
-                output, summary = self.run_check(
-                    root, found, "--reduced-packages-out", str(files[0]), "--lint-packages-out", str(files[1]),
-                    unproved=unproved,
-                )
-                read = tuple(json.loads(file.read_text(encoding="utf-8")) if file.exists() else None for file in files)
-                self.assertEqual(handed, read)
-                self.assertIn(f"reduced={len(handed[0] or [])}\nlint={len(handed[1] or [])}\n", output)
-                self.assertEqual(bool(handed[1]), "Linux lint this push runs again: `beta`" in summary)
-
-    def test_check_grants_nothing_when_it_cannot_hand_over_the_packages(self) -> None:
-        for reduced, lint, option in (
-            (("alpha",), (), None), ((), ("beta",), None),
-            (("alpha",), ("beta",), "--reduced-packages-out"), (("alpha",), ("beta",), "--lint-packages-out"),
-        ):
-            with self.subTest(reduced=reduced, lint=lint, option=option), tempfile.TemporaryDirectory() as temp:
-                listed = Path(temp) / "listed.json"
-                output, _ = self.run_check(
-                    Path(temp), reuse_validation.Validation("295", "Matched.", reduced, "f" * 64, lint),
-                    *([option, str(listed)] if option else []),
-                )
-                self.assertEqual("reuse=false\nrun_id=\nproof=\nreduced=0\nlint=0\n", output)
-                self.assertFalse(listed.exists())
+                        self.assertEqual(output.read_text(encoding="utf-8"), "reuse=false\nrun_id=\nproof=\n")
 
     def test_only_a_finished_run_of_the_previous_merge_vouches_for_it(self) -> None:
         def run(identifier: int, status: str = "completed", conclusion: str | None = "success") -> dict:

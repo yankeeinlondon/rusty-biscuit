@@ -591,7 +591,7 @@ def verify_cells(
     of the head when `base` is all zeros) is a candidate. Version-1 and -2
     notes are read as one observation per cell, version-3 and -4 notes as their
     observations. A version-4 note also holds lint command records, which
-    `ci-planner notes-helper` decides for this plan's Linux lint cells; an
+    `ci-planner notes-helper` decides for this plan's lint cells; an
     entry whose `outcome` is `command-pass` proves only that cell's Clippy. All candidates are gathered first and then resolved per
     `{package, environment, gate}`, so the outcome never depends on which
     environment or note was read first.
@@ -839,9 +839,8 @@ def _resolve(
     return accepted, rejections, blocked
 
 
-#: Whose notes may prove a Linux lint: Linux itself, and the native
-#: environments a plan can call eligible. The WSL2 guest lints nothing.
-LINT_ENVIRONMENTS = ("ubuntu-latest", *schema.NATIVE_LINT_ENVIRONMENTS)
+#: Whose notes may hold a lint. The WSL2 guest lints nothing.
+LINT_ENVIRONMENTS = ("macos-latest", "ubuntu-latest", "windows-latest")
 
 
 def _holds_commands(note_text: str) -> bool:
@@ -1157,10 +1156,10 @@ def _plan_keys(
     """The plan cells a candidate may stand in for, and whether it is narrowed.
 
     A narrowed result qualifies only for a plan cell with the identical
-    package, gate, `test_filter`, and kind. A `test-input` one is the one place
-    a receipt stands in for another environment (docs/cicd/test-inputs.md): the
-    accepted entry is keyed by the PLAN's environment while its evidence names
-    the host ref. A `test-code` one proves only the environment that ran it.
+    package, gate, `test_filter`, and kind. In a plan before version 14, which
+    gives a `test-input` cell to one environment, any environment's result
+    stands for it (docs/cicd/test-inputs.md); otherwise a result proves only
+    the environment that ran it.
     """
     cell = candidate.cell
     narrowing = schema.narrowing_of(cell)
@@ -1169,13 +1168,17 @@ def _plan_keys(
             ((planned["package"], planned["environment"], planned["gate"]), True)
             for planned in plan["cells"]
             if schema.narrowing_of(planned) == narrowing
-            and (narrowing[1] == "test-input" or planned["environment"] == candidate.environment)
+            and (planned["environment"] == candidate.environment or _input_tests_run_once(plan) and narrowing[1] == "test-input")
             and planned["package"] == cell["package"]
             and planned["gate"] == cell["gate"]
             and (planned["package"], planned["environment"], planned["gate"]) in wanted
         ]
     key = (cell["package"], candidate.environment, cell["gate"])
     return [(key, False)] if key in wanted else []
+
+
+def _input_tests_run_once(plan: dict[str, Any]) -> bool:
+    return plan["schema_version"] not in schema.REFINED_PLAN_SCHEMA_VERSIONS
 
 
 def _qualification(
@@ -1625,7 +1628,8 @@ def record_cells(
     proven = executed_backends(stage)
     required = required_backends(stage)
     # This host's own cell decides what its run was. Where the plan has none
-    # here, or one that runs no Cargo tests, a `test-input` cell of another environment is what ran: its
+    # here, or one that runs no Cargo tests, and gives a changed file's tests
+    # to one environment, a `test-input` cell of another environment is what ran: its
     # question does not depend on the OS, so the run is recorded WITH its
     # filter, and verification credits it to the plan's cell only
     # (docs/cicd/test-inputs.md). Without the filter it would read as this
@@ -1633,7 +1637,8 @@ def record_cells(
     asked = {
         (cell["package"], cell["gate"]): cell
         for cell in plan["cells"]
-        if cell["environment"] != environment and schema.filter_kind_of(cell) == "test-input"
+        if _input_tests_run_once(plan) and cell["environment"] != environment
+        and schema.filter_kind_of(cell) == "test-input"
     }
     asked.update({
         (cell["package"], cell["gate"]): cell

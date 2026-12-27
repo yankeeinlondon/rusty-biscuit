@@ -19,6 +19,7 @@ mod cutover;
 mod differential;
 mod documents;
 mod evaluate;
+mod evaluation_reads;
 mod execution;
 mod failure_report_delivery;
 mod failure_report_inputs;

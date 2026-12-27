@@ -1130,17 +1130,13 @@ class NarrowedEvidenceTests(EvidenceFixture):
             f"{cell['package']}/{cell['environment']}/{cell['gate']}": cell for cell in accepted
         }, rejections
 
-    def test_a_macos_narrowed_run_satisfies_the_planned_linux_cell(self) -> None:
-        self.add_note(
-            "macos-latest",
-            self.receipt("macos-latest", [self.receipt_cell("alpha", test_filter=self.NARROW)]),
-        )
-        accepted, _ = self.verify()
-        self.assertEqual(["alpha/ubuntu-latest/L1"], sorted(accepted))
-        cell = accepted["alpha/ubuntu-latest/L1"]
-        self.assertEqual(("local", self.NARROW), (cell["origin"], cell["test_filter"]))
-        self.assertEqual(f"{NOTES_PREFIX}/macos-latest", cell["evidence"]["ref"])
-        self.assertIn("on macos-latest", cell["measurements"])
+    def test_a_narrowed_run_satisfies_only_its_own_environments_cell(self) -> None:
+        for environment, satisfied in (("macos-latest", []), ("ubuntu-latest", ["alpha/ubuntu-latest/L1"])):
+            with self.subTest(environment=environment):
+                self.add_note(
+                    environment, self.receipt(environment, [self.receipt_cell("alpha", test_filter=self.NARROW)])
+                )
+                self.assertEqual(satisfied, sorted(self.verify()[0]))
 
     def test_a_test_code_filter_is_satisfied_only_by_its_own_environment_and_kind(self) -> None:
         self.write_narrowed_plan("test-code")
@@ -1178,8 +1174,8 @@ class NarrowedEvidenceTests(EvidenceFixture):
     def test_an_older_narrowed_run_is_refused_even_when_gate_inputs_match(self) -> None:
         older = self.head
         self.add_note(
-            "macos-latest",
-            self.receipt("macos-latest", [self.receipt_cell("alpha", test_filter=self.NARROW)]),
+            "ubuntu-latest",
+            self.receipt("ubuntu-latest", [self.receipt_cell("alpha", test_filter=self.NARROW)]),
             commit=older,
         )
         # A documentation change leaves alpha's gate inputs identical, which is
@@ -1301,11 +1297,8 @@ class ReceiptRecordingTests(EvidenceFixture):
             )
 
     def test_a_narrowed_test_input_run_is_recorded_with_its_filter(self) -> None:
-        # docs/cicd/test-inputs.md: the narrowed cell is planned on
-        # ubuntu-latest, run here on macOS, and recorded WITH its filter so it
-        # can never read as this host's whole tier. The planner gives such a
-        # package no other cell.
-        narrow = self.narrow_alpha("ubuntu-latest", "test-input", only=True)
+        # Without its filter it would read as this host's whole tier.
+        narrow = self.narrow_alpha("macos-latest", "test-input")
         self.assertEqual(
             {"alpha": (narrow, None), "beta": (None, None)}, self.recorded_on_macos()
         )
@@ -1322,8 +1315,8 @@ class ReceiptRecordingTests(EvidenceFixture):
                 self.narrow_alpha("ubuntu-latest", kind)
                 self.assertEqual((None, None), self.recorded_on_macos()["alpha"])
 
-    def narrow_alpha(self, environment: str, kind: str, *, only: bool = False) -> str:
-        """Narrow alpha's L1 cell on `environment`; `only` drops its others."""
+    def narrow_alpha(self, environment: str, kind: str) -> str:
+        """Narrow alpha's L1 cell on `environment`."""
         selectors = [{"binary_id": "alpha::l1", "match": "exact", "test": "docs::t"}]
         narrow = schema.selector_filter(selectors)
         plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
@@ -1332,9 +1325,6 @@ class ReceiptRecordingTests(EvidenceFixture):
                 continue
             if cell["environment"] == environment:
                 cell.update(test_filter=narrow, filter_kind=kind, selectors=selectors)
-            elif only and cell["environment"] == "macos-latest":
-                plan["cells"].remove(cell)
-                plan["builds"] = [record for record in plan["builds"] if record["key"] != cell["build"]]
         self.plan_path.write_text(schema.canonical(plan), encoding="utf-8")
         return narrow
 
@@ -1937,11 +1927,9 @@ COMMAND_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "command-record
 
 
 class LintCommandTests(ObservationFixture):
-    """A version-4 note's lint record against a plan's Linux lint cell, through
+    """A version-4 note's lint record against a plan's macOS lint cell, through
     the real `ci-planner notes-helper`. What makes a record qualify is held in
     `evidence-client/lib/tests/l1/lint_credit.rs`."""
-
-    NATIVE = {"macos-latest": {"state": "eligible"}, "windows-latest": {"state": "refused", "reason": "alpha compiles build.rs"}}
 
     def plan(self, **lint: object) -> dict:
         document = super().plan()
@@ -1952,9 +1940,8 @@ class LintCommandTests(ObservationFixture):
         document["event"] = "pull_request"
         document["packages"][0]["gates"] = ["lint", "L1"]
         cell = {
-            **self.plan_cell("alpha", "ubuntu-latest", "lint"),
+            **self.plan_cell("alpha", "macos-latest", "lint"),
             "compile_coverage_from": "lint",
-            "native_lint": self.NATIVE,
             **lint,
         }
         document["cells"].append(cell)
@@ -1991,15 +1978,15 @@ class LintCommandTests(ObservationFixture):
     def lint(self, accepted: list[dict]) -> dict | None:
         return next((entry for entry in accepted if entry["gate"] == "lint"), None)
 
-    def test_a_portable_macos_lint_satisfies_the_linux_cell_beside_the_notes_tests(self) -> None:
+    def test_a_macos_lint_satisfies_the_macos_cell_beside_the_notes_tests(self) -> None:
         self.assertEqual([], schema.validate_resolved_plan(self.plan()))
         record = self.record()
         self.add_note("macos-latest", self.note(record, observations=(self.observation("alpha"),)))
         accepted, rejections = self.verify()
         self.assertEqual([], rejections)
-        self.assertEqual(["alpha/macos-latest/L1", "alpha/ubuntu-latest/lint"], self.keys(accepted))
+        self.assertEqual(["alpha/macos-latest/L1", "alpha/macos-latest/lint"], self.keys(accepted))
         lint = self.lint(accepted)
-        self.assertEqual(("pass", "macos-latest"), (lint["outcome"], lint["supplied_by"]))
+        self.assertEqual("pass", lint["outcome"])
         self.assertEqual(
             {
                 "ref": "refs/notes/ci-local/macos-latest",
@@ -2009,11 +1996,11 @@ class LintCommandTests(ObservationFixture):
             lint["evidence"],
         )
 
-    def test_a_note_of_a_lint_alone_satisfies_the_linux_cell_and_no_test(self) -> None:
+    def test_a_note_of_a_lint_alone_satisfies_the_lint_cell_and_no_test(self) -> None:
         self.add_note("macos-latest", self.note(self.record()))
         accepted, rejections = self.verify()
         self.assertEqual([], rejections)
-        self.assertEqual(["alpha/ubuntu-latest/lint"], self.keys(accepted))
+        self.assertEqual(["alpha/macos-latest/lint"], self.keys(accepted))
 
     def publish_receipt(self, *arguments: str) -> tuple[int, str, dict | None]:
         """`publish-receipt` of the head's macOS note, and that note."""
@@ -2031,7 +2018,7 @@ class LintCommandTests(ObservationFixture):
         status, stderr, note = self.publish_receipt("--commands", str(commands))
         self.assertEqual(4, status, stderr)
         self.assertEqual((4, 0, 1), (note["schema_version"], len(note["observations"]), len(note["commands"])))
-        self.assertEqual(["alpha/ubuntu-latest/lint"], self.accepted_keys())
+        self.assertEqual(["alpha/macos-latest/lint"], self.accepted_keys())
 
     def test_a_publication_of_nothing_writes_no_note(self) -> None:
         commands = self.root / "commands.json"
@@ -2045,12 +2032,6 @@ class LintCommandTests(ObservationFixture):
                 status, stderr, note = self.publish_receipt("--commands", str(commands))
                 self.assertEqual((3, None), (status, note), stderr)
                 self.assertIn(reason, stderr)
-
-    def test_a_refused_environment_is_rejected_with_the_plans_reason(self) -> None:
-        self.add_note("windows-latest", self.note(self.record("windows-latest"), environment="windows-latest"))
-        accepted, rejections = self.verify()
-        self.assertEqual([], accepted)
-        self.assertTrue(any(r.startswith("native-lint-refused:") and "alpha compiles build.rs" in r for r in rejections), rejections)
 
     def test_a_wsl2_note_supplies_no_lint(self) -> None:
         self.add_note("wsl2-ubuntu", self.note(self.record("wsl2-ubuntu"), environment="wsl2-ubuntu"))

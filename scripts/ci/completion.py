@@ -30,9 +30,7 @@ python3 scripts/ci/completion.py \
 `--command-only` certifies a lint's Clippy command alone, for a developer
 machine whose lint is recorded: the record lists only the ordinary companion
 suites that recorded success, and one that did not run or did not pass is left
-for the cell to run. `--ran-on ENVIRONMENT` with it certifies a run on another
-environment, which the cell's `native_lint` must call eligible; that record
-names the environment the lint ran on and no companion.
+for the cell to run.
 
 ## Exit status
 
@@ -185,26 +183,17 @@ def cell_of(plan: Any, package: str, environment: str, gate: str) -> dict[str, A
     return cell
 
 
-def command_cell(cell: dict[str, Any], companions: dict[str, Any], ran_on: str) -> dict[str, Any]:
+def command_cell(cell: dict[str, Any], companions: dict[str, Any]) -> dict[str, Any]:
     """The part of a lint `cell` one local Clippy run proves, as a cell of its
     own: no maintenance check, and only the suites `companions` says passed.
 
-    `ran_on` names another environment the run was on, or is empty.
-
     ## Errors
 
-    Refuses a cell that runs no Clippy, and a run on an environment the plan
-    does not call eligible to stand for it.
+    Refuses a cell that runs no Clippy.
     """
     label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
     if cell["gate"] != "lint" or cell.get("companions_only") is True:
         raise refuse("completion-cell-unknown", f"{label} runs no Clippy, which is all --command-only certifies")
-    if ran_on and ran_on != cell["environment"]:
-        verdict = (cell.get("native_lint") or {}).get(ran_on) or {}
-        if verdict.get("state") != "eligible":
-            reason = verdict.get("reason", "the plan accepts no lint of that environment")
-            raise refuse("completion-cell-unknown", f"a lint on {ran_on} does not stand for {label}: {reason}")
-        return {**cell, "environment": ran_on, "companions": []}
     passed = [
         suite
         for suite in cell.get("companions", [])
@@ -1213,7 +1202,7 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
         else {}
     )
     if args.command_only:
-        cell = command_cell(cell, companions, args.ran_on)
+        cell = command_cell(cell, companions)
 
     manifest: dict[str, Any] | None = None
     problems: list[str] = []
@@ -1296,11 +1285,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="certify a lint's Clippy command and the companions that passed, not the whole cell",
     )
     parser.add_argument(
-        "--ran-on",
-        default="",
-        help="with --command-only, the environment the lint ran on when it is not the cell's",
-    )
-    parser.add_argument(
         "--root",
         type=Path,
         default=Path("."),
@@ -1340,9 +1324,6 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["selectors"]:
         return check_selectors(argv[1:])
     args = parse_args(argv)
-    if args.ran_on and not args.command_only:
-        print("completion-cell-unknown: --ran-on needs --command-only", file=sys.stderr)
-        return 2
     try:
         record = validate(args)
     except Refused as refusal:

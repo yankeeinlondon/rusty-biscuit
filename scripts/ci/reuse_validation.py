@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """Reuse PR CI only for the same tested tree and the same integration base.
 
-The receipt's artifact name finds it, and its one document says what the run
-left out. Both record the tree of the actual checkout, which `ci.yml` pins to
+The receipt's artifact name finds it, and its one document binds it. Both record the tree of the actual checkout, which `ci.yml` pins to
 the PR head (`TESTED_REVISION`: the revision the plan names and `ci-build` binds
 every archive to), never GitHub's synthetic merge. A merge commit on `main`
 matches only when its tree equals that head's tree, so a PR that was behind
 `main` gets normal CI after the merge: the merged tree was never tested.
 Only a completed, successful run of this repository's ci.yml can supply it.
 
-A pull request may run only part of a package's Linux work. The document's
-`reduced_packages` names those packages, and the push restores their Linux
-work in full. `lint_packages` names others whose Linux lint alone the push runs
-again, because no other system's lint may stand for it. A document that cannot
-be read or does not match earns nothing.
+A pull request's plan selects the same tests for every system, so what its run
+passed is all that Linux owes. A document that cannot be read or does not match
+earns nothing.
 """
 from __future__ import annotations
 
@@ -39,31 +36,24 @@ ENVIRONMENTS_PATH = ".github/ci/environments.json"
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 
 #: The run receipt a pull request's run uploads. Version 1 had no document, only
-#: a name, so it cannot say what the run left out and is not looked for.
+#: a name, and is not looked for.
 RUN_RECEIPT_SCHEMA_VERSION = 2
 RUN_RECEIPT_FILE = "ci-validation.json"
 RUN_RECEIPT_MAX_BYTES = 1_000_000
 RUN_RECEIPT_FIELDS = (
-    "schema_version", "tree", "base", "head", "run_id", "attempt", "reduced_packages",
-    "lint_packages", "digest",
+    "schema_version", "tree", "base", "head", "run_id", "attempt", "digest",
 )
-#: The first plan generation that can narrow a package's work.
-NARROWING_PLAN_SCHEMA_VERSION = 14
 
 
 class Validation(NamedTuple):
     """What a push may reuse; `run_id` is empty when it reuses nothing.
 
-    `reduced_packages` are the packages whose Linux work the reused run did
-    only in part, `lint_packages` those the push only lints there again, and
     `digest` is the receipt's own.
     """
 
     run_id: str
     reason: str
-    reduced_packages: tuple[str, ...] = ()
     digest: str = ""
-    lint_packages: tuple[str, ...] = ()
 
 
 def receipt_name(tree: str, base: str, head: str) -> str:
@@ -113,108 +103,17 @@ def validate_run_receipt(document: Any) -> list[str]:
     for field in ("run_id", "attempt"):
         if type(document[field]) is not int or document[field] < 1:
             problems.append(f"run receipt {field} must be a positive integer")
-    listed = [
-        _package_names(f"run receipt {field}", document[field]) for field in ("reduced_packages", "lint_packages")
-    ]
-    problems += [problem for found in listed for problem in found]
-    if not any(listed):
-        both = sorted({*document["reduced_packages"]} & {*document["lint_packages"]})
-        if both:
-            problems.append(f"run receipt lint_packages names {both[0]!r}, which reduced_packages also names")
     if not problems and document["digest"] != run_receipt_digest(document):
         problems.append("run receipt digest does not match its contents")
     return problems
 
 
-def _package_names(where: str, names: Any) -> list[str]:
-    if not isinstance(names, list):
-        return [f"{where} must be a list"]
-    # The names reach a job summary, so a control character is refused too.
-    problems = [
-        f"{where}[{index}] must be a non-empty printable string"
-        for index, name in enumerate(names)
-        if not isinstance(name, str) or not name.strip() or not name.isprintable()
-    ]
-    if not problems and names != sorted(set(names)):
-        problems.append(f"{where} must be sorted and unique")
-    return problems
-
-
-def plan_restorations(plan: Any, head: str) -> tuple[Any, list[str]]:
-    """What the push that merges `plan`'s run, made for `head`, owes Linux, as
-    `(reduced_packages, lint_packages)`; `validate_run_receipt` judges both.
-
-    `reduced_packages` are the ones the plan states and the ones whose Linux
-    lint another environment's lint stood for, which only a pull request
-    accepts. `lint_packages` are the rest whose Linux lint no lint of some
-    other environment may stand for (`lints_again`). A plan older than
-    `NARROWING_PLAN_SCHEMA_VERSION` judges no lint, so it lists neither.
-
-    ## Errors
-
-    Raises ``ValueError`` for a plan of an unreadable generation or another
-    head, and for a generation that can narrow but does not say what it did.
-    """
-    if not isinstance(plan, dict):
-        raise ValueError("the resolved plan must be an object")
-    for field in ("schema_version", "head"):
-        if field not in plan:
-            raise ValueError(f"the resolved plan has no {field}")
-    version = plan["schema_version"]
-    if type(version) is not int or version not in schema.READABLE_PLAN_SCHEMA_VERSIONS:
-        raise ValueError(f"the resolved plan's schema_version is {version!r}, which this tool does not read")
-    if plan["head"] != head:
-        raise ValueError(f"the resolved plan's head is {plan['head']!r}, not the recorded head {head}")
-    if version < NARROWING_PLAN_SCHEMA_VERSION:
-        if "reduced_packages" in plan:
-            raise ValueError(f"the version-{version} resolved plan carries reduced_packages, which it does not define")
-        return [], []
-    if "reduced_packages" not in plan:
-        raise ValueError(f"the version-{version} resolved plan has no reduced_packages")
-    stated = plan["reduced_packages"]
-    if not isinstance(stated, list) or not all(isinstance(name, str) for name in stated):
-        return stated, []
-    cells = plan.get("cells")
-    if not isinstance(cells, list) or not all(isinstance(cell, dict) for cell in cells):
-        raise ValueError("the resolved plan has no list of cells")
-    reduced = {*stated, *(cell["package"] for cell in cells if lint_supplier(cell))}
-    return sorted(reduced), sorted({cell["package"] for cell in cells if lints_again(cell)} - reduced)
-
-
-def lint_supplier(cell: dict[str, Any]) -> str:
-    """The other environment whose lint satisfied `cell`'s Clippy, or empty."""
-    for record in (cell.get("evidence"), cell.get("clippy_evidence")):
-        if isinstance(record, dict) and record.get("supplied_by"):
-            return record["supplied_by"]
-    return ""
-
-
-def lints_again(cell: dict[str, Any]) -> bool:
-    """Whether `cell` is a Linux lint that ran Clippy although some other
-    environment's lint was refused for it.
-
-    The refusal decides, not a recorded lint: the pre-push hook records no lint
-    the plan refuses, so a refused pass and no pass look the same here. A lint
-    that Linux's own evidence satisfied is left out, because no other system's
-    result was in question. A verdict that cannot be read counts as a refusal.
-    """
-    if (cell.get("environment"), cell.get("gate"), cell.get("execution")) != ("ubuntu-latest", "lint", "execute"):
-        return False
-    if cell.get("companions_only") or lint_supplier(cell):
-        return False
-    verdicts = cell.get("native_lint")
-    return not isinstance(verdicts, dict) or not verdicts or any(
-        not isinstance(verdict, dict) or verdict.get("state") != "eligible" for verdict in verdicts.values()
-    )
-
-
-def record_receipt(event: dict[str, Any], plan: Any, run_id: int, attempt: int) -> tuple[str, dict[str, Any]]:
+def record_receipt(event: dict[str, Any], run_id: int, attempt: int) -> tuple[str, dict[str, Any]]:
     """The receipt's artifact name and document.
 
     ## Errors
 
-    Raises ``ValueError`` if the checkout stops testing the event's PR head, or
-    if the plan does not say which packages it narrowed at that head.
+    Raises ``ValueError`` if the checkout stops testing the event's PR head.
     """
     pr = event["pull_request"]
     base, head = pr["base"]["sha"], pr["head"]["sha"]
@@ -222,11 +121,9 @@ def record_receipt(event: dict[str, Any], plan: Any, run_id: int, attempt: int) 
         raise ValueError("PR checkout does not match the pull request head")
     tree = git_revision("HEAD^{tree}")
     name = receipt_name(tree, base, head)
-    reduced, lint = plan_restorations(plan, head)
     document = {
         "schema_version": RUN_RECEIPT_SCHEMA_VERSION,
         "tree": tree, "base": base, "head": head, "run_id": run_id, "attempt": attempt,
-        "reduced_packages": reduced, "lint_packages": lint,
     }
     document["digest"] = run_receipt_digest(document)
     problems = validate_run_receipt(document)
@@ -318,7 +215,7 @@ def find_validation(
             return Validation("", f"The PR run's receipt was refused ({'; '.join(problems)}); running normal CI.")
         return Validation(
             run_id, "The tested PR tree and integration base match this push.",
-            tuple(document["reduced_packages"]), document["digest"], tuple(document["lint_packages"]),
+            document["digest"],
         )
     return Validation("", "No successful PR validation receipt matches this push.")
 
@@ -880,14 +777,14 @@ def _positive_environment_integer(name: str) -> int:
     return int(value)
 
 
-def record(plan_path: str) -> None:
+def record() -> None:
     """Write the run receipt and name its artifact, or fail and leave neither."""
     receipt = Path(RUN_RECEIPT_FILE)
     receipt.unlink(missing_ok=True)
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     try:
         name, document = record_receipt(
-            event, schema.loads_strict(Path(plan_path).read_text(encoding="utf-8")),
+            event,
             _positive_environment_integer("GITHUB_RUN_ID"),
             _positive_environment_integer("GITHUB_RUN_ATTEMPT"),
         )
@@ -902,21 +799,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("record", "check", "nightly-anchors", "certify"))
     parser.add_argument("--recheck", action="store_true", help="resolve anchors for a main re-check")
-    parser.add_argument("--plan", help="record, certify: the run's resolved plan")
+    parser.add_argument("--plan", help="certify: the run's resolved plan")
     parser.add_argument("--out", help="certify: directory the certification artifacts are written under")
     parser.add_argument("--gate-result", default="failure", help="certify: the final gate's result")
     parser.add_argument(
         "--wait-minutes", type=float, default=0.0,
         help="check: how long to wait for an unfinished PR run of the merged head",
-    )
-    parser.add_argument(
-        "--reduced-packages-out",
-        help="check: where the packages whose Linux work the push must restore are written as a JSON "
-        "list; no file means none",
-    )
-    parser.add_argument(
-        "--lint-packages-out",
-        help="check: where the packages whose Linux lint alone the push must run again are written, likewise",
     )
     args = parser.parse_args()
     if args.mode == "nightly-anchors":
@@ -936,13 +824,8 @@ def main() -> None:
         certify(args)
         return
     if args.mode == "record":
-        if args.plan is None:
-            parser.error("record requires --plan")
-        record(args.plan)
+        record()
         return
-    for path in (args.reduced_packages_out, args.lint_packages_out):
-        if path:
-            Path(path).unlink(missing_ok=True)
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     sha = os.environ["GITHUB_SHA"]
     found = check_validation(
@@ -961,29 +844,13 @@ def main() -> None:
             run_id, reason = "", unproved
         else:
             proof = proof_digest(git_revision("HEAD^{tree}"), event["before"], run_id, found.digest)
-    handed = ((found.reduced_packages, args.reduced_packages_out), (found.lint_packages, args.lint_packages_out))
-    if run_id and any(names and not path for names, path in handed):
-        # Granting reuse here would drop their Linux work without a trace.
-        run_id, proof = "", ""
-        reason = "This push owes some packages Linux work and this check cannot name them; running normal CI."
-    reduced, lint = (found.reduced_packages, found.lint_packages) if run_id else ((), ())
-    for names, path in handed:
-        if run_id and names:
-            Path(path).write_text(json.dumps(list(names)), encoding="utf-8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(
-            f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\nproof={proof}\n"
-            f"reduced={len(reduced)}\nlint={len(lint)}\n"
-        )
+        output.write(f"reuse={'true' if run_id else 'false'}\nrun_id={run_id}\nproof={proof}\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write(f"## PR validation reuse\n\n{reason}\n")
         if run_id:
             url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
             summary.write(f"\n[Original validation]({url})\n\nGit tree: `{git_revision('HEAD^{tree}')}`\n")
-        if reduced:
-            summary.write(f"\nLinux work this push restores: {', '.join(f'`{name}`' for name in reduced)}\n")
-        if lint:
-            summary.write(f"\nLinux lint this push runs again: {', '.join(f'`{name}`' for name in lint)}\n")
 
 
 if __name__ == "__main__":

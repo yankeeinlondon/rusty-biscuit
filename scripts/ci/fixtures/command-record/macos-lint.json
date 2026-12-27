@@ -2,18 +2,9 @@
   "plan": {
     "cells": [
       {
-        "environment": "ubuntu-latest",
+        "environment": "macos-latest",
         "execution": "execute",
         "gate": "lint",
-        "native_lint": {
-          "macos-latest": {
-            "state": "eligible"
-          },
-          "windows-latest": {
-            "reason": "alpha compiles build.rs",
-            "state": "refused"
-          }
-        },
         "package": "alpha",
         "reusable": true,
         "target_kinds": [

@@ -386,9 +386,9 @@ fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
 }
 
 /// [`MACOS_EXECUTING`](super::orchestration::MACOS_EXECUTING) with an
-/// executing Linux lint of `alpha`, which the plan calls `state` for macOS,
-/// and the build settings a lint's proof is compared with.
-fn with_native_lint(state: serde_json::Value) -> &'static str {
+/// executing macOS lint of `alpha` and the build settings a lint's proof is
+/// compared with.
+fn with_macos_lint() -> &'static str {
     let mut plan: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
     let shared: serde_json::Value =
         serde_json::from_str(include_str!("../../ci/fixtures/command-record/macos-lint.json")).unwrap();
@@ -399,16 +399,16 @@ fn with_native_lint(state: serde_json::Value) -> &'static str {
     plan["rust_toolchain"] = serde_json::json!("1.97.1");
     plan["packages"][0]["gates"] = serde_json::json!(["L1", "lint"]);
     plan["cells"].as_array_mut().unwrap().push(serde_json::json!({
-        "area": "pkg", "compile_coverage_from": "lint", "environment": "ubuntu-latest", "execution": "execute",
+        "area": "pkg", "compile_coverage_from": "lint", "environment": "macos-latest", "execution": "execute",
         "gate": "lint", "origin": "ci", "package": "alpha", "reusable": true, "state": "pending",
-        "selection_reason": "source change", "target_kinds": ["lib", "test"], "native_lint": {"macos-latest": state},
+        "selection_reason": "source change", "target_kinds": ["lib", "test"],
     }));
     Box::leak(plan.to_string().into_boxed_str())
 }
 
-/// A pull-request push of [`with_native_lint`] under `notes`.
-fn native_lint_push(state: serde_json::Value, gates: Gates) -> (crate::ci_push::PushOutcome, Fake) {
-    let plan = with_native_lint(state);
+/// A pull-request push of [`with_macos_lint`] under `notes`.
+fn macos_lint_push(gates: Gates) -> (crate::ci_push::PushOutcome, Fake) {
+    let plan = with_macos_lint();
     let mut fake = under("notes");
     fake.plans.insert(id(HEAD), plan);
     fake.gates = Gates { lint: true, plan_document: Some(plan), ..gates };
@@ -416,7 +416,7 @@ fn native_lint_push(state: serde_json::Value, gates: Gates) -> (crate::ci_push::
 }
 
 /// The records handed to `publish-receipt`, and what the qualifier decides
-/// about `alpha`'s Linux lint from them.
+/// about `alpha`'s macOS lint from them.
 fn noted_lint(fake: &Fake) -> (Vec<evidence_client::contracts::CommandRecord>, evidence_client::qualification::CellDecision) {
     use evidence_client::canonical::load_strict;
     use evidence_client::qualification::{Plan, decide_lint};
@@ -432,17 +432,17 @@ fn noted_lint(fake: &Fake) -> (Vec<evidence_client::contracts::CommandRecord>, e
     let plan = Plan::from_value(&load_strict(&fake.reviewed[0], usize::MAX).unwrap(), "plan").unwrap();
     let located: Vec<_> = records.iter().map(|record| (record.clone(), "refs/notes/ci-local/macos-latest".to_owned())).collect();
     let head = evidence_client::git_inputs::ObjectId(HEAD.to_owned());
-    let cell = cell_key("alpha", "ubuntu-latest", "lint");
+    let cell = cell_key("alpha", "macos-latest", "lint");
     let (decision, _) =
         evidence_client::git_inputs::read_now(decide_lint(&plan, &head, &cell, &located, &super::bucket::FakeGit)).unwrap();
     (records, decision)
 }
 
-/// Under `notes` a macOS push records the lint it ran, as a macOS lint, and
-/// the verifier's own decision credits it to the Linux cell.
+/// Under `notes` a macOS push records the lint it ran, and the verifier's own
+/// decision credits it to the macOS cell.
 #[test]
-fn a_notes_push_publishes_a_portable_lint_that_satisfies_the_linux_cell() {
-    let (outcome, fake) = native_lint_push(serde_json::json!({"state": "eligible"}), Gates::default());
+fn a_notes_push_publishes_a_macos_lint_that_satisfies_the_macos_cell() {
+    let (outcome, fake) = macos_lint_push(Gates::default());
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(gates(&fake).1["BISCUIT_CI_STAGE_PUBLIC_PROOF"], "commands", "a note cites no listing");
     let (records, decision) = noted_lint(&fake);
@@ -450,38 +450,25 @@ fn a_notes_push_publishes_a_portable_lint_that_satisfies_the_linux_cell() {
     assert_eq!(records[0].observation.body().environment, "macos-latest", "recorded where it ran");
     assert_eq!(records[0].members.len(), 2, "{:?}", records[0].members.keys());
     assert_eq!(decision.state, evidence_client::CellState::Accepted, "{decision:?}");
-    let evidence = decision.evidence.expect("evidence");
-    assert_eq!(evidence.get("supplied_by").and_then(|name| name.as_str()), Some("macos-latest"));
+    assert!(decision.evidence.is_some(), "{decision:?}");
     assert!(super::bucket::pending_bundles(&fake).is_empty(), "nothing is staged for a bucket");
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
 }
 
 #[test]
-fn a_failed_native_lint_is_recorded_and_credits_nothing() {
+fn a_failed_lint_is_recorded_and_credits_nothing() {
     let failing = Gates { code: 1, lint_fails: true, ..Gates::default() };
-    let (_, fake) = native_lint_push(serde_json::json!({"state": "eligible"}), failing);
+    let (_, fake) = macos_lint_push(failing);
     let (records, decision) = noted_lint(&fake);
     assert_eq!(records[0].observation.body().outcome, "fail");
     assert_ne!(decision.state, evidence_client::CellState::Accepted);
     assert!(decision.evidence.is_none(), "{decision:?}");
 }
 
-#[test]
-fn a_lint_the_plan_refuses_here_is_not_recorded_and_the_tests_still_are() {
-    let refused = serde_json::json!({"state": "refused", "reason": "alpha/build.rs: a build script runs on the host"});
-    let (outcome, fake) = native_lint_push(refused, Gates::default());
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(fake.published_commands.is_empty());
-    assert_eq!(fake.published.len(), 1);
-}
-
 /// A lint that cannot be recorded costs the lint, never the test receipt.
 #[test]
 fn a_withheld_lint_build_leaves_the_receipt_published() {
-    let (outcome, fake) = native_lint_push(
-        serde_json::json!({"state": "eligible"}),
-        Gates { build_env: r#"{"CARGO_PROFILE_DEV_OPT_LEVEL":"3"}"#, ..Gates::default() },
-    );
+    let (outcome, fake) = macos_lint_push(Gates { build_env: r#"{"CARGO_PROFILE_DEV_OPT_LEVEL":"3"}"#, ..Gates::default() });
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(fake.published_commands.is_empty());
     assert_eq!(fake.published.len(), 1);
@@ -499,10 +486,10 @@ enum Beside {
     Nothing,
 }
 
-/// A fake whose branch push runs `alpha`'s portable Linux lint on macOS
+/// A fake whose branch push runs `alpha`'s macOS lint
 /// under `authority`, with every proof generation enabled off `notes`.
 fn lint_run(authority: &str, beside: Beside, gates: Gates) -> Fake {
-    let mut plan: serde_json::Value = serde_json::from_str(with_native_lint(serde_json::json!({"state": "eligible"}))).unwrap();
+    let mut plan: serde_json::Value = serde_json::from_str(with_macos_lint()).unwrap();
     if beside == Beside::Nothing {
         plan["cells"].as_array_mut().unwrap().retain(|cell| cell["gate"] == "lint");
         plan["packages"][0]["gates"] = serde_json::json!(["lint"]);
@@ -642,7 +629,7 @@ fn a_lint_outlives_tests_that_cannot_be_made_public(
 }
 
 /// Nothing is published for a lint whose build cannot be stated or that the
-/// plan does not accept from this host.
+/// plan gives another environment alone.
 #[rstest]
 #[case::notes("notes")]
 #[case::r2("r2")]
@@ -654,11 +641,11 @@ fn a_lint_alone_that_proves_nothing_is_not_recorded(#[case] authority: &str) {
     assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
     assert_eq!(fake.inbox_attempts, 0);
 
-    let mut refused = lint_run(authority, Beside::Nothing, Gates::default());
-    let mut plan: serde_json::Value = serde_json::from_str(refused.plans[&id(HEAD)]).unwrap();
-    plan["cells"][0]["native_lint"]["macos-latest"] = serde_json::json!({"state": "refused", "reason": "alpha/build.rs"});
-    refused.plans.insert(id(HEAD), Box::leak(plan.to_string().into_boxed_str()));
-    let (outcome, fake) = push(refused, "strict", None, &feature(HEAD));
+    let mut elsewhere = lint_run(authority, Beside::Nothing, Gates::default());
+    let mut plan: serde_json::Value = serde_json::from_str(elsewhere.plans[&id(HEAD)]).unwrap();
+    plan["cells"][0]["environment"] = serde_json::json!("ubuntu-latest");
+    elsewhere.plans.insert(id(HEAD), Box::leak(plan.to_string().into_boxed_str()));
+    let (outcome, fake) = push(elsewhere, "strict", None, &feature(HEAD));
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::EmptyManifest)), "{:#?}", outcome.diagnostics);
     assert!(fake.published_commands.is_empty() && bundle_gates(&fake).is_empty());
 }
@@ -817,29 +804,20 @@ fn another_environments_cell_is_bound_only_where_this_host_can_satisfy_it() {
         assert_eq!(selected.cells, expected, "{why}");
         assert_eq!(selected.filters.len(), expected.len(), "{why}");
     }
+    for (version, expected) in [(13, &bound[..]), (14, &[]), (15, &[])] {
+        let plan = serde_json::json!({"schema_version": version, "head": HEAD, "cells": [reader(none.clone())]});
+        let selected = crate::ci_push::capture::selection(plan.to_string().as_bytes(), "macos-latest").unwrap();
+        assert_eq!(selected.cells, expected, "a version-{version} plan");
+    }
 }
 
-/// A Linux lint is bound here only where the plan says this environment's
-/// lint checks the same code and the cell still runs Clippy.
+/// A lint proves only the environment it ran on.
 #[test]
-fn another_environments_lint_is_bound_only_where_the_plan_accepts_this_ones() {
-    let eligible = serde_json::json!({"native_lint": {"macos-latest": {"state": "eligible"}}});
-    let with = |extra: serde_json::Value| {
-        let mut cell = plan_cell("alpha", "ubuntu-latest", "lint", eligible.clone());
-        cell.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        cell
-    };
-    let bound = [cell_key("alpha", "ubuntu-latest", "lint")];
-    for (why, cell, expected) in [
-        ("eligible", with(serde_json::json!({})), &bound[..]),
-        ("no verdict", plan_cell("alpha", "ubuntu-latest", "lint", serde_json::json!({})), &[]),
-        ("refused here", with(serde_json::json!({"native_lint": {"macos-latest": {"state": "refused", "reason": "x"}}})), &[]),
-        ("eligible elsewhere", with(serde_json::json!({"native_lint": {"windows-latest": {"state": "eligible"}}})), &[]),
-        ("Clippy already satisfied", with(serde_json::json!({"companions_only": true})), &[]),
-        ("already reused", with(serde_json::json!({"execution": "reuse", "evidence": {"outcome": "pass"}})), &[]),
-    ] {
-        assert_eq!(selection_of(vec![cell]).cells, expected, "{why}");
-    }
+fn another_environments_lint_is_never_bound_here() {
+    let lint = |environment: &str| plan_cell("alpha", environment, "lint", serde_json::json!({}));
+    let selected = selection_of(vec![lint("ubuntu-latest"), lint("macos-latest"), lint("windows-latest")]);
+    assert_eq!(selected.cells, [cell_key("alpha", "macos-latest", "lint")]);
+    assert!(selection_of(vec![lint("ubuntu-latest")]).cells.is_empty());
 }
 
 /// A Node companion suite installs its dependencies into the private

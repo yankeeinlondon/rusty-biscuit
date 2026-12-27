@@ -25,6 +25,11 @@ fixtures are rewritten in the same change.
 `hosted-cell/` is a single hosted cell's observation, completion record,
 expected listing, and JUnit report, kept as an input fixture.
 
+`macos-push/` is the staging manifest of one real macOS push, reduced to a
+few packages. It includes the `archive-portability` results the hook's
+archive-path guard stages for a package no plan holds
+([recording.md](recording.md#results-outside-the-plan)).
+
 `hosted/emit/` holds two hosted cells (a pass with its completion record, a
 failure without one) and the envelope `hosted_observations.py emit` wrote for
 each; the `hosted` tests require `hosted emit` to write the same bytes.

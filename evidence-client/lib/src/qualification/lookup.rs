@@ -1,16 +1,20 @@
-//! `EvidenceClient::evaluate`: candidate discovery by R2 point lookups,
-//! then [`super::decide`].
+//! `EvidenceClient::evaluate`: candidate discovery in the bucket, then
+//! [`super::decide`].
 //!
-//! Every read is a point `get` or `head`; nothing lists. A main reader
-//! consults `main/`; a verified same-repository pull-request reader
-//! consults `main/`, `prs/{number}/`, and its source branch's digest, and
-//! collects every candidate before deciding, so a failure in its own prefix
-//! is never hidden by a pass on main. Each index's version (or absence) is
-//! recorded and rechecked before the result is returned; a change reruns
-//! the evaluation, at most [`FRESHNESS_ROUNDS`] times.
+//! Each consulted scope's indexes are listed once, the keys the request
+//! probes are matched against the listing here, and only the ones that
+//! exist are fetched, [`PARALLEL_READS`] at a time. A main reader consults
+//! `main/`; a verified same-repository pull-request reader consults `main/`,
+//! `prs/{number}/`, and its source branch's digest, and collects every
+//! candidate before deciding, so a failure in its own prefix is never hidden
+//! by a pass on main. The scopes are listed again before the result is
+//! returned; a probed key whose version (or absence) differs reruns the
+//! evaluation, at most [`FRESHNESS_ROUNDS`] times.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 
 use crate::canonical::{Json, Object};
 use crate::client::Services;
@@ -23,6 +27,7 @@ use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity
 use crate::promotion::Forge;
 use crate::provenance::DiscoveryBudget;
 use crate::keys::{CellCoordinates, CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
+use crate::retention::scan::list_all;
 use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
 
 use super::inbox::{InboxReader, InboxSnapshot, VerifiedInbox, parsed, references};
@@ -36,6 +41,9 @@ use super::{
 
 /// Evaluation rounds before a result that keeps changing is unavailable.
 pub const FRESHNESS_ROUNDS: u32 = 3;
+
+/// Requests one evaluation has in flight at once.
+const PARALLEL_READS: usize = 16;
 
 /// Where a missing blob was expected, in a report-unavailable reason.
 const STORE: &str = "the evidence store";
@@ -119,6 +127,7 @@ pub async fn evaluate_sources(
     let mut reader = store.map(|store| Reader {
         store, keys: Keys::new(context), context, blobs: HashMap::new(), commands, keep_attachments: false,
     });
+    let mut indexes = Indexes::new(&Keys::new(context), scopes.iter().flat_map(|scope| lookups.iter().map(move |lookup| (scope, lookup))))?;
     let mut budget = DiscoveryBudget::default();
     for round in 1..=FRESHNESS_ROUNDS {
         if let Some(reader) = &mut reader {
@@ -154,12 +163,10 @@ pub async fn evaluate_sources(
         let mut found = Found::default();
         let durable = async {
             let reader = reader.as_mut().ok_or_else(|| EvidenceError::Unavailable("no bucket reader is configured".to_owned()))?;
-            for scope in &scopes {
-                for lookup in &lookups {
-                    reader.read_index(scope, lookup, &mut found).await?;
-                }
-            }
-            Ok::<_, EvidenceError>(())
+            indexes.list(reader.store).await?;
+            let probed: Vec<(&Scope, &Lookup)> =
+                scopes.iter().flat_map(|scope| lookups.iter().map(move |lookup| (scope, lookup))).collect();
+            reader.read_indexes(&indexes, &probed, &mut found).await
         }.await;
         if let Err(error) = durable {
             if inbox.is_none() {
@@ -246,7 +253,7 @@ pub async fn evaluate_sources(
                 }
             }
         }
-        let unchanged = match reader.unchanged(&found.consulted).await {
+        let unchanged = match reader.unchanged(&indexes, &found.consulted).await {
             Ok(unchanged) => unchanged,
             Err(error) if inbox.is_none() => return Err(error),
             Err(error) => {
@@ -446,9 +453,8 @@ pub async fn input_descriptors(
 }
 
 /// The lookups of each resolved cell: its [`input_descriptors`], with a
-/// `test-input` key probed in all four environments unless the cell is
-/// maintenance-bearing, and a lint key in each environment the cell has a
-/// [`PlannedCell::native_lint`] verdict for, so a refusal can be reported.
+/// `test-input` key probed in all four environments, for a plan whose
+/// input tests run once, unless the cell is maintenance-bearing.
 async fn lookups(
     git: &dyn GitObjects,
     request: &VerificationRequest,
@@ -481,6 +487,72 @@ async fn lookups(
     Ok(by_key.into_values().collect())
 }
 
+/// The index keys an evaluation probes, and which of them the last listing
+/// found.
+struct Indexes {
+    /// Every probed key, by scope label.
+    probed: BTreeMap<String, BTreeSet<ObjectKey>>,
+    present: BTreeMap<ObjectKey, ETag>,
+}
+
+impl Indexes {
+    fn new<'a>(keys: &Keys, probes: impl Iterator<Item = (&'a Scope, &'a Lookup)>) -> Result<Self, EvidenceError> {
+        let mut probed: BTreeMap<String, BTreeSet<ObjectKey>> = BTreeMap::new();
+        for (scope, lookup) in probes {
+            probed.entry(scope.label()).or_default().insert(keys.cell_index(scope, &lookup.cell, &lookup.inputs)?);
+        }
+        Ok(Self { probed, present: BTreeMap::new() })
+    }
+
+    /// Lists each scope from the longest prefix its probed keys share, so a
+    /// request for one package does not page through every other one.
+    async fn versions(&self, store: &dyn ObjectStore) -> Result<BTreeMap<ObjectKey, ETag>, EvidenceError> {
+        let prefixes: Vec<ObjectKey> = self.probed.values().filter_map(shared_prefix).collect();
+        let listings = in_parallel(prefixes.iter().map(|prefix| list_all(store, prefix)).collect()).await?;
+        Ok(listings
+            .into_iter()
+            .flatten()
+            .filter(|meta| self.contains(&meta.key))
+            .map(|meta| (meta.key, meta.etag))
+            .collect())
+    }
+
+    async fn list(&mut self, store: &dyn ObjectStore) -> Result<(), EvidenceError> {
+        self.present = self.versions(store).await?;
+        Ok(())
+    }
+
+    fn contains(&self, key: &ObjectKey) -> bool {
+        self.probed.values().any(|keys| keys.contains(key))
+    }
+}
+
+/// The longest prefix every key of a sorted set shares.
+fn shared_prefix(keys: &BTreeSet<ObjectKey>) -> Option<ObjectKey> {
+    let (first, last) = (&keys.first()?.0, &keys.last()?.0);
+    let shared = first.chars().zip(last.chars()).take_while(|(one, other)| one == other).map(|(shared, _)| shared);
+    Some(ObjectKey(shared.collect()))
+}
+
+/// The outputs of `reads` in the order given, whatever order they complete
+/// in, with at most [`PARALLEL_READS`] running. The error returned is the
+/// first in that order.
+async fn in_parallel<T, F>(reads: Vec<F>) -> Result<Vec<T>, EvidenceError>
+where
+    F: Future<Output = Result<T, EvidenceError>>,
+{
+    stream::iter(reads).buffered(PARALLEL_READS).try_collect().await
+}
+
+/// What a listed index led to.
+enum IndexRead {
+    /// Deleted since it was listed.
+    Vanished,
+    /// It or its revision exists and does not validate.
+    Unreadable(ETag, String),
+    Record { version: ETag, revision: ObjectKey, record: Box<CellRecord> },
+}
+
 /// What one round read.
 #[derive(Default)]
 struct Found {
@@ -508,7 +580,7 @@ impl Found {
                 if cell.cell == lookup.cell && cell.inputs == inputs {
                     matched.entry((&cell.cell.package, &cell.cell.gate)).or_default().extend(lookup.found_for.iter().cloned());
                     let commanded: Vec<&CellKey> =
-                        lookup.found_for.iter().filter(|cell| cell.gate == "lint" || cell.gate == "check").collect();
+                        lookup.found_for.iter().filter(|cell| commanded(cell)).collect();
                     if commanded.is_empty() {
                         continue;
                     }
@@ -641,6 +713,16 @@ impl Availability for StoredAvailability<'_> {
     }
 }
 
+/// A complete pass: the only test observation whose blobs are fetched.
+fn proves(observation: &Observation) -> bool {
+    observation.run_completion() == "complete" && observation.completion() == "complete" && observation.outcome() == "pass"
+}
+
+/// Whether `cell` is a lint or check, decided from command observations.
+fn commanded(cell: &CellKey) -> bool {
+    cell.gate == "lint" || cell.gate == "check"
+}
+
 struct Reader<'a> {
     store: &'a dyn ObjectStore,
     keys: Keys,
@@ -682,64 +764,124 @@ impl Reader<'_> {
         }
     }
 
-    async fn read_index(&mut self, scope: &Scope, lookup: &Lookup, found: &mut Found) -> Result<(), EvidenceError> {
-        let key = self.keys.cell_index(scope, &lookup.cell, &lookup.inputs)?;
-        let integrity = |found: &mut Found, reason: String| {
-            found
-                .integrity
-                .push((lookup.found_for.clone(), format!("malformed-record: {}: {reason}", key.0)));
-        };
-        let read = self.get(&key, CONTROL_DOCUMENT_LIMIT as u64).await?;
-        found
-            .consulted
-            .insert(key.clone(), read.as_ref().map(|(etag, _)| etag.clone()));
-        let Some((_, bytes)) = read else {
-            return Ok(());
+    /// The records of `probed`'s indexes, added to `found` in the order
+    /// given. A key `indexes` did not list is recorded as absent.
+    async fn read_indexes(
+        &mut self, indexes: &Indexes, probed: &[(&Scope, &Lookup)], found: &mut Found,
+    ) -> Result<(), EvidenceError> {
+        let mut present = Vec::new();
+        for (scope, lookup) in probed {
+            let key = self.keys.cell_index(scope, &lookup.cell, &lookup.inputs)?;
+            if indexes.present.contains_key(&key) {
+                present.push((key, *scope, *lookup));
+            } else {
+                found.consulted.insert(key, None);
+            }
+        }
+        let reads = in_parallel(present.iter().map(|(key, scope, lookup)| self.read_index(key, scope, lookup)).collect()).await?;
+        let digests: Vec<String> = reads
+            .iter()
+            .zip(&present)
+            .filter_map(|(read, (_, _, lookup))| match read {
+                IndexRead::Record { record, .. } => Some(self.proof_blobs(record, lookup)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        self.fetch_blobs(digests).await?;
+        for (read, (key, _, lookup)) in reads.into_iter().zip(present) {
+            let version = match read {
+                IndexRead::Vanished => None,
+                IndexRead::Unreadable(version, reason) => {
+                    found.integrity.push((lookup.found_for.clone(), format!("malformed-record: {}: {reason}", key.0)));
+                    Some(version)
+                }
+                IndexRead::Record { version, revision, record } => {
+                    self.add_record(&record, &key, &revision, lookup, found).await?;
+                    Some(version)
+                }
+            };
+            found.consulted.insert(key, version);
+        }
+        Ok(())
+    }
+
+    async fn read_index(&self, key: &ObjectKey, scope: &Scope, lookup: &Lookup) -> Result<IndexRead, EvidenceError> {
+        let Some((version, bytes)) = self.get(key, CONTROL_DOCUMENT_LIMIT as u64).await? else {
+            return Ok(IndexRead::Vanished);
         };
         let bytes = match bytes {
             Ok(bytes) => bytes,
-            Err(reason) => {
-                integrity(found, reason);
-                return Ok(());
-            }
+            Err(reason) => return Ok(IndexRead::Unreadable(version, reason)),
         };
         let index = match CellIndex::load(&bytes) {
             Ok(index) => index,
             Err(error @ DocumentError::Incompatible { .. }) => return Err(error.into_stored_error(&key.0)),
-            Err(error) => {
-                integrity(found, error.to_string());
-                return Ok(());
-            }
+            Err(error) => return Ok(IndexRead::Unreadable(version, error.to_string())),
         };
-        let expected = match index.revision_key(&self.keys, scope, &lookup.cell, &lookup.inputs, &key) {
+        let revision = match index.revision_key(&self.keys, scope, &lookup.cell, &lookup.inputs, key) {
             Ok(revision) => revision,
-            Err(EvidenceError::Malformed { reason, .. }) => {
-                integrity(found, reason);
-                return Ok(());
-            }
+            Err(EvidenceError::Malformed { reason, .. }) => return Ok(IndexRead::Unreadable(version, reason)),
             Err(error) => return Err(error),
         };
-        let revision = match self.get(&expected, RECORD_SIZE_LIMIT as u64).await? {
+        let bytes = match self.get(&revision, RECORD_SIZE_LIMIT as u64).await? {
             None => {
-                integrity(found, format!("names revision {}, which is absent", expected.0));
-                return Ok(());
+                return Ok(IndexRead::Unreadable(version, format!("names revision {}, which is absent", revision.0)));
             }
             Some((_, Err(reason))) => {
-                integrity(found, format!("revision {}: {reason}", expected.0));
-                return Ok(());
+                return Ok(IndexRead::Unreadable(version, format!("revision {}: {reason}", revision.0)));
             }
             Some((_, Ok(bytes))) => bytes,
         };
-        let record = match index.verify_record(&revision, self.context.repository_id, scope, &lookup.cell, &lookup.inputs) {
-            Ok(record) => record,
-            Err(error @ DocumentError::Incompatible { .. }) => return Err(error.into_stored_error(&expected.0)),
-            Err(error) => {
-                integrity(found, format!("revision {}: {error}", expected.0));
-                return Ok(());
+        match index.verify_record(&bytes, self.context.repository_id, scope, &lookup.cell, &lookup.inputs) {
+            Ok(record) => Ok(IndexRead::Record { version, revision, record: Box::new(record) }),
+            Err(error @ DocumentError::Incompatible { .. }) => Err(error.into_stored_error(&revision.0)),
+            Err(error) => Ok(IndexRead::Unreadable(version, format!("revision {}: {error}", revision.0))),
+        }
+    }
+
+    /// The blobs [`Self::attach`] and [`Self::read_commands`] will ask for.
+    fn proof_blobs(&self, record: &CellRecord, lookup: &Lookup) -> Vec<String> {
+        let tests = record.groups().iter().flat_map(|group| group.observations()).filter(|observation| proves(observation));
+        let mut blobs: Vec<String> = tests
+            .flat_map(|observation| record.attachments_of(observation.id()))
+            .filter(|attachment| {
+                !matches!(attachment.reference_kind, ReferenceKind::CommandStatus | ReferenceKind::CommandCompletion)
+            })
+            .filter_map(|attachment| attachment.proof())
+            .map(|blob| blob.sha256.clone())
+            .collect();
+        if self.commands && lookup.found_for.iter().any(commanded) {
+            let commands = record.command_groups().iter().flat_map(|group| group.observations());
+            blobs.extend(
+                commands
+                    .filter(|observation| observation.body().outcome == "pass")
+                    .flat_map(|observation| record.attachments_of(observation.id()))
+                    .filter_map(|attachment| attachment.proof())
+                    .map(|blob| blob.sha256.clone()),
+            );
+        }
+        blobs
+    }
+
+    /// Reads the blobs not yet read in this evaluation, each once.
+    async fn fetch_blobs(&mut self, digests: impl IntoIterator<Item = String>) -> Result<(), EvidenceError> {
+        let mut wanted = Vec::new();
+        for digest in digests.into_iter().collect::<BTreeSet<_>>() {
+            if !self.blobs.contains_key(&digest) {
+                wanted.push(digest);
             }
-        };
+        }
+        let read = in_parallel(wanted.iter().map(|digest| self.read_blob(digest)).collect()).await?;
+        self.blobs.extend(wanted.into_iter().zip(read));
+        Ok(())
+    }
+
+    async fn add_record(
+        &mut self, record: &CellRecord, key: &ObjectKey, revision: &ObjectKey, lookup: &Lookup, found: &mut Found,
+    ) -> Result<(), EvidenceError> {
         let header = record.header();
-        self.attach(&record, found).await?;
+        self.attach(record, found).await?;
         if self.keep_attachments {
             for observation in record.groups().iter().flat_map(|group| group.observations()) {
                 let kept = found.attachments.entry(observation.id().to_owned()).or_default();
@@ -751,7 +893,7 @@ impl Reader<'_> {
             }
         }
         if self.commands {
-            self.read_commands(&record, &key, &expected, lookup, found).await?;
+            self.read_commands(record, key, revision, lookup, found).await?;
         }
         for group in record.groups() {
             let mut collection = Object::new();
@@ -783,7 +925,7 @@ impl Reader<'_> {
                 rank: 0,
                 source: Source::Record {
                     index_key: key.0.clone(),
-                    revision: expected.0.clone(),
+                    revision: revision.0.clone(),
                 },
                 document: CandidateDocument::Value(Json::Object(collection)),
                 found_for: lookup.found_for.clone(),
@@ -798,8 +940,7 @@ impl Reader<'_> {
     async fn attach(&mut self, record: &CellRecord, found: &mut Found) -> Result<(), EvidenceError> {
         for group in record.groups() {
             for observation in group.observations() {
-                let complete = observation.run_completion() == "complete" && observation.completion() == "complete";
-                if !complete || observation.outcome() != "pass" {
+                if !proves(observation) {
                     continue;
                 }
                 for attachment in record.attachments_of(observation.id()) {
@@ -840,8 +981,7 @@ impl Reader<'_> {
         lookup: &Lookup,
         found: &mut Found,
     ) -> Result<(), EvidenceError> {
-        let cells: Vec<&CellKey> =
-            lookup.found_for.iter().filter(|cell| cell.gate == "lint" || cell.gate == "check").collect();
+        let cells: Vec<&CellKey> = lookup.found_for.iter().filter(|cell| commanded(cell)).collect();
         if cells.is_empty() {
             return Ok(());
         }
@@ -887,15 +1027,19 @@ impl Reader<'_> {
         if let Some(known) = self.blobs.get(sha256) {
             return Ok(known.clone());
         }
+        let read = self.read_blob(sha256).await?;
+        self.blobs.insert(sha256.to_owned(), read.clone());
+        Ok(read)
+    }
+
+    async fn read_blob(&self, sha256: &str) -> Result<Option<(ETag, Vec<u8>)>, EvidenceError> {
         let key = self.keys.blob(sha256)?;
-        let read = match self.get(&key, MEMBER_LIMIT as u64).await? {
+        Ok(match self.get(&key, MEMBER_LIMIT as u64).await? {
             None | Some((_, Err(_))) => None,
             // The resolver checks these bytes against the observation's own
             // digest; a blob whose bytes are not its name proves nothing.
             Some((etag, Ok(bytes))) => (biscuit_hash::sha256_hash_bytes(&bytes) == sha256).then_some((etag, bytes)),
-        };
-        self.blobs.insert(sha256.to_owned(), read.clone());
-        Ok(read)
+        })
     }
 
     /// Reads `legacy/<environment>/<tree>.json`; `true` when it exists.
@@ -946,15 +1090,25 @@ impl Reader<'_> {
         Ok(true)
     }
 
-    /// Whether every consulted key still has the version it was read at.
-    async fn unchanged(&self, consulted: &BTreeMap<ObjectKey, Option<ETag>>) -> Result<bool, EvidenceError> {
-        for (key, etag) in consulted {
-            let now = self.store.head(key).await?.map(|meta| meta.etag);
-            if &now != etag {
-                return Ok(false);
-            }
+    /// Whether every probed index has the version (or absence) `indexes`
+    /// listed before the round read it, and every other consulted key the
+    /// version it was read at.
+    ///
+    /// The two listings are compared with each other: every index version is
+    /// written once, so a key both report at one version held it when it was
+    /// read. An index that was listed and then read as absent changed.
+    async fn unchanged(
+        &self, indexes: &Indexes, consulted: &BTreeMap<ObjectKey, Option<ETag>>,
+    ) -> Result<bool, EvidenceError> {
+        if indexes.present.keys().any(|key| consulted.get(key) == Some(&None)) {
+            return Ok(false);
         }
-        Ok(true)
+        if indexes.versions(self.store).await? != indexes.present {
+            return Ok(false);
+        }
+        let others: Vec<(&ObjectKey, &Option<ETag>)> = consulted.iter().filter(|(key, _)| !indexes.contains(key)).collect();
+        let now = in_parallel(others.iter().map(|(key, _)| self.store.head(key)).collect()).await?;
+        Ok(others.iter().zip(now).all(|((_, read), now)| **read == now.map(|meta| meta.etag)))
     }
 }
 
@@ -1143,7 +1297,8 @@ pub(crate) async fn observe(
                 key.0, context.full_name
             )));
         };
-        retained_lookups.push((key.clone(), coordinates));
+        let lookup = Lookup { cell: coordinates.cell.clone(), inputs: coordinates.inputs.clone(), found_for: Vec::new() };
+        retained_lookups.push((key.clone(), coordinates, lookup));
     }
     let git = services.git.as_ref();
     let evaluation = request.evaluation();
@@ -1155,6 +1310,9 @@ pub(crate) async fn observe(
         )));
     };
     let lookups = lookups(git, &evaluation, &head_tree).await?;
+    let retained_probes = retained_lookups.iter().map(|(_, _, lookup)| lookup);
+    let mut indexes = Indexes::new(&keys, lookups.iter().chain(retained_probes).map(|lookup| (&Scope::Main, lookup)))?;
+    let probed: Vec<(&Scope, &Lookup)> = lookups.iter().map(|lookup| (&Scope::Main, lookup)).collect();
     let mut reader = Reader {
         store: services.store.as_ref(),
         keys,
@@ -1166,9 +1324,8 @@ pub(crate) async fn observe(
     for round in 1..=FRESHNESS_ROUNDS {
         reader.blobs.clear();
         let mut found = Found::default();
-        for lookup in &lookups {
-            reader.read_index(&Scope::Main, lookup, &mut found).await?;
-        }
+        indexes.list(reader.store).await?;
+        reader.read_indexes(&indexes, &probed, &mut found).await?;
         rank(&mut found.candidates, git).await?;
         merge_duplicates(&mut found.candidates);
         let (mut result, mut resolution) =
@@ -1198,10 +1355,9 @@ pub(crate) async fn observe(
         let resolution = resolution.expect("a kept resolution");
 
         let mut records = Vec::with_capacity(retained_lookups.len());
-        for (key, coordinates) in &retained_lookups {
-            let lookup = Lookup { cell: coordinates.cell.clone(), inputs: coordinates.inputs.clone(), found_for: Vec::new() };
+        for (key, coordinates, lookup) in &retained_lookups {
             let mut held = Found::default();
-            reader.read_index(&Scope::Main, &lookup, &mut held).await?;
+            reader.read_indexes(&indexes, &[(&Scope::Main, lookup)], &mut held).await?;
             let mut problems: Vec<String> = held.integrity.iter().map(|(_, reason)| reason.clone()).collect();
             if held.consulted.get(key) == Some(&None) {
                 problems.push(format!("retained-record-absent: {} no longer exists", key.0));
@@ -1235,7 +1391,7 @@ pub(crate) async fn observe(
             .chain(records.iter().flat_map(|record| &record.observations));
         let (reports, listings) = reader.verified_bytes(cited, &found.attachments).await?;
 
-        if !reader.unchanged(&found.consulted).await? {
+        if !reader.unchanged(&indexes, &found.consulted).await? {
             continue;
         }
         result.consulted = found.consulted.into_iter().map(|(key, etag)| ConsultedVersion { key, etag }).collect();

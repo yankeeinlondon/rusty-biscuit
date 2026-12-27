@@ -41,11 +41,11 @@ The pipeline has four conceptual layers. Each layer answers a different question
 For a push that updates a branch, `.githooks/pre-push` (a launcher for the Rust `ci-push` program;
 see [How the hook runs](#how-the-hook-runs)) runs `just pre-push` before `git push`
 completes. A tag-only or deletion-only push exits without running gates. `just pre-push` is
-`just ci-local --l2`: lint and L1 plus every hostable non-focusing L2 suite for source-changed
+`just ci-local --l2`: lint, compile checks, and L1 plus every hostable non-focusing L2 suite for source-changed
 packages. On a clean checkout the gates run FROM the reviewed plan described next (`just ci-local
---plan-in`, handed over as `BISCUIT_CI_PLAN_IN`): the planner never selects twice, an L1/L2 cell
-that qualifying prior passing evidence already covers is skipped, a cell whose newest prior
-evidence is a failure is rerun, and lint runs as always; a checkout that is dirty when the push
+--plan-in`, handed over as `BISCUIT_CI_PLAN_IN`): the planner never selects twice, and only this system's
+lint, `check`, L1, and L2 cells run. A cell that qualifying prior passing evidence already covers is
+skipped, and one whose newest prior evidence is a failure is rerun. A checkout that is dirty when the push
 starts or just before the gates (or whose HEAD or status cannot then be read), or an
 `RUSTY_BISCUIT_PRE_PUSH_AREAS` override, replans from the working tree for wider feedback and
 publishes no validation outcomes. The committed selection submission stays independent of that validation.
@@ -138,14 +138,14 @@ A **complete** run is evidence whether it passed or failed; `strict` and `warn` 
 A gate that staged no report is recorded `partial` and refused for reuse, so a compile failure
 cannot pass for a tested cell. An L2 cell is `partial` unless a backend it required actually drove
 a test — an absent backend makes the suite *skip*, and nextest prints PASS in about 0.02 s.
-`lint` stages no test report, so the hook records it separately; a passing one can satisfy the Linux
-lint cell ([a lint you already ran](../cicd/evidence.md#a-lint-you-already-ran)). A `check` cell can reuse the package's
+`lint` stages no test report, so the hook records it separately; a passing one can satisfy the lint
+cell of the same system ([a lint you already ran](../cicd/evidence.md#a-lint-you-already-ran)). A `check` cell can reuse the package's
 verified, unfiltered L1 on the same environment; it links that evidence without claiming test
 counts as a check measurement. A scheduled check that compiles unchanged dependents always
 executes and never reuses a local receipt, and the planner refuses any plan whose cell names an
 environment the event did not schedule. For example, a change to a library with an unchanged direct
-consumer gets one Linux dependents check on the pull request, and the push that merges it plans
-that check again on Linux, where it executes: a post-merge request is never excused by its pull
+consumer gets a dependents check on Linux and macOS on the pull request, and the push that merges it
+plans that check on every system it schedules, where it executes: a post-merge request is never excused by its pull
 request's run.
 
 CI reads **every** note on every environment's notes ref from the merge base (included) to the
@@ -272,12 +272,12 @@ system:
 ```text
                         macOS   Linux   Windows   WSL2
 darkmatter
-  Lint                  –       ○       –         –
-  Compile               –       ○       –         –
+  Lint                  ✓       ○       ○         –
+  Compile               ✓       ○       ○         –
   Unit tests (L1)       ✓       ✓       ○         ○
   Terminal tests (L2)   △       △       –         –
 sniff
-  Lint                  –       ○       –         –
+  Lint                  ✓       ○       ○         –
   Unit tests (L1)       ✓       ✓       ✗         ○
 ```
 
@@ -730,19 +730,14 @@ post-merge run contains only Windows and WSL2 tests. Linux still compiles the
 programs WSL2 runs. If the pull request was behind `main`, the run contains
 Linux too. A condition that cannot be checked counts as not met.
 
-Two kinds of package are exceptions, and the push still leaves out the rest:
-
-- The pull request's run did only part of the package's Linux work. The push
-  does all of it.
-- The package's code differs between Linux and macOS or Windows, for example
-  because it has a `#[cfg(target_os = "linux")]` function, so
-  [no other system's lint can stand for Linux's](../cicd/evidence.md#a-lint-you-already-ran).
-  The push runs its Linux lint again, and nothing else of it on Linux.
+This holds even when the pull request ran
+[only some of a package's tests](../cicd/test-inputs.md#when-only-test-code-changed):
+the merge does not run the rest on Linux.
 
 The pull request's run records what it tested in a **run receipt**: an artifact
 named `ci-validation-v2-<tree>-<base>-<head>`, kept for seven days. The name
 says which files were tested, and the one file inside, `ci-validation.json`,
-says what the run left out:
+ties them to the run:
 
 ```json
 {
@@ -752,35 +747,24 @@ says what the run left out:
   "head": "<pull request's last commit>",
   "run_id": 1234567890,
   "attempt": 1,
-  "reduced_packages": ["biscuit-hash"],
-  "lint_packages": ["biscuit-file"],
   "digest": "<SHA-256 of the rest of this document>"
 }
 ```
 
-`reduced_packages` lists the packages whose Linux work was only partly done,
-including each one whose Linux lint a Mac's or Windows machine's lint
-satisfied. `lint_packages` lists the packages of the second kind above whose
-lint this run did on Linux. A package is never in both: all of its Linux work
-includes its lint. An empty list means there are none. What the push does
-depends on what it finds:
+What the push does depends on what it finds:
 
 | The push finds | Linux work in the post-merge run |
 |---|---|
-| A matching receipt with two empty lists | None |
-| A matching receipt with `biscuit-hash` in `reduced_packages` | Everything the push would plan for `biscuit-hash` |
-| A matching receipt with `biscuit-file` in `lint_packages` | The lint of `biscuit-file` |
-| No receipt, one of version 1, or one that is damaged, edited, missing a list, or from another run | All of it |
-| A receipt the planner cannot use, for example because a listed package no longer exists | All of it, with a warning on the run |
+| A matching receipt | None |
+| No receipt, one of version 1, or one that is damaged, edited, missing a field, or from another run | All of it |
+| A receipt the planner cannot use | All of it, with a warning on the run |
 
 The push looks for the receipt with `scripts/ci/reuse_validation.py check`,
 waiting up to 10 minutes for jobs that finish after `ci-gate`. The "PR
 validation reuse" section of the run's summary gives the result, including why
 a receipt was refused. The planner then receives the proof as
-`--proven-event pull_request`, and the two lists as `--reduced-packages-file`
-and `--lint-packages-file`. The "CI scope" table says "less Linux" when Linux
-was left out and names any restored packages, with "(lint only)" beside each one
-the push only lints. A re-check and a full run never
+`--proven-event pull_request`. The "CI scope" table says "less Linux" when Linux
+was left out. A re-check and a full run never
 skip Linux this way.
 
 #### Request a re-check or a full run
@@ -925,12 +909,12 @@ Environments at different anchors are planned separately and then combined.
 A package that any environment selects, including through a reopened or
 policy-delta cell, is never also an unchanged consumer of another package:
 it is not listed in `reverse_dependencies`, in a record's `dependent_seam`,
-or in a check cell's `dependents`. If the Linux check cell would have
-compiled it as a consumer, its own Linux `lint` cell compiles it instead,
+or in a check cell's `dependents`. If a check cell would have
+compiled it as a consumer, its own `lint` cell on that system compiles it instead,
 because Clippy builds every declared target. For example, with WSL2 planned
 in full and the other environments incremental from a `sniff` change, every
 unchanged `sniff` consumer is selected on WSL2. Each one therefore gets its
-own Linux lint cell, and `sniff`'s Linux check compiles only `sniff`.
+own lint cells, and `sniff`'s checks compile only `sniff`.
 
 For example, a main re-check can reuse a seeded Windows L1 observation
 when the input identity matches, execute an unproved Windows L2 cell, and
@@ -1236,10 +1220,10 @@ Each job's displayed name, and which parts of it come from the row, is described
 A source-changed package receives lint, L1 across its environments, and its declared higher tiers.
 Compile-check is no longer blanket: the planner reads each package's declared Cargo targets from
 `cargo metadata --no-deps`, credits the L1 build with the `lib`, `bin`, and `test` kinds, and schedules a
-`check` cell on `ubuntu-latest` alone where `example` or `bench` targets exist, with
+`check` cell on each environment with a toolchain where `example` or `bench` targets exist, with
 explicit `--examples`/`--benches` selectors in place of `--all-targets`. A package with unchanged
-direct reverse dependents also owns a `check` cell on `ubuntu-latest`, which compiles them against
-its public API as a second step: the dependents get no area, job, or
+direct reverse dependents also owns a `check` cell on each of them, which compiles the dependents against
+its public API as a second step: they get no area, job, or
 cell of their own, and the cell reports "also compiled N dependent(s)". Every cell states which gate its
 compile coverage came from, and an archive-only environment names the runner that built its
 archive rather than claiming to have compiled anything.
@@ -1250,11 +1234,11 @@ live in `.github/ci/environments.json`. Non-source files select no package jobs 
 and `workflow_dispatch` remains the explicit full-workspace path. A file compiled code reads is
 an input: embedded into shipped code it
 is that package's source, whichever directory it is in and whatever the event, and read by a test it
-schedules one Linux L1 cell narrowed to exactly those tests. A Rust file that several packages
+schedules one L1 cell per environment narrowed to exactly those tests. A Rust file that several packages
 compile selects all of them
 ([example](../cicd/test-inputs.md#a-file-that-a-package-compiles)).
-That narrowed cell can reuse an exact-tree run with the identical filter from any
-host, and the run's report lists it under
+That narrowed cell can reuse an exact-tree run with the identical filter from its own
+environment, and the run's report lists it under
 [Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source
 that a test opens while it runs is eligible only when the reader declares it in `[package.metadata.ci.tests] source-inputs`; for example,
 `source-inputs = ["scripts/kache-host.sh"]`. A test that examines only some recipes of a Just
@@ -1590,21 +1574,21 @@ of it, must produce the same plan for the same request.
 | --- | --- | --- |
 | Event scheduling | Only environments the event schedules own cells. A pull request plans Linux and macOS; a push to `main` or a manual run plans all four; the `ci:all-os` label (`--all-environments`) plans all four for a pull request. An environment kept only to build archives for another owns no cells. A caller's event name is not proof that its work passed. | `environments`, `deferred_environments`, `proven_environments`, `producing_environments` |
 | Changed inputs | A changed file selects the package that owns it as source, a package whose shipped code embeds it, and, narrowed to exactly those tests, a package whose tests read it ([details](../cicd/test-inputs.md)). A registered maintenance script selects only its registered checks, as checks-only cells of its owner ([below](#maintenance-checks-from-a-changed-script-to-proof)). A manifest, the lockfile, a document, or a Just recipe is never a blanket trigger for the workspace. Files under the internal `prompts/` folders select nothing. | `packages[].selection_reason`, `change_inventory`, `cells[].companions_only` |
-| Dependencies | An unchanged package that depends directly on a changed one is reported by name and compiled inside the changed package's Linux `check` cell. It gets no cells and no area of its own, and that check never reuses package-only evidence. Ordinary dependencies and transitive dependents are not selected. | `reverse_dependencies`, a `check` cell's `dependents` and `reusable: false` |
+| Dependencies | An unchanged package that depends directly on a changed one is reported by name and compiled inside the changed package's `check` cell on Linux, macOS, and Windows. It gets no cells and no area of its own, and that check never reuses package-only evidence. Ordinary dependencies and transitive dependents are not selected. | `reverse_dependencies`, a `check` cell's `dependents` and `reusable: false` |
 | Compile and test coverage | Declared target kinds, features, L2 backends, companion suites, and native prerequisites decide each cell's work. Every executing test cell that runs Cargo tests names one build, compiled by its native producer; a checks-only cell names none. A passing L1 can satisfy a `check` cell on the same environment, but never the reverse. A reused cell stays in the plan with its proof. | `cells[].target_kinds`, `compile_coverage_from`, `builds`, `accepted_evidence` |
 | Post-merge coverage | Each scheduled environment is planned from the diff since its own certified anchor, or in full when it has none. A changed coverage contract selects the cell again, and a qualifying failure or conflict reopens an inherited cell. | `coverage_anchors`, `required_cells`, `inherited_cells`, `reopened_cells` |
 | Gaps and skips | A governed capability gap is its own state, never a pass. The plan snapshots the skip baseline it was evaluated against. A missing report is still missing proof, even when a skip approval names the test. | `policy_gaps`, `skip_policy` |
 | Constraints | A host's execution bans apply after evidence, to work it still owes. They are never published as shared scheduling policy. | `prohibited_cells` |
-| Release readiness | The named candidates are checked for release eligibility and planned on all four environments, with lint and `check` on Linux only. Release authorization verifies its own evidence. A pull request or post-merge plan with a trusted release comparison records the release guard's verdict. | `release_scope`, `release_comparison` |
+| Release readiness | The named candidates are checked for release eligibility and planned on all four environments, with lint and `check` on Linux, macOS, and Windows. Release authorization verifies its own evidence. A pull request or post-merge plan with a trusted release comparison records the release guard's verdict. | `release_scope`, `release_comparison` |
 | Dispatch | Rows, build owners, preflight runners, the job estimate, and the legacy `scope.json` outputs are all derived from the same plan. An area may dispatch at most 256 rows, an area's row document at most 16 KiB, and all row documents together at most 512 KiB. An invalid plan is refused before any runnable output is written. | `rows`, `preflight_os`, `job_estimate` |
 
 For example, take a library `alpha-core` with no example or bench target and its unchanged
 consumer `beta-app`, and change only `alpha/lib/src/lib.rs`:
 
-- On a pull request, the plan has `alpha-core`'s lint, L1, and one Linux `check` cell whose
+- On a pull request, the plan has `alpha-core`'s lint, L1, and `check` on Linux and macOS; each `check` cell's
   `dependents` is `["beta-app"]`. `beta-app` has no cell of its own.
 - On the push that lands it, with the pull request's run as proof, Linux and macOS move to
-  `proven_environments`. Windows and WSL2 run L1, and Linux appears only in
+  `proven_environments`. Windows runs lint, `check`, and L1, WSL2 runs L1, and Linux appears only in
   `producing_environments` as WSL2's archive producer. No Linux `check` cell is planned, because
   Linux owns no cells on that push.
 
@@ -1647,8 +1631,7 @@ a governed capability gap (`repo-deps` on WSL2), its L1 cell there is checks-onl
 `cargo_gap`, so the Bash cases still run.
 
 A Bash result proves only the environment it ran in: a WSL2 run proves the WSL2 cell, and a macOS
-run never stands in for Linux. That differs from a narrowed document-reader cell, which any host's
-exact-tree run with the same filter satisfies. A checks-only result never supplies compile
+run never stands in for Linux. A checks-only result never supplies compile
 coverage. For post-merge certification, the checks are a separate coverage component of the
 owner's cell, whose digest covers the content of every file the checks are bound to, so editing
 the script reopens that component alone. A pull request reuses a cell with attached checks only when
@@ -2205,9 +2188,9 @@ reports its own work even when it [leaves Linux out](#when-a-merge-skips-linux).
 
 The successful-scope mode renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded companion counts, the
-Linux lint **command** duration labeled as such, and each cell's literal `ci` /
-`local` / `prior-local` origin. A lint that another environment's record satisfied reads, for
-example, `lint satisfied by macos-latest (local)`. A measurement it does not have renders as `not recorded` with the
+lint **command** durations labeled as such, and each cell's literal `ci` /
+`local` / `prior-local` origin. A lint cell whose Clippy already passed reads, for
+example, `lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI`. A measurement it does not have renders as `not recorded` with the
 reason, never as `0`. There is no `cicd` origin.
 
 #### Evidence coverage in the run report
@@ -2456,7 +2439,7 @@ repository switches to `r2`.
 Compilation jobs that use `Swatinem/rust-cache@v2` set `workspaces: ". -> target"` and a workflow-
 or matrix-scoped `shared-key`. The package gates key **per package and per job kind**, and only
 where something still compiles: `package-ci-<package>-check-<os>`,
-`package-ci-<package>-lint-ubuntu-latest`. The native build-owner cache is shared per producer
+`package-ci-<package>-lint-<os>`. The native build-owner cache is shared per producer
 environment as `build-owner-<producer>`. **No test tier has a cache key at all.** L1, L2, browser,
 and the WSL2 guest consume the owner's archive and restore no cache; suites declaring
 `requires-toolchain` still provision their intentional Cargo calls. Other cache keys include
@@ -2557,10 +2540,10 @@ What CI explicitly does **not** guarantee:
 
 - **Compile coverage inside the WSL2 guest.** L1 compiles and runs the `lib`, `bin`, and `test`
     kinds on each scheduled native environment; the guest only runs the `ubuntu-latest` archive.
-    A `check` cell on `ubuntu-latest` alone compiles `example` and `bench` through explicit
+    A `check` cell on Linux, macOS, and Windows compiles `example` and `bench` through explicit
     `--examples`/`--benches` selectors, and it is scheduled for packages that declare those
     kinds; a package with neither gets a check job only to compile its unchanged direct reverse
-    dependents. Example and bench kinds are never compiled on Windows or macOS.
+    dependents. Linux's lint and check stand for WSL2's.
 
 - **Performance regressions blocking merge.** Sniff benchmark reports and work counts are artifacts,
     with no enforced performance threshold or Bencher upload.

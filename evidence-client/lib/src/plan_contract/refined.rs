@@ -1,27 +1,19 @@
 //! Plan rules for the change-aware members: filter selectors, refined input
-//! paths, scope reductions, restored packages, and Linux lint, whole or its
-//! Clippy half, supplied by a native environment. Ported from `schema._refined`.
-
-use std::collections::BTreeSet;
+//! paths, scope reductions, and Clippy evidence on a lint that still runs its
+//! companions. Ported from `schema._refined`.
 
 use crate::canonical::python::repr_string;
 use crate::canonical::{Json, JsonString, Object};
 
 use super::fields::{
-    ENVIRONMENTS, FILTER_KINDS, GATES, NATIVE_LINT_ENVIRONMENTS, NATIVE_LINT_FIELDS, NATIVE_LINT_STATES, TEST_INPUT_CELL,
-    REDUCTION_FIELDS, REDUCTION_STATES, REFINED_PLAN_FIELDS,
+    ENVIRONMENTS, FILTER_KINDS, GATES, REDUCTION_FIELDS, REDUCTION_STATES, REFINED_PLAN_FIELDS,
 };
 use super::selectors::{TEST_FILTER_LIMIT, read_selectors, selector_filter};
-use super::reporting::{environment_record, sorted_unique};
 use super::support::{
-    PyDict, array, eq, is, is_sorted_unique_strings, is_true, member, nonblank_str, normalized_path_list, object, r, shape,
-    st, str_list, strings, text,
+    PyDict, array, eq, is, is_true, member, nonblank_str, normalized_path_list, object, r, shape,
+    st, strings, text,
 };
 use super::{REFINED_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION};
-
-/// The Linux environment every reduction credit and native lint credit is
-/// about.
-const LINUX: &str = "ubuntu-latest";
 
 fn cell_label(entry: &Object) -> String {
     format!("{}/{}/{}", st(entry.get("package")), st(entry.get("environment")), st(entry.get("gate")))
@@ -51,13 +43,10 @@ pub(super) fn generation_problems(document: &Object, version: u32) -> Vec<String
     }
     for entry in records(document, "cells") {
         let label = format!("cell {}", cell_label(entry));
-        for name in ["filter_kind", "selectors", "native_lint", "clippy_evidence"] {
+        for name in ["filter_kind", "selectors", "clippy_evidence"] {
             if entry.contains(name) {
                 found.push((label.clone(), name));
             }
-        }
-        if object(entry.get("evidence")).is_some_and(|evidence| evidence.contains("supplied_by")) {
-            found.push((format!("{label} evidence"), "supplied_by"));
         }
     }
     for entry in records(document, "reporting_requirements") {
@@ -85,38 +74,26 @@ pub(super) fn refined(document: &Object, packages: &PyDict<'_>) -> Vec<String> {
     let mut problems = Vec::new();
     for entry in records(document, "cells") {
         let label = format!("cell {}", cell_label(entry));
-        problems.extend(narrowing(&label, entry, entry));
-        if entry.contains("native_lint") {
-            problems.extend(native_lint(&label, entry, document.get("event")));
-        }
-        if let Some(evidence) = object(entry.get("evidence")).filter(|evidence| evidence.contains("supplied_by")) {
-            problems.extend(supplied_by(&label, "evidence", entry, evidence));
-        }
+        problems.extend(narrowing(&label, entry));
         if entry.contains("clippy_evidence") {
             problems.extend(clippy_evidence(&label, entry));
         }
     }
     for entry in records(document, "reporting_requirements") {
         if let Some(coverage) = object(entry.get("coverage")) {
-            problems.extend(narrowing(&format!("reporting requirement {}", cell_label(entry)), coverage, entry));
+            problems.extend(narrowing(&format!("reporting requirement {}", cell_label(entry)), coverage));
         }
     }
     for (name, entry) in packages.iter() {
         problems.extend(refined_inputs(&format!("package {}", name.to_string_lossy()), entry));
     }
     problems.extend(reductions(document));
-    if document.contains("restored") {
-        problems.extend(restored(document, packages));
-    }
-    if document.contains("lint_suppliers") {
-        problems.extend(lint_suppliers(document));
-    }
     problems
 }
 
 /// A `test_filter`, its kind, and the selectors it is derived from stand or
-/// fall together. `cell` names the environment `record` belongs to.
-fn narrowing(label: &str, record: &Object, cell: &Object) -> Vec<String> {
+/// fall together.
+fn narrowing(label: &str, record: &Object) -> Vec<String> {
     let mut problems = Vec::new();
     let filtered = record.contains("test_filter");
     for name in ["filter_kind", "selectors"] {
@@ -134,12 +111,6 @@ fn narrowing(label: &str, record: &Object, cell: &Object) -> Vec<String> {
             FILTER_KINDS,
             "malformed-receipt",
         ));
-        let linux = TEST_INPUT_CELL.0;
-        if is(record.get("filter_kind"), "test-input") && !is(cell.get("environment"), linux) {
-            problems.push(format!(
-                "malformed-receipt: {label} carries a test-input filter, which only {linux} runs"
-            ));
-        }
     }
     if record.contains("selectors") {
         match read_selectors(label, record.get("selectors")) {
@@ -163,56 +134,16 @@ fn narrowing(label: &str, record: &Object, cell: &Object) -> Vec<String> {
     problems
 }
 
-fn native_lint(label: &str, entry: &Object, event: Option<&Json>) -> Vec<String> {
-    let mut problems = Vec::new();
-    if !is(entry.get("gate"), "lint") || !is(entry.get("environment"), LINUX) || !is(event, "pull_request") {
-        problems.push(format!(
-            "malformed-receipt: {label} carries native_lint, which only a pull request's {LINUX} lint cell has"
-        ));
-    }
-    let Some(suppliers) = object(entry.get("native_lint")).filter(|suppliers| !suppliers.is_empty()) else {
-        problems.push(format!("malformed-receipt: {label} native_lint must be a non-empty object"));
-        return problems;
-    };
-    for (name, verdict) in suppliers.sorted() {
-        let where_ = format!("{label} native_lint {}", name.to_string_lossy());
-        if !NATIVE_LINT_ENVIRONMENTS.iter().any(|known| *name == *known) {
-            problems.push(format!("unknown-environment: {where_} names no environment that can supply Linux lint"));
-            continue;
-        }
-        let found = shape(&where_, Some(verdict), NATIVE_LINT_FIELDS);
-        if !found.is_empty() {
-            problems.extend(found);
-            continue;
-        }
-        let verdict = object(Some(verdict)).expect("shape checked");
-        problems.extend(member(
-            &format!("{where_} state"),
-            verdict.get("state"),
-            NATIVE_LINT_STATES,
-            "malformed-receipt",
-        ));
-        if is(verdict.get("state"), "refused") && !nonblank_str(verdict.get("reason")) {
-            problems.push(format!("malformed-receipt: {where_} is refused and names no reason"));
-        }
-        if is(verdict.get("state"), "eligible") && verdict.contains("reason") {
-            problems.push(format!("malformed-receipt: {where_} is eligible and carries a refusal reason"));
-        }
-    }
-    problems
-}
-
 /// The evidence that satisfied Clippy on a lint cell that still runs its
 /// companions.
 fn clippy_evidence(label: &str, entry: &Object) -> Vec<String> {
     let mut problems = Vec::new();
     if !is(entry.get("gate"), "lint")
-        || !is(entry.get("environment"), LINUX)
         || !is(entry.get("execution"), "execute")
         || !is_true(entry.get("companions_only"))
     {
         problems.push(format!(
-            "malformed-receipt: {label} carries clippy_evidence, which only an executing companion-only {LINUX} lint \
+            "malformed-receipt: {label} carries clippy_evidence, which only an executing companion-only lint \
              cell has"
         ));
     }
@@ -234,35 +165,6 @@ fn clippy_evidence(label: &str, entry: &Object) -> Vec<String> {
                 r(entry.get(field))
             ));
         }
-    }
-    if evidence.contains("supplied_by") {
-        problems.extend(supplied_by(label, "clippy_evidence", entry, evidence));
-    }
-    problems
-}
-
-/// `evidence` is the cell's `field`: `evidence` on a reused cell, or
-/// `clippy_evidence` on one that still executes.
-fn supplied_by(label: &str, field: &str, entry: &Object, evidence: &Object) -> Vec<String> {
-    let mut problems = member(
-        &format!("{label} {field} supplied_by"),
-        evidence.get("supplied_by"),
-        NATIVE_LINT_ENVIRONMENTS,
-        "unknown-environment",
-    );
-    if !problems.is_empty() {
-        return problems;
-    }
-    let supplier = evidence.get("supplied_by").and_then(Json::as_str).expect("a known environment");
-    let eligible = object(entry.get("native_lint"))
-        .and_then(|suppliers| object(suppliers.get(supplier)))
-        .is_some_and(|verdict| is(verdict.get("state"), "eligible"));
-    let (execution, holder) = if field == "evidence" { ("reuse", "a reused") } else { ("execute", "an executing") };
-    if !is(entry.get("execution"), execution) || !eligible {
-        problems.push(format!(
-            "malformed-receipt: {label} {field} is supplied by {supplier}, which only {holder} cell whose \
-             native_lint calls that environment eligible accepts"
-        ));
     }
     problems
 }
@@ -310,10 +212,9 @@ fn refined_inputs(label: &str, entry: &Object) -> Vec<String> {
     problems
 }
 
-/// `reductions`, and the `reduced_packages` derived from it.
+/// `reductions`: what narrowing took from each package's ordinary cells.
 fn reductions(document: &Object) -> Vec<String> {
     let mut problems = Vec::new();
-    let mut linux: BTreeSet<&JsonString> = BTreeSet::new();
     let entries = array(document.get("reductions"));
     if entries.is_none() {
         problems.push("malformed-receipt: resolved plan reductions must be a list".to_owned());
@@ -349,9 +250,6 @@ fn reductions(document: &Object) -> Vec<String> {
         }
         let key = ["package", "environment", "gate"].map(|field| text(entry.get(field)).expect("checked above"));
         keys.push(key);
-        if *key[1] == *LINUX {
-            linux.insert(key[0]);
-        }
         let cell = records(document, "cells").find(|cell| {
             ["package", "environment", "gate"]
                 .iter()
@@ -372,67 +270,5 @@ fn reductions(document: &Object) -> Vec<String> {
     if !keys.windows(2).all(|pair| pair[0] < pair[1]) {
         problems.push("malformed-receipt: resolved plan reductions must be sorted by cell and unique".to_owned());
     }
-    let listed = array(document.get("reduced_packages")).and_then(strings);
-    if !listed.is_some_and(|listed| listed.iter().copied().eq(linux.iter().copied())) {
-        problems.push(format!(
-            "malformed-receipt: resolved plan reduced_packages must be the sorted packages reductions names on {LINUX}"
-        ));
-    }
-    problems
-}
-
-/// The packages a verified run receipt sent back to Linux scope: selected
-/// here, and so not covered by another event's proof of Linux.
-fn restored(document: &Object, packages: &PyDict<'_>) -> Vec<String> {
-    let mut problems = str_list("resolved plan restored", document.get("restored"), None);
-    let Some(names) = array(document.get("restored")).and_then(strings).filter(|names| !names.is_empty()) else {
-        if problems.is_empty() {
-            problems.push("malformed-receipt: resolved plan restored must be a non-empty list".to_owned());
-        }
-        return problems;
-    };
-    if !is_sorted_unique_strings(&names) {
-        problems.push("malformed-receipt: resolved plan restored must be sorted and unique".to_owned());
-    }
-    for name in names.iter().filter(|name| packages.get(name).is_none()) {
-        problems.push(format!(
-            "unknown-package: resolved plan restored names {}, which the plan carries no record for",
-            repr_string(name)
-        ));
-    }
-    if records(document, "proven_environments").any(|entry| is(entry.get("name"), LINUX)) {
-        problems.push(format!("malformed-receipt: resolved plan restored packages to {LINUX} and calls it proven"));
-    }
-    problems
-}
-
-/// The environment records of the native lints the plan schedules nothing
-/// for, whose local results may still stand for Linux lint.
-fn lint_suppliers(document: &Object) -> Vec<String> {
-    let mut problems = Vec::new();
-    if !is(document.get("event"), "pull_request") {
-        problems.push(
-            "malformed-receipt: resolved plan carries lint_suppliers, which only a pull request's plan has".to_owned(),
-        );
-    }
-    let Some(entries) = array(document.get("lint_suppliers")).filter(|entries| !entries.is_empty()) else {
-        problems.push("malformed-receipt: resolved plan lint_suppliers must be a non-empty list".to_owned());
-        return problems;
-    };
-    let mut names: Vec<Vec<&JsonString>> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let where_ = format!("resolved plan lint_suppliers[{index}]");
-        let (found, record) = environment_record(&where_, entry, NATIVE_LINT_ENVIRONMENTS);
-        problems.extend(found);
-        let Some((_, name)) = record else { continue };
-        names.push(vec![name]);
-        if records(document, "environments").any(|scheduled| text(scheduled.get("name")) == Some(name)) {
-            problems.push(format!(
-                "malformed-receipt: {where_} names {}, which the plan also schedules",
-                repr_string(name)
-            ));
-        }
-    }
-    problems.extend(sorted_unique("lint_suppliers", &names, "environment"));
     problems
 }

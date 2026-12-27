@@ -98,7 +98,6 @@ def finalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
         area.setdefault("execution_path", "rows")
     plan.setdefault("skip_policy", dict(EMPTY_SKIP_POLICY))
     plan.setdefault("reductions", [])
-    plan.setdefault("reduced_packages", [])
     return plan
 
 

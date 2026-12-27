@@ -280,8 +280,15 @@ async fn record_cells(args: &RecordCellsArgs) -> ExitCode {
                 TestOutcome::Failed => "failed",
                 TestOutcome::Incomplete => "incomplete",
             };
+            let outside_plan: Vec<String> = recorded.outside_plan.iter().map(crate::capture::spelled).collect();
+            for cell in &outside_plan {
+                let _ = writeln!(std::io::stderr(), "record-cells: not recorded: {cell} is evidence of no cell of the plan");
+            }
             let mut document = Object::new();
-            document.insert("bundle", Json::string(recorded.bundle.id())).insert("test", test);
+            document
+                .insert("bundle", Json::string(recorded.bundle.id()))
+                .insert("outside_plan", Json::Array(outside_plan.iter().map(|cell| Json::string(cell)).collect()))
+                .insert("test", test);
             println!("{}", canonical(&Json::Object(document)));
             ExitCode::SUCCESS
         }

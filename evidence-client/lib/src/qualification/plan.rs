@@ -102,20 +102,12 @@ pub struct PlannedCell {
     /// a pruned build record; `None` for a generation without reporting
     /// arrays.
     pub requirement_features: Option<String>,
+    /// Whether the plan gives the tests a changed file selects to one
+    /// environment (before version 14) rather than to every one.
+    pub input_tests_run_once: bool,
     /// Carried only as a reporting requirement: evaluated for the
     /// advisory, never dispatched or accepted for dispatch.
     pub reporting_only: bool,
-    /// Whether a local lint on each named environment may stand for this
-    /// Linux lint, and why not when it may not. Only a pull request's plan
-    /// states any.
-    pub native_lint: BTreeMap<String, NativeLint>,
-}
-
-/// The planner's verdict on one environment's lint standing for Linux lint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NativeLint {
-    Eligible,
-    Refused(String),
 }
 
 /// One build record: its key and the feature arguments it was keyed on.
@@ -158,37 +150,27 @@ pub enum PlanGeneration {
 
 impl PlannedCell {
     /// Whether another environment's exact-tree run can prove the cell: a
-    /// `test-input` filter selects tests that only read a changed file. A
+    /// `test-input` filter selects tests that only read a changed file, and a
+    /// plan that gives them to one environment lets any prove them. A
     /// maintenance result proves only the environment that ran it.
     pub fn crosses_environments(&self) -> bool {
-        self.test_filter.as_ref().is_some_and(|filter| filter.kind == FilterKind::TestInput) && !self.maintenance_bearing()
+        self.input_tests_run_once
+            && self.test_filter.as_ref().is_some_and(|filter| filter.kind == FilterKind::TestInput) && !self.maintenance_bearing()
     }
 
     /// Whether a run on `environment` can prove the cell: its own always
-    /// can, another only for a `test-input` filter or a lint whose
-    /// [`Self::native_lint`] verdict there is eligible.
+    /// can, another only as [`Self::crosses_environments`] says.
     pub fn admits_run_on(&self, environment: &str) -> bool {
-        self.cell.environment == environment || self.crosses_environments() || self.lint_supplied_by(environment)
+        self.cell.environment == environment || self.crosses_environments()
     }
 
-    /// The environments whose records can concern the cell: its own, every one
-    /// for a `test-input` filter, and each with a lint verdict, eligible or
-    /// not.
+    /// The environments whose records can concern the cell: its own, or every
+    /// one when it [crosses environments](Self::crosses_environments).
     pub fn evidence_environments(&self) -> Vec<&str> {
         if self.crosses_environments() {
             return ENVIRONMENTS.to_vec();
         }
-        let mut environments = vec![self.cell.environment.as_str()];
-        if self.cell.gate == "lint" && !self.companions_only {
-            environments.extend(self.native_lint.keys().map(String::as_str).filter(|name| *name != self.cell.environment));
-        }
-        environments
-    }
-
-    /// Whether `environment`'s lint can stand for this cell's Clippy. A cell
-    /// that runs only its companions has none left to supply.
-    pub fn lint_supplied_by(&self, environment: &str) -> bool {
-        self.cell.gate == "lint" && !self.companions_only && self.native_lint.get(environment) == Some(&NativeLint::Eligible)
+        vec![self.cell.environment.as_str()]
     }
 
     /// Whether any companion is a maintenance attachment, whose result binds
@@ -458,8 +440,8 @@ impl Plan {
                 companions_only: false,
                 executes: false,
                 requirement_features: Some(coverage.features.clone()),
+                input_tests_run_once: self.generation < PlanGeneration::V14,
                 reporting_only: true,
-                native_lint: BTreeMap::new(),
             });
         }
         plan
@@ -518,6 +500,9 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
         }
     }
     let mut cells = cells;
+    for planned in &mut cells {
+        planned.input_tests_run_once = generation < PlanGeneration::V14;
+    }
     let reporting = match generation {
         reporting if reporting.reports() => {
             let reporting = reporting::read(root, &cells, problems)?;
@@ -777,7 +762,6 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         }
     };
     let execution = optional_string(object, pointer, "execution", problems);
-    let native_lint = read_native_lint(object, pointer, problems);
     Some(PlannedCell {
         cell: CellKey {
             package: package?,
@@ -794,38 +778,9 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         companions_only: companions_only?,
         executes: execution.ok()?.is_none_or(|execution| execution == "execute"),
         requirement_features: None,
+        input_tests_run_once: false,
         reporting_only: false,
-        native_lint: native_lint?,
     })
-}
-
-/// A cell's `native_lint` verdicts; absent is none.
-fn read_native_lint(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<BTreeMap<String, NativeLint>> {
-    let Some(value) = object.get("native_lint") else { return Some(BTreeMap::new()) };
-    let at = child_pointer(pointer, "native_lint");
-    let Some(suppliers) = value.as_object() else {
-        problem(problems, &at, "must be an object when present");
-        return None;
-    };
-    let mut verdicts = Some(BTreeMap::new());
-    for (name, verdict) in suppliers.sorted() {
-        let name = name.to_string_lossy();
-        let at = child_pointer(&at, &name);
-        let member = |field: &str| verdict.as_object().and_then(|verdict| verdict.get(field)).and_then(Json::as_str);
-        let read = match (member("state"), member("reason")) {
-            (Some("eligible"), None) => NativeLint::Eligible,
-            (Some("refused"), Some(reason)) => NativeLint::Refused(reason.to_owned()),
-            _ => {
-                problem(problems, &at, "must be eligible, or refused with a reason");
-                verdicts = None;
-                continue;
-            }
-        };
-        if let Some(verdicts) = verdicts.as_mut() {
-            verdicts.insert(name, read);
-        }
-    }
-    verdicts
 }
 
 /// A cell's or coverage row's `test_filter` and `filter_kind`. The outer

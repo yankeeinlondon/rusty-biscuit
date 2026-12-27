@@ -1042,7 +1042,7 @@ struct ManifestRecord {
 /// Explicit status for a producer job, so a job that failed before it could
 /// stage anything is distinguishable from one that was never scheduled.
 ///
-/// Uploaded as `status-<package>-<job>[-<environment>]/status.json`.
+/// Uploaded as `status-<package>-<job>-<environment>/status.json`.
 #[derive(Clone, Debug, Deserialize)]
 struct ProducerStatus {
     package: String,
@@ -1052,8 +1052,7 @@ struct ProducerStatus {
     /// and detail for the rollup; a failed gate command also fails the producer
     /// job visibly.
     result: String,
-    #[serde(default)]
-    environment: Option<String>,
+    environment: String,
     /// Why this producer has no evidence, when it knows. A dead WSL2 guest and a
     /// tier that genuinely ran no tests both upload nothing; only the producer
     /// can tell them apart, so it says so here rather than leaving the rollup to
@@ -1800,18 +1799,12 @@ struct PlanCell {
 }
 
 impl PlanCell {
-    /// Whose recorded lint satisfied this cell's Clippy, when that is not
-    /// plain reuse of the cell's own result: another environment's lint, or
-    /// one that left the cell companion suites to run.
+    /// Whose recorded run satisfied this cell's Clippy and left the cell
+    /// companion suites to run.
     fn lint_credit(&self) -> Option<String> {
-        let (record, rest) = match (&self.clippy_evidence, &self.evidence) {
-            (Some(record), _) => (record, "; only the cell's checks ran in CI"),
-            (None, Some(record)) if record.supplied_by.is_some() => (record, ""),
-            _ => return None,
-        };
-        let environment = record.supplied_by.as_deref().unwrap_or(&self.environment);
+        let record = self.clippy_evidence.as_ref()?;
         let origin = record.origin.unwrap_or(self.origin);
-        Some(format!("lint satisfied by {environment} ({origin}){rest}"))
+        Some(format!("lint satisfied by {} ({origin}); only the cell's checks ran in CI", self.environment))
     }
 }
 
@@ -1955,9 +1948,6 @@ struct PlanEvidence {
     report: Option<String>,
     #[serde(default)]
     evidence: Option<EvidenceLink>,
-    /// The environment a credited lint ran on, when it is not the cell's.
-    #[serde(default, deserialize_with = "present")]
-    supplied_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -3610,10 +3600,6 @@ fn classify_state_from_evidence(
     state
 }
 
-/// Environment assumed for a producer status that does not name one. The lint
-/// job is Linux-only today (`_package-ci.yml`).
-const DEFAULT_STATUS_ENVIRONMENT: &str = "ubuntu-latest";
-
 /// Why a scheduled invocation staged no report.
 ///
 /// `exit_code` is nextest's raw code, not a normalized 0/1, and the distinction
@@ -3738,10 +3724,7 @@ fn status_cells(
         }
         let key = CellKey {
             package: status.package.clone(),
-            environment: status
-                .environment
-                .clone()
-                .unwrap_or_else(|| DEFAULT_STATUS_ENVIRONMENT.to_owned()),
+            environment: status.environment.clone(),
             tier,
         };
         if existing.iter().any(|cell| cell.key == key)
@@ -3804,18 +3787,11 @@ fn is_test_tier(tier: &Tier) -> bool {
 }
 
 /// The producer status covering a cell, if one was uploaded.
-///
-/// A status that names no environment is the lint job's, which is Linux-only
-/// (`_package-ci.yml`); it covers the default environment rather than nothing.
 fn find_status<'a>(statuses: &'a [ProducerStatus], key: &CellKey) -> Option<&'a ProducerStatus> {
     statuses.iter().find(|status| {
         status.package == key.package
             && Tier::parse(&status.job) == key.tier
-            && status
-                .environment
-                .as_deref()
-                .unwrap_or(DEFAULT_STATUS_ENVIRONMENT)
-                == key.environment
+            && status.environment == key.environment
     })
 }
 
@@ -4841,7 +4817,7 @@ fn render_grid(rollup: &Rollup) -> String {
             out.push_str(&format!(
                 "| `{}` | {} | {} | `{}`{} |\n",
                 cell_text(&cell.key.to_string()),
-                cell_text(cell.lint_credit.as_deref().unwrap_or(cell.origin.label())),
+                cell_text(cell.origin.label()),
                 cell_text(&evidence.measurements),
                 cell_text(&evidence.locator()),
                 if evidence.host.is_empty() {
@@ -7207,9 +7183,8 @@ fn companion_tally(cells: &[&Cell]) -> String {
 
 /// The lint gate's command duration, labeled as what it is.
 ///
-/// A lint cell is always Linux's, but a recorded local lint may have satisfied
-/// it, and then its row says whose. The duration is the `just _lint` command's,
-/// not the job's elapsed time (R14).
+/// One row per package and environment that lints it. The duration is the
+/// `just _lint` command's, not the job's elapsed time (R14).
 fn render_lint_report(slices: &[Rollup]) -> String {
     let lint = Tier::parse("lint");
     let cells: Vec<&Cell> = slices
@@ -7223,7 +7198,7 @@ fn render_lint_report(slices: &[Rollup]) -> String {
 
     let mut out = String::from("## Lint command duration\n\n");
     out.push_str(
-        "The Linux lint result. Duration is the lint COMMAND's, not the job's \
+        "The lint result on each environment. Duration is the lint COMMAND's, not the job's \
          elapsed time.\n\n",
     );
     out.push_str("| package | environment | origin | command duration |\n| --- | --- | --- | --- |\n");

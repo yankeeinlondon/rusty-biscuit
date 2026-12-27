@@ -19,7 +19,7 @@ use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts
 use evidence_client::qualification::{Plan, input_descriptors};
 use evidence_client::recording::{self, NativeFiles, Recorded, RecordingRequest, TestOutcome};
 use evidence_client::{
-    CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, RepositoryContext, Scope, Services,
+    CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, ObjectStore, RepositoryContext, Scope, Services,
     VerificationRequest,
 };
 use serde_json::{Value, json};
@@ -84,6 +84,10 @@ impl Clock for Epoch {
 
 /// A client over `store` that reads local files natively.
 pub fn client(store: Arc<MemoryStore>) -> EvidenceClient {
+    client_over(store)
+}
+
+pub fn client_over(store: Arc<dyn ObjectStore>) -> EvidenceClient {
     let services = Services {
         store,
         git: Arc::new(EmptyTree),
@@ -363,8 +367,7 @@ fn the_writer_records_under_exactly_the_keys_the_reader_probes() {
     );
 }
 
-/// Blocked until `storage::append::append_record` is implemented: the
-/// recorded keys are found by `evaluate`'s own point lookups.
+/// The recorded keys are the ones `evaluate` probes.
 #[test]
 fn a_published_recording_is_accepted_by_evaluate() {
     let dirs = dirs();
@@ -461,7 +464,6 @@ fn an_invalid_run_is_refused_before_anything_is_staged() {
         ("not JSON", request(Scope::Main, plain_plan(&["alpha"]), b"{not json".to_vec(), &dirs.run)),
         ("not a collection", request(Scope::Main, plain_plan(&["alpha"]), br#"{"schema_version":3}"#.to_vec(), &dirs.run)),
         ("another head", request(Scope::Main, plain_plan(&["alpha"]), other_head.to_string().into_bytes(), &dirs.run)),
-        ("a cell the plan lacks", request(Scope::Main, plain_plan(&["beta"]), valid.clone(), &dirs.run)),
         ("a filter the plan does not name", request(Scope::Main, plain_plan(&["alpha"]), filtered, &dirs.run)),
         ("a branch digest of another branch", foreign_branch),
         ("a relative run root", request(Scope::Main, plain_plan(&["alpha"]), valid, Path::new("run"))),
@@ -471,6 +473,27 @@ fn an_invalid_run_is_refused_before_anything_is_staged() {
         assert!(matches!(error, EvidenceError::InvalidInput(_)), "{name}: {error:?}");
         assert!(pending_entries(&dirs).is_empty(), "{name}: nothing is staged: {:?}", pending_entries(&dirs));
     }
+}
+
+#[test]
+fn a_failure_outside_the_plan_is_reported_and_blocks_no_planned_cell() {
+    let dirs = dirs();
+    let (alpha, gamma) = (report_bytes("alpha"), report_bytes("gamma"));
+    dirs.write("alpha-L1.xml", &alpha);
+    dirs.write("gamma-L1.xml", &gamma);
+    let pass = observation(&Observed::new("alpha", "pass", &alpha));
+    let fail = observation(&Observed::new("gamma", "fail", &gamma));
+
+    let recorded = record(&dirs, &request(Scope::Main, plain_plan(&["alpha"]), collection(&[pass, fail.clone()]), &dirs.run)).expect("recorded");
+    assert_eq!(recorded.outside_plan, [cell("gamma")]);
+    assert_eq!(recorded.test, TestOutcome::Failed, "the run did fail");
+    assert_eq!(records(&recorded).into_keys().map(|(package, _)| package).collect::<Vec<_>>(), ["alpha"]);
+    let manifest = recorded.bundle.manifest();
+    assert!(manifest.members.iter().all(|member| recorded.bundle.member(member).expect("member") != gamma), "its report is not kept");
+
+    let only = record(&dirs, &request(Scope::Main, plain_plan(&["alpha"]), collection(&[fail]), &dirs.run)).expect("recorded");
+    assert_eq!(only.outside_plan, [cell("gamma")]);
+    assert!(only.bundle.manifest().targets.is_empty(), "a run with nothing on the plan records nothing");
 }
 
 #[test]

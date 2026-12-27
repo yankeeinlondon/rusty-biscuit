@@ -885,7 +885,7 @@ fn lint_decision(history: &History, observed_at: &ObjectId, head: &ObjectId, pol
             companions: vec![Companion { name: "sweep".to_owned(), identity: planned.companions[0].identity.clone() }],
         },
         outcome: "pass".to_owned(),
-        status: artifact("status-repo-deps-lint/status.json", STATUS),
+        status: artifact("status-repo-deps-lint-ubuntu-latest/status.json", STATUS),
         completion: Some(artifact("completion-repo-deps-lint-ubuntu-latest/completion.json", &completion_record(observed_at))),
         retry_of: None,
     };

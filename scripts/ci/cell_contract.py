@@ -63,6 +63,10 @@ GATE_RECIPES = {"L1": "_test", "L2": "_test_l2", "browser": "_test_browser"}
 #: cell runnable while a Bash-only lint cell installs nothing.
 NEXTEST_COMPANIONS = frozenset({"archive-path-guard"})
 
+#: Runner tools published for Linux alone; no other row provisions them
+#: (`only_on` in `evidence-client/lib/src/recording/observe.rs`).
+LINUX_TOOLS = frozenset({"zed-extension"})
+
 
 class Refused(Exception):
     """A row that cannot be bound to exactly one executing cell of this plan."""
@@ -255,7 +259,7 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
     environment = resolve_environment(plan, row)
     package = resolve_package(plan, row)
     build = build_record(plan, cell)
-    seam = package.get("dependent_seam", {})
+    seam = package.get("dependent_seam", {}) if cell.get("dependents") else {}
     companions = [entry["name"] for entry in cell.get("companions", [])]
     gate = row["gate"]
     cargo = cargo_work(cell)
@@ -283,7 +287,10 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         "dependents": json.dumps(seam.get("dependents", [])),
         "dependents_native": json.dumps(seam.get("native", [])),
         "l1_include_slow": "1" if package["l1_include_slow"] else "",
-        "runner_tools": json.dumps(package["runner_tools"]),
+        "runner_tools": json.dumps([
+            tool for tool in package["runner_tools"]
+            if tool not in LINUX_TOOLS or row["environment"] == "ubuntu-latest"
+        ]),
         # What THIS cell must prove — the plan already narrowed the package's
         # declaration to the backends this environment hosts. The package-wide
         # list rides along only so the job's coverage summary can name the
@@ -350,14 +357,8 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         "build_producer": build["producer"] if build else "",
         "build_artifact": build["artifact"] if build else "",
         "consumes_archive": "true" if build else "",
-        # Result identity, spelled once. `ci-rollup` keys a status by tier and
-        # the lint cell's status has never carried an environment; deriving the
-        # names here keeps that rule in one place instead of in five `name:`s.
-        "status_artifact": (
-            f"status-{row['package']}-lint"
-            if gate == "lint"
-            else f"status-{row['package']}-{gate}-{row['environment']}"
-        ),
+        # Result identity, spelled once instead of in five `name:`s.
+        "status_artifact": f"status-{row['package']}-{gate}-{row['environment']}",
         "junit_artifact": f"junit-{row['package']}-{gate}-{row['environment']}",
         "completion_artifact": (
             f"completion-{row['package']}-{gate}-{row['environment']}"

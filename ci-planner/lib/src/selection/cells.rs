@@ -29,7 +29,7 @@ use crate::policy::{
 use crate::projection::{field, str_field, update};
 use crate::selection::test_code::PackageTests;
 use crate::tables::{
-    ARCHIVE_GUARD_SUITE, CHECK_ENVIRONMENT, CHECK_SELECTORS, DEPENDENT_SELECTORS, DEPENDENTS_ENVIRONMENT,
+    ARCHIVE_GUARD_SUITE, CHECK_SELECTORS, DEPENDENT_SELECTORS,
     L1_TARGET_KINDS, LINT_ENVIRONMENT, POLICY_LINK, TARGET_KINDS, TEST_INPUT_ENVIRONMENT, suite_registry,
 };
 
@@ -333,7 +333,8 @@ pub fn dependent_seam_reason(package: &str, dependents: &[String]) -> String {
     )
 }
 
-/// The native prerequisites [`DEPENDENTS_ENVIRONMENT`] needs to compile
+/// The native prerequisites [`LINT_ENVIRONMENT`], the only environment whose
+/// closures name any, needs to compile
 /// `dependents`, sorted and unique (`seam_native`).
 ///
 /// # Errors
@@ -343,7 +344,7 @@ pub fn seam_native(dependents: &[String], members: &Members<'_>) -> Result<Vec<S
     let mut prerequisites = BTreeSet::new();
     for dependent in dependents {
         let closure = native_closure(members.id_of(dependent)?, members)?;
-        if let Some(entries) = closure.get(DEPENDENTS_ENVIRONMENT).and_then(Json::as_array) {
+        if let Some(entries) = closure.get(LINT_ENVIRONMENT).and_then(Json::as_array) {
             prerequisites.extend(entries.iter().filter_map(Json::as_str).map(str::to_owned));
         }
     }
@@ -521,12 +522,8 @@ pub fn credit_clippy(cell: &mut Object, partial: &Object) -> Result<bool> {
     let mut evidence = partial.clone();
     evidence.remove("remaining_companions");
     evidence.insert("outcome", "pass");
-    let supplier = match partial.str_of("supplied_by") {
-        Some(environment) => format!("satisfied by {environment} (local)"),
-        None => "satisfied by a local run".to_owned(),
-    };
     let reason = format!(
-        "{}; Clippy is {supplier}, so this cell runs only {}",
+        "{}; Clippy is satisfied by a local run, so this cell runs only {}",
         str_field(cell, "selection_reason")?,
         remaining.join(", ")
     );
@@ -627,6 +624,35 @@ impl<'s> CellSpec<'s> {
     }
 }
 
+/// Whether every environment that can host a gate gets it. A generation
+/// before [`REFINED_PLAN_SCHEMA_VERSIONS`] keeps lint, checks, and the tests a
+/// changed file selects on Linux alone.
+pub fn shared_by_every_environment(generation: u32) -> bool {
+    REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation)
+}
+
+/// The environments among `environments` that lint and check a package, each
+/// with the archive-only guests it answers for.
+fn command_environments(environments: &[Object], generation: u32) -> Result<Vec<(&str, Vec<&str>)>> {
+    let mut hosts = Vec::new();
+    for environment in native_environments(environments)? {
+        let name = str_field(environment, "name")?;
+        let hosts_commands =
+            if shared_by_every_environment(generation) { capability(environment, "cargo_toolchain")? } else { name == LINT_ENVIRONMENT };
+        if !hosts_commands {
+            continue;
+        }
+        let mut guests = Vec::new();
+        for guest in environments {
+            if capability(guest, "archive_only")? && field(guest, "native_key")?.as_str() == Some(name) {
+                guests.push(str_field(guest, "name")?);
+            }
+        }
+        hosts.push((name, guests));
+    }
+    Ok(hosts)
+}
+
 /// Every result cell one gating package owns, with its execution decided
 /// (`package_cells`).
 ///
@@ -634,10 +660,9 @@ impl<'s> CellSpec<'s> {
 /// reduced by the caller (`tiers`, `companion_suites`); `area` its area;
 /// `target_kinds` its declared kinds; `environments` the environments this
 /// selection plans for. A cell exists for each `{environment, gate}` the
-/// policy requires: lint on [`LINT_ENVIRONMENT`], a check on
-/// [`CHECK_ENVIRONMENT`] for uncovered kinds, a dependents-only check on
-/// [`DEPENDENTS_ENVIRONMENT`] when `dependents` (the unchanged direct
-/// reverse dependencies, sorted here) need one, and one cell per declared
+/// policy requires: on each environment with a toolchain a lint, and a check
+/// when some target kind is uncovered or `dependents` (the unchanged direct
+/// reverse dependencies, sorted here) need one; and one cell per declared
 /// tier per environment. Each cell is projected through [`project_cell`]
 /// with `overlay`; every selection-time caller passes the default.
 ///
@@ -734,16 +759,15 @@ pub fn package_cells(
         Ok(())
     };
 
-    if environments.iter().any(|environment| environment.str_of("name") == Some(LINT_ENVIRONMENT)) {
-        let mut spec = CellSpec::new(
-            LINT_ENVIRONMENT,
-            "lint",
-            target_kinds.to_vec(),
-            "",
-            format!("lint gate for {package}, hosted on {LINT_ENVIRONMENT}"),
-        );
+    let command_hosts = command_environments(environments, generation)?;
+    for (name, guests) in &command_hosts {
+        let mut reason = format!("lint gate for {package}, hosted on {name}");
+        if shared_by_every_environment(generation) && !guests.is_empty() {
+            reason.push_str(&format!("; it also answers for {}, which runs what is built here", guests.join(", ")));
+        }
+        let mut spec = CellSpec::new(name, "lint", target_kinds.to_vec(), "", reason);
         spec.reusable = false;
-        spec.companions = companion_records(&companion_suites, LINT_ENVIRONMENT, "lint");
+        spec.companions = companion_records(&companion_suites, name, "lint");
         add(spec)?;
     }
 
@@ -751,23 +775,12 @@ pub fn package_cells(
     let mut seam = dependents.to_vec();
     seam.sort();
     let seam_reason = dependent_seam_reason(package, &seam);
+    let only = if shared_by_every_environment(generation) { "" } else { " only" };
     if !unchecked.is_empty() {
-        for environment in native_environments(environments)? {
-            let name = str_field(environment, "name")?;
-            if name != CHECK_ENVIRONMENT {
-                continue;
-            }
-            let mut stands_for = Vec::new();
-            for guest in environments {
-                if capability(guest, "archive_only")? && field(guest, "native_key")?.as_str() == Some(name) {
-                    stands_for.push(str_field(guest, "name")?.to_owned());
-                }
-            }
-            let hosts_seam = name == DEPENDENTS_ENVIRONMENT && !seam.is_empty();
-            let mut reason = format!(
-                "{} target(s) are compiled by no test gate; checked on {name} only",
-                unchecked.join(", ")
-            );
+        for (name, stands_for) in &command_hosts {
+            let hosts_seam = !seam.is_empty();
+            let mut reason =
+                format!("{} target(s) are compiled by no test gate; checked on {name}{only}", unchecked.join(", "));
             if !stands_for.is_empty() {
                 reason.push_str(&format!(
                     ", which also stands for {} (archive built here, never compiles)",
@@ -784,23 +797,19 @@ pub fn package_cells(
             }
             add(spec)?;
         }
-    } else if !seam.is_empty()
-        && environments
-            .iter()
-            .any(|environment| environment.str_of("name") == Some(DEPENDENTS_ENVIRONMENT))
-    {
-        let mut spec = CellSpec::new(
-            DEPENDENTS_ENVIRONMENT,
-            "check",
-            Vec::new(),
-            "check",
-            format!(
-                "no target kind of {package} needs a check; {seam_reason}; checked on {DEPENDENTS_ENVIRONMENT} only"
-            ),
-        );
-        spec.reusable = false;
-        spec.compiled_dependents = &seam;
-        add(spec)?;
+    } else if !seam.is_empty() {
+        for (name, _) in &command_hosts {
+            let mut spec = CellSpec::new(
+                name,
+                "check",
+                Vec::new(),
+                "check",
+                format!("no target kind of {package} needs a check; {seam_reason}; checked on {name}{only}"),
+            );
+            spec.reusable = false;
+            spec.compiled_dependents = &seam;
+            add(spec)?;
+        }
     }
 
     let l1_kinds: Vec<String> = target_kinds
@@ -1016,6 +1025,11 @@ pub fn archive_guard_only_selection(
     lint_only.insert("tiers", Json::Array(Vec::new()));
     lint_only.insert("companion_suites", strings([ARCHIVE_GUARD_SUITE]));
     let mut cells = package_cells(&lint_only, area, &[], environments, &Overlay::default(), &[], generation)?;
+    // The guard reads the repository, so one environment carries it. The
+    // others have a cell only to compile the owner.
+    if target_kinds.is_empty() {
+        cells.retain(|cell| cell.array_of("companions").is_some_and(|companions| !companions.is_empty()));
+    }
     for cell in &mut cells {
         cell.insert("selection_reason", reason);
         cell.insert("companions_only", true);
@@ -1472,9 +1486,15 @@ fn merge_filters(existing: &mut Object, narrowed: &Object) -> Result<String> {
 /// Folds a narrowed reader's L1 cell into the companion-only cell of the same
 /// identity, in place: the cell keeps its companions, gains the reader's
 /// target kinds, Cargo profile, and filter, stops being `companions_only`,
-/// and states both reasons.
+/// and states both reasons. Where a governed gap excuses the reader, only the
+/// companions run, beside that gap.
 fn merge_narrowed_reader(existing: &mut Object, narrowed: Object) -> Result<()> {
     let reason = format!("{}; {}", str_field(existing, "selection_reason")?, str_field(&narrowed, "selection_reason")?);
+    if let Some(gap) = narrowed.object_of("gap").filter(|gap| gap.get("governed").is_some_and(truthy)) {
+        existing.insert("cargo_gap", gap.clone());
+        existing.insert("selection_reason", reason);
+        return Ok(());
+    }
     let companions = existing.get("companions").cloned();
     let reader_reusable = narrowed.get("reusable").is_some_and(truthy);
     *existing = narrowed;
@@ -1493,9 +1513,8 @@ fn merge_narrowed_reader(existing: &mut Object, narrowed: Object) -> Result<()> 
     Ok(())
 }
 
-/// The one narrowed L1 cell a changed test input schedules, when
-/// [`TEST_INPUT_ENVIRONMENT`] is among `environments`
-/// (`test_input_only_cells`); empty otherwise.
+/// The narrowed L1 cells a changed test input schedules, one for each of
+/// `environments` that runs them (`test_input_only_cells`).
 ///
 /// Built through [`package_cells`] from the policy reduced to its L1 tier,
 /// so it is an ordinary L1 cell except for `reason` and, when it executes,
@@ -1517,7 +1536,7 @@ pub fn test_input_only_cells<'u>(
 ) -> Result<Vec<Object>> {
     let hosts: Vec<Object> = environments
         .iter()
-        .filter(|entry| entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT))
+        .filter(|entry| shared_by_every_environment(generation) || entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT))
         .cloned()
         .collect();
     if hosts.is_empty() {

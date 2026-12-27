@@ -33,8 +33,6 @@ SUITE_REGISTRY = json.loads(
     (ROOT / "ci-planner" / "lib" / "src" / "tables" / "suite_registry.json").read_text(encoding="utf-8")
 )
 ARCHIVE_GUARD_SUITE = "archive-path-guard"
-#: The one environment that compiles `check` cells and lint.
-CHECK_ENVIRONMENT = "ubuntu-latest"
 #: The planner's name for the area sniff spells as the empty string.
 ROOT_AREA = "root"
 PLANNER_ENFORCED_BY = "the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)"
@@ -504,9 +502,8 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
     # also read by `test-toolkit`'s contract tests, `ci-planner`'s policy and
     # input tests, `evidence-client`'s, `sniff`'s lockfile
     # parser tests, or `darkmatter`'s shipped schema corpus tests, which a
-    # changed test input schedules separately as one
-    # narrowed Linux L1 cell; that is
-    # the second column, and it never widens into ownership.
+    # changed test input schedules separately as one narrowed L1 cell per
+    # environment; that is the second column, and it never widens into ownership.
     TOOLING_TRIGGERS = {
         ".github/ci/ci-baseline.toml": (["repo-deps"], ["ci-planner", "test-toolkit"]),
         ".github/ci/environments.json": (["repo-deps"], ["ci-planner", "evidence-client", "test-toolkit"]),
@@ -534,7 +531,7 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
                 package
                 for package in self.job_packages(plan)
                 if any(
-                    cell["package"] == package and not cell.get("test_filter")
+                    cell["package"] == package and not cell.get("test_filter") and cell["execution"] != "omit"
                     for cell in self.cells(plan)
                 )
             ],
@@ -602,8 +599,7 @@ class DependentSeamTests(PlannerFixture):
     """Open Question 1, Option B, against the real workspace graph.
 
     A darkmatter change compiles its unchanged direct dependents (`darkmatter-lsp` and
-    `darkmatter-cli` among them) inside darkmatter's own `ubuntu-latest` check
-    cell; those dependents still receive no job, area, or cell.
+    `darkmatter-cli` among them) inside darkmatter's own check cells; those dependents still receive no job, area, or cell.
     """
 
     def test_a_hub_change_attributes_its_unchanged_dependents_to_its_own_check(self) -> None:
@@ -621,7 +617,7 @@ class DependentSeamTests(PlannerFixture):
             self.assertRegex(seam["check_args"], rf"(^| )-p {name}( |$)")
         self.assertNotIn("--all-targets", seam["check_args"])
 
-    def test_only_the_linux_check_cell_carries_the_seam(self) -> None:
+    def test_every_check_cell_carries_the_seam(self) -> None:
         plan = self.plan("darkmatter/lib/src/lib.rs")
         record = self.package_record(plan, "darkmatter")
         checks = {
@@ -629,16 +625,14 @@ class DependentSeamTests(PlannerFixture):
             for cell in self.cells(plan)
             if cell["package"] == "darkmatter" and cell["gate"] == "check"
         }
-        self.assertIn("ubuntu-latest", checks)
-        self.assertEqual(record["dependent_seam"]["dependents"], checks["ubuntu-latest"]["dependents"])
+        self.assertLessEqual({"ubuntu-latest", "windows-latest"}, set(checks))
+        contracts = producer_contracts(plan, "darkmatter")
         for environment, cell in checks.items():
-            if environment != "ubuntu-latest":
-                self.assertNotIn("dependents", cell)
-        # The Linux check producer is handed the seam's arguments.
-        contract = producer_contracts(plan, "darkmatter")[("ubuntu-latest", "check")]
-        self.assertEqual(
-            record["dependent_seam"]["check_args"], contract["dependents_check_args"]
-        )
+            self.assertEqual(record["dependent_seam"]["dependents"], cell["dependents"], environment)
+            self.assertEqual(
+                record["dependent_seam"]["check_args"],
+                contracts[(environment, "check")]["dependents_check_args"],
+            )
 
     def test_a_full_scope_run_attributes_no_dependents(self) -> None:
         plan = self.plan(force_all=True)
@@ -819,12 +813,12 @@ class TargetCoverageTests(PlannerFixture):
             if cell["package"] == package and cell["gate"] == "check"
         ]
 
-    def test_example_targets_are_checked_on_the_check_environment_not_the_guest(self) -> None:
+    def test_example_targets_are_checked_on_every_toolchain_host_and_not_the_guest(self) -> None:
         plan = self.plan("biscuit-speaks/lib/src/lib.rs")
         record = self.package_record(plan, "biscuit-speaks")
         self.assertEqual(["lib", "test", "example"], record["targets"], "fixture: examples only")
         self.assertEqual(
-            [CHECK_ENVIRONMENT], self.check_environments(plan, "biscuit-speaks")
+            sorted(self.NATIVE), sorted(self.check_environments(plan, "biscuit-speaks"))
         )
         for cell in self.cells(plan):
             if cell["package"] == "biscuit-speaks" and cell["gate"] == "check":
@@ -851,11 +845,9 @@ class TargetCoverageTests(PlannerFixture):
                 self.assertEqual(expected, [token for token in tokens if token in self.SELECTORS.values()])
                 self.assertEqual(["-p", record["package"]], tokens[:2])
                 self.assertEqual([], [token for token in tokens if token in self.BLANKET])
-                # One check environment, like lint (fixes/2026-09-18-ci-cadence,
-                # decision 3): the example and bench kinds compile once.
                 self.assertEqual(
-                    [CHECK_ENVIRONMENT] if expected else [],
-                    self.check_environments(plan, record["package"]),
+                    sorted(self.NATIVE) if expected else [],
+                    sorted(self.check_environments(plan, record["package"])),
                 )
                 shapes_seen.add(tuple(expected))
         # Non-vacuous only if the workspace still holds every shape.
@@ -863,7 +855,7 @@ class TargetCoverageTests(PlannerFixture):
             {(), ("--examples",), ("--benches",), ("--examples", "--benches")}, shapes_seen
         )
 
-    def test_a_reused_linux_l1_reuses_the_check_cell_and_macos_reuses_none(self) -> None:
+    def test_a_reused_l1_never_covers_a_check_that_compiles_dependents(self) -> None:
         def accepted(environment: str) -> list[dict[str, str]]:
             return [
                 {
@@ -882,32 +874,22 @@ class TargetCoverageTests(PlannerFixture):
                 if cell["package"] == "biscuit-speaks"
             }
 
-        check = CHECK_ENVIRONMENT
-        # biscuit-speaks has unchanged direct dependents, so its one check
-        # cell also compiles their seam — which no local run builds, so the
-        # Linux L1 pass covers the L1 cell and never the check.
-        plan = self.plan("biscuit-speaks/lib/src/lib.rs", accepted_cells=accepted(check))
-        linux = states(plan)
-        self.assertEqual("reuse", linux[(check, "L1")], "fixture: Linux L1 reused")
-        self.assertEqual("execute", linux[(check, "check")])
-        seam = next(
-            cell for cell in self.cells(plan)
-            if cell["package"] == "biscuit-speaks" and cell["gate"] == "check"
-        )
-        self.assertFalse(seam["reusable"])
-        self.assertIn("claudine", seam["dependents"])
-        rows = {
-            (row["environment"], row["gate"])
-            for row in dispatched_rows(plan, "biscuit-speaks")
-        }
-        self.assertEqual({(check, "check")}, {cell for cell in rows if cell[1] == "check"})
-        self.assertNotIn((check, "L1"), rows, "the reused L1 cell dispatches no row")
-        # A macOS pass stands in for no check: there is no macOS check cell.
-        plan = self.plan("biscuit-speaks/lib/src/lib.rs", accepted_cells=accepted("macos-latest"))
-        macos = states(plan)
-        self.assertEqual("reuse", macos[("macos-latest", "L1")], "fixture: macOS L1 reused")
-        self.assertNotIn(("macos-latest", "check"), macos)
-        self.assertEqual("execute", macos[(check, "check")])
+        for environment in ("ubuntu-latest", "macos-latest"):
+            with self.subTest(environment):
+                plan = self.plan("biscuit-speaks/lib/src/lib.rs", accepted_cells=accepted(environment))
+                cells = states(plan)
+                self.assertEqual("reuse", cells[(environment, "L1")], "fixture: L1 reused")
+                rows = {
+                    (row["environment"], row["gate"])
+                    for row in dispatched_rows(plan, "biscuit-speaks")
+                }
+                self.assertNotIn((environment, "L1"), rows, "the reused L1 cell dispatches no row")
+                self.assertEqual(
+                    {(native, "check") for native in self.NATIVE}, {cell for cell in rows if cell[1] == "check"}
+                )
+                for cell in self.cells(plan):
+                    if cell["package"] == "biscuit-speaks" and cell["gate"] == "check":
+                        self.assertIn("claudine", cell["dependents"])
 
     def test_the_workflow_command_joined_with_check_args_selects_only_the_declared_kinds(self) -> None:
         # The review's "test the final command": the planner's string and the
@@ -1223,9 +1205,8 @@ class ResultCompletenessTests(PlannerFixture):
             for cell in self.cells(reused)
             if cell["gate"] == "lint" and cell["area"] == "playa"
         ]
-        self.assertEqual(1, len(lint))
-        self.assertEqual("pending", lint[0]["state"])
-        self.assertEqual("ci", lint[0]["origin"])
+        self.assertEqual(3, len(lint))
+        self.assertEqual({("pending", "ci")}, {(cell["state"], cell["origin"]) for cell in lint})
 
         scheduled = self.scheduled(reused)
         self.assertIn(
@@ -2373,13 +2354,8 @@ class CellContractTests(PlannerFixture):
                 row["package"],
                 row["environment"],
             )
-            # `ci-rollup` keys a status by TIER, and the lint cell's status has
-            # never carried an environment — the one asymmetry in the names.
             self.assertEqual(
-                f"status-{package}-lint"
-                if gate == "lint"
-                else f"status-{package}-{gate}-{environment}",
-                published["status_artifact"],
+                f"status-{package}-{gate}-{environment}", published["status_artifact"]
             )
             self.assertEqual(
                 f"junit-{package}-{gate}-{environment}", published["junit_artifact"]
@@ -2863,7 +2839,8 @@ class ReportingCommandEvidenceTests(PlannerFixture):
         return {
             cell["gate"]: cell
             for cell in plan["cells"]
-            if cell["package"] == "schematic-gen" and cell["gate"] in ("lint", "check")
+            if cell["package"] == "schematic-gen" and cell["environment"] == "ubuntu-latest"
+            and cell["gate"] in ("lint", "check")
         }
 
     def test_a_check_is_not_substituted_from_l1_on_the_reporting_generation(self) -> None:
@@ -2879,7 +2856,7 @@ class ReportingCommandEvidenceTests(PlannerFixture):
     def test_direct_lint_and_check_results_are_reused_on_the_reporting_generation(self) -> None:
         plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
         direct = [entry for entry in passes(plain, ("lint", "check")) if entry["package"] == "schematic-gen"]
-        self.assertEqual(2, len(direct))
+        self.assertEqual(4, len(direct), "lint and check, on Linux and macOS")
         for plan in (
             self.apply(plain, direct, []),
             self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct, plan_generation=REPORTING),
@@ -2896,7 +2873,8 @@ class ReportingCommandEvidenceTests(PlannerFixture):
     def test_a_dependent_check_and_a_guard_cell_execute_whatever_is_accepted(self) -> None:
         plain = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=REPORTING)
         accepted = passes(plain)
-        pinned = {("claudine", "ubuntu-latest", "check"), ("test-toolkit", "ubuntu-latest", "lint")}
+        pinned = {("claudine", "macos-latest", "check"), ("claudine", "ubuntu-latest", "check"),
+                  ("test-toolkit", "ubuntu-latest", "lint")}
         self.assertTrue(pinned <= set(keys(plain["cells"])))
         for plan in (
             self.apply(plain, accepted, []),
@@ -2961,9 +2939,11 @@ class GuardOwnerTests(PlannerFixture):
     def owners(self, plan: dict) -> dict[str, dict]:
         return {owner["environment"]: owner for owner in self.build_owners(plan)}
 
-    def reuse_tests(self, plain: dict, environment: str | None = None) -> dict:
+    def reuse_tests(
+        self, plain: dict, environment: str | None = None, gates: tuple[str, ...] = ("L1", "L2", "browser")
+    ) -> dict:
         accepted = [
-            entry for entry in passes(plain, ("L1", "L2", "browser"))
+            entry for entry in passes(plain, gates)
             if environment is None or entry["environment"] == environment
         ]
         return self.apply(plain, accepted, [])
@@ -2974,7 +2954,8 @@ class GuardOwnerTests(PlannerFixture):
 
     def test_a_reused_schematic_producer_keeps_a_guard_only_owner(self) -> None:
         plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
-        reused = self.reuse_tests(plain, "macos-latest")
+        gates = ("lint", "check", "L1", "L2", "browser")
+        reused = self.reuse_tests(plain, "macos-latest", gates)
         self.assertEqual([], schema.validate_resolved_plan(reused))
         self.assertFalse([b for b in reused["builds"] if b["producer"] == "macos-latest"])
         macos = self.owners(reused)["macos-latest"]
@@ -2997,7 +2978,7 @@ class GuardOwnerTests(PlannerFixture):
         # Planning with the evidence reaches the same document as overlaying it.
         direct = self.plan(
             SCHEMATIC, event="pull_request", plan_generation=REPORTING,
-            accepted_cells=[e for e in passes(plain, ("L1", "L2", "browser")) if e["environment"] == "macos-latest"],
+            accepted_cells=[e for e in passes(plain, gates) if e["environment"] == "macos-latest"],
         )
         self.assertEqual(schema.canonical(direct), schema.canonical(reused))
         # A guard-only owner contributes no artifact to the inventories.

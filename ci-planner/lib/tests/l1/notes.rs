@@ -318,9 +318,8 @@ fn a_noted_macos_lint_is_decided_by_the_qualifier() {
     let answer = noted.ask(&[text], |_| {});
     assert_eq!(answer["rejections"], json!([]), "{answer}");
     let cell = &answer["cells"][0];
-    assert_eq!((&cell["package"], &cell["environment"], &cell["gate"]), (&json!("alpha"), &json!("ubuntu-latest"), &json!("lint")));
+    assert_eq!((&cell["package"], &cell["environment"], &cell["gate"]), (&json!("alpha"), &json!("macos-latest"), &json!("lint")));
     assert_eq!((&cell["state"], &cell["blocking"]), (&json!("accepted"), &Value::Null), "{cell}");
-    assert_eq!(cell["evidence"]["supplied_by"], "macos-latest");
     assert_eq!(cell["evidence"]["evidence"]["ref"], "refs/notes/ci-local/macos-latest");
     assert_eq!(cell["evidence"]["evidence"]["observation"], record["observation"]["observation_id"]);
 }
@@ -359,6 +358,7 @@ fn a_noted_linux_failure_blocks_the_cell_and_is_cited() {
     let plan = noted.fixture.root.join("../plan.json");
     let mut document = lint_fixture()["plan"].take();
     document["head"] = json!(noted.head);
+    document["cells"][0]["environment"] = json!("ubuntu-latest");
     std::fs::write(&plan, document.to_string()).unwrap();
     let answer = noted.answer(&json!({
         "command": "lint", "plan": plan.to_str().unwrap(), "head": noted.head,
@@ -375,10 +375,7 @@ fn a_plan_without_lint_credit_decides_no_cell() {
     expect_level!(Level::L1, git_available(), "git");
     let noted = Noted::new();
     let text = noted.note(&[lint_record(&noted.head, &noted.tree, |_| {})]).to_string();
-    let answer = noted.ask(std::slice::from_ref(&text), |plan| {
-        plan["schema_version"] = json!(12);
-        plan["cells"][0].as_object_mut().unwrap().remove("native_lint");
-    });
+    let answer = noted.ask(std::slice::from_ref(&text), |plan| plan["schema_version"] = json!(12));
     assert_eq!(answer["cells"], json!([]), "{answer}");
     let answer = noted.ask(&[text], |plan| plan["cells"] = json!(7));
     assert_eq!(answer["cells"], json!([]));

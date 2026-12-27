@@ -2275,36 +2275,10 @@ class CommandOnlyTests(ValidatorHarness):
         self.assertEqual(1, code, "CI's own cell still needs every suite")
         self.assertIn("completion-companion-incomplete", stderr)
 
-    def test_a_run_elsewhere_needs_the_plan_to_accept_it_and_keeps_its_own_name(self) -> None:
-        eligible = {"macos-latest": {"state": "eligible"},
-                    "windows-latest": {"state": "refused", "reason": "src/lib.rs:5: cfg(windows) differs"}}
-        plan = self.lint_plan(native_lint=eligible)
-        passed = {"docs": {"outcome": "success"}}
-        code, stderr, record = self.certify(plan, passed, "--command-only", "--ran-on", "macos-latest")
-        self.assertEqual(0, code, stderr)
-        self.assertEqual("macos-latest", record["environment"], "never rewritten as Linux")
-        self.assertNotIn("companions", record, "a suite's result elsewhere proves nothing for Linux")
-
-        for case, document, where, why in (
-            ("refused", plan, "windows-latest", "cfg(windows) differs"),
-            ("unlisted", plan, "wsl2-ubuntu", "accepts no lint"),
-            ("not a pull request", self.lint_plan(), "macos-latest", "accepts no lint"),
-            ("no Clippy", self.lint_plan(native_lint=eligible, companions_only=True), "macos-latest", "runs no Clippy"),
-        ):
-            with self.subTest(case):
-                (self.root / "completion.json").unlink(missing_ok=True)
-                code, stderr, record = self.certify(document, passed, "--command-only", "--ran-on", where)
-                self.assertNotEqual(0, code)
-                self.assertIn(why, stderr)
-                self.assertIsNone(record)
-
-    def test_the_flags_apply_to_a_lint_alone(self) -> None:
+    def test_the_flag_applies_to_a_lint_alone(self) -> None:
         code, stderr, _ = self.validate(extra=("--command-only",))
         self.assertNotEqual(0, code)
         self.assertIn("runs no Clippy", stderr)
-        code, stderr, _ = self.validate(extra=("--ran-on", "macos-latest"))
-        self.assertEqual(2, code)
-        self.assertIn("--ran-on needs --command-only", stderr)
 
 
 class NarrowedCellTests(unittest.TestCase):

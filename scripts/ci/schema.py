@@ -123,10 +123,8 @@ the field set.
 Versions 14 and 15 are versions 12 and 13 plus the change-aware members
 (`REFINED_PLAN_SHAPES`): the `filter_kind` and `selectors` a `test_filter` is
 derived from, a package's `input_exclusions` and `input_additions`, the
-document's `reductions`, `reduced_packages`, `restored`, and
-`lint_suppliers`, a Linux lint cell's `native_lint` and `clippy_evidence`, and
-an evidence record's `supplied_by`. Versions 10 to
-13 stay readable and are written on request, and refuse those members by
+document's `reductions`, and a lint cell's `clippy_evidence`. Versions
+10 to 13 stay readable and are written on request, and refuse those members by
 generation (`_refined_generation_problems`).
 
 The direct-cell-execution work adds two producer-side documents on their own
@@ -204,22 +202,15 @@ MAINTENANCE_PLAN_SHAPES = {
 #: The members only `REFINED_PLAN_SCHEMA_VERSIONS` define, by the record that
 #: carries them.
 REFINED_PLAN_SHAPES = {
-    "document": ("reductions", "reduced_packages", "restored", "lint_suppliers"),
+    "document": ("reductions",),
     "package": ("input_exclusions", "input_additions"),
-    "cell": ("filter_kind", "selectors", "native_lint", "clippy_evidence"),
-    "cell_evidence": ("supplied_by",),
+    "cell": ("filter_kind", "selectors", "clippy_evidence"),
     "reporting_coverage": ("filter_kind", "selectors"),
 }
 #: Why a cell is filtered: its tests read a changed file, or compile one.
 FILTER_KINDS = ("test-input", "test-code")
-#: Where a plan may carry a `test-input` filter: tests that read a changed
-#: file prove their repository on one host, in the fast tier.
-TEST_INPUT_CELL = ("ubuntu-latest", "L1")
 SELECTOR_MATCHES = ("exact", "family", "binary")
 REDUCTION_STATES = ("filtered", "omitted")
-#: The environments whose local lint can stand for Linux lint.
-NATIVE_LINT_ENVIRONMENTS = ("macos-latest", "windows-latest")
-NATIVE_LINT_STATES = ("eligible", "refused")
 #: The longest `test_filter` a plan may carry, in UTF-8 bytes: the filter is
 #: one command-line argument, and Windows limits a whole command line to
 #: 32,767 characters.
@@ -975,11 +966,10 @@ PACKAGE_FIELDS: dict[str, bool] = {
     "input_exclusions": False,
     "input_additions": False,
     #: The unchanged direct reverse dependencies compiled inside this package's
-    #: own `ubuntu-latest` check cell (Open Question 1, Option B): the sorted
+    #: own check cells (Open Question 1, Option B): the sorted
     #: `dependents` names and the explicit `check_args` that compile them.
     #: Present exactly when at least one is attributed, even when the event
-    #: schedules no `ubuntu-latest` and so plans no check cell to compile them
-    #: (a push its pull request proved); never names a package the plan also
+    #: schedules no environment that hosts a check cell to compile them; never names a package the plan also
     #: selects.
     "dependent_seam": False,
     #: A package declaring `unimplemented`: `{reason, tests_found}`. While
@@ -1062,22 +1052,17 @@ CELL_FIELDS: dict[str, bool] = {
     #: exactly the tests that read it. The producer intersects it with the
     #: tier's own expression (`BISCUIT_TEST_NARROW`) in both the gate and its
     #: expected-test listing. Such a cell is satisfied only by an exact-tree
-    #: receipt cell carrying the same filter, from any host
-    #: (docs/cicd/test-inputs.md). Optional: absent means the whole tier.
+    #: receipt cell carrying the same filter, from its own environment (from
+    #: any before version 14; docs/cicd/test-inputs.md). Optional: absent means the whole tier.
     "test_filter": False,
     #: Versions 14 and 15, exactly beside `test_filter`: one of `FILTER_KINDS`,
     #: and the sorted, unique `SELECTOR_FIELDS` records the filter text is
     #: derived from (`selector_filter`).
     "filter_kind": False,
     "selectors": False,
-    #: Versions 14 and 15, on a pull request's `ubuntu-latest` lint cell: for
-    #: each of `NATIVE_LINT_ENVIRONMENTS` the planner judged, whether a local
-    #: lint there can stand for this cell (`NATIVE_LINT_FIELDS`).
-    "native_lint": False,
     #: Versions 14 and 15, on an executing companion-only `ubuntu-latest` lint
     #: cell: the passing evidence that satisfied its Clippy, while the
-    #: companions it still owes run. Names the cell itself, and `supplied_by`
-    #: when a native lint supplied it.
+    #: companions it still owes run. Names the cell itself.
     "clippy_evidence": False,
 }
 
@@ -1104,16 +1089,6 @@ REFINED_PLAN_FIELDS: dict[str, bool] = {
     #: The cells the plan narrowed or left out of ordinary scope
     #: (`REDUCTION_FIELDS`), sorted by cell. Empty means none.
     "reductions": True,
-    #: The sorted packages `reductions` names on `ubuntu-latest`.
-    "reduced_packages": True,
-    #: The packages a verified run receipt sent back to ordinary Linux scope.
-    #: Absent rather than empty.
-    "restored": False,
-    #: On a pull request: the environment records of the native lints the plan
-    #: schedules nothing for but whose local lint may stand for Linux lint,
-    #: sorted by name. They state the build contract that evidence is judged
-    #: against. Absent rather than empty.
-    "lint_suppliers": False,
 }
 
 #: One selected test, test family, or whole test binary; `test` is absent
@@ -1129,9 +1104,6 @@ REDUCTION_FIELDS: dict[str, bool] = {
     "state": True,
     "reasons": True,
 }
-
-#: One supplier's verdict; `reason` is present exactly when it is `refused`.
-NATIVE_LINT_FIELDS: dict[str, bool] = {"state": True, "reason": False}
 
 #: One reporting requirement: a cell coordinate and what covering it takes.
 REPORTING_REQUIREMENT_FIELDS: dict[str, bool] = {
@@ -1582,13 +1554,9 @@ def contract() -> dict[str, Any]:
             "selector": SELECTOR_FIELDS,
             "selector_matches": list(SELECTOR_MATCHES),
             "filter_kinds": list(FILTER_KINDS),
-            "test_input_cell": dict(zip(("environment", "gate"), TEST_INPUT_CELL)),
             "test_filter_limit": TEST_FILTER_LIMIT,
             "reduction": REDUCTION_FIELDS,
             "reduction_states": list(REDUCTION_STATES),
-            "native_lint": NATIVE_LINT_FIELDS,
-            "native_lint_environments": list(NATIVE_LINT_ENVIRONMENTS),
-            "native_lint_states": list(NATIVE_LINT_STATES),
             "reporting_requirement": REPORTING_REQUIREMENT_FIELDS,
             "reporting_coverage": REPORTING_COVERAGE_FIELDS,
             "reporting_invocation": REPORTING_INVOCATION_FIELDS,
@@ -2247,7 +2215,7 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         # a push whose pull request already proved every environment it
         # schedules plans no environment at all, and an `unimplemented`
         # package with no tests has no test cell, so an event that schedules
-        # no Linux lint leaves it nothing. Anywhere else an empty gate list is
+        # no lint leaves it nothing. Anywhere else an empty gate list is
         # an owned `gates = false` exclusion.
         marker = entry.get("unimplemented")
         nothing_scheduled = document.get("environments") == [] or (
@@ -4448,8 +4416,6 @@ def _refined_generation_problems(document: dict[str, Any], generation: int) -> l
     for entry in _items(document.get("cells")):
         label = f"cell {entry.get('package')}/{entry.get('environment')}/{entry.get('gate')}"
         found += [(label, name) for name in REFINED_PLAN_SHAPES["cell"] if name in entry]
-        if isinstance(entry.get("evidence"), dict) and "supplied_by" in entry["evidence"]:
-            found.append((f"{label} evidence", "supplied_by"))
     for entry in _items(document.get("reporting_requirements")):
         if isinstance(entry.get("coverage"), dict):
             label = f"{entry.get('package')}/{entry.get('environment')}/{entry.get('gate')}"
@@ -4473,11 +4439,7 @@ def _refined(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     for entry in _items(document["cells"]):
         label = f"cell {entry.get('package')}/{entry.get('environment')}/{entry.get('gate')}"
-        problems += _narrowing(label, entry, entry)
-        if "native_lint" in entry:
-            problems += _native_lint(label, entry, document.get("event"))
-        if isinstance(entry.get("evidence"), dict) and "supplied_by" in entry["evidence"]:
-            problems += _supplied_by(label, "evidence", entry)
+        problems += _narrowing(label, entry)
         if "clippy_evidence" in entry:
             problems += _clippy_evidence(label, entry)
     for entry in _items(document.get("reporting_requirements")):
@@ -4485,15 +4447,10 @@ def _refined(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
             problems += _narrowing(
                 f"reporting requirement {entry.get('package')}/{entry.get('environment')}/{entry.get('gate')}",
                 entry["coverage"],
-                entry,
             )
     for name, entry in packages.items():
         problems += _refined_inputs(f"package {name}", entry)
     problems += _reductions(document)
-    if "restored" in document:
-        problems += _restored(document, packages)
-    if "lint_suppliers" in document:
-        problems += _lint_suppliers(document)
     return problems
 
 
@@ -4597,11 +4554,8 @@ def _filterable_phrase(record: dict[str, Any]) -> str:
     return "an L1, L2 or browser" if record.get("filter_kind") == "test-code" else "an L1"
 
 
-def _narrowing(label: str, record: dict[str, Any], cell: dict[str, Any]) -> list[str]:
-    """A `test_filter`, its kind, and the selectors it is derived from stand or fall together.
-
-    `cell` names the environment and gate `record` belongs to.
-    """
+def _narrowing(label: str, record: dict[str, Any]) -> list[str]:
+    """A `test_filter`, its kind, and the selectors it is derived from stand or fall together."""
     problems: list[str] = []
     filtered = "test_filter" in record
     for name in ("filter_kind", "selectors"):
@@ -4611,10 +4565,6 @@ def _narrowing(label: str, record: dict[str, Any], cell: dict[str, Any]) -> list
             problems.append(f"malformed-receipt: {label} carries {name} and no test_filter")
     if "filter_kind" in record:
         problems += _member(f"{label} filter_kind", record["filter_kind"], FILTER_KINDS, "malformed-receipt")
-        if record["filter_kind"] == "test-input" and cell.get("environment") != TEST_INPUT_CELL[0]:
-            problems.append(
-                f"malformed-receipt: {label} carries a test-input filter, which only {TEST_INPUT_CELL[0]} runs"
-            )
     if "selectors" in record:
         selectors, found = _read_selectors(label, record["selectors"])
         problems += found
@@ -4632,45 +4582,17 @@ def _narrowing(label: str, record: dict[str, Any], cell: dict[str, Any]) -> list
     return problems
 
 
-def _native_lint(label: str, entry: dict[str, Any], event: Any) -> list[str]:
-    problems: list[str] = []
-    if entry.get("gate") != "lint" or entry.get("environment") != "ubuntu-latest" or event != "pull_request":
-        problems.append(
-            f"malformed-receipt: {label} carries native_lint, which only a pull request's ubuntu-latest lint cell has"
-        )
-    suppliers = entry["native_lint"]
-    if not isinstance(suppliers, dict) or not suppliers:
-        return problems + [f"malformed-receipt: {label} native_lint must be a non-empty object"]
-    for name in sorted(suppliers):
-        where, verdict = f"{label} native_lint {name}", suppliers[name]
-        if name not in NATIVE_LINT_ENVIRONMENTS:
-            problems.append(f"unknown-environment: {where} names no environment that can supply Linux lint")
-            continue
-        shape = _keys(where, verdict, NATIVE_LINT_FIELDS)
-        if shape:
-            problems += shape
-            continue
-        state, reason = verdict["state"], verdict.get("reason")
-        problems += _member(f"{where} state", state, NATIVE_LINT_STATES, "malformed-receipt")
-        if state == "refused" and (not isinstance(reason, str) or not reason.strip()):
-            problems.append(f"malformed-receipt: {where} is refused and names no reason")
-        if state == "eligible" and "reason" in verdict:
-            problems.append(f"malformed-receipt: {where} is eligible and carries a refusal reason")
-    return problems
-
-
 def _clippy_evidence(label: str, entry: dict[str, Any]) -> list[str]:
     """The evidence that satisfied Clippy on a lint cell that still runs its companions."""
     problems: list[str] = []
     if (
         entry.get("gate") != "lint"
-        or entry.get("environment") != "ubuntu-latest"
         or entry.get("execution") != "execute"
         or entry.get("companions_only") is not True
     ):
         problems.append(
             f"malformed-receipt: {label} carries clippy_evidence, which only an executing companion-only "
-            "ubuntu-latest lint cell has"
+            "lint cell has"
         )
     evidence = entry["clippy_evidence"]
     if not isinstance(evidence, dict):
@@ -4682,27 +4604,6 @@ def _clippy_evidence(label: str, entry: dict[str, Any]) -> list[str]:
         for field in ("package", "environment", "gate")
         if evidence.get(field) != entry.get(field)
     ]
-    if "supplied_by" in evidence:
-        problems += _supplied_by(label, "clippy_evidence", entry)
-    return problems
-
-
-def _supplied_by(label: str, field: str, entry: dict[str, Any]) -> list[str]:
-    """`field` is `evidence` on a reused cell, or `clippy_evidence` on one that still executes."""
-    supplier = entry[field]["supplied_by"]
-    problems = _member(
-        f"{label} {field} supplied_by", supplier, NATIVE_LINT_ENVIRONMENTS, "unknown-environment"
-    )
-    if problems:
-        return problems
-    suppliers = entry.get("native_lint")
-    verdict = suppliers.get(supplier) if isinstance(suppliers, dict) else None
-    execution, holder = ("reuse", "a reused") if field == "evidence" else ("execute", "an executing")
-    if entry.get("execution") != execution or not isinstance(verdict, dict) or verdict.get("state") != "eligible":
-        problems.append(
-            f"malformed-receipt: {label} {field} is supplied by {supplier}, which only {holder} cell whose "
-            "native_lint calls that environment eligible accepts"
-        )
     return problems
 
 
@@ -4734,9 +4635,8 @@ def _refined_inputs(label: str, entry: dict[str, Any]) -> list[str]:
 
 
 def _reductions(document: dict[str, Any]) -> list[str]:
-    """`reductions`, and the `reduced_packages` derived from it."""
+    """`reductions`: what narrowing took from each package's ordinary cells."""
     problems: list[str] = []
-    linux: set[str] = set()
     entries = document["reductions"]
     if not isinstance(entries, list):
         problems.append("malformed-receipt: resolved plan reductions must be a list")
@@ -4763,8 +4663,6 @@ def _reductions(document: dict[str, Any]) -> list[str]:
             continue
         key = (entry["package"], entry["environment"], entry["gate"])
         keys.append(key)
-        if entry["environment"] == "ubuntu-latest":
-            linux.add(entry["package"])
         cell = next(
             (
                 cell for cell in _items(document["cells"])
@@ -4782,54 +4680,7 @@ def _reductions(document: dict[str, Any]) -> list[str]:
             problems.append(f"malformed-receipt: {where} calls {label} omitted, but the plan carries its cell")
     if keys != sorted(set(keys)):
         problems.append("malformed-receipt: resolved plan reductions must be sorted by cell and unique")
-    if document["reduced_packages"] != sorted(linux):
-        problems.append(
-            "malformed-receipt: resolved plan reduced_packages must be the sorted packages reductions names on "
-            "ubuntu-latest"
-        )
     return problems
-
-
-def _restored(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
-    """The packages a verified run receipt sent back to Linux scope."""
-    names = document["restored"]
-    problems = _str_list("resolved plan restored", names)
-    if problems:
-        return problems
-    if not names:
-        return ["malformed-receipt: resolved plan restored must be a non-empty list"]
-    if names != sorted(set(names)):
-        problems.append("malformed-receipt: resolved plan restored must be sorted and unique")
-    problems += [
-        f"unknown-package: resolved plan restored names {name!r}, which the plan carries no record for"
-        for name in names
-        if name not in packages
-    ]
-    if any(entry.get("name") == "ubuntu-latest" for entry in _items(document.get("proven_environments"))):
-        problems.append("malformed-receipt: resolved plan restored packages to ubuntu-latest and calls it proven")
-    return problems
-
-
-def _lint_suppliers(document: dict[str, Any]) -> list[str]:
-    """The environment records of the native lints the plan schedules nothing for."""
-    problems: list[str] = []
-    if document.get("event") != "pull_request":
-        problems.append("malformed-receipt: resolved plan carries lint_suppliers, which only a pull request's plan has")
-    entries = document["lint_suppliers"]
-    if not isinstance(entries, list) or not entries:
-        return problems + ["malformed-receipt: resolved plan lint_suppliers must be a non-empty list"]
-    scheduled = [entry.get("name") for entry in _items(document["environments"])]
-    names: list[str] = []
-    for index, entry in enumerate(entries):
-        where = f"resolved plan lint_suppliers[{index}]"
-        found, name = _environment_record(where, entry, NATIVE_LINT_ENVIRONMENTS)
-        problems += found
-        if name is None:
-            continue
-        names.append(name)
-        if name in scheduled:
-            problems.append(f"malformed-receipt: {where} names {name!r}, which the plan also schedules")
-    return problems + _sorted_unique("lint_suppliers", names, "environment")
 
 
 def plan_generation_problem(document: Any) -> str | None:

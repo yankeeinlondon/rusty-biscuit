@@ -439,7 +439,7 @@ separates them:
 
 ```text
 observation-alpha-L1-ubuntu-latest: 2 of its 2 uploads are attributed to attempt 2; they cannot be told apart
-status-alpha-lint: the run lists it 2 times and an upload cannot be attributed to an attempt, so attempt 2's is unknown: an upload holds no binding.json
+status-alpha-lint-ubuntu-latest: the run lists it 2 times and an upload cannot be attributed to an attempt, so attempt 2's is unknown: an upload holds no binding.json
 ```
 
 An artifact listed once is read as before. A retained producer's single

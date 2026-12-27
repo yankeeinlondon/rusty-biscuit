@@ -1020,6 +1020,31 @@ fn failed_cancelled_and_incomplete_attempts_are_retained_and_never_pass() {
 }
 
 #[test]
+fn finish_leaves_out_results_outside_the_plan_and_refuses_a_planned_cell_it_did_not_bind() {
+    for writes in [ProofWrites::AttemptProof, ProofWrites::Legacy] {
+        let dirs = Dirs::new();
+        let session = capture::begin(&begin_request(&dirs, HEAD, alpha()), &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let (passed, _) = passing_run(&dirs, HEAD, TREE);
+        let report = report_bytes("gamma");
+        let other = |package: &str, filter| observation(&Observed { filter, ..Observed::new(package, "pass", &report) });
+
+        let mut request = finish_request(&dirs, &session, Some(collection_at(HEAD, TREE, &[passed.clone(), other("gamma", None)])));
+        request.writes = writes;
+        let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+        assert_eq!(finished.outside_plan, [cell("gamma", ENVIRONMENT, "L1")]);
+        assert_eq!(finished.test, TestOutcome::Passed);
+        assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+        assert_eq!(finished.proofs.keys().collect::<Vec<_>>(), [&id_of(&passed)], "no proof is made for it");
+        assert_eq!(only_record(&finished).header().cell, alpha()[0]);
+
+        let mut request = finish_request(&dirs, &session, Some(collection_at(HEAD, TREE, &[passed, other("beta", Some(NARROWED))])));
+        request.writes = writes;
+        let error = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect_err("beta is planned").to_string();
+        assert!(error.contains("which the capture did not select"), "{error}");
+    }
+}
+
+#[test]
 fn legacy_writes_stage_exactly_what_recording_stages_today() {
     let dirs = Dirs::new();
     let session = capture::begin(&begin_request(&dirs, HEAD, alpha()), &Scripted::new(&[clean()]), &Linux).expect("begun");

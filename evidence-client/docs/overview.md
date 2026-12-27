@@ -64,11 +64,11 @@ Each is an async method on `&EvidenceClient`.
 
 ## How evaluation decides a cell
 
-`evaluate` reads the bucket by point lookups only, never by listing. For
-each requested cell it reads the cell index under each input key (the
-head's exact tree, and its gate-input identity when the plan declares a
-closure), then the record revision the index names, then the blobs a pass
-rests on. A pull-request reader reads `main/`, its own `prs/{number}/`, and
+`evaluate` lists each scope's cell indexes once and matches them against the
+keys the request needs: each cell's index under each input key (the head's
+exact tree, and its gate-input identity when the plan declares a closure).
+For the ones that exist it reads the record revision the index names, then
+the blobs a pass rests on, a bounded number at a time. A pull-request reader reads `main/`, its own `prs/{number}/`, and
 its branch's prefix, and collects everything before deciding, so its own
 failures are never hidden by a pass on main.
 
@@ -84,12 +84,12 @@ reporting plan (version 11, 13, or 15) a lint or check is skipped through its ow
 command run, and any other check also through its package's native L1; in a
 plan of version 10 or 12 lint and a cell running an ordinary companion suite
 always run, and a check is skipped only through its passing L1; version 14 is
-the same except that a recorded lint can satisfy its lint cells. Finally every version read is checked
+the same except that a recorded lint can satisfy its lint cells. Finally the scopes are listed
 again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid
 flowchart TD
-    request[VerificationRequest] --> lookups[Point lookups: index, revision, blobs]
+    request[VerificationRequest] --> lookups[List indexes; read matching records and blobs]
     lookups --> resolve[Resolver: qualify, supersede, conflict]
     resolve --> policy[Plan policy: reusable, check through L1, narrowed]
     policy --> legacy{Environment still without a pass?}
@@ -150,7 +150,7 @@ Which generations a caller writes is the
 | `git_inputs` | committed-input identity and its refinement, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
 | `git_inputs::routes`, `git_inputs::just` | which Cargo targets compile a file at a commit, and which Just recipes, settings, and variables a gate runs ([input-routes.md](input-routes.md)); the CI planner's use of routes for selection is **planned** | built |
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
-| `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s point lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
+| `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
 | `plan_contract` | the resolved-plan wire contract shared with the CI planner, and plan transport: the planning context, selection claims, lookup records, conflict markers, and the planner compatibility report ([plan-transport.md](plan-transport.md)) | built |
 | `plan_publication` | collecting shared-selection candidates from the bucket and the open inbox, and the protected publication of a selection with conflict marking ([storage.md](storage.md#shared-selections)) | built |
 | `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), the append protocol, and `meter::ReadMeter`, a write-refusing store that counts reads ([storage.md](storage.md)) | built |

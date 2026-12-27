@@ -529,7 +529,7 @@ fn unregistered_scripts_ci_inputs_and_the_powershell_sweep_keep_broad_ownership(
 }
 
 #[test]
-fn a_changed_document_read_by_the_owner_shares_the_ubuntu_cell_with_the_checks() {
+fn a_changed_document_read_by_the_owner_shares_its_cells_with_the_checks() {
     let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
@@ -544,18 +544,19 @@ fn a_changed_document_read_by_the_owner_shares_the_ubuntu_cell_with_the_checks()
         cell_keys(&plan),
         [key("repo-deps", "ubuntu-latest", "lint"), key("repo-deps", "ubuntu-latest", "L1"), key("repo-deps", "macos-latest", "L1")]
     );
+    for environment in ["ubuntu-latest", "macos-latest"] {
+        let shared = cell(&plan, "repo-deps", environment, "L1").expect("the shared cell");
+        assert!(!shared.contains("companions_only"), "both components execute");
+        assert_eq!(shared.str_of("test_filter"), Some(filter.as_str()), "the reader keeps its exact filter");
+        assert_eq!(companion_names(shared), ["sweep"]);
+    }
     let shared = cell(&plan, "repo-deps", "ubuntu-latest", "L1").expect("the shared cell");
-    assert!(!shared.contains("companions_only"), "both components execute");
-    assert_eq!(shared.str_of("test_filter"), Some(filter.as_str()), "the reader keeps its exact filter");
-    assert_eq!(companion_names(shared), ["sweep"]);
     assert!(shared.contains("build") && shared.contains("profile"));
     let reason = shared.str_of("selection_reason").expect("a reason");
     assert!(reason.contains("maintenance input scripts/sweep.sh") && reason.contains("test input docs/guide.md"), "{reason}");
-    assert_focused(cell(&plan, "repo-deps", "macos-latest", "L1").expect("macOS"));
     assert_focused(cell(&plan, "repo-deps", "ubuntu-latest", "lint").expect("lint"));
-    let builds = list(&plan, "builds");
-    assert_eq!(builds.len(), 1, "only the narrowed reader needs an archive");
-    assert_eq!(builds[0].str_of("producer"), Some("ubuntu-latest"));
+    let producers: Vec<&str> = list(&plan, "builds").iter().filter_map(|build| build.str_of("producer")).collect();
+    assert_eq!(producers, ["macos-latest", "ubuntu-latest"]);
 }
 
 #[test]
@@ -880,7 +881,7 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
                 let cargo = row("ubuntu-latest", "L1").expect("the Cargo row");
                 assert!(!cargo.coverage.companions_only, "{name}");
                 assert_eq!((cargo.coverage.mode, cargo.coverage.profile.is_some()), (CoverageMode::NativeOrArchive, true), "{name}");
-            } else {
+            } else if !files.contains(&"docs/guide.md") {
                 bash_only(row("macos-latest", "L1").expect("the macOS row"));
             }
             if files == [SWEEP_SCRIPT] {
@@ -889,7 +890,8 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
             // WSL2 is reported on every event and dispatched only on a push.
             let wsl = row("wsl2-ubuntu", "L1").expect("the WSL2 row");
             bash_only(wsl);
-            assert_eq!(wsl.coverage.cargo_gap.is_some(), source, "{name}: the Cargo half stands under its gap only when owner source changed");
+            let cargo = source || files.contains(&"docs/guide.md");
+            assert_eq!(wsl.coverage.cargo_gap.is_some(), cargo, "{name}: the Cargo half stands under its gap only when the change selects one");
             assert!(wsl.coverage.cargo_gap.as_ref().is_none_or(|gap| gap.governed), "{name}");
             assert!(!wsl.accepted_gap(), "{name}: the Bash work stays required");
             let dispatched = plan.cell(&wsl.cell).is_some();

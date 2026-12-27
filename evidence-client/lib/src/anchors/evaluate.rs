@@ -289,7 +289,7 @@ fn producer_status(bytes: &[u8], source: &str, cell: &CellKey) -> Result<Produce
     if package != cell.package || job != cell.gate {
         return Err(format!("{source}: names {package} {job}, not the cell {}/{}", cell.package, cell.gate));
     }
-    if cell.gate != "lint" && text(object, "", "environment")? != cell.environment {
+    if text(object, "", "environment")? != cell.environment {
         return Err(format!("{source}: /environment: is not {}", cell.environment));
     }
     let build = match object.get("build") {

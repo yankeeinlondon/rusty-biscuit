@@ -126,7 +126,8 @@ pub trait ObjectStore: Send + Sync {
         body: Bytes,
     ) -> Result<PutOutcome, EvidenceError>;
     async fn head(&self, key: &ObjectKey) -> Result<Option<ObjectMeta>, EvidenceError>;
-    /// Maintenance only: ordinary evaluation never lists.
+    /// One page of the objects whose key starts with `prefix`, which need not
+    /// end at a `/`.
     async fn list_page(
         &self,
         prefix: &ObjectKey,

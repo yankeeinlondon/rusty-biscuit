@@ -127,7 +127,8 @@ Before Cloudflare can be used:
    document, on macOS, Linux, and Windows.** WSL2 takes Linux's lint and compile
    answers, because it builds the same code and its CI guest has no compiler.
    One lint cannot stand in for all: only 10 of 86 packages compile the same
-   code on macOS and Linux (`just lint-portability`).
+   code on macOS and Linux (measured 2026-12-26 with the `lint-portability`
+   command, which Phase 1 removed).
 2. **`main`'s first list of open work is #170's 22 packages**, on Windows and
    WSL2. Older gaps stay unknown until those packages change.
 

@@ -968,18 +968,18 @@ mod cells {
     // CheckCellTests ---------------------------------------------------------
 
     #[test]
-    fn an_example_target_is_checked_on_the_check_environment_only() {
+    fn an_example_target_is_checked_on_every_toolchain_host() {
         let checks = checks(&cells_of(&policy_record("a"), &["lib", "example"], &Overlay::default(), &[]));
-        assert_eq!(checks.len(), 1);
+        let hosts: Vec<&str> = checks.iter().filter_map(|cell| cell.str_of("environment")).collect();
+        assert_eq!(hosts, ["ubuntu-latest", "windows-latest", "macos-latest"]);
+        assert!(checks.iter().all(|cell| cell.strings_of("target_kinds") == Some(kinds(&["example"]))));
         let cell = &checks[0];
-        assert_eq!(cell.str_of("environment"), Some("ubuntu-latest"));
-        assert_eq!(cell.strings_of("target_kinds"), Some(kinds(&["example"])));
         assert_eq!(cell.str_of("compile_coverage_from"), Some("check"));
         assert_eq!(cell.str_of("execution"), Some("execute"));
         assert_eq!(
             cell.str_of("selection_reason"),
             Some(
-                "example target(s) are compiled by no test gate; checked on ubuntu-latest only, which also stands \
+                "example target(s) are compiled by no test gate; checked on ubuntu-latest, which also stands \
                  for wsl2-ubuntu (archive built here, never compiles)"
             )
         );
@@ -987,13 +987,12 @@ mod cells {
     }
 
     #[test]
-    fn a_plan_without_the_check_environment_checks_nowhere() {
+    fn a_plan_of_windows_alone_lints_and_checks_there() {
         let environments = only(&environments_for_tests(), &["windows-latest"]);
         let cells = package_cells(&policy_record("a"), "a", &kinds(&["lib", "example"]), &environments, &Overlay::default(), &[], COMPATIBLE)
             .expect("cells");
-        assert!(checks(&cells).is_empty());
         let gates: Vec<&str> = cells.iter().filter_map(|cell| cell.str_of("gate")).collect();
-        assert_eq!(gates, ["L1"]);
+        assert_eq!(gates, ["lint", "check", "L1"]);
     }
 
     #[test]
@@ -1021,7 +1020,7 @@ mod cells {
     }
 
     #[test]
-    fn a_reused_linux_l1_reuses_the_check_and_another_host_reuses_nothing() {
+    fn a_reused_l1_reuses_the_check_of_its_own_host() {
         let evidence = object(r#"{"origin": "local", "evidence": "refs/notes/ci-local/ubuntu-latest"}"#);
         let macos = object(r#"{"origin": "local", "evidence": "refs/notes/ci-local/macos-latest"}"#);
         let accepted = accepted(&[("a", "ubuntu-latest", "L1", evidence), ("a", "macos-latest", "L1", macos)]);
@@ -1037,7 +1036,8 @@ mod cells {
         assert_eq!(proof.str_of("measurements"), Some("compile-only; covered by the passing L1 on ubuntu-latest"));
         assert!(!proof.contains("counts"), "test counts are not a check measurement");
         assert_eq!(cells[&key("macos-latest", "L1")].str_of("execution"), Some("reuse"));
-        assert!(!cells.contains_key(&key("macos-latest", "check")));
+        assert_eq!(cells[&key("macos-latest", "check")].str_of("execution"), Some("reuse"));
+        assert_eq!(cells[&key("windows-latest", "check")].str_of("execution"), Some("execute"));
     }
 
     #[test]
@@ -1072,7 +1072,7 @@ mod cells {
         let prohibited = obj! { "ubuntu-latest" => constraint() };
         let overlay = Overlay { prohibitions: Some(&prohibited), ..Overlay::default() };
         let checked = checks(&cells_of(&policy_record("a"), &["lib", "bench"], &overlay, &[]));
-        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.len(), 3);
         assert_eq!(checked[0].str_of("state"), Some("prohibited"));
         assert_eq!(checked[0].str_of("execution"), Some("omit"));
         assert_eq!(checked[0].str_of("origin"), Some("none"));
@@ -1080,23 +1080,24 @@ mod cells {
         let elsewhere = obj! { "windows-latest" => constraint() };
         let overlay = Overlay { prohibitions: Some(&elsewhere), ..Overlay::default() };
         let checked = checks(&cells_of(&policy_record("a"), &["lib", "bench"], &overlay, &[]));
-        assert_eq!(checked.iter().filter_map(|cell| cell.str_of("execution")).collect::<Vec<_>>(), ["execute"]);
+        assert_eq!(checked.iter().filter_map(|cell| cell.str_of("execution")).collect::<Vec<_>>(), ["execute", "omit", "execute"]);
     }
 
     // DependentCheckSchedulingTests (cell placement) -------------------------
 
     #[test]
-    fn a_dependents_only_check_exists_only_where_its_host_is_scheduled() {
+    fn a_dependents_only_check_runs_on_every_scheduled_toolchain_host() {
         let record = policy_record("alpha-core");
         let unscheduled = only(&environments_for_tests(), &["windows-latest", "wsl2-ubuntu"]);
         let cells = package_cells(&record, "alpha", &kinds(&["lib"]), &unscheduled, &Overlay::default(), &kinds(&["beta-app"]), COMPATIBLE)
             .expect("cells");
-        assert!(checks(&cells).is_empty(), "an event without the dependents host plans no such cell");
+        let hosts: Vec<String> = checks(&cells).iter().filter_map(|cell| cell.str_of("environment").map(str::to_owned)).collect();
+        assert_eq!(hosts, ["windows-latest"], "the guest has no toolchain");
 
         let cells = package_cells(&record, "alpha", &kinds(&["lib"]), &environments_for_tests(), &Overlay::default(), &kinds(&["beta-app"]), COMPATIBLE)
             .expect("cells");
         let checked = checks(&cells);
-        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.len(), 3);
         let check = &checked[0];
         assert_eq!(check.str_of("environment"), Some("ubuntu-latest"));
         assert_eq!(check.strings_of("target_kinds"), Some(Vec::new()));
@@ -1106,7 +1107,7 @@ mod cells {
             check.str_of("selection_reason"),
             Some(
                 "no target kind of alpha-core needs a check; also compiles 1 unchanged dependent(s) against \
-                 alpha-core's public API: beta-app; checked on ubuntu-latest only"
+                 alpha-core's public API: beta-app; checked on ubuntu-latest"
             )
         );
     }
@@ -1425,7 +1426,7 @@ mod cells {
             .iter()
             .filter_map(|cell| cell.str_of("gate").map(str::to_owned))
             .collect();
-        assert_eq!(gates, ["lint"], "a package with no tier owns only its lint");
+        assert_eq!(gates, ["lint"; 3], "a package with no tier owns only its lint, on each toolchain host");
     }
 
     #[test]
@@ -1623,7 +1624,8 @@ mod cells {
             &record, "tools", &environments_for_tests(), &reason, Object::new(), &[], COMPATIBLE, &kinds(&["lib", "example"]),
         )
         .expect("a selection");
-        assert_eq!(cells.len(), 1, "Clippy's --all-targets compiles the example: no check cell");
+        assert!(cells.iter().all(|cell| cell.str_of("gate") == Some("lint")), "Clippy's --all-targets compiles the example: no check cell");
+        assert_eq!(cells.len(), 3);
         assert!(!cells[0].contains("companions_only"));
         assert_eq!(cells[0].strings_of("target_kinds"), Some(kinds(&["lib", "example"])));
         assert_eq!(shaped.strings_of("targets"), Some(kinds(&["lib", "example"])));
@@ -1654,21 +1656,22 @@ mod cells {
     }
 
     #[test]
-    fn a_read_document_schedules_one_narrowed_linux_l1_cell() {
+    fn a_read_document_schedules_one_narrowed_l1_cell_per_environment() {
         let record = with(policy_record("reader"), "companion_suites", ci_planner::doc::strings(["homelab-frontend"]));
         let cells = test_input_only_cells(&record, "reader", &kinds(&["lib", "example"]), &environments_for_tests(), "why", &[selector("reader::l1!t")], COMPATIBLE)
             .expect("cells");
-        assert_eq!(cells.len(), 1);
+        let environments: Vec<&str> = cells.iter().filter_map(|cell| cell.str_of("environment")).collect();
+        assert_eq!(environments, ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]);
+        assert!(cells.iter().all(|cell| cell.str_of("gate") == Some("L1") && cell.get("selectors") == cells[0].get("selectors")));
         let cell = &cells[0];
-        assert_eq!((cell.str_of("environment"), cell.str_of("gate")), (Some("ubuntu-latest"), Some("L1")));
         assert_eq!(cell.str_of("test_filter"), Some("(binary_id(=reader::l1) & test(=t))"));
         assert_eq!(cell.str_of("filter_kind"), Some("test-input"));
         assert_eq!(cell.str_of("selection_reason"), Some("why"));
         assert_eq!(cell.strings_of("target_kinds"), Some(kinds(&["lib"])));
         assert!(!cell.contains("companions"), "a narrowed cell runs no companion");
         assert_eq!(cell.bool_of("reusable"), Some(true));
-        let without = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", &[selector("reader::l1!t")], COMPATIBLE);
-        assert_eq!(without, Ok(Vec::new()));
+        let earlier = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", &[selector("reader::l1!t")], 12);
+        assert_eq!(earlier, Ok(Vec::new()), "a plan before version 14 runs readers on Linux alone");
     }
 
     #[test]
@@ -1693,8 +1696,10 @@ mod cells {
         let mut cells = Vec::new();
         let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
         assert_eq!(selected.into_keys().collect::<Vec<_>>(), ["beta-app-id", "gamma-tool-id"]);
+        assert_eq!(cells.len(), 2 * environments_for_tests().len());
         let filters: Vec<(&str, &str)> = cells
             .iter()
+            .filter(|cell| cell.str_of("environment") == Some("ubuntu-latest"))
             .map(|cell| (cell.str_of("package").expect("package"), cell.str_of("test_filter").expect("a filter")))
             .collect();
         assert_eq!(
@@ -1997,7 +2002,8 @@ mod builds {
 
         let guest = cells.iter_mut().find(|cell| cell.str_of("environment") == Some("wsl2-ubuntu")).expect("a guest cell");
         guest.insert("execution", "reuse");
-        let macos = cells.iter_mut().find(|cell| cell.str_of("environment") == Some("macos-latest")).expect("a macOS cell");
+        let macos = |cell: &&mut Object| cell.str_of("environment") == Some("macos-latest") && cell.str_of("gate") == Some("L1");
+        let macos = cells.iter_mut().find(macos).expect("a macOS cell");
         macos.insert("execution", "omit");
         let pruned = prune_build_records(&builds, &mut cells).expect("pruned");
         assert_eq!(pruned.iter().filter_map(|record| record.str_of("producer")).collect::<Vec<_>>(), ["ubuntu-latest", "windows-latest"]);
@@ -2042,7 +2048,11 @@ mod builds {
 
     #[test]
     fn a_requirement_row_keeps_what_covering_the_cell_takes() {
-        let mut cell = selected(&["alpha-core"], &Overlay::default()).remove(1);
+        let cell_of = |environment: &str| -> Object {
+            let mine = |cell: &Object| cell.str_of("environment") == Some(environment) && cell.str_of("gate") == Some("L1");
+            selected(&["alpha-core"], &Overlay::default()).into_iter().find(mine).expect("an L1 cell")
+        };
+        let mut cell = cell_of("ubuntu-latest");
         cell.insert("test_filter", "(t)");
         cell.insert("build", "0000000000000000");
         let record = package_record("alpha-core", &[], &[]);
@@ -2054,7 +2064,7 @@ mod builds {
                              "companions": [], "gap": null, "profile": "ci", "test_filter": "(t)"}}"#,
         );
         assert_eq!(row, expected);
-        let guest = selected(&["alpha-core"], &Overlay::default()).remove(4);
+        let guest = cell_of("wsl2-ubuntu");
         let row = requirement_row(&guest, &record, &environments_for_tests()[3]).expect("a row");
         assert_eq!(row.object_of("coverage").and_then(|coverage| coverage.str_of("mode")), Some("archive"));
         let mut check = obj! { "package" => "alpha-core", "area" => "a", "environment" => "ubuntu-latest", "gate" => "check",
@@ -2929,22 +2939,23 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn a_proven_push_plans_no_dependents_check() {
+    fn a_proven_push_plans_no_linux_dependents_check() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let mut proven = inputs(&[LIBRARY], Some("push"));
         proven.proven_event = Some("pull_request".to_owned());
         let plan = Fixture::new(&table, &pair()).plan(&proven);
-        assert!(dependent_checks(&plan).is_empty(), "Linux only produces for WSL2");
+        let hosts: Vec<&str> = dependent_checks(&plan).iter().filter_map(|check| check.str_of("environment")).collect();
+        assert_eq!(hosts, ["windows-latest"], "Linux only produces for WSL2");
         assert_eq!(texts(&plan, "reverse_dependencies"), owned(&["beta-app"]));
     }
 
     #[test]
-    fn an_unproven_push_plans_exactly_one_linux_check_compiling_the_consumer() {
+    fn an_unproven_push_compiles_the_consumer_once_per_toolchain_host() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let plan = Fixture::new(&table, &pair()).plan(&inputs(&[LIBRARY], Some("push")));
         let checks = dependent_checks(&plan);
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].str_of("environment"), Some("ubuntu-latest"));
+        let hosts: Vec<&str> = checks.iter().filter_map(|check| check.str_of("environment")).collect();
+        assert_eq!(hosts, ["ubuntu-latest", "windows-latest"]);
         assert_eq!(checks[0].strings_of("dependents"), Some(owned(&["beta-app"])));
         assert_eq!(checks[0].bool_of("reusable"), Some(false), "a seam check is never reusable");
     }
@@ -3084,12 +3095,15 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn a_document_a_test_reads_schedules_one_narrowed_linux_l1_cell() {
+    fn a_document_a_test_reads_schedules_the_same_test_on_every_environment() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let plan = reader_fixture(&table).plan(&inputs(&["alpha/lib/fixtures/page.md"], Some("push")));
-        assert_eq!(cell_keys(&plan), [("alpha-core".to_owned(), "ubuntu-latest".to_owned(), "L1".to_owned())]);
-        let narrowed = cell(&plan, "alpha-core", "ubuntu-latest", "L1").expect("the narrowed cell");
-        assert!(narrowed.str_of("test_filter").is_some_and(|filter| filter.contains("fixture_parses")), "{narrowed:?}");
+        let planned = ["ubuntu-latest", "windows-latest", "wsl2-ubuntu"];
+        assert_eq!(cell_keys(&plan), planned.map(|environment| ("alpha-core".to_owned(), environment.to_owned(), "L1".to_owned())));
+        for environment in planned {
+            let narrowed = cell(&plan, "alpha-core", environment, "L1").expect("the narrowed cell");
+            assert!(narrowed.str_of("test_filter").is_some_and(|filter| filter.contains("fixture_parses")), "{narrowed:?}");
+        }
         assert!(texts(&plan, "source_packages").is_empty());
         let areas = list(&plan, "areas");
         assert!(areas[0].str_of("selection_reason").is_some_and(|reason| reason.starts_with("changed test input")));
@@ -3102,8 +3116,10 @@ pub(crate) mod scope {
         reporting.plan_generation = REPORTING_PLAN_SCHEMA_VERSION;
         let plan = reader_fixture(&table).plan(&reporting);
         let rows = list(&plan, "reporting_requirements");
-        assert_eq!(rows.len(), 1);
-        assert!(ci_planner::doc::compact(&Json::Object(rows[0].clone())).contains("fixture_parses"), "{:?}", rows[0]);
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert!(ci_planner::doc::compact(&Json::Object(row.clone())).contains("fixture_parses"), "{row:?}");
+        }
         assert_eq!(plan.str_of("rust_toolchain"), Some("1.98.1"));
     }
 
@@ -3687,12 +3703,12 @@ mod anchors {
         let table = every_environment_after_merge();
         let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
             .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, None, "bootstrap-no-run").expect("an input");
+        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
         let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
         let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
         assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
         assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, None, None, "because").expect_err("refused").to_string();
+        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
         assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
     }
 

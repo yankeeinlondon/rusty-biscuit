@@ -208,9 +208,10 @@ the exact tree:
   cell's records are keyed `tree-<tree>` and reuse only on the same tree.
 - **Narrowed cells** (a run of only some tests) are keyed by their filter and
   tree: `narrowed/<filter-digest>/tree-<tree>` when the tests read a changed
-  file (`test-input`, satisfied from any host), and
+  file (`test-input`), and
   `narrowed-test-code/<filter-digest>/tree-<tree>` when they use changed test
-  code (`test-code`, satisfied only in the cell's own environment).
+  code (`test-code`). Each is satisfied only in the cell's own environment,
+  except a `test-input` cell of a plan of version 10 to 13.
 
 A third situation leaves a cell **unproved**: an object the identity must read
 (the commit, a tree or source file, or a Just file) is missing, for example in

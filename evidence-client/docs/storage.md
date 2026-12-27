@@ -504,11 +504,12 @@ visible ASCII, which fails as `Unavailable` instead of being altered.
 - `calls`: logical requests, one per `ObjectStore` call;
 - `attempts`: every send, retries included.
 
-Ordinary evaluation reads by point lookups only, so after an `evaluate` the
-`list` count is zero; the transport suite asserts this against the real
-adapter. Listing is for maintenance, migration, and cleanup sweeps, which
-must consume every page (`ListPage::continuation`) and fail closed on a
-partial listing ([retention.md](retention.md)). These counts are one run's
+An `evaluate` lists each scope twice, before and after it reads
+([qualification.md](qualification.md#how-evaluation-finds-evidence)); the
+transport suite asserts the count against the real adapter. Every listing,
+here and in maintenance, migration, and cleanup sweeps, must consume every
+page (`ListPage::continuation`) and fail closed on a partial listing
+([retention.md](retention.md)). These counts are one run's
 diagnostics; `operator inventory` reports its own listing counts this way.
 Monthly usage against Cloudflare's free allowances is read from the
 account's metrics instead ([operations.md](operations.md#check-usage)).
@@ -530,8 +531,8 @@ let ReadCounts { gets, heads, list_pages, bytes } = meter.counts();
 ```
 
 `failure-report preview` and `evaluate` read through it and print the
-counts as `reads` ([cli.md](cli.md#failure-report-preview)). Unlike a
-point-lookup `evaluate`, a failure report lists: discovery lists the
+counts as `reads` ([cli.md](cli.md#failure-report-preview)). A
+failure report lists more than an `evaluate` does: discovery lists the
 admitted-commit index of each commit it walks ([run records](#run-records)).
 
 ## Testing against storage

@@ -14,14 +14,10 @@
 //! A scheduled lint is credited in parts. Its record proves Clippy, and each
 //! companion suite needs its own passing result from the same run on the
 //! exact tree; [`CommandDecision::remaining_companions`] names those that
-//! still execute. A Linux lint on a pull request also accepts a local lint of
-//! an environment its plan marks eligible ([`PlannedCell::native_lint`]),
-//! compared with that environment's own contract; such a record proves no
-//! companion. A failure there denies the credit but says nothing about Linux,
-//! so it never blocks the cell.
+//! still execute.
 //!
 //! Under either policy a command observation qualifies for a plan cell when
-//! it is the same cell and environment (but for the local lint above), its
+//! it is the same cell and environment, its
 //! planned invocation (target kinds, dependents, and, except for a scheduled
 //! lint, companions) is exactly the plan cell's, and its
 //! committed inputs are those of the head: the same tree, or equal gate
@@ -43,7 +39,7 @@ use crate::keys::CellKey;
 use super::CellState;
 use super::execution::{Expectation, command_refusal, proved_companions};
 use super::lineage::HostedRun;
-use super::plan::{NativeLint, Plan, PlannedCell};
+use super::plan::{Plan, PlannedCell};
 
 /// Which question a command resolution answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,28 +131,12 @@ pub async fn resolve_command_proofs(
     let maintenance = super::maintenance_gate_identity(git, plan, planned, head).await?;
     for observation in groups.iter().flat_map(CommandGroup::observations) {
         let body = observation.body();
-        if body.package != cell.package || body.gate != cell.gate {
-            continue;
-        }
-        let own = body.environment == cell.environment;
-        if !own && !scheduled_lint {
+        if body.package != cell.package || body.gate != cell.gate || body.environment != cell.environment {
             continue;
         }
         considered += 1;
         let id12 = prefix(observation.id(), 12);
         let commit9 = prefix(&body.head, 9);
-        if !own && !planned.lint_supplied_by(&body.environment) {
-            let why = match planned.native_lint.get(&body.environment) {
-                Some(NativeLint::Refused(why)) => why.as_str(),
-                Some(NativeLint::Eligible) => "the cell runs only its companion suites",
-                None => "only a pull request's plan accepts a local lint of another environment",
-            };
-            reasons.push(format!(
-                "native-lint-refused: {label} command observation {id12} ran on {}, which cannot stand for it: {why}",
-                body.environment
-            ));
-            continue;
-        }
         if let Some(mismatch) = invocation_mismatch(observation, planned, !scheduled_lint) {
             reasons.push(format!(
                 "command-invocation-mismatch: {label} command observation {id12} {mismatch}"
@@ -269,7 +249,7 @@ pub async fn resolve_command_proofs(
                     continue;
                 }
                 if let Some(proof) = supplied.proof.as_ref().filter(|_| scheduled_lint) {
-                    let proved = if own && body.tree == head_tree.0 {
+                    let proved = if body.tree == head_tree.0 {
                         proved_companions(proof, &body.invocation, planned)
                     } else {
                         Vec::new()
@@ -320,17 +300,6 @@ pub async fn resolve_command_proofs(
         }
     }
     survivors.sort_by(|left, right| left.id().cmp(right.id()));
-    // The cell's own environment decides alone whenever it says anything.
-    let native = !survivors.iter().any(|observation| observation.body().environment == cell.environment);
-    if native && survivors.iter().any(|observation| observation.body().outcome != "pass") {
-        reasons.push(format!(
-            "native-lint-failed: a local lint of the same inputs failed on another environment, so none stands for {label}"
-        ));
-        return Ok(decision(CellState::Rejected, reasons, None, false, false, Vec::new()));
-    }
-    if !native {
-        survivors.retain(|observation| observation.body().environment == cell.environment);
-    }
     let outcomes: BTreeSet<&str> = survivors.iter().map(|observation| observation.body().outcome.as_str()).collect();
     let ids = || -> Vec<String> { survivors.iter().map(|observation| observation.id().to_owned()).collect() };
     if outcomes.len() > 1 {

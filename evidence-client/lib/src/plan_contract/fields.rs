@@ -32,22 +32,15 @@ pub const MAINTENANCE_PLAN_SHAPES: &[(&str, &[&str])] = &[
 /// The members only the change-aware generations (14 and 15) define, by the
 /// record that carries them (`schema.REFINED_PLAN_SHAPES`).
 pub const REFINED_PLAN_SHAPES: &[(&str, &[&str])] = &[
-    ("document", &["reductions", "reduced_packages", "restored", "lint_suppliers"]),
+    ("document", &["reductions"]),
     ("package", &["input_exclusions", "input_additions"]),
-    ("cell", &["filter_kind", "selectors", "native_lint", "clippy_evidence"]),
-    ("cell_evidence", &["supplied_by"]),
+    ("cell", &["filter_kind", "selectors", "clippy_evidence"]),
     ("reporting_coverage", &["filter_kind", "selectors"]),
 ];
 /// Why a cell is filtered: its tests read a changed file, or compile one.
 pub const FILTER_KINDS: &[&str] = &["test-input", "test-code"];
-/// The environment and gate a plan may carry a `test-input` filter for
-/// (`schema.TEST_INPUT_CELL`).
-pub const TEST_INPUT_CELL: (&str, &str) = ("ubuntu-latest", "L1");
 pub const SELECTOR_MATCHES: &[&str] = &["exact", "family", "binary"];
 pub const REDUCTION_STATES: &[&str] = &["filtered", "omitted"];
-/// The environments whose local lint can stand for Linux lint.
-pub const NATIVE_LINT_ENVIRONMENTS: &[&str] = &["macos-latest", "windows-latest"];
-pub const NATIVE_LINT_STATES: &[&str] = &["eligible", "refused"];
 pub const TARGET_KINDS: &[&str] = &["lib", "bin", "test", "example", "bench"];
 pub const EXECUTIONS: &[&str] = &["execute", "reuse", "omit"];
 pub const ORIGINS: &[&str] = &["ci", "local", "prior-local", "none"];
@@ -148,8 +141,7 @@ pub const REPORTING_PLAN_FIELDS: Fields = &[
 ];
 
 /// The document fields the change-aware generations add.
-pub const REFINED_PLAN_FIELDS: Fields =
-    &[("reductions", true), ("reduced_packages", true), ("restored", false), ("lint_suppliers", false)];
+pub const REFINED_PLAN_FIELDS: Fields = &[("reductions", true)];
 
 pub const SELECTOR_FIELDS: Fields = &[("binary_id", true), ("match", true), ("test", false)];
 
@@ -160,8 +152,6 @@ pub const REDUCTION_FIELDS: Fields = &[
     ("state", true),
     ("reasons", true),
 ];
-
-pub const NATIVE_LINT_FIELDS: Fields = &[("state", true), ("reason", false)];
 
 pub const HISTORICAL_PLAN_FIELDS: Fields = &[("archive_guard", true)];
 
@@ -337,7 +327,6 @@ pub const CELL_FIELDS: Fields = &[
     ("test_filter", false),
     ("filter_kind", false),
     ("selectors", false),
-    ("native_lint", false),
     ("clippy_evidence", false),
 ];
 

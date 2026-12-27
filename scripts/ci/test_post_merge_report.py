@@ -1515,8 +1515,7 @@ class ReplayRun:
                     elif cell.get("build"):
                         [build] = [b for b in self.plan["builds"] if b["key"] == cell["build"]]
                         status["build"] = {"key": build["key"], "producer": build["producer"], "digest": self.digest(build)}
-                    artifact = (f"status-{cell['package']}-lint" if cell["gate"] == "lint"
-                                else f"status-{cell['package']}-{cell['gate']}-{cell['environment']}")
+                    artifact = f"status-{cell['package']}-{cell['gate']}-{cell['environment']}"
                     uploads[artifact] = self._bound(artifact, attempt, job, None, {
                         "status.json": (json.dumps(status, separators=(",", ":")) + "\n").encode()})
             elif name.startswith("area-ci ("):

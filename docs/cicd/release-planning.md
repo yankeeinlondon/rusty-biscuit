@@ -110,12 +110,12 @@ flowchart LR
 - **All four environments are planned, whatever their `events` say.** The
   environment table is used as it is: the planner changes no capability, so a
   test tier an environment cannot host is still a capability gap.
-- **Lint and check stay on Linux.** As in every plan, `lint` and `check` cells
-  exist only on `ubuntu-latest`.
+- **Linux, macOS, and Windows each lint and check.** As in every plan, WSL2 has
+  no `lint` or `check` cell: Linux's answers for it.
 - **Unchanged consumers widen the evidence, not the release.** A package that
   depends directly on a candidate is listed in `reverse_dependencies`, and
-  the candidate's `ubuntu-latest` check cell compiles it (that cell's
-  `dependents`). The consumer gets no record or cell of its own, and it is not
+  the candidate's check cell on each of those three systems compiles it (that
+  cell's `dependents`). The consumer gets no record or cell of its own, and it is not
   added to the packages being released.
 
 ## Read the result

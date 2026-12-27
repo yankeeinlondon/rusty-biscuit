@@ -6,38 +6,51 @@
     "applied-to": "d16b27b5d"
   },
   "excluded": {
+    "CLAUDE.md": "rewritten since, so the branch's edit no longer applies",
     "scripts/ci/affected_scope.py": "the Python planner is retired",
     "scripts/ci/test_affected_scope.py": "the Python planner is retired"
   },
   "event": "pull_request",
   "policy-date": "2026-12-27",
-  "base-tree": "36cd5dee9faebdb700ada9bb899ca7f05f4a5635",
-  "resulting-tree": "c897024918f283265b032fd14e18bc69d5150054",
+  "base-tree": "1a22c6ebf1f3067457090e65c328e33cab023057",
+  "resulting-tree": "172506b27f9f0ff4f3fbb271c1f50b12f6a15d5c",
   "cells": {
     "required": [
+      "ci-planner | macos-latest | L1",
       "ci-planner | ubuntu-latest | L1",
       "claudine | macos-latest | L1",
+      "claudine | macos-latest | lint",
       "claudine | ubuntu-latest | L1",
       "claudine | ubuntu-latest | lint",
       "claudine-cli | macos-latest | L1",
       "claudine-cli | macos-latest | L2",
+      "claudine-cli | macos-latest | lint",
       "claudine-cli | ubuntu-latest | L1",
       "claudine-cli | ubuntu-latest | L2",
       "claudine-cli | ubuntu-latest | lint",
       "claudine-gen | macos-latest | L1",
+      "claudine-gen | macos-latest | lint",
       "claudine-gen | ubuntu-latest | L1",
       "claudine-gen | ubuntu-latest | lint",
       "darkmatter | macos-latest | L1",
+      "darkmatter | macos-latest | lint",
       "darkmatter | ubuntu-latest | L1",
       "darkmatter | ubuntu-latest | lint",
+      "darkmatter-lsp | macos-latest | L1",
       "darkmatter-lsp | ubuntu-latest | L1",
+      "evidence-client | macos-latest | L1",
       "evidence-client | ubuntu-latest | L1",
+      "repo-deps | macos-latest | L1",
       "repo-deps | ubuntu-latest | L1",
       "repo-deps | ubuntu-latest | lint",
+      "test-toolkit | macos-latest | L1",
       "test-toolkit | ubuntu-latest | L1",
       "test-toolkit | ubuntu-latest | lint"
     ],
     "executing": {
+      "ci-planner | macos-latest | L1": [
+        "ci-planner::l1"
+      ],
       "ci-planner | ubuntu-latest | L1": [
         "ci-planner::l1"
       ],
@@ -45,6 +58,7 @@
         "claudine",
         "claudine::l1"
       ],
+      "claudine | macos-latest | lint": "all",
       "claudine | ubuntu-latest | L1": [
         "claudine",
         "claudine::l1"
@@ -52,12 +66,14 @@
       "claudine | ubuntu-latest | lint": "all",
       "claudine-cli | macos-latest | L1": "all",
       "claudine-cli | macos-latest | L2": "all",
+      "claudine-cli | macos-latest | lint": "all",
       "claudine-cli | ubuntu-latest | L1": "all",
       "claudine-cli | ubuntu-latest | L2": "all",
       "claudine-cli | ubuntu-latest | lint": "all",
       "claudine-gen | macos-latest | L1": [
         "claudine-gen::l1 agent_errors_check::fleet_clean_action_requires_explicit_clean_status"
       ],
+      "claudine-gen | macos-latest | lint": "all",
       "claudine-gen | ubuntu-latest | L1": [
         "claudine-gen::l1 agent_errors_check::fleet_clean_action_requires_explicit_clean_status"
       ],
@@ -65,16 +81,31 @@
       "darkmatter | macos-latest | L1": [
         "darkmatter::l1"
       ],
+      "darkmatter | macos-latest | lint": "all",
       "darkmatter | ubuntu-latest | L1": [
         "darkmatter::l1"
       ],
       "darkmatter | ubuntu-latest | lint": "all",
+      "darkmatter-lsp | macos-latest | L1": [
+        "darkmatter-lsp::l1 packaging_contract::dist_recipe_and_zed_extension_agree_on_archive_names"
+      ],
       "darkmatter-lsp | ubuntu-latest | L1": [
         "darkmatter-lsp::l1 packaging_contract::dist_recipe_and_zed_extension_agree_on_archive_names"
+      ],
+      "evidence-client | macos-latest | L1": [
+        "evidence-client::l1 input_identity::each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it",
+        "evidence-client::l1 input_routes::a_module_loaded_only_under_cfg_test_is_test_only"
       ],
       "evidence-client | ubuntu-latest | L1": [
         "evidence-client::l1 input_identity::each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it",
         "evidence-client::l1 input_routes::a_module_loaded_only_under_cfg_test_is_test_only"
+      ],
+      "repo-deps | macos-latest | L1": [
+        "repo-deps::bin/ci-build",
+        "repo-deps::ci-push parity::a_real_recipe_runs_its_helpers_under_the_selected_fallback_interpreter",
+        "repo-deps::ci-push parity::the_real_recipe_refuses_a_fed_plan_a_later_constraint_forbids",
+        "repo-deps::ci-push parity::the_real_recipe_skips_a_cell_its_plan_reuses",
+        "repo-deps::ci-push parity::the_real_recipe_stages_the_modeled_outcome_of_a_fed_plan"
       ],
       "repo-deps | ubuntu-latest | L1": [
         "repo-deps::bin/ci-build",
@@ -88,6 +119,40 @@
           "sync-recipe"
         ]
       },
+      "test-toolkit | macos-latest | L1": [
+        "test-toolkit::ci_workflow_contracts a_cell_with_no_build_record_refuses_instead_of_compiling_in_place",
+        "test-toolkit::ci_workflow_contracts a_declared_node_capability_is_provisioned_verified_and_hard_required",
+        "test-toolkit::ci_workflow_contracts active_ci_authority_matches_the_retirement_contract",
+        "test-toolkit::ci_workflow_contracts an_archive_consumer_asks_cargo_for_nothing_including_metadata",
+        "test-toolkit::ci_workflow_contracts areas_json_is_gone_and_has_no_readers",
+        "test-toolkit::ci_workflow_contracts distribution_suites_run_through_the_registered_companion_recipe",
+        "test-toolkit::ci_workflow_contracts each_tier_recipe_consumes_its_filter_and_fails_on_an_empty_selection",
+        "test-toolkit::ci_workflow_contracts every_selection_boundary_declares_its_deletions_to_the_planner",
+        "test-toolkit::ci_workflow_contracts init_owns_the_kache_host_setup_through_the_ensure_step",
+        "test-toolkit::ci_workflow_contracts kache_has_a_single_version_floor",
+        "test-toolkit::ci_workflow_contracts no_guard_consumer_derives_its_own_source_scope",
+        "test-toolkit::ci_workflow_contracts no_reader_facing_document_or_recipe_names_a_retired_ci_entity",
+        "test-toolkit::ci_workflow_contracts no_shipped_reader_consumes_a_retired_environment_list_projection",
+        "test-toolkit::ci_workflow_contracts no_workflow_passes_partition",
+        "test-toolkit::ci_workflow_contracts package_ci_treats_rust_warnings_as_failures_and_runs_lint",
+        "test-toolkit::ci_workflow_contracts packages_declaring_native_deps_are_provisioned_from_the_closure",
+        "test-toolkit::ci_workflow_contracts the_build_owner_runs_the_schematic_fresh_output_guard_before_archiving",
+        "test-toolkit::ci_workflow_contracts the_ci_documentation_states_the_implemented_behavior",
+        "test-toolkit::ci_workflow_contracts the_guards_eligibility_policy_agrees_across_the_language_boundary",
+        "test-toolkit::ci_workflow_contracts the_guards_lint_recipe_and_its_just_tuple_name_the_same_recipe",
+        "test-toolkit::ci_workflow_contracts the_planner_facing_binaries_are_gated_below_local_tools",
+        "test-toolkit::ci_workflow_contracts the_python_planner_and_its_helpers_are_retired",
+        "test-toolkit::ci_workflow_contracts the_verdict_consumers_are_rewired_when_the_job_goes",
+        "test-toolkit::ci_workflow_contracts the_windows_captured_stdout_test_is_discoverable_as_ordinary_l1",
+        "test-toolkit::ci_workflow_contracts the_worker_policy_survives_the_area_restructure",
+        "test-toolkit::junit_staging_contracts",
+        "test-toolkit::just_recipes justfile_carries_no_stale_kache_policy_text",
+        "test-toolkit::kache_ensure_contracts",
+        "test-toolkit::kache_host_contracts",
+        "test-toolkit::kache_init_contracts",
+        "test-toolkit::kache_status_contracts",
+        "test-toolkit::serializer_guard_coverage"
+      ],
       "test-toolkit | ubuntu-latest | L1": [
         "test-toolkit::ci_workflow_contracts a_cell_with_no_build_record_refuses_instead_of_compiling_in_place",
         "test-toolkit::ci_workflow_contracts a_declared_node_capability_is_provisioned_verified_and_hard_required",

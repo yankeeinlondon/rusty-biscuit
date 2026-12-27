@@ -295,7 +295,6 @@
   ],
   "preflight_reason": "package-local change",
   "prohibited_cells": [],
-  "reduced_packages": [],
   "reductions": [],
   "reverse_dependencies": [],
   "schema_version": 14,

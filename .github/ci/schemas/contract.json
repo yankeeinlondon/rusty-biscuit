@@ -48,10 +48,7 @@
     ],
     "refined_shapes": {
       "document": [
-        "reductions",
-        "reduced_packages",
-        "restored",
-        "lint_suppliers"
+        "reductions"
       ],
       "package": [
         "input_exclusions",
@@ -60,11 +57,7 @@
       "cell": [
         "filter_kind",
         "selectors",
-        "native_lint",
         "clippy_evidence"
-      ],
-      "cell_evidence": [
-        "supplied_by"
       ],
       "reporting_coverage": [
         "filter_kind",
@@ -122,10 +115,7 @@
       "fresh_output_guards": true
     },
     "refined_document": {
-      "reductions": true,
-      "reduced_packages": true,
-      "restored": false,
-      "lint_suppliers": false
+      "reductions": true
     },
     "selector": {
       "binary_id": true,
@@ -141,10 +131,6 @@
       "test-input",
       "test-code"
     ],
-    "test_input_cell": {
-      "environment": "ubuntu-latest",
-      "gate": "L1"
-    },
     "test_filter_limit": 16384,
     "reduction": {
       "package": true,
@@ -156,18 +142,6 @@
     "reduction_states": [
       "filtered",
       "omitted"
-    ],
-    "native_lint": {
-      "state": true,
-      "reason": false
-    },
-    "native_lint_environments": [
-      "macos-latest",
-      "windows-latest"
-    ],
-    "native_lint_states": [
-      "eligible",
-      "refused"
     ],
     "reporting_requirement": {
       "package": true,
@@ -265,7 +239,6 @@
       "test_filter": false,
       "filter_kind": false,
       "selectors": false,
-      "native_lint": false,
       "clippy_evidence": false
     },
     "build": {

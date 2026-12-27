@@ -61,6 +61,8 @@
   New to the lockfile: `object_store`, `quick-xml` 0.41, `md-5` 0.11, `spin`.
   `aws-lc-rs` is not in either evidence-client package's graph.
 - `evidence-client` uses `base64` for pinned GitHub Contents, `tempfile` for atomic authority cache writes, and `serde_json` for GitHub facts.
+- `evidence-client` (library) uses `futures-util` 0.3 (default features off, `alloc`)
+  for bounded parallel bucket reads; it was already in the lockfile.
 - `evidence-client` (library) uses `uuid` 1 with `v4` for one-use revision attempt IDs.
   `biscuit-hash` gains `Sha256Hasher` (incremental SHA-256) in its existing
   `sha256` feature; no new crate.

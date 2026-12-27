@@ -234,30 +234,28 @@ and the [rollout order](schema-versions.md#attempt-proof-generations-and-their-r
 
 ## A lint you already ran
 
-`just _lint` runs Clippy, and so does CI's Linux lint. When you push, the
-pre-push hook records the lints it ran, and CI can use a passing one in place
-of its own. You do nothing extra.
+CI lints a package on Linux, macOS, and Windows, because each system can
+compile different code. When you push, the pre-push hook records the lints it
+ran, and CI uses a passing one in place of its own for that system. You do
+nothing extra. For example, after a push from a Mac, CI lints `alpha` on Linux
+but not on macOS.
 
-A lint on Linux can always be used. A lint on a Mac or on Windows can be used
-only on a pull request, and only for a package whose code is the same on both
-systems. `just lint-portability` says which packages those are.
+A lint counts only for the system it ran on. The one shared answer is Linux's:
+it also covers WSL2, which runs what Linux builds and has no lint of its own.
 
-`just test-evidence` prints what a recorded lint satisfied, and the run
-report on GitHub uses the same words:
+A lint cell can hold more than Clippy, such as the archive-path guard. When
+Clippy already passed and other checks remain, `just test-evidence` says so:
 
 ```text
-Linux lint satisfied by a recorded lint
-  alpha: lint satisfied by macos-latest (local)
-  beta: lint satisfied by ubuntu-latest (local); still to run: archive-path-guard
+Lint partly satisfied by a recorded run
+  beta/ubuntu-latest: Clippy already passed (local); still to run: archive-path-guard
 ```
 
 ```mermaid
 flowchart TD
-    A["just _lint passes on your machine"] --> B{"Which system?"}
-    B -->|Linux| D
-    B -->|macOS or Windows| C{"Pull request, and the<br/>package is portable?"}
-    C -->|no| R["CI runs the Linux lint"]
-    C -->|yes| D{"Same code, compiler,<br/>flags, and features?"}
+    A["just _lint passes on your machine"] --> B{"Cell for the<br/>same system?"}
+    B -->|no| R["CI runs that lint"]
+    B -->|yes| D{"Same code, compiler,<br/>flags, and features?"}
     D -->|no| R
     D -->|yes| E["CI skips Clippy and runs<br/>only the cell's other checks"]
 ```
@@ -265,23 +263,9 @@ flowchart TD
 | Situation | What CI does |
 | --- | --- |
 | your lint failed | runs it. A newer failure also cancels an older pass |
-| `beta` has `#[cfg(target_os = "linux")]` code and you lint on a Mac | runs it; the plan names the file and condition |
+| you lint `beta` on a Mac | skips Clippy for `beta` on macOS, and lints it on Linux |
 | the lint cell also runs the archive-path guard or a script syntax check | runs those checks, without Clippy |
 | the evidence authority is `paused` | runs it |
-| you merge a pull request whose Linux lint came from a Mac | the push to `main` does all of that package's Linux work, lint included |
-| you merge the pull request that changed `beta`, whose Linux lint CI ran | the push to `main` lints `beta` on Linux again, and runs nothing else of it there |
-
-The record always says where the lint really ran. A Mac's lint never counts as
-Linux's own, for a push, a full run, or a release.
-
-The last row applies to every package that `just lint-portability` refuses for
-macOS or for Windows, whether or not you linted it yourself. The hook does not
-record a lint that CI could not use, so CI cannot tell your unusable lint from
-no lint, and treats both the same. A package that both systems may lint for
-Linux, and whose lint CI ran on Linux, is not linted again. Neither is one whose
-Linux lint came from a recorded lint on a Linux machine.
-[When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux) shows
-how the push learns which packages to lint.
 
 A lint does not need a test beside it. Suppose every test of `alpha` was
 already proved, so your push runs only its lint. The hook still records the

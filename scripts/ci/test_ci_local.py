@@ -586,6 +586,7 @@ class CiLocalTests(unittest.TestCase):
             for name in ("lint-and-l1", "browser-only")
             for cell in gate_loop_cells(name)
         ]
+        cells.append({"package": "check-only", "environment": "macos-latest", "gate": "check", "execution": "execute"})
         calls = self.run_recipe(packages=packages, cells=cells)
         self.assertEqual(
             [
@@ -1263,11 +1264,11 @@ class TestEvidenceEstimates(unittest.TestCase):
         self.assertEqual("◐", evidence_report.mark(timed_cell(*self.LINUX, **{**reused, **self.NARROWED}), set()))
         self.assertEqual("✓", evidence_report.mark(timed_cell(*self.LINUX, **reused), set()))
 
-    def test_a_lint_from_another_system_passes_unless_its_other_checks_remain(self) -> None:
+    def test_a_recorded_lint_passes_unless_its_other_checks_remain(self) -> None:
         lint = ("alpha", "ubuntu-latest", "lint")
-        credited = timed_cell(*lint, **{"execution": "reuse", "state": "reused", "evidence": {"supplied_by": "macos-latest"}})
+        credited = timed_cell(*lint, **{"execution": "reuse", "state": "reused", "evidence": {"outcome": "pass"}})
         self.assertEqual("✓", evidence_report.mark(credited, set()))
-        partly = timed_cell(*lint, companions_only=True, clippy_evidence={"supplied_by": "macos-latest"})
+        partly = timed_cell(*lint, companions_only=True, clippy_evidence={"outcome": "pass"})
         self.assertEqual("○", evidence_report.mark(partly, set()))
         job = evidence_report.JobTime(90.0)
         self.assertIsNone(self.times(github={lint: job}).expected(partly), "the whole lint's time is not what is left")
@@ -1825,7 +1826,6 @@ class PlanSurfaceTests(unittest.TestCase):
              "reasons": ["no changed test code reaches the browser tier"]}
             for environment in ("macos-latest", "ubuntu-latest")
         ]
-        document["reduced_packages"] = [package]
         result = self.run_plan(document=document)
         self.assertIn(
             "Work narrowed for this change\n"
@@ -1836,29 +1836,23 @@ class PlanSurfaceTests(unittest.TestCase):
         )
         self.assertNotIn("Work narrowed", self.run_plan().stdout)
 
-    def test_a_credited_lint_names_the_environment_that_ran_it(self) -> None:
+    def test_a_partly_credited_lint_names_the_checks_still_to_run(self) -> None:
         document = self.resolved_plan(True)
         document["event"] = "pull_request"
         package = document["packages"][0]
         package["gates"].append("lint")
-        eligible = {"macos-latest": {"state": "eligible"}}
         evidence = {"package": package["package"], "environment": "ubuntu-latest", "gate": "lint", "outcome": "pass",
                     "origin": "local", "completion": "complete"}
-        native = {**evidence, "supplied_by": "macos-latest"}
         reused = {"execution": "reuse", "origin": "local", "state": "reused"}
         partial = {"companions_only": True, "companions": [
             {"name": "archive-paths", "environment": "ubuntu-latest", "recipe": "just guard",
              "counts": None, "counts_reason": "fixture"}]}
         name = package["package"]
         for case, members, line in (
-            ("whole", {**reused, "native_lint": eligible, "evidence": native},
-             f"  {name}: lint satisfied by macos-latest (local)\n"),
-            ("checks left", {**partial, "native_lint": eligible, "clippy_evidence": native},
-             f"  {name}: lint satisfied by macos-latest (local); still to run: archive-paths\n"),
-            ("Linux, checks left", {**partial, "clippy_evidence": evidence},
-             f"  {name}: lint satisfied by ubuntu-latest (local); still to run: archive-paths\n"),
-            ("Linux", {**reused, "evidence": evidence}, None),
-            ("executing", {"native_lint": eligible}, None),
+            ("checks left", {**partial, "clippy_evidence": evidence},
+             f"  {name}/ubuntu-latest: Clippy already passed (local); still to run: archive-paths\n"),
+            ("whole", {**reused, "evidence": evidence}, None),
+            ("executing", {}, None),
         ):
             with self.subTest(case):
                 plan = json.loads(json.dumps(document))
@@ -1870,7 +1864,7 @@ class PlanSurfaceTests(unittest.TestCase):
                 plan["job_estimate"] = sum(cell["execution"] == "execute" for cell in plan["cells"])
                 result = self.run_plan(document=plan_fixtures.finalize_plan(plan))
                 self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-                heading = "Linux lint satisfied by a recorded lint\n"
+                heading = "Lint partly satisfied by a recorded run\n"
                 if line is None:
                     self.assertNotIn(heading, result.stdout)
                 else:
@@ -2221,8 +2215,7 @@ class PlanFedRunTests(unittest.TestCase):
     def fed_plan(self, alpha_reused_outcome: str) -> dict:
         """alpha/L1 reused (with the given outcome) beside beta/L1 executing.
 
-        Both packages own a lint cell (hosted on ubuntu-latest, never
-        reusable), and alpha also owns an L1 cell on ubuntu-latest so a cell
+        Both packages own a lint cell on each host, and alpha also owns an L1 cell on ubuntu-latest so a cell
         executing in ANOTHER environment is present to be left alone.
         """
         def package(name: str) -> dict:
@@ -2281,6 +2274,8 @@ class PlanFedRunTests(unittest.TestCase):
             cell("alpha", "ubuntu-latest", "L1"),
             cell("beta", "ubuntu-latest", "lint"),
             cell("beta", "macos-latest", "L1"),
+            cell("alpha", "macos-latest", "lint"),
+            cell("beta", "macos-latest", "lint"),
         ]
         return plan_fixtures.finalize_plan({
             "schema_version": schema.RESOLVED_PLAN_SCHEMA_VERSION,
@@ -2370,7 +2365,10 @@ class PlanFedRunTests(unittest.TestCase):
                     "if sys.argv[1:] == ['nextest', '--version']:\n"
                     "    print('cargo-nextest 0.9.100')\n"
                     "    raise SystemExit(0)\n"
-                    "raise SystemExit('Rust builds are forbidden in this test')\n"
+                    "assert sys.argv[1] == 'check', 'only a check may build in this test'\n"
+                    "import json, os\n"
+                    "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+                    "    log.write(json.dumps({'args': ['cargo', *sys.argv[1:]]}) + '\\n')\n"
                 ),
                 "rustc": "print('rustc 1.97.1 (stub)\\nhost: aarch64-apple-darwin\\nrelease: 1.97.1')\n",
                 "tmux": "raise SystemExit('tmux must only be detected, never started')\n",
@@ -2453,47 +2451,60 @@ class PlanFedRunTests(unittest.TestCase):
             }
 
     @staticmethod
-    def accept_macos_lint(*packages: str, **members: object):
-        """An edit giving `packages`' Linux lint cells an eligible macOS lint
-        and `members`, and every other lint cell a refused one."""
+    def edit_cell(package: str, gate: str, **members: object):
+        """An edit setting `members` on `package`'s macOS cell of `gate`."""
         def edit(document: dict) -> None:
-            document["event"] = "pull_request"
             for cell in document["cells"]:
-                if cell["gate"] == "lint":
-                    listed = cell["package"] in packages
-                    verdict = {"state": "eligible"} if listed else {"state": "refused", "reason": "src/lib.rs differs"}
-                    cell["native_lint"] = {"macos-latest": verdict}
-                    if listed:
-                        cell.update(members)
+                if (cell["package"], cell["environment"], cell["gate"]) == (package, "macos-latest", gate):
+                    cell.update(members)
         return edit
 
-    def test_a_note_staging_run_records_only_the_lints_the_plan_accepts_from_here(self) -> None:
-        run = self.run_fed(staging="commands", edit=self.accept_macos_lint("alpha"))
-        self.assertEqual({"alpha-lint"}, {path.split("/")[0] for path in run["commands"]},
-                         "beta's macOS lint differs from Linux's")
-        self.assertEqual("macos-latest", run["commands"]["alpha-lint/status.json"]["environment"],
-                         "the record says where the lint ran")
+    def test_a_note_staging_run_records_this_hosts_lints(self) -> None:
+        run = self.run_fed(staging="commands")
+        self.assertEqual({"alpha-lint", "beta-lint"}, {path.split("/")[0] for path in run["commands"]})
         self.assertEqual({"-D warnings"}, set(run["lint_flags"]))
-        (completion,) = [entry["args"] for entry in run["helpers"] if entry["helper"] == "completion.py"]
-        self.assertEqual("alpha/ubuntu-latest/lint", completion[completion.index("--cell") + 1])
-        self.assertIn("--command-only", completion)
-        self.assertEqual("macos-latest", completion[completion.index("--ran-on") + 1])
+        completions = [entry["args"] for entry in run["helpers"] if entry["helper"] == "completion.py"]
+        self.assertEqual(
+            ["alpha/macos-latest/lint", "beta/macos-latest/lint"],
+            [arguments[arguments.index("--cell") + 1] for arguments in completions],
+        )
+        for arguments in completions:
+            self.assertIn("--command-only", arguments)
 
-        checks_only = {"companions_only": True, "companions": [
-            {"name": "archive-paths", "environment": "ubuntu-latest", "recipe": "just guard",
-             "counts": None, "counts_reason": "fixture"}]}
-        for case, edit in (
-            ("a plan that names no supplier", None),
-            ("a cell that runs no Clippy", self.accept_macos_lint("alpha", **checks_only)),
-        ):
-            with self.subTest(case):
-                run = self.run_fed(staging="commands", edit=edit)
-                self.assertEqual({}, run["commands"])
-                self.assertIn(["_lint", "beta"], run["calls"], "it still runs here")
+    def test_a_companions_only_lint_cell_runs_no_clippy(self) -> None:
+        run = self.run_fed(staging="commands", edit=self.edit_cell("alpha", "lint", companions_only=True, companions=[
+            {"name": "archive-paths", "environment": "macos-latest", "recipe": "just guard",
+             "counts": None, "counts_reason": "fixture"}]))
+        self.assertEqual({"beta-lint"}, {path.split("/")[0] for path in run["commands"]})
+        self.assertNotIn(["_lint", "alpha"], run["calls"])
+
+    def test_a_lint_that_already_passed_here_is_not_run_again(self) -> None:
+        def reuse(document: dict) -> None:
+            evidence = next(cell for cell in document["cells"] if "evidence" in cell)["evidence"]
+            self.edit_cell("alpha", "lint", execution="reuse", origin="prior-local", state="reused",
+                           selection_reason="satisfied by a prior receipt", evidence=dict(evidence))(document)
+        run = self.run_fed(edit=reuse)
+        self.assertEqual([["_lint", "beta"]], [call for call in run["calls"] if call[0] == "_lint"])
+        self.assertIn("skip   alpha/lint", run["stdout"])
+
+    def test_a_check_compiles_the_uncovered_targets_then_the_dependents(self) -> None:
+        def checks(document: dict) -> None:
+            document["packages"][0]["gates"].append("check")
+            document["packages"][0]["dependent_seam"] = {
+                "dependents": ["gamma"], "check_args": "-p gamma --lib", "native": []}
+            lint = next(cell for cell in document["cells"] if (cell["environment"], cell["gate"]) == ("macos-latest", "lint"))
+            for environment in ("macos-latest", "ubuntu-latest"):
+                document["cells"].append({
+                    **lint, "environment": environment, "gate": "check", "target_kinds": ["example"],
+                    "compile_coverage_from": "check", "dependents": ["gamma"], "reusable": False})
+        run = self.run_fed(edit=checks)
+        self.assertEqual(
+            [["cargo", "check", "-p", "alpha"], ["cargo", "check", "-p", "gamma", "--lib"]],
+            [call for call in run["calls"] if call[0] == "cargo"],
+        )
 
     def test_a_proof_staging_run_records_its_commands_and_runs_the_planned_companions(self) -> None:
         def owe_frontend(document: dict) -> None:
-            self.accept_macos_lint("alpha", "beta")(document)
             for cell in document["cells"]:
                 if (cell["package"], cell["environment"], cell["gate"]) == ("beta", "macos-latest", "L1"):
                     cell["companions"] = [{
@@ -2534,7 +2545,7 @@ class PlanFedRunTests(unittest.TestCase):
             [["_lint", "alpha"], ["_lint", "beta"], ["_test", "beta", "--no-fail-fast", "--features", "beta-tests"]],
             run["calls"],
             "only beta's L1 runs here: alpha's is reused from a pass, alpha's other L1 "
-            "belongs to ubuntu-latest, and lint is never reusable",
+            "belongs to ubuntu-latest",
         )
         # One projection and no selection: the wrapper would have failed the
         # recipe on a selection call, and the log proves the projection call
@@ -3054,17 +3065,15 @@ class NarrowedCellRoutingTests(unittest.TestCase):
                 run = self.run_plan("pull_request")
                 self.assertEqual(expected(narrow), self.gates(run))
 
-    def test_a_linux_cell_runs_here_only_for_the_readers_of_a_changed_file(self) -> None:
-        for plan, kind, runs in (("push", "test-input", True), ("push", "test-code", False),
-                                 ("pull_request", "test-input", False)):
-            with self.subTest(plan=plan, kind=kind):
-                self.plans = copy.deepcopy(self.selected)
-                narrow = self.narrowed(plan, "ubuntu-latest", "L1", kind)
-                run = self.run_plan(plan)
-                own = [("_test", None), ("_test_l2", None)] if plan == "pull_request" else []
-                self.assertEqual([("_test", narrow)] if runs else own, self.gates(run))
-                line = f"run    {self.PACKAGE}/L1  (for ubuntu-latest)  (only the tests that read a changed file)"
-                self.assertEqual(runs, line in run["output"], run["output"])
+    def test_a_linux_cell_never_runs_here(self) -> None:
+        for plan, own in (("push", []), ("pull_request", [("_test", None), ("_test_l2", None)])):
+            for kind in ("test-input", "test-code"):
+                with self.subTest(plan=plan, kind=kind):
+                    self.plans = copy.deepcopy(self.selected)
+                    self.narrowed(plan, "ubuntu-latest", "L1", kind)
+                    run = self.run_plan(plan)
+                    self.assertEqual(own, self.gates(run))
+                    self.assertNotIn("(for ubuntu-latest)", run["output"])
 
     def test_a_narrowed_failure_is_rerun_and_a_pass_is_not(self) -> None:
         for outcome in ("fail", "pass"):
@@ -3103,7 +3112,7 @@ class NarrowedCellRoutingTests(unittest.TestCase):
     def test_a_ban_on_this_host_stops_a_narrowed_run_before_any_gate(self) -> None:
         for plan, environment, gate, kind in (
             ("pull_request", "macos-latest", "L2", "test-code"),
-            ("push", "ubuntu-latest", "L1", "test-input"),
+            ("pull_request", "macos-latest", "L1", "test-input"),
         ):
             with self.subTest(gate):
                 self.plans = copy.deepcopy(self.selected)
@@ -3801,8 +3810,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
         seed=None,
         authority: str | None = "notes",
         proof: str | None = None,
-        reduced_packages: Sequence[str] = (),
-        lint_packages: Sequence[str] = (),
         planner_refuses: str | None = None,
     ) -> StepRun:
         """The job's run steps through the scope step, for one event, over a
@@ -3834,9 +3841,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
         `authority` is the validation job's `authority` output (`AUTHORITY`);
         `notes` is what an unconfigured repository reads, and `None` leaves it
         unset, as when that reading never ran.
-        `proof`, `reduced_packages`, and `lint_packages` are what the `reuse`
-        step leaves: its `proof` output and the names in
-        `reduced-packages.json` and `lint-packages.json` (no file for none). `planner_refuses` is the trampoline's `TEST_PLANNER_REFUSES`.
+        `proof` is the `reuse` step's `proof` output. `planner_refuses` is the
+        trampoline's `TEST_PLANNER_REFUSES`.
         """
         with tempfile.TemporaryDirectory(prefix="ci-scope-step-") as temporary:
             root = Path(temporary).resolve()
@@ -3949,9 +3955,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 environment["TEST_OVERLAY_FAILURE"] = "1"
             if proof is not None:
                 environment["PULL_REQUEST_PROOF"] = proof
-            for name, listed in (("reduced", reduced_packages), ("lint", lint_packages)):
-                if listed:
-                    (root / f"{name}-packages.json").write_text(json.dumps(list(listed)), encoding="utf-8")
             if planner_refuses is not None:
                 environment["TEST_PLANNER_REFUSES"] = planner_refuses
             # One shell per step, as GitHub runs them; a failing step ends
@@ -4253,56 +4256,17 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual([], self.linux_cells(run))
         for call in (*run.subcommand_calls("context"), *run.subcommand_calls("resolve")):
             self.assertIn(f"--proven-event pull_request --whole-run-proof {self.PROOF}", call)
-            self.assertNotIn("-packages-file", call, "there is no list to pass")
-        self.assertEqual("", run.summary_row("restored Linux packages"))
         self.assertEqual("none", run.summary_row("narrowed cells"))
 
-    def test_a_proven_push_restores_the_packages_its_pull_request_ran_in_part(self) -> None:
-        run = self.run_step("push", proof=self.PROOF, reduced_packages=["biscuit-hash"])
-        for call in (*run.subcommand_calls("context"), *run.subcommand_calls("resolve")):
-            self.assertIn("--reduced-packages-file reduced-packages.json", call)
-        self.assertEqual(["biscuit-hash"], run.plan["restored"])
-        self.assertEqual({"biscuit-hash"}, {cell["package"] for cell in self.linux_cells(run)})
-        self.assertNotIn("ubuntu-latest", [entry["name"] for entry in run.plan["proven_environments"]])
-        self.assertEqual("biscuit-hash", run.summary_row("restored Linux packages"))
-        # Every other environment is planned as an unproven push plans it.
-        others = lambda plan: [cell for cell in plan["cells"] if cell["environment"] != "ubuntu-latest"]  # noqa: E731
-        self.assertEqual(others(self.scoped_run("push").plan), others(run.plan))
-
-    def test_a_proven_push_lints_again_the_packages_only_linux_may_lint(self) -> None:
-        run = self.run_step("push", proof=self.PROOF, lint_packages=["biscuit-hash"])
-        for call in (*run.subcommand_calls("context"), *run.subcommand_calls("resolve")):
-            self.assertIn("--lint-packages-file lint-packages.json", call)
-            self.assertNotIn("--reduced-packages-file", call)
-        self.assertEqual([("biscuit-hash", "lint")], [(cell["package"], cell["gate"]) for cell in self.linux_cells(run)])
-        self.assertEqual("biscuit-hash (lint only)", run.summary_row("restored Linux packages"))
-
-    def test_a_list_that_cannot_be_planned_plans_linux_in_full(self) -> None:
-        unproven = self.scoped_run("push").plan["cells"]
-        for lists in (
-            {"reduced_packages": ["no-such-package"]}, {"lint_packages": ["no-such-package"]},
-            {"reduced_packages": ["biscuit-hash"], "lint_packages": ["biscuit-hash"]},
-        ):
-            with self.subTest(lists):
-                run = self.run_step("push", proof=self.PROOF, **lists)
-                self.assertNotIn("restored", run.plan)
-                self.assertEqual(unproven, run.plan["cells"])
-                self.assertIn("failed with the pull request's Linux proof", run.scope_source())
-
-    def assert_refused_proof_plans_linux(self, subcommand: str, reduced_packages: Sequence[str] = ()) -> None:
+    def assert_refused_proof_plans_linux(self, subcommand: str) -> None:
         """The planner's `subcommand` refuses the proof: the same request is
         planned again without it, which is the plan of an unproven push."""
-        run = self.run_step(
-            "push", proof=self.PROOF, reduced_packages=reduced_packages, planner_refuses=f"{subcommand}:proof",
-        )
+        run = self.run_step("push", proof=self.PROOF, planner_refuses=f"{subcommand}:proof")
         refused, replanned = run.subcommand_calls(subcommand)
-        self.assertIn(
-            f"--proven-event pull_request --whole-run-proof {self.PROOF}"
-            + (" --reduced-packages-file reduced-packages.json" if reduced_packages else ""), refused,
-        )
+        self.assertIn(f"--proven-event pull_request --whole-run-proof {self.PROOF}", refused)
         # The context binds the proof, so the last one was built without it.
         for call in (replanned, run.subcommand_calls("context")[-1], run.subcommand_calls("resolve")[-1]):
-            for option in ("--proven-event", "--whole-run-proof", "-packages-file"):
+            for option in ("--proven-event", "--whole-run-proof"):
                 self.assertNotIn(option, call)
         unproven = self.scoped_run("push")
         self.assertTrue(self.linux_cells(run))
@@ -4313,10 +4277,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn("less Linux", run.scope_source())
 
     def test_a_context_that_refuses_the_proof_is_built_again_with_linux_planned(self) -> None:
-        self.assert_refused_proof_plans_linux("context", ["biscuit-hash"])
+        self.assert_refused_proof_plans_linux("context")
 
     def test_a_selection_that_refuses_the_proof_is_made_again_with_linux_planned(self) -> None:
-        self.assert_refused_proof_plans_linux("resolve", ["biscuit-hash"])
+        self.assert_refused_proof_plans_linux("resolve")
 
     def test_a_planner_failure_without_a_proof_fails_the_job(self) -> None:
         for subcommand in ("context", "resolve"):
@@ -4528,8 +4492,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
         ]
         self.assertTrue(hash_rows, "the package's other cells still fan out")
         self.assertNotIn(
-            "macos-latest",
-            {row["environment"] for row in hash_rows},
+            ("macos-latest", "L1"),
+            {(row["environment"], row["gate"]) for row in hash_rows},
             "the reused cell must leave the fan-out",
         )
         self.assertEqual(run.scope["job_estimate"], run.plan["job_estimate"])

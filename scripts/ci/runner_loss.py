@@ -67,8 +67,7 @@ RUNNER_LOST_MARKER = "lost communication with the server"
 # a row is `{package, gate, environment, runner}` and GitHub renders every one
 # of its values — so this table only decides the THREE-token form the
 # workflows carried before, and the pre-row `test-l2`/`test-browser` job ids
-# that historical runs still hold. `lint` carries no environment (its artifact
-# is `status-<package>-lint`).
+# that historical runs still hold.
 JOB_KINDS = {
     "test": "L1",
     "test-l2": "L2",
@@ -170,8 +169,7 @@ def row_cell(detail: str) -> dict[str, str | None] | None:
     `package, gate, environment, runner` — ruling R1's order, which is also
     the order GitHub renders the row's values in. The runner is dropped: it is
     dispatch, not identity, and `wsl2-ubuntu` on `windows-latest` is precisely
-    the pair that must not collapse. `lint` keeps its environment out of the
-    key, because its status artifact has never carried one.
+    the pair that must not collapse.
     """
     tokens = [token.strip() for token in detail.split(",")]
     if len(tokens) != 4:
@@ -184,7 +182,7 @@ def row_cell(detail: str) -> dict[str, str | None] | None:
     return {
         "package": package,
         "job": gate,
-        "environment": None if gate == "lint" else environment,
+        "environment": environment,
     }
 
 
@@ -224,10 +222,8 @@ def parse_job_name(name: str) -> dict[str, str | None] | None:
     if not segments or not NAME_TOKEN.fullmatch(segments[-1]):
         return None
     kind = gate["kind"]
-    # `lint` runs on one environment and its artifact records none, so the
-    # label's environment is presentation only and must not reach the key.
-    environment = None if kind == "lint" else gate["detail"]
-    if environment is not None and not NAME_TOKEN.fullmatch(environment):
+    environment = gate["detail"]
+    if not NAME_TOKEN.fullmatch(environment):
         return None
     return {
         "package": segments[-1],
@@ -636,10 +632,7 @@ def decide(
 
 
 def status_directory(cell: dict[str, str | None]) -> str:
-    name = f"status-{cell['package']}-{cell['job']}"
-    if cell["environment"]:
-        name += f"-{cell['environment']}"
-    return name
+    return f"status-{cell['package']}-{cell['job']}-{cell['environment']}"
 
 
 def synthesize_status(

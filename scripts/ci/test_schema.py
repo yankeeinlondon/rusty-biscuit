@@ -68,7 +68,6 @@ def plan(**overrides: object) -> dict:
         "preflight_reason": "package-local change",
         "flags": {},
         "reductions": [],
-        "reduced_packages": [],
     }
     if overrides.get("schema_version", document["schema_version"]) not in schema.REFINED_PLAN_SCHEMA_VERSIONS:
         for name in schema.REFINED_PLAN_FIELDS:
@@ -3158,7 +3157,7 @@ def reporting_plan(version: int = 11) -> dict:
     document = json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
     document["schema_version"] = version
     if version in schema.REFINED_PLAN_SCHEMA_VERSIONS:
-        document.update(reductions=[], reduced_packages=[])
+        document.update(reductions=[])
         for record in [*document["cells"], *(row["coverage"] for row in document["reporting_requirements"])]:
             if "test_filter" in record:
                 selectors = [{"binary_id": "alpha::l1", "match": "exact", "test": "reads_the_changed_fixture"}]

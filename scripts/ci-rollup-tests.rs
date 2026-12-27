@@ -617,7 +617,7 @@ fn a_failing_lint_is_never_blamed_for_a_missing_l1_cell() {
         package: "claudine-cli".to_owned(),
         job: "lint".to_owned(),
         result: "failure".to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -662,7 +662,7 @@ fn a_producer_detail_explains_why_a_cell_has_no_evidence() {
         package: "claudine-cli".to_owned(),
         job: "L1".to_owned(),
         result: "failure".to_owned(),
-        environment: Some("wsl2-ubuntu".to_owned()),
+        environment: "wsl2-ubuntu".to_owned(),
         detail: Some("the WSL2 guest became unreachable after the test step".to_owned()),
         companion: None,
         companions: BTreeMap::new(),
@@ -697,7 +697,7 @@ fn a_failing_l1_is_still_blamed_for_a_missing_l2_cell() {
         package: "darkmatter-cli".to_owned(),
         job: "L1".to_owned(),
         result: "failure".to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -823,7 +823,7 @@ fn a_producer_failure_downgrades_a_green_report() {
         package: "homelab-server".to_owned(),
         job: "L1".to_owned(),
         result: "failure".to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: Some(
             "companion suite homelab-frontend FAILED; the Rust JUnit report does not cover it"
                 .to_owned(),
@@ -868,7 +868,7 @@ fn a_producer_success_never_upgrades_a_failing_cell() {
         package: "sniff-detection-cli".to_owned(),
         job: "L1".to_owned(),
         result: "success".to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -907,7 +907,7 @@ fn companion_status(result: &str, companion: Option<&str>) -> ProducerStatus {
         package: "homelab-server".to_owned(),
         job: "L1".to_owned(),
         result: result.to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: companion.map(str::to_owned),
         companions: BTreeMap::new(),
@@ -1011,7 +1011,7 @@ fn a_skipped_companion_downgrades_a_green_lint() {
         package: "homelab-server".to_owned(),
         job: "lint".to_owned(),
         result: "success".to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: Some("skipped".to_owned()),
         companions: BTreeMap::new(),
@@ -1046,7 +1046,7 @@ fn a_test_only_companion_does_not_downgrade_a_green_lint() {
         package: "repo-deps".to_owned(),
         job: "lint".to_owned(),
         result: "success".to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -1080,7 +1080,7 @@ fn a_lint_status_with_no_duration_records_none() {
         package: "queue".to_owned(),
         job: "lint".to_owned(),
         result: "failure".to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -1115,7 +1115,7 @@ fn status_cells_map_each_job_result_to_a_cell_state() {
         package: package.to_owned(),
         job: "lint".to_owned(),
         result: result.to_owned(),
-        environment: None,
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -1163,7 +1163,7 @@ fn status_cells_skip_test_tiers_and_out_of_scope_packages() {
             package: "sniff-detection-cli".to_owned(),
             job: "L1".to_owned(),
             result: "failure".to_owned(),
-            environment: Some("ubuntu-latest".to_owned()),
+            environment: "ubuntu-latest".to_owned(),
             detail: None,
             companion: None,
             companions: BTreeMap::new(),
@@ -1176,7 +1176,7 @@ fn status_cells_skip_test_tiers_and_out_of_scope_packages() {
             package: "outsider".to_owned(),
             job: "lint".to_owned(),
             result: "failure".to_owned(),
-            environment: None,
+            environment: "ubuntu-latest".to_owned(),
             detail: None,
             companion: None,
             companions: BTreeMap::new(),
@@ -3506,7 +3506,7 @@ fn a_cancelled_job_is_not_an_accepted_gap() {
         package: "claudine".to_owned(),
         job: "check".to_owned(),
         result: "cancelled".to_owned(),
-        environment: Some("windows-latest".to_owned()),
+        environment: "windows-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -3552,7 +3552,7 @@ fn a_status_gate_reports_the_target_coverage_the_plan_scheduled_it_for() {
         package: "claudine".to_owned(),
         job: "check".to_owned(),
         result: "success".to_owned(),
-        environment: Some("windows-latest".to_owned()),
+        environment: "windows-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -3649,7 +3649,7 @@ fn a_guard_only_lint_cell_with_no_companion_result_fails_rather_than_passes() {
         package: "test-toolkit".to_owned(),
         job: "lint".to_owned(),
         result: "success".to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: Some("skipped".to_owned()),
         companions: BTreeMap::new(),
@@ -3695,7 +3695,7 @@ fn a_guard_only_lint_cell_passes_on_its_companion_alone() {
         package: "test-toolkit".to_owned(),
         job: "lint".to_owned(),
         result: "success".to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: Some("success".to_owned()),
         companions: BTreeMap::from([(
@@ -3802,7 +3802,7 @@ fn a_status_uploaded_for_a_reused_check_is_the_result_reported() {
         package: "claudine".to_owned(),
         job: "check".to_owned(),
         result: "failure".to_owned(),
-        environment: Some("macos-latest".to_owned()),
+        environment: "macos-latest".to_owned(),
         detail: Some("bench target failed to compile".to_owned()),
         companion: None,
         companions: BTreeMap::new(),
@@ -4065,10 +4065,10 @@ fn per_environment_rows_carry_counts_duration_and_the_plan_origin_vocabulary() {
 }
 
 #[test]
-fn a_lint_cell_is_reported_as_the_linux_command_duration() {
+fn a_lint_cell_is_reported_as_the_command_duration() {
     let markdown = render_report(None, &[reported_slice()]);
     assert!(markdown.contains("## Lint command duration"), "{markdown}");
-    assert!(markdown.contains("The Linux lint result"), "{markdown}");
+    assert!(markdown.contains("The lint result on each environment"), "{markdown}");
     assert!(markdown.contains("| claudine | ubuntu-latest | ci | 43s |"), "{markdown}");
     // Lint is not a test tier: its duration must not be folded into the
     // environment's test duration.
@@ -4078,77 +4078,86 @@ fn a_lint_cell_is_reported_as_the_linux_command_duration() {
     );
 }
 
-/// A lint another environment ran is reused under its supplier's name. A lint
-/// whose Clippy alone was satisfied still executes, and says what it ran.
+/// A lint whose Clippy alone was satisfied still executes, and says what it
+/// ran. Each environment's lint of a package is a row of its own.
 #[test]
-fn a_credited_lint_is_reported_under_the_environment_that_ran_it() {
-    let lint_evidence = |supplier: Option<&str>| {
-        let mut evidence = serde_json::json!({
-            "origin": "local", "outcome": "pass", "duration_s": 9,
-            "measurements": "not recorded", "evidence": {"ref": "refs/notes/ci-local/macos-latest", "commit": "f".repeat(40)},
-        });
-        if let Some(supplier) = supplier {
-            evidence["supplied_by"] = supplier.into();
-        }
-        evidence
-    };
-    let reused = |package: &str, supplier: Option<&str>| {
-        let mut cell = plan_cell_json(package, "ubuntu-latest", "lint", true);
-        cell["evidence"] = lint_evidence(supplier);
-        cell
-    };
-    let partial = |package: &str, supplier: Option<&str>| {
-        let mut cell = plan_cell_json(package, "ubuntu-latest", "lint", false);
-        cell["companions_only"] = true.into();
-        cell["companions"] = serde_json::json!([{"name": "archive-paths"}]);
-        cell["clippy_evidence"] = lint_evidence(supplier);
-        cell
-    };
-    let expected = plan_expected_cells(&plan_of(vec![
-        reused("alpha", Some("macos-latest")),
-        partial("beta", Some("macos-latest")),
-        partial("delta", None),
-        reused("omega", None),
-        plan_cell_json("zeta", "ubuntu-latest", "lint", false),
-    ]))
-    .expect("the plan is well formed");
-    let statuses = ["beta", "delta"].map(|package| {
-        status_json(&format!(
-            r#"{{"package":"{package}","job":"lint","environment":"ubuntu-latest","result":"success",
-                "companions":{{"archive-paths":{{"outcome":"success"}}}}}}"#
-        ))
+fn each_environments_lint_is_its_own_row_and_a_partly_credited_one_says_so() {
+    let evidence = serde_json::json!({
+        "origin": "local", "outcome": "pass", "duration_s": 9,
+        "measurements": "not recorded", "evidence": {"ref": "refs/notes/ci-local/macos-latest", "commit": "f".repeat(40)},
     });
-    let packages = ["alpha", "beta", "delta", "omega", "zeta"];
-    let cells = status_cells(&statuses, &scope_of(&packages), &[], &[], &expected);
+    let mut reused = plan_cell_json("alpha", "macos-latest", "lint", true);
+    reused["evidence"] = evidence.clone();
+    let mut partial = plan_cell_json("alpha", "ubuntu-latest", "lint", false);
+    partial["companions_only"] = true.into();
+    partial["companions"] = serde_json::json!([{"name": "archive-paths"}]);
+    partial["clippy_evidence"] = evidence;
+    let expected = plan_expected_cells(&plan_of(vec![reused, partial, plan_cell_json("alpha", "windows-latest", "lint", false)]))
+        .expect("the plan is well formed");
+    let linux = status_json(
+        r#"{"package":"alpha","job":"lint","environment":"ubuntu-latest","result":"success",
+            "companions":{"archive-paths":{"outcome":"success"}}}"#,
+    );
+    let cells = status_cells(&[linux], &scope_of(&["alpha"]), &[], &[], &expected);
+    assert_eq!(cells.len(), 3);
 
-    let credit = |package: &str| find_cell(&cells, package, "ubuntu-latest", Tier::parse("lint")).lint_credit.clone();
-    assert_eq!(credit("alpha").as_deref(), Some("lint satisfied by macos-latest (local)"));
-    assert_eq!(credit("beta").as_deref(), Some("lint satisfied by macos-latest (local); only the cell's checks ran in CI"));
-    assert_eq!(credit("delta").as_deref(), Some("lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI"));
-    assert_eq!((credit("omega"), credit("zeta")), (None, None));
-    let state = |package: &str| find_cell(&cells, package, "ubuntu-latest", Tier::parse("lint")).state;
-    assert_eq!((state("alpha"), state("beta")), (CellState::Pass, CellState::Pass));
-    assert_eq!(state("zeta"), CellState::Missing, "a credit elsewhere is not this package's");
+    let lint = |environment: &str| find_cell(&cells, "alpha", environment, Tier::parse("lint"));
+    let credited = "lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI";
+    assert_eq!(lint("ubuntu-latest").lint_credit.as_deref(), Some(credited));
+    assert_eq!((&lint("macos-latest").lint_credit, &lint("windows-latest").lint_credit), (&None, &None));
+    assert_eq!((lint("ubuntu-latest").state, lint("macos-latest").state), (CellState::Pass, CellState::Pass));
+    assert_eq!(lint("windows-latest").state, CellState::Missing, "no other environment's lint stands for it");
 
-    let rollup = rollup_of(cells, &packages);
+    let rollup = rollup_of(cells, &["alpha"]);
     let report = render_lint_report(std::slice::from_ref(&rollup));
-    assert!(report.contains("| alpha | ubuntu-latest | lint satisfied by macos-latest (local) | 9s |"), "{report}");
-    assert!(report.contains("| omega | ubuntu-latest | local | 9s |"), "{report}");
-    let summary = render_grid(&rollup);
-    assert!(summary.contains("| lint satisfied by macos-latest (local) | not recorded |"), "{summary}");
+    for row in [
+        format!("| alpha | ubuntu-latest | {credited} |"),
+        "| alpha | macos-latest | local | 9s |".to_owned(),
+        "| alpha | windows-latest |".to_owned(),
+    ] {
+        assert_eq!(report.matches(&row).count(), 1, "{row}: {report}");
+    }
     // The slice is a stored document: the credit survives it.
     let stored: Rollup = serde_json::from_str(&serde_json::to_string(&rollup).unwrap()).unwrap();
     assert_eq!(render_lint_report(&[stored]), report);
 }
 
+/// Three environments' lints of one package upload side by side, and each
+/// status decides its own cell alone.
 #[test]
-fn a_null_lint_credit_member_is_refused() {
-    for member in ["clippy_evidence", "supplied_by"] {
-        let mut cell = plan_cell_json("alpha", "ubuntu-latest", "lint", true);
-        let owner = if member == "supplied_by" { &mut cell["evidence"] } else { &mut cell };
-        owner[member] = serde_json::Value::Null;
-        assert!(serde_json::from_value::<PlanCell>(cell).is_err(), "{member}");
+fn lint_statuses_of_one_package_are_kept_apart_by_environment() {
+    let temp = TempDir::new("lint-statuses");
+    let results = [("macos-latest", "success"), ("ubuntu-latest", "failure"), ("windows-latest", "success")];
+    for (environment, result) in results {
+        let dir = temp.path().join(format!("status-alpha-lint-{environment}"));
+        fs::create_dir_all(&dir).unwrap();
+        let status = serde_json::json!({"package": "alpha", "job": "lint", "environment": environment, "result": result});
+        fs::write(dir.join("status.json"), status.to_string()).unwrap();
     }
+    let statuses = read_producer_statuses(temp.path()).unwrap();
+    let expected = plan_expected_cells(&plan_of(results.map(|(environment, _)| plan_cell_json("alpha", environment, "lint", false)).to_vec()))
+        .expect("the plan is well formed");
+    for planned in [&expected[..], &[]] {
+        let cells = status_cells(&statuses, &scope_of(&["alpha"]), &[], &[], planned);
+        assert_eq!(cells.len(), 3);
+        for (environment, result) in results {
+            let state = if result == "success" { CellState::Pass } else { CellState::Fail };
+            assert_eq!(find_cell(&cells, "alpha", environment, Tier::parse("lint")).state, state, "{environment}");
+        }
+    }
+}
+
+#[test]
+fn a_status_that_names_no_environment_is_refused() {
+    assert!(serde_json::from_str::<ProducerStatus>(r#"{"package":"alpha","job":"lint","result":"success"}"#).is_err());
+}
+
+#[test]
+fn a_null_lint_credit_is_refused() {
+    let mut cell = plan_cell_json("alpha", "ubuntu-latest", "lint", false);
+    assert!(serde_json::from_value::<PlanCell>(cell.clone()).is_ok());
+    cell["clippy_evidence"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<PlanCell>(cell).is_err());
 }
 
 /// The genuinely absent case: the producer staged no command duration at all,
@@ -4225,7 +4234,7 @@ fn a_zero_lint_duration_is_a_measurement_not_an_absence() {
 fn a_lint_producer_status_carries_presence_independently_of_the_number() {
     let status = |duration: &str| {
         status_json(&format!(
-            r#"{{"package": "queue", "job": "lint", "result": "success"{duration}}}"#
+            r#"{{"package": "queue", "job": "lint", "environment": "ubuntu-latest", "result": "success"{duration}}}"#
         ))
     };
     let measured = only_cell(status_cells(
@@ -6054,7 +6063,7 @@ fn a_consumer_reports_the_planned_key_and_realized_digest_it_ran() {
         package: "sniff-detection-cli".to_owned(),
         job: "L1".to_owned(),
         result: "success".to_owned(),
-        environment: Some("ubuntu-latest".to_owned()),
+        environment: "ubuntu-latest".to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),
@@ -6093,7 +6102,7 @@ fn a_consumer_that_refused_its_build_reports_the_refusal() {
         package: "sniff-detection-cli".to_owned(),
         job: "L1".to_owned(),
         result: "failure".to_owned(),
-        environment: Some("wsl2-ubuntu".to_owned()),
+        environment: "wsl2-ubuntu".to_owned(),
         detail: Some(
             "build abc0123456789def produced on ubuntu-latest was refused by the \
              guest's verification (failure); no test was started and nothing was \
@@ -6157,7 +6166,7 @@ fn measured_consumer(environment: &str, timings: ConsumerTimings) -> ProducerSta
         package: "sniff-detection-cli".to_owned(),
         job: "L1".to_owned(),
         result: "success".to_owned(),
-        environment: Some(environment.to_owned()),
+        environment: environment.to_owned(),
         detail: None,
         companion: None,
         companions: BTreeMap::new(),

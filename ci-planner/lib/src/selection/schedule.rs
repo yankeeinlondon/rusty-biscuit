@@ -132,30 +132,6 @@ pub fn schedule_environments(
     Ok(schedule)
 }
 
-/// Schedules `environment` although a proven event validated it, keeping the
-/// table's order.
-///
-/// # Errors
-///
-/// A runtime error when no proven event validated it, or a `KeyError` when an
-/// environment lacks `name`.
-pub fn restore_environment(schedule: &mut Schedule, table: &[Object], environment: &str) -> Result<()> {
-    let proven = schedule.proven.len();
-    schedule.proven.retain(|entry| entry.str_of("name") != Some(environment));
-    if schedule.proven.len() == proven {
-        return Err(PlanError::Runtime(format!("{environment} is restored, but no proven event excused it")));
-    }
-    let scheduled: BTreeSet<String> = schedule
-        .scheduled
-        .iter()
-        .map(|entry| str_field(entry, "name").map(str::to_owned))
-        .chain([Ok(environment.to_owned())])
-        .collect::<Result<_>>()?;
-    schedule.scheduled =
-        table.iter().filter(|entry| entry.str_of("name").is_some_and(|name| scheduled.contains(name))).cloned().collect();
-    Ok(())
-}
-
 /// The unscheduled environments a scheduled archive-only guest's archive is
 /// compiled on (`producing_environments`): `(producer record, sorted guest
 /// names)` in table order, for each unscheduled environment whose
