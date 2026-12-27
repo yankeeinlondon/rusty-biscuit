@@ -19,6 +19,7 @@ use crate::canonical::{Json, Number, Object, canonical, identity, load_strict};
 use crate::contracts::{CARGO_REPORTS, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, RECEIPT_SCHEMA_VERSION, validate_receipt};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::keys::CellKey;
 use crate::qualification::maintenance::{self, read_case_results, recorded_identity};
 use crate::qualification::{Plan, PlannedCell};
 
@@ -360,13 +361,13 @@ pub async fn cell_identity(
     package: &str,
     gate: &str,
 ) -> Result<String, EvidenceError> {
-    let Some(paths) = plan.input_paths(package, gate) else {
+    let Some(inputs) = plan.cell_inputs(package, gate) else {
         return Ok(identity(&format!("{package}/{gate}")));
     };
-    match gate_input_identity(git, head, &paths, Some(gate)).await? {
+    match gate_input_identity(git, head, &inputs).await? {
         InputIdentity::Proved(identity) => Ok(identity),
         InputIdentity::Unproved(why) => Err(invalid(format!(
-            "the gate inputs of {package}/{gate} cannot be read at {}: {why:?}",
+            "the gate inputs of {package}/{gate} cannot be read at {}: {why}",
             head.0
         ))),
     }
@@ -678,14 +679,13 @@ pub async fn record_cells(
     let mut recorded = BTreeSet::new();
     for record in staged_records(stage)? {
         let mut cell = receipt_cell(git, &record, stage, context.plan, context.head, &proven, &required).await?;
-        let narrowed = context
-            .plan
-            .cells()
-            .iter()
-            .find(|planned| planned.cell.package == record.package && planned.cell.gate == record.tier)
-            .and_then(|planned| planned.test_filter.clone());
-        if let Some(filter) = narrowed {
-            cell.insert("test_filter", Json::string(&filter));
+        let key = CellKey {
+            package: record.package.clone(),
+            environment: context.environment.to_owned(),
+            gate: record.tier.clone(),
+        };
+        if let Some(filter) = context.plan.test_filter_here(&key) {
+            filter.write(&mut cell);
         }
         if let Some(planned) = maintenance_cell_of(context.plan, &record.package, context.environment, &record.tier) {
             cell = maintenance_cell(git, context.plan, planned, context.head, stage, Some(cell)).await?.0;

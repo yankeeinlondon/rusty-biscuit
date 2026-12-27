@@ -257,9 +257,10 @@ hook are the producers that use this today (see [hosted.md](hosted.md) and
 
 ### Local commands
 
-A host that runs a lint or check inside a capture session records it with
-`capture::local_command`. The observation's run is the capture session
-itself, never a CI workflow run:
+A developer's machine can prove a lint, so CI need not run Clippy again. A host
+that runs a lint or check inside a capture session records it with
+`capture::local_command`. The observation's run is the capture session itself,
+never a CI workflow run:
 
 ```text
 run = { workflow: "local:capture", run_id: <session ID>, attempt: 1 }
@@ -284,12 +285,51 @@ let request = FinishRequest { commands: vec![local.capture], /* ... */ };
 ```
 
 The status must record `success` or `failure`; a pass needs the completion
-record. The observation cites the public projections of both under the
+record. Record a failed lint too: it stops an older pass from being used. The observation cites the public projections of both under the
 hosted artifact names (`status-{package}-{gate}-{environment}/status.json`,
 `completion-{package}-{gate}-{environment}/completion.json`), so several
 commands of one capture never collide in the run root. A `CommandCapture`
 whose `build` is set is proved with that build instead of the run's test
 build, which is how one capture holds both its test and its lint proofs.
+
+**A lint on macOS or Windows.** A pull request's plan has a lint cell for Linux
+only. Bind that cell in the session when its `native_lint` calls this host's
+environment `eligible`, and pass `local_command` the cell with this host's
+environment. The observation, its status, and its proof then say
+`macos-latest`: a record is never rewritten as Linux's. Qualification decides
+later whether it can stand for Linux
+([lints from another environment](qualification.md#lints-from-another-environment)).
+`completion.py --command-only --ran-on macos-latest` writes the matching
+completion record and refuses an environment the plan does not accept.
+
+**A lint whose checks did not all pass.** A lint cell can carry *companion
+suites*, such as a frontend's own linter. `completion.py --command-only` lists
+only the ones that passed here, and CI then runs just the others.
+
+**Where the hook puts them.** The [evidence authority](cutover.md) decides:
+
+| Authority | What the pre-push hook records | Where |
+| --- | --- | --- |
+| `notes` | lints | the commit's Git note, beside any test results |
+| `r2`, proofs enabled | lints and checks | the bundle it submits |
+| `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is submitted, and it credits no cell |
+
+**A lint without a test.** A command observation needs no test receipt. The
+hook records what the run staged:
+
+| The run staged | What is recorded |
+| --- | --- |
+| tests and a lint | both together |
+| a lint alone, because prior evidence covers every test | the lint: a version-4 note with an empty `observations` list, or a bundle with an empty collection |
+| tests the recorder refuses, and a lint | the lint, as above; the hook reports that the tests are not recorded |
+| tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is submitted |
+| the results of a lint cell's maintenance check, and no lint | nothing |
+
+No row invents a test result. A receipt without a cell is invalid, so a run
+without tests writes no receipt at all. A host without `cargo-nextest` can
+record a lint, but not a nextest result, whose proof names the version. To
+record the lint of a run again without its tests, call `capture::finish` a
+second time on the same session with `collection: None`.
 
 `capture::local_companions` turns the companion results a run wrote
 (`companion_suites.py --out`) into one `CompanionOutcome` per planned suite
@@ -416,6 +456,7 @@ let session = capture::begin(&BeginRequest {
     checkout: snapshot_dir,           // absolute top level of the checkout the run reads
     isolation: Isolation::PrivateSnapshot,
     predecessors: Vec::new(),         // observation IDs this attempt retries
+    native_environment: None,         // where the run executes, when not the cells' environment
     filters: BTreeMap::new(),         // each narrowed cell's test filter; absent: the whole tier
     features: None,                   // Cargo feature arguments overriding the plan's
     outputs: vec!["target".into()],   // where ignored build output is expected
@@ -443,6 +484,36 @@ filters: BTreeMap::from([(beta_l1, "test(=reads_the_fixture)".to_owned())]),
 Binding `alpha_l1` to that filter as well, or leaving `beta_l1` out, makes
 the run smoke with `filter-mismatch` naming that cell, and its proof states
 what ran, so the verifier refuses it with `execution-filter`.
+
+The caller gives only the filter's text. Why the tests were selected (the
+filter's kind) is read from the plan, so a producer cannot record the wrong
+reason.
+
+#### Running another environment's cell
+
+A result is recorded under the environment it ran on. Usually that is the
+cell's own. The exception is a Linux cell narrowed to the tests that read a
+changed file: any host may run it
+([why](../../docs/cicd/test-inputs.md#when-a-local-run-stands-in-for-ci)). A
+macOS host that does so names the planned cell and says where it is:
+
+```rust,ignore
+cells: vec![alpha_l1_on_ubuntu],                  // the planned cell the result may satisfy
+native_environment: Some("macos-latest".into()),  // --native-environment macos-latest
+```
+
+The session and the record then say `alpha/macos-latest/L1` with the filter,
+which is what happened. A later lookup for `alpha/ubuntu-latest/L1` finds that
+record, because a `test-input` filter is looked up in all four environments.
+
+`begin` refuses the request, and writes nothing, when the result could satisfy
+nothing or would be mistaken for something else:
+
+| The planned cell | Why it is refused |
+| --- | --- |
+| is a whole tier, or narrowed to changed test code | only its own environment can prove it |
+| also carries maintenance checks | those prove only the environment they ran in |
+| has a counterpart: the plan already has this package and gate on the named environment | that cell decides what a run here is; bind it instead |
 
 `begin` writes nothing until the request is valid. It refuses (as
 `InvalidInput`, exit 2 on the command line) a cell the plan does not hold,
@@ -619,8 +690,8 @@ any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
 completed with every after check passing and every observation proved, so
 an attempt with any `finished.unproved` line is never reported reusable. Its
-staged record carries no proof for that observation, which a version-11 or
-version-13 plan leaves unproved (`execution-unproved`): a run whose listing step failed
+staged record carries no proof for that observation, which a reporting
+plan (version 11, 13, or 15) leaves unproved (`execution-unproved`): a run whose listing step failed
 never earns reuse, however its checkout was isolated.
 
 ### Observing the execution

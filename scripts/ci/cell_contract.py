@@ -270,10 +270,14 @@ def contract(plan: dict[str, Any], row: dict[str, str], head: str) -> dict[str, 
         "profile": cell.get("profile", ""),
         "target_kinds": json.dumps(cell["target_kinds"]),
         "test_args": package["test_args"],
-        # A changed test input's narrowed L1 cell: the tests that read it. The
-        # job hands it to `_tier_filter` as `BISCUIT_TEST_NARROW`, so the gate
-        # and its expected-test listing narrow identically.
+        # A narrowed cell's selection, in any test tier. The job hands the
+        # filter to `_tier_filter` as `BISCUIT_TEST_NARROW`, so the gate and
+        # its expected-test listing narrow identically, and the selectors to
+        # the listing, whose completion check looks up each one. The kind says
+        # what the result may prove (`docs/cicd/test-inputs.md`).
         "test_filter": cell.get("test_filter", ""),
+        "filter_kind": cell.get("filter_kind", "test-input" if cell.get("test_filter") else ""),
+        "selectors": json.dumps(cell.get("selectors", [])),
         "check_args": package["check_args"],
         "dependents_check_args": seam.get("check_args", ""),
         "dependents": json.dumps(seam.get("dependents", [])),

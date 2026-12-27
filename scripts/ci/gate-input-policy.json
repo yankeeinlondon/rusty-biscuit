@@ -1,6 +1,7 @@
 {
-  "$comment": "Which shared files and Just recipes each CI gate reads. The Rust gate-input identity (evidence-client git_inputs) and the Python loader in scripts/ci/local_evidence.py both load this file; evidence-client binds its SHA-256 into every decision, and ci-planner hashes it into the planning context. Rationale for each table: evidence-client/docs/input-identity.md, section The shared policy file.",
-  "schema_version": 1,
+  "$comment": "Which shared files and Just recipes each CI gate reads. The Rust gate-input identity (evidence-client git_inputs) embeds this file and is the only implementation of the identity; scripts/ci/local_evidence.py loads the global-path tables from it. identity_algorithm names the rules the digest is computed by. evidence-client binds its SHA-256 into every decision, and ci-planner hashes it into the planning context. Rationale for each table: evidence-client/docs/input-identity.md, section The shared policy file.",
+  "schema_version": 2,
+  "identity_algorithm": 2,
   "global_paths_all_gates": [
     ".github/ci/environments.json",
     ".github/workflows/_area-ci.yml",

@@ -208,7 +208,7 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
             .unwrap_or_else(|| panic!("{name} is a schema library"));
         assert_eq!(library.envelope, StandaloneSchemaEnvelope::Tagged, "{name} is a `kind: schema` library");
     }
-    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
+    assert_eq!(triggers, *CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
     let registered: Vec<&str> = claudine_profile().triggers().iter().map(|trigger| trigger.bundle_path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");

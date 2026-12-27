@@ -14,10 +14,13 @@ use std::path::{Path, PathBuf};
 use ci_planner::discovery::{load_metadata, workspace_packages};
 use ci_planner::doc::{Json, Object, ObjectExt, key_text, strings};
 use ci_planner::host::{FsWorkspace, ProcessTools, Workspace};
-use ci_planner::inputs::{declared_source_inputs, test_input_references, worktree_reader};
+use ci_planner::inputs::recipes::{Readers, compare, declared_just_recipes};
+use ci_planner::inputs::scan::{l1_tests, targets_from_metadata};
+use ci_planner::inputs::{RecipeChanges, declared_source_inputs, test_input_references, worktree_reader};
 use ci_planner::obj;
 use ci_planner::policy::{ENVIRONMENTS_TABLE, load_environments, missing_tier_sidecars, package_ci_policy};
-use ci_planner::tables::HOSTABLE_L2_SIDECARS;
+use ci_planner::tables::{HOSTABLE_L2_SIDECARS, SUITE_OWNER_RECIPES};
+use evidence_client::git_inputs::routes::GitTreeView;
 use evidence_client::plan_contract::PolicyDate;
 
 /// The real checkout: `ci-planner/lib`'s grandparent, spelled without `..`
@@ -141,7 +144,13 @@ fn unspelled_source_inputs(workspace: &dyn Workspace, packages: &[(String, Objec
         .filter(|(_, record)| record.get("l1_include_slow") == Some(&Json::Bool(true)))
         .map(|(name, _)| name)
         .collect();
-    let pairs: Vec<(String, &Object)> = packages.iter().map(|(id, record)| (id.clone(), record)).collect();
+    // Only a declarer's references are judged, so only declarers are read.
+    let declarers: BTreeSet<&String> = declared.values().flatten().collect();
+    let pairs: Vec<(String, &Object)> = packages
+        .iter()
+        .filter(|(_, record)| record.str_of("name").is_some_and(|name| declarers.iter().any(|declarer| *declarer == name)))
+        .map(|(id, record)| (id.clone(), record))
+        .collect();
     let paths: Vec<String> = declared.keys().cloned().collect();
     // One search answers every declaration.
     let references = test_input_references(
@@ -152,6 +161,7 @@ fn unspelled_source_inputs(workspace: &dyn Workspace, packages: &[(String, Objec
         &include_slow,
         &declared,
         None,
+        &RecipeChanges::default(),
     )
     .expect("test-input references");
     let spelled: BTreeSet<(&str, &str)> = references
@@ -224,5 +234,54 @@ fn a_declared_source_input_no_declarer_test_spells_is_named() {
     assert_eq!(
         unspelled_source_inputs(&workspace, &packages, &policy),
         vec!["reader declares owner/src/other.rs but no L1 test of it names the path"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Declared recipe readers
+// ---------------------------------------------------------------------------
+
+/// Every `just-recipes` entry names an existing test, and what its recipes
+/// run can be compared, as can what the owner triggers name. One that could
+/// not would select its test, or its owner, on every edit.
+#[test]
+fn every_declared_recipe_reader_is_current_and_comparable() {
+    let real = real_workspace();
+    let declared = declared_just_recipes(&real.policy).expect("the shipped declarations");
+    assert!(declared.len() >= 10, "{declared:?}");
+    let mut files: Vec<(String, PathBuf)> = vec![
+        ("justfile".to_owned(), repo_root().join("justfile")),
+        ("biscuit-icon/justfile".to_owned(), repo_root().join("biscuit-icon/justfile")),
+        ("tools/test-audit/justfile".to_owned(), repo_root().join("tools/test-audit/justfile")),
+    ];
+    for entry in std::fs::read_dir(repo_root().join("just")).expect("the shared Just files") {
+        let path = entry.expect("a directory entry").path();
+        files.push((format!("just/{}", path.file_name().unwrap().to_string_lossy()), path));
+    }
+    let paths: BTreeSet<String> = files.iter().map(|(path, _)| path.clone()).collect();
+    // The same files on both sides, each listed as changed: whatever is
+    // selected was not comparable or not found.
+    let tree = GitTreeView::of_files(
+        files.into_iter().map(|(name, path)| (name, std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))),
+    );
+    let root = repo_root().to_string_lossy().replace('\\', "/");
+    let targets = targets_from_metadata(real.packages.iter().map(|(_, package)| package), &root).expect("targets");
+    let reader = worktree_reader(&real.workspace);
+    let include_slow = BTreeSet::new();
+    let readers = Readers { declarations: &declared, targets: &targets, reader: &reader, include_slow: &include_slow };
+    let changes = compare(&paths, &tree, &tree, &readers).expect("a comparison").expect("every file");
+    assert!(changes.readers.is_empty(), "{:?}", changes.notes);
+    assert_eq!(changes.settled_reads.len(), declared.len(), "{:?}", changes.notes);
+    let owners: BTreeSet<String> = SUITE_OWNER_RECIPES.iter().map(|(path, _, _)| (*path).to_owned()).collect();
+    assert_eq!(changes.settled_owners, owners, "{:?}", changes.notes);
+
+    let target = targets.iter().find(|target| target.name == "just_recipes").expect("the binary");
+    let mut undeclared = l1_tests(target, &reader, false).expect("its tests").names().clone();
+    undeclared.retain(|test| !declared.iter().any(|declaration| declaration.test == *test));
+    let undeclared: Vec<String> = undeclared.into_iter().collect();
+    assert_eq!(
+        undeclared,
+        ["an_image_flag_anywhere_else_enables_nothing", "justfile_carries_no_stale_kache_policy_text"],
+        "a test that examines only some recipes is declared in tools/test-toolkit/Cargo.toml"
     );
 }

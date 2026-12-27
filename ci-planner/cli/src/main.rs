@@ -1,7 +1,9 @@
 //! `ci-planner`: the command-line front end of the `ci-planner` library.
 //!
 //! Stdout carries exactly one JSON document per successful run, printed as
-//! the retired Python planner printed it; every diagnostic goes to stderr. A refused
+//! the retired Python planner printed it (`notes-helper` prints one per
+//! request, `lint-portability` a text report, and `select --candidate-plan`
+//! nothing, instead); every diagnostic goes to stderr. A refused
 //! request (a flag combination or argument the parser rejects) exits 2, and
 //! any other failure (an unreadable or invalid input, a tool failure) exits 1,
 //! as the reference's `SystemExit` and `RuntimeError` did.
@@ -16,8 +18,12 @@ use clap::{Parser, Subcommand};
 
 use ci_planner::PlanError;
 use ci_planner::adapter::{self, BoundApply, ContextFlags, SplitArgs};
-use ci_planner::host::{FsWorkspace, ProcessTools};
+use ci_planner::doc::{Json, ObjectExt};
+use ci_planner::host::{FsWorkspace, ProcessTools, Revision, Tools, Workspace};
 use ci_planner::request::{FsInputs, Invocation, Request, Surface, parse_legacy_argv, wants_help};
+use ci_planner::selection::readers::{LINT_PACKAGES, REDUCED_PACKAGES, read_package_list};
+use ci_planner::selection::portability::{Portability, SUPPLIERS, Verdict};
+use ci_planner::selection::test_code::shipped::{CANDIDATE_BUDGET, candidate_selection};
 use evidence_client::contracts::Document;
 use evidence_client::plan_contract::transport::{PlannerCompatibility, PlanningContext};
 use evidence_client::plan_contract::{
@@ -73,6 +79,21 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         plan_out: Option<String>,
     },
+    /// Answer gate-input identity requests, one JSON object per stdin line,
+    /// until stdin ends.
+    NotesHelper {
+        /// The repository to read (default: the current directory).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+    },
+    /// List the packages whose lint on macOS or Windows compiles the same code
+    /// as on Linux, and why each other package's does not. Reads the checkout
+    /// with its uncommitted changes.
+    LintPortability {
+        /// The checkout to read (default: the current directory).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+    },
     /// Print the compatibility report an install check pins against.
     Compatibility {
         /// Print the report as JSON (the only format).
@@ -118,8 +139,13 @@ Options:
   --constraints DIR              execution-constraint store; forbidden environments are
                                  resolved to prohibited cells
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      resolved plan generation to write: 12 (default), 13, 10, or 11
+  --plan-generation VERSION      resolved plan generation to write: 14 (default), 15, or 10 to 13
   --plan-out FILE                also write the canonical resolved plan here
+  --candidate-out FILE           also write the tests a pull request's change to shipped code
+                                 reaches (a candidate-selection document). Advisory: the plan
+                                 is the same with it, and a failure to write it is a warning
+  --candidate-plan FILE          with --candidate-out: describe FILE, the plan this request
+                                 already resolved to, and select and print nothing
   --arguments-file FILE          read the diff's NUL-delimited argument tail from FILE
   --deleted PATH                 a path the diff reports as removed; repeatable
   --renamed-from PATH            the old name of a renamed path; repeatable
@@ -157,7 +183,7 @@ Options:
   --failure-decision FILE        verified post-merge failures of this exact plan's decision
   --blocking-evidence FILE       the verifier's sorted blocking dispositions
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      the generation the carried plan must be: 10, 11, 12, or 13
+  --plan-generation VERSION      the generation the carried plan must be: 10 to 15
   --plan-out FILE                also write the canonical resolved plan here
   -h, --help                     print this help
 ";
@@ -168,7 +194,8 @@ Write the planning context of a selection request and print its lookup key.
 usage: ci-planner context --repository-id N --integration-ref REF --context-out FILE
                           [SELECT OPTIONS] [--] [FILES]...
 
-Takes every `select` option except --plan-out. The head's tree and the
+Takes every `select` option except --plan-out and the --candidate options. The
+head's tree and the
 committed diff are read from --repo's object database; a change list that is
 not the committed diff makes the request unpublishable (partial-paths), and so
 does a checkout that is not the clean committed tree of --head
@@ -182,6 +209,11 @@ Options:
   --request-mode MODE            an admitted manual request's mode: recheck or full
   --whole-run-proof SHA256       digest of the verified whole-run proof; given exactly
                                  when --proven-event is
+  --reduced-packages-file FILE   JSON array of the packages the proven run tested only in
+                                 part; their ordinary Linux cells are planned. Requires
+                                 --proven-event and --whole-run-proof
+  --lint-packages-file FILE      JSON array of other packages; only their ordinary Linux
+                                 lint cells are planned. Requires the same options
   --partial-paths                the change list is a partial list (never published)
   --context-out FILE             where to write the ci_planning_context document (required)
   -h, --help                     print this help
@@ -193,9 +225,10 @@ Reuse an admitted selection or calculate one.
 usage: ci-planner resolve --repository-id N --integration-ref REF --context FILE
                           --plan-out FILE [OPTIONS] [--] [FILES]...
 
-Takes every `select` option and the context options of `ci-planner context`
+Takes every `select` option but the --candidate ones, and the context options of `ci-planner context`
 (--repository-id, --integration-ref, --request-mode, --whole-run-proof,
---partial-paths), which must give the context in --context exactly. Stdout is
+--reduced-packages-file, --lint-packages-file, --partial-paths), which must give the
+context in --context exactly. Stdout is
 what `select` prints for the same request; --plan-out receives the pristine
 selection. One line on stderr says whether the selection was reused (and from
 where) or calculated (and the miss reason). A checkout that is not the clean
@@ -221,12 +254,16 @@ fn main() -> ExitCode {
         Command::Apply { args } if wants_help(&args) => return help(APPLY_HELP),
         Command::Context { args } if wants_help(&args) => return help(CONTEXT_HELP),
         Command::Resolve { args } if wants_help(&args) => return help(RESOLVE_HELP),
-        Command::Select { args } => (run_request(&args, Surface::Select), SELECT_USAGE),
+        Command::Select { args } => (run_select(&args), SELECT_USAGE),
         Command::Apply { args } => (run_apply(&args), APPLY_USAGE),
         Command::Context { args } => (run_context(&args), CONTEXT_USAGE),
         Command::Resolve { args } => (run_resolve(&args), RESOLVE_USAGE),
         Command::Project { plan, resolved_plan, plan_out } => {
             (project(&plan, resolved_plan, plan_out.as_deref()), "usage: ci-planner project --plan FILE")
+        }
+        Command::NotesHelper { repo } => (notes_helper(repo.as_deref()), "usage: ci-planner notes-helper [--repo DIR]"),
+        Command::LintPortability { repo } => {
+            (lint_portability(repo.as_deref()), "usage: ci-planner lint-portability [--repo DIR]")
         }
         Command::Compatibility { json } => (compatibility(json), "usage: ci-planner compatibility --json"),
     };
@@ -244,15 +281,53 @@ fn help(text: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `select`: the plan, then the document describing it when one is asked for,
+/// or that document alone for a plan already in hand.
+fn run_select(args: &[String]) -> Result<(), PlanError> {
+    let split = adapter::split_options(args, &[adapter::CANDIDATE_OPTIONS])?;
+    let out = split.value("--candidate-out");
+    let Some(plan_path) = split.value("--candidate-plan") else {
+        return run_request(&split.rest, Surface::Select, out);
+    };
+    let out = out.ok_or_else(|| PlanError::usage("argument --candidate-plan: requires --candidate-out"))?;
+    if mentions(&split.rest, "--plan-out") {
+        return Err(PlanError::usage("argument --plan-out: not allowed with argument --candidate-plan"));
+    }
+    let Invocation { repo, request, .. } =
+        parse_legacy_argv(&split.rest, Surface::Select, policy_date::today_utc(), &FsInputs)?;
+    let Request::Select(request) = request else {
+        return Err(PlanError::runtime("the select options parsed as an apply request"));
+    };
+    let plan = load_plan(&read_file(plan_path)?, READABLE_PLAN_SCHEMA_VERSIONS)
+        .map_err(|problem| PlanError::runtime(format!("{plan_path}: {problem}")))?;
+    let stated = |name: &str| plan.as_object().and_then(|plan| plan.str_of(name)).unwrap_or_default();
+    for (name, asked) in [("base", &request.base), ("head", &request.head)] {
+        if stated(name) != asked {
+            return Err(PlanError::runtime(format!("{plan_path}: /{name}: is {}, not the request's {asked}", stated(name))));
+        }
+    }
+    write_candidates(out, &request, &plan, &checkout_root(repo.as_deref())?)
+}
+
+fn write_candidates(out: &str, request: &ci_planner::SelectRequest, plan: &Json, root: &Path) -> Result<(), PlanError> {
+    let plan = plan.as_object().ok_or_else(|| PlanError::runtime("the resolved plan is not an object"))?;
+    let text = candidate_selection(request, plan, root, &ProcessTools, CANDIDATE_BUDGET);
+    output::write_text(out, "the candidate selection", &text)
+}
+
 /// `select` and `apply`: one parse, one library call, the plan file, then
-/// stdout, in the reference's order.
-fn run_request(args: &[String], surface: Surface) -> Result<(), PlanError> {
+/// stdout, in the reference's order. The document `candidate_out` asks for
+/// comes last, so nothing about it can keep the plan from being published.
+fn run_request(args: &[String], surface: Surface, candidate_out: Option<&str>) -> Result<(), PlanError> {
     let today = policy_date::today_utc();
     let Invocation { repo, plan_out, context, request } = parse_legacy_argv(args, surface, today, &FsInputs)?;
+    let mut described = None;
     let outcome = match request {
         Request::Select(request) => {
             let workspace = FsWorkspace::new(checkout_root(repo.as_deref())?);
-            ci_planner::select(&request, &workspace, &ProcessTools)?
+            let outcome = ci_planner::select(&request, &workspace, &ProcessTools)?;
+            described = candidate_out.map(|out| (out, request, workspace));
+            outcome
         }
         Request::Apply(request) => {
             if let Some(path) = context.as_deref() {
@@ -267,7 +342,13 @@ fn run_request(args: &[String], surface: Surface) -> Result<(), PlanError> {
     if let Some(path) = plan_out.as_deref() {
         output::write_plan(path, &outcome.plan)?;
     }
-    output::print_document(&outcome.stdout)
+    output::print_document(&outcome.stdout)?;
+    if let Some((out, request, workspace)) = described
+        && let Err(error) = write_candidates(out, &request, &outcome.plan, workspace.root())
+    {
+        eprintln!("ci-planner: warning: {error}");
+    }
+    Ok(())
 }
 
 /// `apply`: the bound path with `--verification`, otherwise the legacy
@@ -278,7 +359,7 @@ fn run_apply(args: &[String]) -> Result<(), PlanError> {
         if split.any_of(adapter::BOUND_APPLY_OPTIONS) {
             return Err(PlanError::usage("argument --scope/--overlay-failures: requires --verification"));
         }
-        return run_request(args, Surface::Apply);
+        return run_request(args, Surface::Apply, None);
     };
     for name in ["--accepted-cells", "--accepted-environment", "--evidence-rejections", "--failure-decision", "--blocking-evidence"] {
         if mentions(&split.rest, name) {
@@ -320,7 +401,7 @@ fn run_context(args: &[String]) -> Result<(), PlanError> {
     let split = adapter::split_options(args, &[adapter::CONTEXT_OPTIONS, adapter::CONTEXT_COMMAND_OPTIONS])?;
     let out = required(&split, "--context-out")?;
     let flags = ContextFlags::from_split(&split)?;
-    let (root, request, plan_out) = parse_select(&split)?;
+    let (root, request, plan_out) = parse_select(&split, &flags)?;
     if plan_out.is_some() {
         return Err(PlanError::usage("argument --plan-out: not allowed with context; resolve writes the plan"));
     }
@@ -337,7 +418,7 @@ fn run_resolve(args: &[String]) -> Result<(), PlanError> {
     let split = adapter::split_options(args, &[adapter::CONTEXT_OPTIONS, adapter::RESOLVE_COMMAND_OPTIONS])?;
     let context_path = required(&split, "--context")?;
     let flags = ContextFlags::from_split(&split)?;
-    let (root, request, plan_out) = parse_select(&split)?;
+    let (root, request, plan_out) = parse_select(&split, &flags)?;
     let plan_out = plan_out.ok_or_else(|| PlanError::usage("the following arguments are required: --plan-out"))?;
     let file_context = adapter::read_context_file(context_path, &read_file(context_path)?)?;
     let snapshot = match split.value("--candidates") {
@@ -381,13 +462,26 @@ fn report_departure(request: &ci_planner::SelectRequest, facts: &adapter::Commit
 }
 
 /// The `select` request in `split`'s remaining arguments: the checkout, the
-/// request, and `--plan-out`.
-fn parse_select(split: &SplitArgs) -> Result<(PathBuf, ci_planner::SelectRequest, Option<String>), PlanError> {
+/// request with the restored packages `flags` admit, and `--plan-out`.
+fn parse_select(
+    split: &SplitArgs,
+    flags: &ContextFlags,
+) -> Result<(PathBuf, ci_planner::SelectRequest, Option<String>), PlanError> {
     let Invocation { repo, plan_out, request, .. } =
         parse_legacy_argv(&split.rest, Surface::Select, policy_date::today_utc(), &FsInputs)?;
-    let Request::Select(request) = request else {
+    let Request::Select(mut request) = request else {
         return Err(PlanError::runtime("the select options parsed as an apply request"));
     };
+    for (option, what, list) in [
+        (adapter::REDUCED_PACKAGES_FILE, REDUCED_PACKAGES, &mut request.reduced_packages),
+        (adapter::LINT_PACKAGES_FILE, LINT_PACKAGES, &mut request.lint_packages),
+    ] {
+        let Some(path) = flags.package_list_file(split, option)? else { continue };
+        let bytes = read_file(path)?;
+        // Checked by `context` too, before anything is bound to it.
+        read_package_list(what, &bytes).map_err(|error| PlanError::runtime(format!("{path}: {error}")))?;
+        *list = Some(bytes);
+    }
     Ok((checkout_root(repo.as_deref())?, request, plan_out))
 }
 
@@ -445,6 +539,37 @@ fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<()
         output::write_plan(out, &outcome.plan)?;
     }
     output::print_document(if resolved_plan { &outcome.plan } else { &outcome.stdout })
+}
+
+fn notes_helper(repo: Option<&str>) -> Result<(), PlanError> {
+    ci_planner::notes::serve(&checkout_root(repo)?, std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+fn lint_portability(repo: Option<&str>) -> Result<(), PlanError> {
+    let root = checkout_root(repo)?;
+    let head = ProcessTools.git(&root, &["rev-parse", "HEAD"], b"")?;
+    if head.status != 0 {
+        return Err(PlanError::runtime(String::from_utf8_lossy(&head.stderr).trim().to_owned()));
+    }
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    let tree = ProcessTools
+        .source_tree(&root, Revision::Checkout(&head))?
+        .ok_or_else(|| PlanError::runtime(format!("not every file of {} can be read", root.display())))?;
+    let mut portability = Portability::new(&tree);
+    let mut report = Vec::new();
+    for (supplier, _) in SUPPLIERS {
+        let mut packages = Vec::new();
+        for (package, _) in tree.routes().packages() {
+            packages.push((package, portability.verdict(package, supplier)?));
+        }
+        let eligible = packages.iter().filter(|(_, verdict)| *verdict == Verdict::Eligible).count();
+        report.push(format!("{supplier}: {eligible} of {} packages portable", packages.len()));
+        report.extend(packages.into_iter().map(|(package, verdict)| match verdict {
+            Verdict::Eligible => format!("  {package}: eligible"),
+            Verdict::Refused(reason) => format!("  {package}: {reason}"),
+        }));
+    }
+    output::print_line(&report.join("\n"))
 }
 
 /// The `ci_planner_compatibility` version-1 report a pinned install is

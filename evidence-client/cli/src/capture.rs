@@ -77,6 +77,12 @@ pub struct BeginArgs {
     /// A selected cell as PACKAGE/ENVIRONMENT/GATE; repeat for each.
     #[arg(long = "cell", value_name = "CELL", required = true)]
     cells: Vec<String>,
+    /// The environment the run executes on, when it is not the cells': one
+    /// of `ubuntu-latest`, `macos-latest`, `windows-latest`, `wsl2-ubuntu`.
+    /// Admits only a `test-input` cell, and only when the plan has no cell
+    /// for its package and gate here.
+    #[arg(long, value_name = "ENVIRONMENT", value_parser = clap::builder::PossibleValuesParser::new(ENVIRONMENTS))]
+    native_environment: Option<String>,
     #[arg(long, value_enum)]
     mode: Mode,
     /// The absolute top level of the checkout the run reads.
@@ -296,6 +302,7 @@ fn begin(args: &BeginArgs) -> Result<(), EvidenceError> {
     let request = BeginRequest {
         plan: read(&args.plan)?,
         cells,
+        native_environment: args.native_environment.clone(),
         mode: match args.mode {
             Mode::Native => ExecutionMode::Native,
             Mode::Archive => ExecutionMode::Archive,

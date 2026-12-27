@@ -539,7 +539,19 @@ for `Native`, `resolution_shell.rs` for Bash and Zsh; helpers in
 `lib/tests/l1/{blast_radius_tests,blast_radius_test_placements,runnable_nextest}.rs`.
 The report types are in `blast_radius/tests_report.rs`; `package_references`
 itself never searches tests (the crate-private `package_references_with_tests`
-does, for `blast_radius` only).
+does, for `blast_radius` and `repository_facts`).
+
+```rust
+use tree_hugger::blast_radius::snapshot::{analyze, SnapshotRequest, SnapshotView};
+
+analyze(SnapshotRequest { directory, base: &dyn SnapshotView, head: &dyn SnapshotView, changed: &[String], depth })
+    -> Result<SnapshotReport { changes, limits, errors, tests }, SnapshotError>   // two committed trees, one Rust package
+// SnapshotChange { path, line, subject: ChangeSubject::{Declaration { name, kind, runnable_test }, FileLevel, Moved { from }},
+//     tests: Vec<SnapshotTest>, uncertainties: Vec<Uncertainty> }
+// Uncertainty::{NameOnly, UnexpandedHelper, UnfollowedNameOnlyHelper, OwnerlessUse, UnresolvedPlacement, UncertainCaller,
+//     FileFallback, UnplacedTest, TextUse { name, path, line }}   // Clone, not Copy; Display is the reason a plan prints
+// SnapshotTest { path, target: Option<SnapshotTarget { kind, name }>, name, unplaced, condition, ignored, expands }
+```
 
 ### SymbolInfo
 

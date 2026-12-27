@@ -12,8 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::canonical::{Json, canonical};
-use crate::contracts::{Attachment, Availability, Observation, ReferenceKind};
+use crate::contracts::{Attachment, Availability, Observation, ReferenceKind, TestFilter};
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope};
@@ -101,7 +100,7 @@ pub async fn recorded_retry_chain(
     head: &ObjectId,
     tree: &ObjectId,
     predecessor: &str,
-    filter: Option<&str>,
+    filter: Option<&TestFilter>,
 ) -> Result<RetryChain, EvidenceError> {
     let keys = Keys::new(context);
     let short = &predecessor[..predecessor.len().min(12)];
@@ -135,11 +134,14 @@ pub async fn recorded_retry_chain(
         observations.push((*observation).clone());
         cursor = observation.retry_of();
     }
-    let coverage = canonical(&Json::string(filter.unwrap_or("")));
     for observation in &observations {
         let id12 = &observation.id()[..12];
-        let filtered = observation.cell().get("test_filter").map_or_else(|| "\"\"".to_owned(), canonical);
-        if observation.package() != cell.package || observation.gate() != cell.gate || filtered != coverage {
+        let unnamed = observation.cell().contains("test_filter") && observation.test_filter().is_none();
+        if observation.package() != cell.package
+            || observation.gate() != cell.gate
+            || unnamed
+            || observation.test_filter().as_ref() != filter
+        {
             return Err(refused(format!(
                 "observation {id12} is not of {label} with the retry's test filter, so the retry cannot supersede it"
             )));

@@ -39,10 +39,11 @@ use crate::config::{create_private_directory, restrict_to_owner};
 use crate::contracts::{
     ArchiveProof, Attachment, AttemptProof, Availability, BlobRef, BuildSettings, COLLECTION_SCHEMA_VERSION,
     COLLECTION_SIZE_LIMIT, COMMAND_GATES, CellRecord, CheckOutcome, CheckoutChecks, CheckoutProof,
-    CommandObservation, CompanionActivity, CoverageProof, Document, ExecutionMode, ExecutionProof, Isolation,
-    MEMBER_LIMIT, OriginalContext, Platform, ProofBinding, ReferenceKind, Selection, SupplementalRef, Tools,
+    CommandObservation, CompanionActivity, CoverageProof, Document, ExecutionMode, ExecutionProof, FilterKind,
+    Isolation, MEMBER_LIMIT, OriginalContext, Platform, ProofBinding, ReferenceKind, Selection, SupplementalRef, TestFilter, Tools,
     parse_collection,
 };
+use crate::contracts::spell;
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
@@ -89,8 +90,13 @@ pub enum ProofWrites {
 pub struct BeginRequest {
     /// The resolved plan's bytes, exactly as the run reads them.
     pub plan: Vec<u8>,
-    /// The cells the run executes; all of one environment.
+    /// The cells the run executes; all of one environment, unless
+    /// `native_environment` says where they run.
     pub cells: Vec<CellKey>,
+    /// The environment the run executes on. A selected cell of another one
+    /// is a `test-input` cell this run may satisfy there, admitted only when
+    /// the plan has no cell of its own for the package and gate here.
+    pub native_environment: Option<String>,
     pub mode: ExecutionMode,
     /// The absolute top level of the checkout the run reads.
     pub checkout: PathBuf,
@@ -127,6 +133,12 @@ fn invalid(message: impl Into<String>) -> EvidenceError {
 
 fn disk(path: &Path, error: std::io::Error) -> EvidenceError {
     EvidenceError::Unavailable(format!("{}: {error}", path.display()))
+}
+
+/// `<parent>/<name>`, or the first unused `<name>-<n>` beside it.
+fn fresh_directory(parent: &Path, name: &str) -> PathBuf {
+    let numbered = (2..).map(|count: u32| parent.join(format!("{name}-{count}")));
+    std::iter::once(parent.join(name)).chain(numbered).find(|path| path.symlink_metadata().is_err()).expect("an unused name")
 }
 
 /// Writes a new owner-only file.
@@ -167,6 +179,29 @@ fn spell_cell(cell: &CellKey) -> String {
     format!("{}/{}/{}", cell.package, cell.environment, cell.gate)
 }
 
+/// The cell a run of `cell` on `native` records, which is `cell` itself
+/// unless it names another environment's.
+///
+/// # Errors
+///
+/// `InvalidInput` for a cell the plan does not hold, or one another
+/// environment's run cannot satisfy.
+fn ran_as(plan: &Plan, cell: &CellKey, native: Option<&str>) -> Result<CellKey, EvidenceError> {
+    let label = spell_cell(cell);
+    let planned = plan.cell(cell).ok_or_else(|| invalid(format!("{label} is not a cell of the plan")))?;
+    let Some(native) = native.filter(|native| *native != cell.environment) else {
+        return Ok(cell.clone());
+    };
+    let ran = CellKey { environment: native.to_owned(), ..cell.clone() };
+    if plan.cell(&ran).is_some() {
+        return Err(invalid(format!("the plan has {} itself, so a run on {native} is of that cell and not {label}", spell_cell(&ran))));
+    }
+    if !planned.admits_run_on(native) {
+        return Err(invalid(format!("{label} is not a cell a run on {native} can satisfy, so that run is no evidence of it; only a test-input cell without maintenance checks and a lint the plan marks eligible there are")));
+    }
+    Ok(ran)
+}
+
 /// Validates `request`, checks the checkout and host, and writes the
 /// session into a new private staging directory. Smoke is not an error: a
 /// session that cannot earn reuse is returned with its reasons.
@@ -188,7 +223,8 @@ pub fn begin(
     let plan = Plan::from_value(&plan_value, "the plan")?;
     let head = plan_head(&plan_value).ok_or_else(|| invalid("the plan names no head (a 40-digit commit at /head)"))?;
 
-    let mut cells = request.cells.clone();
+    let native = request.native_environment.as_deref();
+    let mut cells = request.cells.iter().map(|cell| ran_as(&plan, cell, native)).collect::<Result<Vec<_>, _>>()?;
     cells.sort();
     cells.dedup();
     let Some(first) = cells.first() else {
@@ -201,9 +237,6 @@ pub fn begin(
                 "a capture runs on one environment, and the selection names {environment} and {}",
                 cell.environment
             )));
-        }
-        if plan.cell(cell).is_none() {
-            return Err(invalid(format!("{} is not a cell of the plan", spell_cell(cell))));
         }
     }
     if request.mode == ExecutionMode::Archive {
@@ -223,7 +256,19 @@ pub fn begin(
     if request.filters.values().any(|filter| filter.trim().is_empty()) {
         return Err(invalid("an empty test filter selects nothing; omit it for the whole tier"));
     }
-    if let Some(cell) = request.filters.keys().find(|cell| !cells.contains(cell)) {
+    let mut filters = BTreeMap::new();
+    for (cell, expression) in &request.filters {
+        let cell = ran_as(&plan, cell, native)?;
+        // The run states only its expression. Its kind is the planned
+        // cell's; a run of any other expression earns no reuse, whatever
+        // its kind.
+        let kind = plan
+            .satisfied_by(&cell)
+            .and_then(|planned| planned.test_filter.as_ref())
+            .map_or(FilterKind::TestCode, |planned| planned.kind);
+        filters.insert(cell, TestFilter::new(kind, expression));
+    }
+    if let Some(cell) = filters.keys().find(|cell| !cells.contains(cell)) {
         return Err(invalid(format!("the filter for {} names a cell the capture does not select", spell_cell(cell))));
     }
     let mut outputs = Vec::new();
@@ -288,13 +333,12 @@ pub fn begin(
         _ => {}
     }
     for cell in &cells {
-        let Some(planned) = plan.cell(cell) else { continue };
-        let selected = request.filters.get(cell).map(String::as_str);
-        if selected != planned.test_filter.as_deref() {
-            let spell = |filter: Option<&str>| filter.map_or_else(|| "the whole tier".to_owned(), |filter| format!("{filter:?}"));
+        let Some(planned) = plan.satisfied_by(cell) else { continue };
+        let selected = filters.get(cell);
+        if selected != planned.test_filter.as_ref() {
             reason(
                 SmokeCode::FilterMismatch,
-                format!("{} selects {}, and the run selects {}", spell_cell(cell), spell(planned.test_filter.as_deref()), spell(selected)),
+                format!("{} selects {}, and the run selects {}", spell_cell(cell), spell(planned.test_filter.as_ref()), spell(selected)),
             );
         }
         if let Some(features) = &request.features {
@@ -348,7 +392,7 @@ pub fn begin(
         tree: tree.0,
         cells,
         mode: request.mode,
-        filters: request.filters.clone(),
+        filters,
         features: request.features.clone(),
         predecessors,
         isolation: request.isolation,
@@ -576,6 +620,10 @@ pub struct LocalCommand {
 /// (`completion.py`'s record, written with that run ID and attempt). It is
 /// the form the public inbox admits, so its ID is final.
 ///
+/// The invocation names the companion suites `completion` lists, so a run
+/// that skipped one does not claim it. A lint standing for another
+/// environment's cell keeps the environment it ran on and names none.
+///
 /// # Errors
 ///
 /// `InvalidInput` for a cell the session did not bind or that is not a
@@ -600,7 +648,17 @@ pub async fn local_command(
     if !COMMAND_GATES.contains(&cell.gate.as_str()) || !document.cells.contains(cell) {
         return Err(invalid(format!("{} is not a lint or check cell this capture bound", spell_cell(cell))));
     }
-    let planned = session.plan.cell(cell).ok_or_else(|| invalid(format!("{} is not a cell of the plan", spell_cell(cell))))?;
+    let satisfied =
+        session.plan.satisfied_by(cell).ok_or_else(|| invalid(format!("{} is not a cell of the plan", spell_cell(cell))))?;
+    let mut planned = satisfied.clone();
+    if satisfied.cell != *cell {
+        planned.companions.clear();
+        planned.cell = cell.clone();
+    }
+    if let Some(completion) = completion {
+        let ran = completed_companions(completion).map_err(|problem| invalid(format!("the completion of {}: {problem}", spell_cell(cell))))?;
+        planned.companions.retain(|companion| ran.contains(&companion.name));
+    }
     let result = load_strict(status, MEMBER_LIMIT)
         .map_err(|problem| invalid(format!("the status of {}: {problem}", spell_cell(cell))))?
         .as_object()
@@ -622,7 +680,7 @@ pub async fn local_command(
         git,
         context,
         &session.plan,
-        planned,
+        &planned,
         &document.head,
         &document.tree,
         run,
@@ -642,6 +700,16 @@ pub async fn local_command(
         capture: CommandCapture { observation: public.observation.canonical().into_bytes(), argv, build },
         members,
     })
+}
+
+/// The companion suites a completion record lists; absent is none.
+fn completed_companions(completion: &[u8]) -> Result<BTreeSet<String>, String> {
+    let record = load_strict(completion, MEMBER_LIMIT).map_err(|problem| problem.to_string())?;
+    let Some(listed) = record.as_object().ok_or("must be an object")?.get("companions") else {
+        return Ok(BTreeSet::new());
+    };
+    let names = listed.as_array().and_then(|names| names.iter().map(|name| name.as_str().map(str::to_owned)).collect());
+    names.ok_or_else(|| "/companions: must be a list of strings".to_owned())
 }
 
 /// The companion activities of `cell` that `results` (the document
@@ -667,7 +735,7 @@ pub fn local_companions(
     let record = super::staged::project_public_companions(results)?;
     let name = super::staged::companion_record_name(&cell.package, &cell.gate, &cell.environment);
     let recorded = load_strict(&record, MEMBER_LIMIT).map_err(|problem| invalid(problem.to_string()))?;
-    let planned = session.plan.cell(cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
+    let planned = session.plan.satisfied_by(cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
     let outcomes = planned
         .iter()
         .filter_map(|companion| {
@@ -840,6 +908,10 @@ fn sorted_unique(mut references: Vec<SupplementalRef>) -> Vec<SupplementalRef> {
 /// observation ID. Failed, cancelled, and incomplete attempts are recorded
 /// too; none of them can prove a pass.
 ///
+/// A session may be finished again, for example with its commands alone
+/// after its tests were refused: each call copies the bytes it reads into a
+/// directory of its own.
+///
 /// # Errors
 ///
 /// `InvalidInput` for a session that changed or does not exist; an
@@ -956,13 +1028,13 @@ pub async fn finish(
     // toolchain-free and cites the case listing the runner staged.
     let companion_only = |package: &str, gate: &str| {
         let cell = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
-        session.plan.cell(&cell).is_some_and(|planned| planned.companions_only && planned.maintenance_bearing())
+        session.plan.satisfied_by(&cell).is_some_and(|planned| planned.companions_only && planned.maintenance_bearing())
     };
     // Every maintenance-bearing cell's proof cites its case listing, which
     // names the suites and cases its case results may hold.
     let maintenance_bearing = |package: &str, gate: &str| {
         let cell = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
-        session.plan.cell(&cell).is_some_and(|planned| planned.maintenance_bearing())
+        session.plan.satisfied_by(&cell).is_some_and(|planned| planned.maintenance_bearing())
     };
     if request.tools.nextest.is_none()
         && parsed
@@ -1047,7 +1119,7 @@ pub async fn finish(
         references.extend(companion.reports.iter().cloned());
     }
 
-    let members = request.staging.join(MEMBERS_DIR);
+    let members = fresh_directory(&request.staging, MEMBERS_DIR);
     let copies = copy_members(&references, &request.run_root, &members, local).await?;
     let evidence: Vec<CommandEvidence> = commands
         .iter()
@@ -1082,7 +1154,7 @@ pub async fn finish(
     };
     let features_of = |package: &str, gate: &str| {
         let cell = CellKey { package: package.to_owned(), environment: environment.clone(), gate: gate.to_owned() };
-        let planned = session.plan.cell(&cell).map_or("", |planned| session.plan.planned_features(planned));
+        let planned = session.plan.satisfied_by(&cell).map_or("", |planned| session.plan.planned_features(planned));
         feature_list(parts.session.features.as_deref().unwrap_or(planned))
     };
 
@@ -1133,7 +1205,7 @@ pub async fn finish(
                 parts.execution_with(features_of(&cell.package, &cell.gate), true)
             },
             coverage: CoverageProof {
-                selection: Selection::Tests { filter: document.filter(&cell).map(str::to_owned), listing },
+                selection: Selection::Tests { filter: document.filter(&cell).cloned(), listing },
                 backends,
                 companions,
                 references: sorted_unique(cited),
@@ -1173,8 +1245,16 @@ pub async fn finish(
     // suites, or whose suite failed, proves less than the cell requires;
     // say so, so the attempt is never reported reusable. The verifier
     // refuses such a pass either way.
+    //
+    // A lint run for another environment's cell owes none of its companions:
+    // they execute there whatever this host did.
     for proof in proofs.values() {
-        let planned = session.plan.cell(&proof.binding.cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
+        let planned = session
+            .plan
+            .satisfied_by(&proof.binding.cell)
+            .filter(|planned| !(planned.cell.gate == "lint" && planned.cell != proof.binding.cell))
+            .map(|planned| planned.companions.as_slice())
+            .unwrap_or_default();
         for companion in planned {
             let recorded = proof.coverage.companions.iter().find(|activity| activity.name == companion.name);
             let why = match recorded {

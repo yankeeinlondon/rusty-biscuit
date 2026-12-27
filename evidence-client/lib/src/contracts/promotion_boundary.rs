@@ -353,7 +353,7 @@ impl PromotionBoundary {
                 problems.push(problem(
                     "invalid-field",
                     &format!("{at}/inputs"),
-                    "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
+                    crate::keys::DESCRIPTOR_SHAPES,
                 ));
             }
             if !valid_revision_binding(&source.revision, &source.sha256) {

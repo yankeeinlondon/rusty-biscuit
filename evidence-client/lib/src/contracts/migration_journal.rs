@@ -16,7 +16,8 @@ use super::document::{
     Document, Fields, array, count, git_object, hex_identity, nested, one_of, problem, sha256,
     sorted_strings, string, string_array,
 };
-use super::original::ENVIRONMENTS;
+use super::original::{ENVIRONMENTS, FILTER_KINDS};
+use super::test_filter::{FilterKind, TestFilter};
 
 /// How one source record was reconciled.
 pub const DISPOSITIONS: &[&str] = &[
@@ -75,7 +76,7 @@ pub struct JournalRecord {
     /// The observed cell's package and gate, for an observation.
     pub package: Option<String>,
     pub gate: Option<String>,
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     /// The observation's outcome (`pass`, `fail`, ...), which later imports
     /// order new notes against.
     pub outcome: Option<String>,
@@ -168,9 +169,21 @@ fn record(value: &Json, pointer: &str) -> Result<JournalRecord, Vec<Problem>> {
         let justification = fields.required("justification", string);
         let package = fields.optional("package", string);
         let gate = fields.optional("gate", string);
-        let test_filter = fields.optional("test_filter", string);
+        let expression = fields.optional("test_filter", string);
+        let kind = fields.optional("filter_kind", one_of(FILTER_KINDS));
         let outcome = fields.optional("outcome", string);
         let write = fields.optional("write", string);
+        let test_filter = match (expression?, kind?) {
+            (Some(expression), kind) => {
+                let kind = kind.and_then(|kind| FilterKind::parse(&kind)).unwrap_or(FilterKind::TestInput);
+                Some(TestFilter::new(kind, expression))
+            }
+            (None, None) => None,
+            (None, Some(_)) => {
+                fields.problem("filter_kind", "invalid-field", "is present only beside a test_filter");
+                return None;
+            }
+        };
         Some(JournalRecord {
             id: id?,
             reference: reference?,
@@ -182,7 +195,7 @@ fn record(value: &Json, pointer: &str) -> Result<JournalRecord, Vec<Problem>> {
             justification: justification?,
             package: package?,
             gate: gate?,
-            test_filter: test_filter?,
+            test_filter,
             outcome: outcome?,
             write: write?,
         })
@@ -286,7 +299,9 @@ impl Document for MigrationJournal {
                 .insert("justification", Json::string(&record.justification));
             optional_text(&mut object, "package", record.package.as_ref());
             optional_text(&mut object, "gate", record.gate.as_ref());
-            optional_text(&mut object, "test_filter", record.test_filter.as_ref());
+            if let Some(filter) = &record.test_filter {
+                filter.write(&mut object);
+            }
             optional_text(&mut object, "outcome", record.outcome.as_ref());
             optional_text(&mut object, "write", record.write.as_ref());
             Json::Object(object)

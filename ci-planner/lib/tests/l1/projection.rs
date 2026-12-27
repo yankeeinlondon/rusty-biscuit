@@ -749,7 +749,7 @@ fn area_records_group_sort_and_state_the_row_path() {
         ("nested-core", "alpha/nested"),
         ("alpha-cli", "alpha"),
     ]);
-    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[])).unwrap();
+    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[]), &names(&[])).unwrap();
     assert_eq!(
         compact(&Json::Array(areas.into_iter().map(Json::Object).collect())),
         concat!(
@@ -764,6 +764,19 @@ fn area_records_group_sort_and_state_the_row_path() {
 }
 
 #[test]
+fn an_area_only_test_code_selects_says_so() {
+    let reason = |owners: &[&str], readers: &[&str], test_code: &[&str]| {
+        let entries = records(&[("b", "x"), ("a", "x")]);
+        let areas = area_records(&entries, false, &names(owners), &names(readers), &names(test_code), &names(&[])).unwrap();
+        areas[0].get("selection_reason").unwrap().as_str().unwrap().to_owned()
+    };
+    assert_eq!(reason(&[], &[], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&["a"], &[], &["b"]), "changed suite input, test input, or test code of package(s) a, b");
+    assert_eq!(reason(&[], &["a"], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&[], &[], &["b"]), "source change in package(s) a, b", "`a` changed its source");
+}
+
+#[test]
 fn area_records_name_why_an_area_was_selected() {
     let reason = |members: &[(&str, &str)],
                   owners: &[&str],
@@ -775,6 +788,7 @@ fn area_records_name_why_an_area_was_selected() {
             full,
             &names(owners),
             &names(readers),
+            &names(&[]),
             &names(candidates),
         )
         .unwrap();
@@ -976,10 +990,10 @@ fn an_older_plan_demands_no_guard_for_a_companion_only_schematic_cell() {
 #[test]
 fn an_unknown_generation_states_no_guard_rule() {
     let mut plan = reporting_fixture();
-    plan.insert("schema_version", 14u64);
+    plan.insert("schema_version", 16u64);
     assert_eq!(
         runtime(fresh_output_guard_demand(&plan).unwrap_err()),
-        "resolved plan version 14 states no fresh-output guard rule"
+        "resolved plan version 16 states no fresh-output guard rule"
     );
     plan.insert("schema_version", "11");
     assert_eq!(

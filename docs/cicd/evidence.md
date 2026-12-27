@@ -71,7 +71,12 @@ validators or prove that a record qualifies for reuse. In particular:
   and trailing content.
 - Counts must satisfy `total = passed + failed + skipped + errored`. A complete
   failing cell needs failing test names or a true `failure_detail_truncated`.
-  `test_filter` is permitted only for an L1 cell and cannot be blank.
+  `test_filter`, the selection of a run of only some tests, cannot be blank.
+  `filter_kind` beside it says why they were selected: `test-code` is
+  permitted for an L1, L2, or browser cell, `test-input` for an L1 cell only.
+  An absent `filter_kind` means `test-input`, and writers leave it out for
+  that kind, so older records keep their bytes and IDs. A `filter_kind`
+  without a `test_filter` is refused.
 - A `hosted` producer must name `workflow`, `run_id`, and `attempt`; a `seed`
   producer must name `seed_id`. A hook observation must omit `proof`. A
   passing non-hook observation requires proof including a completion record
@@ -87,8 +92,9 @@ validators or prove that a record qualifies for reuse. In particular:
 - Reuse requires qualifying passing evidence and complete execution, matching
   inputs, features, and applicable backend requirements. Input equivalence is
   recomputed rather than accepted from the stored identity. Narrowed
-  test-input evidence requires the same filter and exact tree; it can qualify
-  across hosts as described in [test inputs](test-inputs.md).
+  evidence requires the same filter, the same kind, and the exact tree.
+  `test-input` evidence can qualify across hosts; `test-code` evidence
+  qualifies only in its own environment, as described in [test inputs](test-inputs.md).
 - Retry links and commit ancestry determine supersession. Timestamps do not.
   A deliberate retry at the same commit is a `just cross-check` leg: before
   it runs it names the earlier `main` observation it retries, and its
@@ -112,6 +118,48 @@ The existing [evidence contract](../../.github/ci/schemas/README.md#observation-
 describes storage and verification in more detail. Release readiness must use
 those checks and the canonical coverage plan; schema validation alone is not
 a release approval.
+
+## When a result is reused on a later commit
+
+A cell that passed on one commit does not run again on a later one when
+nothing it reads has changed. Each result records a **gate-input identity**, a
+digest of the source files, shared configuration, and Just recipes the cell
+depends on, and a later commit computes its own to compare.
+
+For example, editing `biscuit-file/lib/tests/l1/main.rs` runs `biscuit-file`'s
+tests again but leaves an earlier `sniff` pass valid, because no
+`sniff` build compiles that file. Editing `biscuit-file/lib/src/lib.rs`
+invalidates both. [Input identity](../../evidence-client/docs/input-identity.md)
+explains exactly what counts.
+
+If a digest cannot be computed, for example because a shallow clone lacks a
+commit, the older result is not reused and the cell runs.
+
+**Who computes it.** Only the Rust evidence client does. On the Git-note path
+the Python scripts ask it through `ci-planner notes-helper`. A hosted test job
+and the job that publishes notes have no planner, so the scope job computes
+the identity of every planned cell and uploads them with the plan:
+
+```mermaid
+flowchart LR
+    scope["scope job<br/>hosted_observations.py identities"] -->|"plan artifact:<br/>resolved-plan.json<br/>gate-input-identities.json"| test["test job<br/>hosted_observations.py emit"]
+    test -->|observation| publish["publish-observations<br/>hosted_observations.py publish --identities"]
+    scope -->|the same file| publish
+```
+
+```json
+{"schema_version": 1, "head": "<commit>", "plan_digest": "<sha256 of the plan>",
+ "cells": [{"package": "sniff", "environment": "ubuntu-latest", "gate": "L1", "identity": "<64 hex>"}]}
+```
+
+`publish` refuses an observation when the file is for another head or plan, or
+states another identity for the cell. A cell the file omits is not recorded.
+When every job of a run is started again, the scope job plans again;
+observations the first attempt made under its own plan are left out, because
+that attempt already published them.
+
+Without the file the run still tests everything it planned. It only records
+nothing, so a later run cannot reuse it.
 
 ## The evidence store service
 
@@ -141,7 +189,7 @@ will do:
 
 ```bash
 python3 scripts/ci/evidence_client.py activation
-# {"authority":"r2","credit":true,...,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+# {"authority":"r2","credit":true,...,"plan_generation":14,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
 ```
 
 The decision is made from two things read at the same canonical `main`
@@ -171,8 +219,8 @@ unknown, so the work runs, earns no credit, and records nothing.
 
 | State | Pre-push hook, `just cross-check`, `just ci-seed`, `just test-evidence`, hosted CI |
 | --- | --- |
-| `legacy` | Plan generation 12 (the default) and version-1 records: no new flag is passed. |
-| `active` | `--plan-generation 13` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `legacy` | Plan generation 14 (the default) and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 15` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
 | `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
 Only canonical main's pin can select `active`: building a branch whose client
@@ -184,12 +232,68 @@ commands above rather than inferring it from a green build. See
 [activating the attempt-proof generations](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations)
 and the [rollout order](schema-versions.md#attempt-proof-generations-and-their-rollout).
 
-Current limitations of the attempt-proof path:
+## A lint you already ran
 
-- Lint and check results are proved only by hosted CI. The hook records no
-  lint or check observation, because the public inbox admits a command
-  observation only from the hosted `ci.yml` workflow; a local label would
-  make the whole submission invalid.
+`just _lint` runs Clippy, and so does CI's Linux lint. When you push, the
+pre-push hook records the lints it ran, and CI can use a passing one in place
+of its own. You do nothing extra.
+
+A lint on Linux can always be used. A lint on a Mac or on Windows can be used
+only on a pull request, and only for a package whose code is the same on both
+systems. `just lint-portability` says which packages those are.
+
+`just test-evidence` prints what a recorded lint satisfied, and the run
+report on GitHub uses the same words:
+
+```text
+Linux lint satisfied by a recorded lint
+  alpha: lint satisfied by macos-latest (local)
+  beta: lint satisfied by ubuntu-latest (local); still to run: archive-path-guard
+```
+
+```mermaid
+flowchart TD
+    A["just _lint passes on your machine"] --> B{"Which system?"}
+    B -->|Linux| D
+    B -->|macOS or Windows| C{"Pull request, and the<br/>package is portable?"}
+    C -->|no| R["CI runs the Linux lint"]
+    C -->|yes| D{"Same code, compiler,<br/>flags, and features?"}
+    D -->|no| R
+    D -->|yes| E["CI skips Clippy and runs<br/>only the cell's other checks"]
+```
+
+| Situation | What CI does |
+| --- | --- |
+| your lint failed | runs it. A newer failure also cancels an older pass |
+| `beta` has `#[cfg(target_os = "linux")]` code and you lint on a Mac | runs it; the plan names the file and condition |
+| the lint cell also runs the archive-path guard or a script syntax check | runs those checks, without Clippy |
+| the evidence authority is `paused` | runs it |
+| you merge a pull request whose Linux lint came from a Mac | the push to `main` does all of that package's Linux work, lint included |
+| you merge the pull request that changed `beta`, whose Linux lint CI ran | the push to `main` lints `beta` on Linux again, and runs nothing else of it there |
+
+The record always says where the lint really ran. A Mac's lint never counts as
+Linux's own, for a push, a full run, or a release.
+
+The last row applies to every package that `just lint-portability` refuses for
+macOS or for Windows, whether or not you linted it yourself. The hook does not
+record a lint that CI could not use, so CI cannot tell your unusable lint from
+no lint, and treats both the same. A package that both systems may lint for
+Linux, and whose lint CI ran on Linux, is not linted again. Neither is one whose
+Linux lint came from a recorded lint on a Linux machine.
+[When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux) shows
+how the push learns which packages to lint.
+
+A lint does not need a test beside it. Suppose every test of `alpha` was
+already proved, so your push runs only its lint. The hook still records the
+result, passed or failed, and prints what it published:
+
+```text
+Published 1 macos-latest lint or check result(s) for 4f0c2ab19 (base 9d31e7705). Reports retained under …
+```
+
+The same holds when the tests ran but could not be recorded, for example
+because a report is unreadable. The hook says the tests are not recorded, CI
+runs them again, and the lint counts on its own.
 
 ## Worked examples
 
@@ -251,7 +355,7 @@ expected-test listing, and completion record are kept under
 and a version-2 cell record whose attempt proof says the run was native, on
 Windows, for `x86_64-pc-windows-msvc`, is staged as a pending bundle and
 submitted to the public inbox. A later run whose `biscuit-hash/windows-latest/L1`
-cell has the same gate inputs can reuse it once the verifier reads that
+cell has the same [gate inputs](#when-a-result-is-reused-on-a-later-commit) can reuse it once the verifier reads that
 proof.
 
 The proof's compiler, flags, Cargo configuration, linker, and runner tools
@@ -388,8 +492,8 @@ runs is recorded as a command observation whose run is the capture session
 for lint `-D warnings`). Each planned companion suite of an executed cell
 runs too, and its outcome is part of the cell's proof. A cell whose
 companion suite did not run or did not pass here stays unproved, and CI
-runs it. A lint that passed whose companions did not pass is not recorded
-at all.
+runs it. A lint is the exception: if Clippy passed and a companion suite did
+not, CI runs only that suite.
 
 Commit, then run `just ci-local` or push (or rerun `just cross-check`) to
 produce evidence CI can reuse.

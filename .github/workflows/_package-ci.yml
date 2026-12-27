@@ -894,6 +894,7 @@ jobs:
           BISCUIT_CI_ENVIRONMENT: ${{ matrix.environment }}
           BISCUIT_L1_INCLUDE_SLOW: ${{ steps.cell.outputs.l1_include_slow }}
           BISCUIT_TEST_NARROW: ${{ steps.cell.outputs.test_filter }}
+          BISCUIT_TEST_SELECTORS: ${{ steps.cell.outputs.selectors }}
           BISCUIT_CI_COMPANION_SUITES: ${{ steps.cell.outputs.companion_suites }}
           ARCHIVE_FILE: ${{ steps.verified.outputs.archive_file }}
           ARCHIVE_WORKSPACE: ${{ steps.verified.outputs.workspace }}
@@ -1468,6 +1469,7 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --identities ci-artifacts/ci-resolved-plan/gate-input-identities.json \
             --cell "$CELL" \
             --stage target/nextest/ci-reports \
             --completion "$RUNNER_TEMP/completion/completion.json" \

@@ -249,7 +249,8 @@ through an observation; the receipt cases above prove the receipt wiring.
 | `failure_detail_truncated` | no | any value | 2790-2804 | Numeric/boolean | `v-complete-fail-truncated`, `-truncated-false`, `-truncated-string`, `v-truncated-on-pass` | |
 | (failure detail) | | a `complete` `fail` needs nonempty `failed_tests` or a truthy `failure_detail_truncated` | 2789-2804 | Graph | `v-complete-fail-no-detail`, `v-interrupted-fail-no-detail` (valid) | `partial` fail without detail (valid) |
 | `build` | no | object `{key, digest}` when present; null is an error | 2772-2780 | Strict object | see Build | |
-| `test_filter` | no | nonblank string on an `L1` cell | 2744-2752 | String | `v-cell-test-filter-l1` (valid), `-blank`, `-l2` | integer |
+| `test_filter` | no | nonblank string; without a kind, on an `L1` cell only | 2744-2752 | String | `v-cell-test-filter-l1` (valid), `-blank`, `-test-input-l2`, `-test-input-browser` | integer |
+| `filter_kind` | no | `test-input` (an `L1` cell only) or `test-code` (an `L1`, `L2`, or `browser` cell), and only beside a `test_filter`; absent means `test-input` | `_narrowing` | String/enum | `v-cell-test-filter-test-code-*`, `v-cell-filter-kind-unknown`, `-alone` | null, integer, case |
 
 ### Counts (`COUNT_FIELDS`, `_counts` 3150)
 
@@ -360,7 +361,7 @@ the Python accepts.
 | Any integer `exit_code` is valid, including negative ones | 2759 | `v-exit-code-negative` |
 | A collection's `environment` only labels messages; observations and cells are not checked against it | 2997 | `v-collection-environment-cell-label` |
 | Optional producer fields (`run_id`, `workflow`, `attempt`, `seed_id`) are allowed on any kind | 2880-2888 | `v-hook-with-run-id` |
-| A `test_filter` is part of a cell's identity for retry purposes | `_cell_key` 3036 | `v-graph-retry-across-test-filter` |
+| A `test_filter` and its kind are part of a cell's identity for retry purposes | `_cell_key` 3036 | `v-graph-retry-across-test-filter`, `v-graph-retry-across-filter-kind` |
 | A retry cycle cannot be built from valid content ids (each id would have to hash the other); the id check fires first, but the cycle check must still exist | 3026-3032 | `v-graph-retry-cycle` |
 | A self-retry is reported only when `retry_of` is otherwise well formed | 2836-2842 | `v-graph-retry-self` |
 | Problem messages embed Python `repr` text (`'linux'`, `None`, `True`, `3.0`, lists as `['a', 'b']`) and the first 12 characters of `str(observation_id)` | `_member`, `_sha`, labels | all `validator` cases |

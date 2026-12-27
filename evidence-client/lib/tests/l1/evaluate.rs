@@ -625,13 +625,60 @@ fn a_narrowed_cell_probes_its_filter_in_every_environment() {
     let world = world();
     let result = evaluate(&world, &request(Scope::Main, plan("test(alpha::fast)"))).expect("evaluates");
     assert_eq!(only(&result).state, CellState::Missing);
-    let narrowed = InputDescriptor::narrowed("test(alpha::fast)", ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input("test(alpha::fast)"), ObjectId(TREE.to_owned()));
     let expected: BTreeSet<String> = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]
         .iter()
         .map(|environment| world.keys.cell_index(&Scope::Main, &cell(environment), &narrowed).expect("key").0)
         .collect();
     let gets: BTreeSet<String> = world.store.gets().into_iter().collect();
     assert_eq!(gets, expected, "a narrowed cell reads no whole-tier key and no legacy receipt");
+}
+
+/// The filter a host's own run carried: its own cell's when the plan has one
+/// that runs tests, else that of the changed-input cell it stood in for.
+#[test]
+fn a_hosts_run_carries_its_own_cells_filter_before_another_environments() {
+    let (input, code) = (crate::common::test_input("(binary_id(=alpha::l1))"), crate::common::test_code("(binary_id(=alpha::l1))"));
+    let on = |environment: &str, filter: Option<&evidence_client::contracts::TestFilter>| {
+        let mut row = json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true});
+        if let Some(filter) = filter {
+            row["test_filter"] = json!(filter.expression);
+            row["filter_kind"] = json!(filter.kind.as_str());
+        }
+        row
+    };
+    let mut checks_only = on("macos-latest", None);
+    checks_only["companions_only"] = json!(true);
+    checks_only["companions"] = json!([{"name": "test_schema.py"}]);
+    let here = |cells: Vec<Value>| {
+        let plan = Plan::from_value(&lossless(&crate::common::plan_sample(json!({"cells": cells}))), "plan.json").expect("a valid plan");
+        plan.test_filter_here(&cell("macos-latest")).cloned()
+    };
+    let linux = |filter| on("ubuntu-latest", Some(filter));
+    for (why, cells, expected) in [
+        ("no cell of its own", vec![linux(&input)], Some(&input)),
+        ("its own cell runs no tests", vec![linux(&input), checks_only], Some(&input)),
+        ("its own whole tier", vec![linux(&input), on("macos-latest", None)], None),
+        ("its own selected tests", vec![linux(&input), on("macos-latest", Some(&code))], Some(&code)),
+        ("another environment's changed code", vec![linux(&code)], None),
+        ("another package", vec![json!({"package": "beta", "environment": "ubuntu-latest", "gate": "L1", "reusable": true, "test_filter": input.expression})], None),
+    ] {
+        assert_eq!(here(cells).as_ref(), expected, "{why}");
+    }
+}
+
+#[test]
+fn a_test_code_cell_probes_only_its_own_environment() {
+    let world = world();
+    let filter = "(binary_id(=alpha::l1))";
+    let code = json!({"cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true,
+                                 "test_filter": filter, "filter_kind": "test-code"}]});
+    let plan = Plan::from_value(&lossless(&crate::common::plan_sample(code)), "plan.json").expect("a valid plan");
+    let result = evaluate(&world, &request(Scope::Main, plan)).expect("evaluates");
+    assert_eq!(only(&result).state, CellState::Missing);
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_code(filter), ObjectId(TREE.to_owned()));
+    let own = world.keys.cell_index(&Scope::Main, &cell("macos-latest"), &narrowed).expect("key").0;
+    assert_eq!(world.store.gets(), [own]);
 }
 
 #[test]
@@ -757,7 +804,7 @@ fn verified_blobs_are_cached_within_one_evaluation_only() {
 fn a_narrowed_pass_from_any_environment_credits_the_narrowed_cell() {
     let world = world();
     let filter = "test(alpha::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
     publish(&world, &Scope::Main, &cell("ubuntu-latest"), &narrowed, &[collection_with("ubuntu-latest", "pass", "linux", Some(filter))], Report::Stored);
 
     let result = evaluate(&world, &request(Scope::Main, plan(filter))).expect("evaluates");
@@ -769,7 +816,7 @@ fn a_narrowed_pass_from_any_environment_credits_the_narrowed_cell() {
 #[test]
 fn narrowed_evidence_never_credits_a_full_tier_cell() {
     let filter = "test(alpha::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
 
     // At its own key, a full-tier reader never looks.
     let world = world();
@@ -809,7 +856,7 @@ fn a_legacy_pass_never_hides_a_modern_failure() {
 fn a_legacy_probe_for_one_cell_leaves_modern_passes_of_its_environment_accepted() {
     let world = world();
     let filter = "test(beta::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
     publish(&world, &Scope::Main, &beta("L1"), &narrowed, &[beta_collection("L1", "n", Some(filter))], Report::Stored);
     publish(&world, &Scope::Main, &beta("L2"), &tree(), &[beta_collection("L2", "l2", None)], Report::Stored);
     // Nothing modern exists for alpha, so its L1 probes the receipt.

@@ -206,6 +206,20 @@ Controls: `tests/fixtures/parity/v-control-hosted.json` (collection),
 | `/observations` | list | **empty is valid: no proof** | parity `v-collection-observations-null`, `-object`, `-all-invalid`, `collection-empty`; `robustness_original_collection_fields` [observations-mixed] [observations-empty] |
 | `/observations/{i}` | observation | | parity `v-collection-observation-null`, `-scalar`, `-empty-object`, `v-graph-*` |
 
+#### Version-4 note collection (`parse_note_collection`)
+
+The members it shares with version 3 follow the table above. All tests are in
+`tests/l1/command_records.rs`.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the note | `load_strict`, a 1 MiB bound (`COMMAND_COLLECTION_SIZE_LIMIT`), then `is_version` (integer 4) before the field set | version 3 is refused here and version 4 by `parse_collection` | `a_note_is_loaded_strictly_and_within_its_limit`, `neither_generation_reads_the_other`, `the_collection_around_the_records_is_held_to_version_3` |
+| `/commands` | required list | **empty is valid: no command evidence** | `commands_that_are_not_a_list_are_refused`, `a_note_may_hold_no_command` |
+| `/commands/{i}` | closed object of `observation`, `proof`, `members` | | `a_bad_record_is_refused_at_its_own_location` |
+| `/commands/{i}/observation`, `/proof` | `CommandObservation::read`, `AttemptProof::read`; the note's environment, head, and tree; a proof of the same run | | `a_problem_inside_a_document_of_a_record_is_located_through_it`, `a_record_belongs_to_its_note_and_its_proof_to_its_observation` |
+| `/commands/{i}/members` | non-empty object of non-empty UTF-8 names to UTF-8 text | whether each cited digest has its member is not checked | `a_bad_record_is_refused_at_its_own_location` |
+| record order | sorted by `observation_id`, unique | | `records_are_in_id_order_and_unique` |
+
 #### Observation (`validate_observation`)
 
 | Field | Validator | Exception | Tests |
@@ -247,7 +261,8 @@ Controls: `tests/fixtures/parity/v-control-hosted.json` (collection),
 | `failed_tests` | list of strings, at most 20 | **absent means `[]`**; present null is rejected; empty is valid, but a complete failure must name a test or set `failure_detail_truncated` | parity `v-failed-tests-null`, `-int-element`, `-20`, `-21`, `-empty`, `v-complete-fail-no-detail`; `robustness_original_collection_fields` [failed-tests-string] [fail-failed-tests-absent] [fail-failed-tests-empty] |
 | `failure_detail_truncated` | truthiness | **frozen**: never type-checked | parity `v-complete-fail-truncated`, `-truncated-false`, `-truncated-string`, `v-truncated-on-pass` |
 | `build` | object of two hex identities | **absent is accepted** (control); present null is rejected; **frozen**: integer digits pass | parity `v-build-null`, `-unknown-key`, `-key-not-hex`, `-key-int-digits`, `-valid`; `robustness_original_collection_fields` [build-wrong-type] |
-| `test_filter` | non-blank string on an `L1` cell | **absent is the unfiltered cell** (control); present null is rejected | parity `v-cell-test-filter-blank`, `-l1`, `-l2`, `v-graph-retry-across-test-filter`; `robustness_original_collection_fields` [test-filter-null] |
+| `test_filter` | non-blank string; on an `L1` cell, or on an `L2` or `browser` cell of kind `test-code` | **absent is the unfiltered cell** (control); present null is rejected | parity `v-cell-test-filter-blank`, `-test-input-{l1,l2,browser}`, `-test-code-{l1,l2,browser,lint}`, `v-graph-retry-across-test-filter`; `robustness_original_collection_fields` [test-filter-null] |
+| `filter_kind` | `test-input` or `test-code`, only beside `test_filter` | **absent is `test-input`** | parity `v-cell-filter-kind-alone`, `-unknown`, `v-graph-retry-across-filter-kind` |
 
 #### Receipt (`validate_receipt`, `parse_receipt`)
 
@@ -309,9 +324,9 @@ pointer of each cell of `robustness_every_validated_plan_field_is_refused_with_i
 | Field | Validator | Exception | Tests |
 |---|---|---|---|
 | the plan document | `load_strict`, an 8 MiB bound (`PLAN_SIZE_LIMIT`), then an object | | [(document)]; `robustness_plan_bytes_are_bounded_and_strictly_loaded`; `plan_generations::the_strict_loader_refuses_each_extension_and_names_the_input` |
-| `/schema_version` | read before any other field: an integer from 7 to 11 (`PlanGeneration`; 10 and 11 are current, 7, 8, and 9 historical) | absent, another number, `"11"`, `11.0`, and `true` are refused at this pointer | `plan_generations::only_an_integer_known_generation_is_read` |
-| `/reporting_environments`, `/reporting_requirements`, `/fresh_output_guards` | `plan/reporting.rs`: required in version 11 and historical 9, refused in 7, 8, and 10; closed field sets, sorted and unique, each row consistent with the dispatch view | `[]` is an explicit "none"; a version 7, 8, or 10 plan reads as `ReportingFacts::Unknown`, never empty | `plan_generations::the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10`, `::each_reporting_array_refuses_null_a_wrong_type_and_wrong_members`, `::an_empty_selection_is_a_statement`, and the consistency tests beside them |
-| `/packages/{i}/reporting_only` | version 11 and historical 9 only, and only `true` | a reporting-only package holds no dispatch cell | `plan_generations::the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10` |
+| `/schema_version` | read before any other field: an integer from 7 to 15 (`PlanGeneration`; 10 through 15 are current, 7, 8, and 9 historical) | absent, another number, `"11"`, `11.0`, and `true` are refused at this pointer | `plan_generations::only_an_integer_known_generation_is_read` |
+| `/reporting_environments`, `/reporting_requirements`, `/fresh_output_guards` | `plan/reporting.rs`: required in versions 11, 13, and 15 and historical 9, refused in 7, 8, 10, 12, and 14; closed field sets, sorted and unique, each row consistent with the dispatch view | `[]` is an explicit "none"; a version 7, 8, 10, 12, or 14 plan reads as `ReportingFacts::Unknown`, never empty | `plan_generations::the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10`, `::each_reporting_array_refuses_null_a_wrong_type_and_wrong_members`, `::an_empty_selection_is_a_statement`, and the consistency tests beside them |
+| `/packages/{i}/reporting_only` | versions 11, 13, and 15 and historical 9 only, and only `true` | a reporting-only package holds no dispatch cell | `plan_generations::the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10` |
 | `/packages`, `/packages/{i}` | `optional_list` of objects | absent means no closures, so only exact-tree evidence counts | [/packages] ×2, [/packages/0] |
 | `/packages/{i}/package` | `required_string` | | [/packages/0/package] ×2 |
 | `/packages/{i}/input_paths` | `strings` | absent or `[]` means exact-tree reuse only; null or a wrong type is an invalid plan | [/packages/0/input_paths] ×2, [/packages/0/input_paths/0]; `robustness_closures_and_narrowing_read_as_documented` |
@@ -319,7 +334,7 @@ pointer of each cell of `robustness_every_validated_plan_field_is_refused_with_i
 | `/cells/{i}/package` | `required_string` | | [/cells/0/package] |
 | `/cells/{i}/environment`, `/cells/{i}/gate` | `one_of` the environment and gate vocabularies | | [/cells/0/environment] ×2, [/cells/0/gate] |
 | `/cells/{i}/reusable` | a required boolean | | [/cells/0/reusable] ×2 |
-| `/cells/{i}/test_filter`, `/cells/{i}/build` | `optional_string` | `""` means not narrowed | [/cells/0/test_filter], [/cells/0/build]; `robustness_closures_and_narrowing_read_as_documented` |
+| `/cells/{i}/test_filter`, `/cells/{i}/build` | `optional_string`; `filter_kind` one of the two kinds, only beside a filter | `""` means not narrowed | [/cells/0/test_filter], [/cells/0/build]; `robustness_closures_and_narrowing_read_as_documented` |
 | `/cells/{i}/backends`, `/target_kinds`, `/dependents` | `string_list` | | one cell each |
 | `/cells/{i}/companions` | `read_companion` | | [/cells/0/companions], [/cells/0/companions/0], [/cells/0/companions/0/name] |
 | `/builds/{i}` | `read_build` | | [/builds], [/builds/0/key], [/builds/0/identity] ×2, [/builds/0/identity/features] |
@@ -685,7 +700,7 @@ import or export stops rather than starting over.
 | `/main_tip`, `/plan_sha256` | `git_object`; `sha256` | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location` |
 | `/refs/{i}/ref`, `/oid` | a `refs/notes/ci-local/` or `refs/notes/ci-remote/` prefix and a known environment; `git_object`; sorted by ref, unique | **empty is valid** (no note refs); `refs/notes/ci-local/scope` is refused | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
 | `/records/{i}` `id`, `ref`, `commit`, `note`, `environment`, `generation`, `disposition`, `justification` | identity, `string`, `git_object`, `git_object`, a known environment, one of the generations, one of the dispositions, `string`; sorted by ref, commit, and ID, unique | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location` |
-| `/records/{i}` `package`, `gate`, `outcome`, `test_filter`, `write` | `package`, `gate`, and `outcome` together, `test_filter` only with them; `write` names an existing write, required by `imported` and `unavailable`, refused by `duplicate`, `rejected`, and `superseded-not-imported` | absent on a record that names no observation | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| `/records/{i}` `package`, `gate`, `outcome`, `test_filter`, `filter_kind`, `write` | `package`, `gate`, and `outcome` together, `test_filter` only with them; `write` names an existing write, required by `imported` and `unavailable`, refused by `duplicate`, `rejected`, and `superseded-not-imported`; `filter_kind` only beside `test_filter`, and only written for `test-code` | absent on a record that names no observation | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
 | `/writes/{i}` `id`, `kind`, `state`, `targets`, `acknowledged` | a bundle's ID is a `sha256`, a legacy write's targets are exactly its ID; `targets` a non-empty `sorted_strings`; each acknowledgment's `index` one of the targets, sorted, unique; `complete` exactly when every target is acknowledged | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
 | `/pending/{i}` `bundle`, `scope`, `head`, `targets`, `acknowledged` | `sha256`, `string`, `git_object`, count, count no greater than `targets`; sorted, unique | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
 

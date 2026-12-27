@@ -16,8 +16,8 @@ use crate::diff::{ChangedPaths, git_changes};
 use crate::discovery::Packages;
 use crate::doc::{Json, Object, ObjectExt};
 use crate::error::{PlanError, Result};
-use crate::host::{Tools, Workspace};
-use crate::inputs::{committed_reader, declared_source_inputs, test_input_references};
+use crate::host::{Revision, Tools, Workspace};
+use crate::inputs::{RecipeChanges, committed_reader, declared_source_inputs, normalized_paths, test_input_references};
 use crate::policy::truthy;
 use crate::selection::anchors::Group;
 use crate::selection::readers::{read_release_comparison, repr, repr_str, type_name};
@@ -41,7 +41,8 @@ fn located(path: &str, message: impl std::fmt::Display) -> PlanError {
 
 /// The first of `changelogs` that compiled code at `head` embeds or a test
 /// reads (`changelog_input`): the ordinary test-input search, over the
-/// committed tree rather than the checkout, Markdown transclusion included.
+/// committed tree rather than the checkout, Markdown transclusion included,
+/// and then what the committed tree's targets compile.
 ///
 /// # Errors
 ///
@@ -91,8 +92,16 @@ pub fn changelog_input(
         &include_slow,
         &declared_source_inputs(policy)?,
         Some(&documents),
+        &RecipeChanges::default(),
     )?;
-    Ok(references.into_iter().next().map(|reference| reference.path))
+    if let Some(reference) = references.into_iter().next() {
+        return Ok(Some(reference.path));
+    }
+    // The compiler also embeds in forms that search does not read. A host
+    // without the head's files cannot ask, and shares no selection it makes
+    // from them.
+    let Ok(Some(tree)) = tools.source_tree(root, Revision::Commit(head)) else { return Ok(None) };
+    Ok(normalized_paths(changelogs).into_iter().find(|path| !tree.routes().embedders(path).is_empty()))
 }
 
 /// The plan's `release_comparison`, or `None` for an ordinary change

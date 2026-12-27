@@ -12,12 +12,12 @@
 //!
 //! See `evidence-client/docs/qualification.md`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Number, Object, canonical, identity, load_strict};
 use crate::contracts::MEMBER_LIMIT;
 use crate::error::EvidenceError;
-use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_input_identity};
+use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_input_identity, path_identity};
 
 use crate::keys::CellKey;
 
@@ -69,6 +69,7 @@ pub fn is_maintenance_report(report: &str) -> bool {
 /// {"domain": "maintenance-gate-input/v1", "environment", "gate",
 ///  "mode": "companions-only" | "mixed",
 ///  "test_filter"?,                    // a narrowed mixed cell only
+///  "filter_kind"?,                    // beside a test-code filter only
 ///  "attachments": [{"name", "identity", "inputs"}],   // sorted
 ///  "ordinary"?}                       // a mixed cell only
 /// ```
@@ -96,7 +97,7 @@ pub async fn maintenance_gate_identity(
     let mut attachments: Vec<(String, String, String)> = Vec::new();
     for companion in &planned.companions {
         let Some(attachment) = &companion.maintenance else { continue };
-        match gate_input_identity(git, head, &attachment.inputs, None).await? {
+        match path_identity(git, head, &attachment.inputs).await? {
             InputIdentity::Proved(inputs) => attachments.push((companion.name.clone(), companion.identity.clone(), inputs)),
             InputIdentity::Unproved(why) => return Ok(Some(InputIdentity::Unproved(why))),
         }
@@ -110,7 +111,7 @@ pub async fn maintenance_gate_identity(
         .insert("gate", Json::string(&cell.gate))
         .insert("mode", if planned.companions_only { "companions-only" } else { "mixed" });
     if let Some(filter) = &planned.test_filter {
-        document.insert("test_filter", Json::string(filter));
+        filter.write(&mut document);
     }
     let listed = attachments
         .iter()
@@ -122,8 +123,8 @@ pub async fn maintenance_gate_identity(
         .collect();
     document.insert("attachments", Json::Array(listed));
     if !planned.companions_only {
-        let ordinary = match plan.input_paths(&cell.package, &cell.gate) {
-            Some(paths) => match gate_input_identity(git, head, &paths, Some(&cell.gate)).await? {
+        let ordinary = match plan.cell_inputs(&cell.package, &cell.gate) {
+            Some(inputs) => match gate_input_identity(git, head, &inputs).await? {
                 InputIdentity::Proved(identity) => identity,
                 InputIdentity::Unproved(why) => return Ok(Some(InputIdentity::Unproved(why))),
             },
@@ -154,15 +155,15 @@ pub async fn recorded_identity(
     let cell = &planned.cell;
     let computed = match maintenance_gate_identity(git, plan, planned, head).await? {
         Some(computed) => computed,
-        None => match plan.input_paths(&cell.package, &cell.gate) {
+        None => match plan.cell_inputs(&cell.package, &cell.gate) {
             None => return Ok(identity(&format!("{}/{}", cell.package, cell.gate))),
-            Some(paths) => gate_input_identity(git, head, &paths, Some(&cell.gate)).await?,
+            Some(inputs) => gate_input_identity(git, head, &inputs).await?,
         },
     };
     match computed {
         InputIdentity::Proved(identity) => Ok(identity),
         InputIdentity::Unproved(why) => Err(EvidenceError::InvalidInput(format!(
-            "the gate inputs of {}/{}/{} cannot be read at {}: {why:?}",
+            "the gate inputs of {}/{}/{} cannot be read at {}: {why}",
             cell.package, cell.environment, cell.gate, head.0
         ))),
     }
@@ -416,6 +417,7 @@ impl CaseListing {
             executes: true,
             requirement_features: None,
             reporting_only: false,
+            native_lint: BTreeMap::new(),
         };
         let results = read_case_results(bytes, &planned, source)?;
         let document = load_strict(bytes, MEMBER_LIMIT).expect("read_case_results read it");

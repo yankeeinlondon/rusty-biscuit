@@ -74,6 +74,8 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
   notes and R2
 - [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), and
   [Local inspection](docs/inspection.md)
+- [Input routes and recipes](docs/input-routes.md): which targets compile a
+  file at a commit, and what a Just recipe runs
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
 - [Storage](docs/storage.md): the R2 transport and how an append is

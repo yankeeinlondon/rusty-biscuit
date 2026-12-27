@@ -449,7 +449,7 @@ pub async fn build_envelope_with(
         ));
     }
     if let Some(filter) = &planned.test_filter {
-        cell.insert("test_filter", Json::string(filter));
+        filter.write(&mut cell);
     }
 
     let mut reports = Vec::new();

@@ -228,7 +228,7 @@ fn cargo_limit(file: &ConfigFile, pointer: &str, reason: &str) -> ConfigLimit {
     ConfigLimit { path: file.path.clone(), pointer: pointer.to_owned(), location, reason: reason.to_owned() }
 }
 
-fn unreadable(path: PathBuf, error: &dyn std::fmt::Display) -> ConfigLimit {
+pub(super) fn unreadable(path: PathBuf, error: &dyn std::fmt::Display) -> ConfigLimit {
     ConfigLimit { path, pointer: String::new(), location: None, reason: format!("cannot be read: {error}") }
 }
 

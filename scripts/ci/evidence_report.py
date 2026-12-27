@@ -12,8 +12,11 @@ times are never mixed: local ones come from runs developers' machines recorded
 in the notes, and GitHub ones from its own past job times (`gh`), which include
 the setup and suites a test report leaves out. Lint and compile checks publish
 no local result, so `record` logs how long each took on this machine.
-Those are kept in `~/.rusty-biscuit/test-timings/github-jobs.json`, because a
-finished run never changes; without `gh` or a network the cache is used as is.
+GitHub's are kept in `~/.rusty-biscuit/test-timings/github-suite-jobs.json`, because
+a finished run never changes; without `gh` or a network the cache is used as is.
+
+A check that runs only some of its suite is never timed from, or into, the whole
+suite's times, and its pass has a mark of its own.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -41,16 +45,17 @@ GATES = {
     "L2": "Terminal tests (L2)",
     "browser": "Browser tests",
 }
-PASSED, PENDING, FAILED, GAP, BLOCKED, UNNEEDED = "✓", "○", "✗", "△", "⊘", "–"
+PASSED, SELECTED, PENDING, FAILED, GAP, BLOCKED, UNNEEDED = "✓", "◐", "○", "✗", "△", "⊘", "–"
 LEGEND = {
     PASSED: "passed",
+    SELECTED: "passed, but only the tests this change affects",
     PENDING: "not tested yet",
     FAILED: "failed last time",
     GAP: "known gap, never tested",
     BLOCKED: "blocked on this machine",
     UNNEEDED: "not needed on this system",
 }
-STYLES = {PASSED: "32", PENDING: "2", FAILED: "31", GAP: "33", BLOCKED: "31", UNNEEDED: "2;90"}
+STYLES = {PASSED: "32", SELECTED: "32", PENDING: "2", FAILED: "31", GAP: "33", BLOCKED: "31", UNNEEDED: "2;90"}
 HEADING, DIM = "1", "2"
 
 #: The runs an estimate looks back over, and how many of them it uses.
@@ -116,6 +121,11 @@ def commit_times(commits: set[str]) -> dict[str, int]:
     return {commit: int(time) for time, commit in (line.split() for line in output.decode().splitlines())}
 
 
+def whole_suite(cell: dict[str, Any]) -> bool:
+    """Whether a cell's time and result describe its whole check, not selected tests or attached checks alone."""
+    return not (cell.get("test_filter") or cell.get("companions_only"))
+
+
 def estimate(runs: list[tuple[int, int, float]]) -> Estimate:
     """The expected test count and time from `(commit time, tests, seconds)` runs.
 
@@ -144,7 +154,7 @@ def history(environments: list[str]) -> History:
                 cell = observation.get("cell") or {}
                 tests = (cell.get("counts") or {}).get("total") or 0
                 seconds = cell.get("duration_s") or 0
-                if cell.get("completion") == "complete" and cell.get("outcome") == "pass" and tests and seconds:
+                if whole_suite(cell) and cell.get("completion") == "complete" and cell.get("outcome") == "pass" and tests and seconds:
                     runs[on_github, (cell["package"], environment, cell["gate"])].append((note.get("head", ""), tests, seconds))
     times = commit_times({head for found in runs.values() for head, _, _ in found if head})
     estimates: dict[bool, dict[Key, Estimate]] = {False: {}, True: {}}
@@ -161,10 +171,25 @@ def gh(*arguments: str) -> Any:
         return None
 
 
-def job_times(run: int) -> list[list[Any]] | None:
-    """`[package, gate, environment, seconds, passed]` of each job that passed or hit its time limit.
+def partial_cells(run: int) -> set[Key] | None:
+    """The cells of a CI run that ran less than their whole check, which only its plan says."""
+    with tempfile.TemporaryDirectory(prefix="ci-plan-") as directory:
+        try:
+            subprocess.run(
+                ["gh", "run", "download", str(run), "--pattern", "ci-resolved-plan*", "--dir", directory],
+                capture_output=True, check=True, timeout=60,
+            )
+            plans = [json.loads(path.read_text(encoding="utf-8")) for path in Path(directory).rglob("*.json")]
+            return {key_of(cell) for plan in plans for cell in plan["cells"] if not whole_suite(cell)} if plans else None
+        except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+            return None
 
-    A passing build job is `["", "build", …]`.
+
+def job_times(run: int) -> list[list[Any]] | None:
+    """`[package, gate, environment, seconds, passed]` of each whole check that passed or hit its time limit.
+
+    A passing build job is `["", "build", …]`. Nothing is returned for a run
+    whose partial checks cannot be told apart.
     """
     pages = gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp")
     if pages is None:
@@ -180,7 +205,10 @@ def job_times(run: int) -> list[list[Any]] | None:
             times.append([*named.groups(), seconds, passed])
         elif passed and (built := BUILD_NAME.match(job["name"])):
             times.append(["", "build", built[1], seconds, passed])
-    return times
+    if not any(package for package, *_ in times):
+        return times
+    partial = partial_cells(run)
+    return None if partial is None else [entry for entry in times if (entry[0], entry[2], entry[1]) not in partial]
 
 
 def github_times(cache: Path) -> dict[Key, JobTime]:
@@ -250,7 +278,7 @@ def mark(cell: dict[str, Any], failed: set[str]) -> str:
     if cell["state"] == "prohibited":
         return BLOCKED
     if cell["execution"] == "reuse":
-        return PASSED
+        return PASSED if whole_suite(cell) else SELECTED
     if cell["execution"] != "execute":
         return GAP
     return FAILED if f"{cell['package']}/{cell['environment']}/{cell['gate']}" in failed else PENDING
@@ -273,7 +301,12 @@ class Times(NamedTuple):
         return self.github.get(key_of(cell)) or self.scaled(cell, self.recorded.github)
 
     def expected(self, cell: dict[str, Any]) -> JobTime | None:
-        """The time where the cell will run: here for this system, else on GitHub."""
+        """The time where the cell will run: here for this system, else on GitHub.
+
+        A partial check has none: its whole suite's time is not its own.
+        """
+        if not whole_suite(cell):
+            return None
         return self.local(cell) if cell["environment"] == self.host else self.on_github(cell)
 
     def scaled(self, cell: dict[str, Any], estimates: dict[Key, Estimate]) -> JobTime | None:
@@ -289,12 +322,29 @@ def key_of(cell: dict[str, Any]) -> Key:
     return cell["package"], cell["environment"], cell["gate"]
 
 
+def cells_owed(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's cells, with each suite that only the merge runs shown whole.
+
+    A pull request's plan narrows every system it lists, but a system the pull
+    request does not start is tested after the merge, which never narrows.
+    """
+    if plan.get("event") != "pull_request":
+        return plan["cells"]
+    later = {system["name"] for system in plan["environments"] if "pull_request" not in system.get("events", ["pull_request"])}
+    owed = {
+        key_of(entry): {**{name: entry[name] for name in ("package", "environment", "gate")}, "execution": "execute", "state": "pending"}
+        for entry in plan.get("reductions") or []
+        if entry["environment"] in later
+    }
+    return [owed.pop(key_of(cell), cell) for cell in plan["cells"]] + list(owed.values())
+
+
 def measured_sizes(plan: dict[str, Any]) -> dict[tuple[str, str], int]:
     sizes: dict[tuple[str, str], int] = {}
     for cell in plan["cells"]:
         evidence = cell.get("evidence") or {}
         tests = (evidence.get("counts") or {}).get("total") or 0
-        if cell["execution"] == "reuse" and evidence.get("gate") == cell["gate"]:
+        if cell["execution"] == "reuse" and whole_suite(cell) and evidence.get("gate") == cell["gate"]:
             sizes[cell["package"], cell["gate"]] = max(tests, sizes.get((cell["package"], cell["gate"]), 0))
     return sizes
 
@@ -397,12 +447,12 @@ def remaining(cells: list[dict[str, Any]], known: Times, failed: set[str], color
     if any("+" in cell for row in rows for cell in row):
         notes.append("`+` means GitHub stopped it at its time limit, so it takes longer than shown")
     if untimed:
-        notes.append("`?` means some of it has not been timed yet")
+        notes.append("`?` means some of it has not been timed yet, or runs only part of its suite")
     return [*lines, "", *(f"- {note}" for note in notes)]
 
 
 def render(plan: dict[str, Any], packages: list[str], known: Times, color: bool = False) -> list[str]:
-    cells = [cell for cell in plan["cells"] if not packages or cell["package"] in packages]
+    cells = [cell for cell in cells_owed(plan) if not packages or cell["package"] in packages]
     if not cells:
         return ["No package needs testing: nothing in this change reaches one."]
     failed = failed_cells(plan)
@@ -432,7 +482,7 @@ def main(arguments: list[str] | None = None) -> int:
     color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     plan = json.loads(options.plan.read_text(encoding="utf-8"))
     recorded = history(sorted({cell["environment"] for cell in plan["cells"]}))
-    known = Times(host_environment(), recorded, github_times(timings / "github-jobs.json"), measured_sizes(plan), local_checks(timings / "local-checks.jsonl"))
+    known = Times(host_environment(), recorded, github_times(timings / "github-suite-jobs.json"), measured_sizes(plan), local_checks(timings / "local-checks.jsonl"))
     print("\n".join(render(plan, options.package, known, color)))
     return 0
 

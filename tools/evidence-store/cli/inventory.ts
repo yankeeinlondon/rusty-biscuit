@@ -171,7 +171,7 @@ interface MeasuredObservation {
   /** Reports with recorded sizes; `bytes` null for a v2 cell, which records none. */
   reports: Array<{ path: string; bytes: number | null; store: string }>;
   proof_files: number;
-  source_version: 2 | 3;
+  source_version: 2 | 3 | 4;
 }
 
 type ParsedNote =
@@ -195,7 +195,9 @@ export function parseNote(text: string, environment: string, annotated: string):
   }
   if (!isObject(document)) return { kind: "unparseable", reason: "not an object" };
   const version = document["schema_version"];
-  if (version === 3 && Array.isArray(document["observations"])) {
+  // Version 4 is version 3 plus command records, which are not measured: they
+  // are never stored outside a Git note.
+  if ((version === 3 || version === 4) && Array.isArray(document["observations"])) {
     const observations: MeasuredObservation[] = [];
     for (const raw of document["observations"]) {
       if (!isObject(raw) || !isObject(raw["cell"])) return { kind: "unparseable", reason: "observation without a cell" };
@@ -218,7 +220,7 @@ export function parseNote(text: string, environment: string, annotated: string):
           store: str(report["store"]) ?? "?",
         })),
         proof_files: proof === null ? 0 : proof["completion_record_digest"] === undefined ? 1 : 2,
-        source_version: 3,
+        source_version: version,
       });
     }
     return { kind: "collection", observations };

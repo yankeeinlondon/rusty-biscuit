@@ -7,7 +7,7 @@
 //! or parsed reliably is a [`ChangeFileError`]; the other files still
 //! report.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -215,8 +215,9 @@ pub(crate) fn compare_pinned(
 
     let mut errors = Vec::new();
     let mut files = Vec::new();
-    let units = pair_moves(sources, &eol, &root)?;
-    for outcome in compare_units(units, &eol, &root, base_tree.as_ref(), &options)? {
+    let sides = ComparedSides::Checkout { eol: &eol, root: &root, base_tree: base_tree.as_ref() };
+    let units = pair_moves(sources, &sides)?;
+    for outcome in compare_units(units, &sides, &options)? {
         match outcome {
             UnitOutcome::Compared(Some(file)) => files.push(*file),
             UnitOutcome::Compared(None) => {}
@@ -231,6 +232,64 @@ pub(crate) fn compare_pinned(
         }
     }
     Ok(ChangeReport { base, root, files, errors, base_tree, captured })
+}
+
+/// Where the two sides of a comparison come from. It decides whether current
+/// bytes need Git's end-of-line conversion, and which tree says how each
+/// side's packages are laid out.
+#[derive(Clone, Copy)]
+pub(crate) enum ComparedSides<'a> {
+    /// A checkout on disk against a pinned base tree.
+    Checkout { eol: &'a EolReader, root: &'a Path, base_tree: Option<&'a BaseTree> },
+    /// Two committed trees, both in Git form already. Each side names the
+    /// directories holding a `Cargo.toml` in its own tree; nothing is read
+    /// from disk.
+    Committed { root: &'a Path, base_packages: &'a HashSet<PathBuf>, current_packages: &'a HashSet<PathBuf> },
+}
+
+impl ComparedSides<'_> {
+    fn root(&self) -> &Path {
+        match self {
+            Self::Checkout { root, .. } | Self::Committed { root, .. } => root,
+        }
+    }
+
+    fn git_form(&self, path: &GitPath, bytes: &[u8]) -> Result<EolConversion, ChangeRequestError> {
+        match self {
+            Self::Checkout { eol, root, .. } => {
+                eol.to_git(path, bytes).map_err(|error| ChangeRequestError::observation(error, root))
+            }
+            Self::Committed { .. } => Ok(EolConversion::Unchanged),
+        }
+    }
+
+    /// As [`historical_source`]: the outer error is a base-tree read failure.
+    fn base_source(
+        &self, path: PathBuf, bytes: Vec<u8>, language: Option<ProgrammingLanguage>,
+    ) -> Result<Result<SourceFile, TreeHuggerError>, ChangeRequestError> {
+        match self {
+            Self::Checkout { base_tree, .. } => historical_source(*base_tree, path, bytes, language),
+            Self::Committed { base_packages, .. } => {
+                Ok(SourceFile::from_historical_bytes(path, bytes, language, |dir| base_packages.contains(dir)))
+            }
+        }
+    }
+
+    /// The identity was verified by checkout ownership (or names no file on
+    /// disk at all); the captured bytes are the ones analyzed, so the path
+    /// is not read again.
+    fn current_source(
+        &self, identity: &Path, bytes: Vec<u8>, language: Option<ProgrammingLanguage>,
+    ) -> Result<SourceFile, ChangeFileError> {
+        let path = identity.to_path_buf();
+        match self {
+            Self::Checkout { .. } => SourceFile::from_historical_bytes(path, bytes, language, live_cargo_manifest),
+            Self::Committed { current_packages, .. } => {
+                SourceFile::from_historical_bytes(path, bytes, language, |dir| current_packages.contains(dir))
+            }
+        }
+        .map_err(|error| file_error(identity.to_path_buf(), ChangeSideKind::Current, &error))
+    }
 }
 
 /// How [`compare_units`] analyzes each side.
@@ -264,16 +323,14 @@ pub(crate) enum UnitOutcome {
 /// request.
 pub(crate) fn compare_units(
     units: Vec<Unit>,
-    eol: &EolReader,
-    root: &Path,
-    base_tree: Option<&BaseTree>,
+    sides: &ComparedSides<'_>,
     options: &CompareOptions<'_>,
 ) -> Result<Vec<UnitOutcome>, ChangeRequestError> {
     let mut prepared = Vec::with_capacity(units.len());
     for unit in units {
         let unreadable = unit.has_unreadable_side();
         let mut errors = Vec::new();
-        prepared.push(match prepare_unit(unit, eol, root, base_tree, options.language, &mut errors)? {
+        prepared.push(match prepare_unit(unit, sides, options.language, &mut errors)? {
             Some(unit) => Ok(unit),
             None if errors.is_empty() => Err(None),
             None => Err(Some(UnitOutcome::Failed { errors, unreadable })),
@@ -370,12 +427,11 @@ impl Unit {
 /// moves stay a removal and an addition.
 ///
 /// An added file's bytes are compared in the form Git would store them
-/// (`eol`'s end-of-line conversion), as every other comparison is, so an
+/// (`sides`' end-of-line conversion), as every other comparison is, so an
 /// unedited move in a CRLF checkout of LF blobs is still exact.
-fn pair_moves(
+pub(crate) fn pair_moves(
     sources: Vec<(ChangedSource, bool)>,
-    eol: &EolReader,
-    root: &Path,
+    sides: &ComparedSides<'_>,
 ) -> Result<Vec<Unit>, ChangeRequestError> {
     let (sources, selected): (Vec<ChangedSource>, Vec<bool>) = sources.into_iter().unzip();
     let key = |path: &Path, bytes: &[u8]| (ProgrammingLanguage::from_path(path), biscuit_hash::blake3_hash_bytes(bytes));
@@ -388,9 +444,7 @@ fn pair_moves(
                 deleted.entry(key(path, bytes)).or_default().push(index);
             }
             (CurrentSide::Present { identity, bytes }, BaseSide::Absent) => {
-                let converted = eol
-                    .to_git(&source.git_path, bytes)
-                    .map_err(|error| ChangeRequestError::observation(error, root))?;
+                let converted = sides.git_form(&source.git_path, bytes)?;
                 let compared = match converted {
                     EolConversion::Converted(git_bytes) => git_forms.entry(index).or_insert(git_bytes).as_slice(),
                     _ => bytes.as_slice(),
@@ -460,9 +514,7 @@ struct CurrentPrepared {
 
 fn prepare_unit(
     unit: Unit,
-    eol: &EolReader,
-    root: &Path,
-    base_tree: Option<&BaseTree>,
+    sides: &ComparedSides<'_>,
     language: Option<ProgrammingLanguage>,
     errors: &mut Vec<ChangeFileError>,
 ) -> Result<Option<Prepared>, ChangeRequestError> {
@@ -474,8 +526,8 @@ fn prepare_unit(
             else {
                 unreachable!("moves pair a deleted blob with an added file");
             };
-            let prepared = current_source(&identity, bytes, language).and_then(|current| {
-                let git_form = git_form.map(|bytes| current_source(&identity, bytes, language)).transpose()?;
+            let prepared = sides.current_source(&identity, bytes, language).and_then(|current| {
+                let git_form = git_form.map(|bytes| sides.current_source(&identity, bytes, language)).transpose()?;
                 Ok(Prepared::Move { language: current.language(), base_path, current, git_form })
             });
             match prepared {
@@ -487,32 +539,29 @@ fn prepare_unit(
             }
         }
         Unit::Path(source) => {
-            prepare_sides(source.base, &source.git_path, source.current, &source.git_path, eol, root, base_tree, language, errors)
+            prepare_sides(source.base, &source.git_path, source.current, &source.git_path, sides, language, errors)
         }
         Unit::EditedMove { removed, added } => {
-            prepare_sides(removed.base, &removed.git_path, added.current, &added.git_path, eol, root, base_tree, language, errors)
+            prepare_sides(removed.base, &removed.git_path, added.current, &added.git_path, sides, language, errors)
         }
     }
 }
 
 /// One base side and one current side, read and converted; `None` when a
 /// side failed (its error is in `errors`) or neither side exists.
-#[allow(clippy::too_many_arguments)]
 fn prepare_sides(
     base_side: BaseSide,
     base_git_path: &GitPath,
     current_side: CurrentSide,
     current_git_path: &GitPath,
-    eol: &EolReader,
-    root: &Path,
-    base_tree: Option<&BaseTree>,
+    sides: &ComparedSides<'_>,
     language: Option<ProgrammingLanguage>,
     errors: &mut Vec<ChangeFileError>,
 ) -> Result<Option<Prepared>, ChangeRequestError> {
     let mut failed = false;
     let base = match base_side {
         BaseSide::Absent => None,
-        BaseSide::Blob { path, bytes } => match historical_source(base_tree, path.clone(), bytes, language)? {
+        BaseSide::Blob { path, bytes } => match sides.base_source(path.clone(), bytes, language)? {
             Ok(file) => Some(file),
             Err(error) => {
                 errors.push(file_error(path, ChangeSideKind::Base, &error));
@@ -521,7 +570,7 @@ fn prepare_sides(
             }
         },
         BaseSide::Error { message } => {
-            let path = root.join(base_git_path.escaped());
+            let path = sides.root().join(base_git_path.escaped());
             errors.push(ChangeFileError { path, side: ChangeSideKind::Base, message });
             failed = true;
             None
@@ -530,18 +579,16 @@ fn prepare_sides(
     let current = match current_side {
         CurrentSide::Absent => None,
         CurrentSide::Present { identity, bytes } => {
-            let converted = eol
-                .to_git(current_git_path, &bytes)
-                .map_err(|error| ChangeRequestError::observation(error, root))?;
-            match current_source(&identity, bytes, language) {
+            let converted = sides.git_form(current_git_path, &bytes)?;
+            match sides.current_source(&identity, bytes, language) {
                 Ok(raw) => {
                     let comparison = match converted {
                         EolConversion::Converted(git_bytes) => {
                             let map = CrMap::new(raw.source().as_bytes(), &git_bytes);
-                            match SourceFile::from_historical_bytes(identity.clone(), git_bytes, language, live_cargo_manifest) {
+                            match sides.current_source(&identity, git_bytes, language) {
                                 Ok(file) => Some((file, map)),
                                 Err(error) => {
-                                    errors.push(file_error(identity, ChangeSideKind::Current, &error));
+                                    errors.push(error);
                                     failed = true;
                                     None
                                 }
@@ -567,17 +614,6 @@ fn prepare_sides(
     // A failed side would turn every declaration of the other side
     // into an addition or removal.
     Ok((!failed && (base.is_some() || current.is_some())).then_some(Prepared::Sides { base, current }))
-}
-
-fn current_source(
-    identity: &Path,
-    bytes: Vec<u8>,
-    language: Option<ProgrammingLanguage>,
-) -> Result<SourceFile, ChangeFileError> {
-    // The identity was verified by checkout ownership; the captured bytes
-    // are the ones analyzed, so the path is not read again.
-    SourceFile::from_historical_bytes(identity.to_path_buf(), bytes, language, live_cargo_manifest)
-        .map_err(|error| file_error(identity.to_path_buf(), ChangeSideKind::Current, &error))
 }
 
 fn file_error(path: PathBuf, side: ChangeSideKind, error: &TreeHuggerError) -> ChangeFileError {

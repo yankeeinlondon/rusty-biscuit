@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use test_toolkit::{Level, expect_level};
+
 fn ci_planner(args: &[&str]) -> Output {
     Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
         .args(args)
@@ -69,8 +71,8 @@ fn compatibility_prints_the_versioned_report() {
     assert!(stdout.ends_with('\n') && stdout.lines().count() == 1, "{stdout}");
     let report = PlannerCompatibility::load(stdout.trim_end().as_bytes()).expect("a compatibility report");
     assert_eq!(report.planner_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.plan_write, [12, 13]);
-    assert_eq!(report.plan_default_write, 12);
+    assert_eq!(report.plan_write, [14, 15]);
+    assert_eq!(report.plan_default_write, 14);
     assert_eq!(report.implementation_sha256, ci_planner::context::IMPLEMENTATION_SHA256);
     assert_eq!(report.to_canonical().expect("canonical"), stdout.trim_end(), "printed as its canonical text");
     let output = ci_planner(&["compatibility"]);
@@ -437,6 +439,55 @@ fn context_writes_the_planning_context_and_prints_its_key() {
     assert_refused(&run(&anonymous), 2, "the following arguments are required: --repository-id", &out);
     let unknown = context_args(repository.path(), &base, "1111111111111111111111111111111111111111", "pull_request");
     assert_refused(&run(&unknown), 1, "could not read the tree of 1111111111111111111111111111111111111111", &out);
+}
+
+#[test]
+fn reduced_packages_file_loader() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let out = scratch.path().join("context.json");
+    let list = write(scratch.path(), "reduced.json", r#"["alpha", "beta"]"#);
+    let shared = context_args(repository.path(), &base, &head, "push");
+    let proof = "a".repeat(64);
+    let proven = ["--proven-event", "pull_request", "--whole-run-proof", &proof];
+    let run = |command: &str, proven: &[&str], list: &Path| {
+        let mut args = vec![command];
+        args.extend(&shared);
+        args.extend(proven);
+        args.extend(["--reduced-packages-file", path(list), "--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let output = run("context", &proven, &list);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&out).expect("remove the context file");
+
+    let unproven = run("context", &[], &list);
+    assert_refused(&unproven, 2, "argument --reduced-packages-file: requires --proven-event and --whole-run-proof", &out);
+    let unsorted = write(scratch.path(), "unsorted.json", r#"["beta", "alpha"]"#);
+    assert_refused(&run("context", &proven, &unsorted), 1, "unsorted.json: reduced packages: [1] 'alpha' is out of order", &out);
+    let absent = scratch.path().join("absent.json");
+    assert_refused(&run("context", &proven, &absent), 1, "absent.json", &out);
+    // `select` binds no proof, so it does not offer either list.
+    for option in ["--reduced-packages-file", "--lint-packages-file"] {
+        let output = ci_planner(&["select", option, path(&list), "--resolved-plan", "--all"]);
+        assert_refused(&output, 2, option, &out);
+    }
+
+    // The lint list goes through the same loader, under its own name.
+    let lint = |proven: &[&str], text: &str| {
+        let list = write(scratch.path(), "lint.json", text);
+        let mut args = vec!["context"];
+        args.extend(&shared);
+        args.extend(proven);
+        args.extend(["--lint-packages-file", path(&list), "--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let output = lint(&proven, r#"["alpha"]"#);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&out).expect("remove the context file");
+    assert_refused(&lint(&[], r#"["alpha"]"#), 2, "argument --lint-packages-file: requires --proven-event and --whole-run-proof", &out);
+    assert_refused(&lint(&proven, r#"["beta", "alpha"]"#), 1, "lint.json: lint packages: [1] 'alpha' is out of order", &out);
 }
 
 #[test]
@@ -821,4 +872,165 @@ fn select_refuses_an_unclaimed_maintenance_registration_and_writes_no_plan() {
          'repo-deps' but no package declares it",
         &plan,
     );
+}
+
+/// The entry matrix is `ci_planner`'s `policy` tests; this is its refusal as
+/// the command reports it.
+#[test]
+fn select_refuses_a_malformed_just_recipes_entry_and_writes_no_plan() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let root = repository.path();
+    write(root, "Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\"]\n");
+    std::fs::create_dir_all(root.join("alpha/src")).expect("create alpha/src");
+    let entry = "path = \"justfile\"\nbinary = \"l1\"\ntest = \"reads\"\nrecipes = []\n";
+    write(
+        &root.join("alpha"),
+        "Cargo.toml",
+        &format!(
+            "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [[package.metadata.ci.tests.just-recipes]]\n{entry}"
+        ),
+    );
+    write(&root.join("alpha/src"), "lib.rs", "");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&[
+        "select",
+        "--repo",
+        path(root),
+        "--base",
+        &base,
+        "--head",
+        &head,
+        "--event",
+        "pull_request",
+        "--resolved-plan",
+        "--plan-out",
+        path(&plan),
+        "--",
+        "a.txt",
+    ]);
+    assert_refused(&output, 1, "just-recipes", &plan);
+}
+
+/// `notes-helper` over its pipes: an answer per line, and status 2 for a line
+/// it cannot read. `ci_planner`'s own `notes` tests hold the request matrix.
+#[test]
+fn the_notes_helper_answers_on_stdout_and_refuses_a_bad_line() {
+    use std::io::Write;
+    use std::process::Stdio;
+    expect_level!(Level::L1, Command::new("git").arg("--version").output().is_ok(), "git");
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let created = Command::new("git").args(["init", "-q"]).current_dir(directory.path()).status().expect("run git");
+    assert!(created.success());
+    let commit = "1".repeat(40);
+    let good = format!(
+        "{{\"additions\":null,\"commit\":\"{commit}\",\"exclusions\":null,\"gate\":null,\"package\":null,\
+         \"paths\":[\"a\"],\"plan_digest\":null}}\n"
+    );
+    for (input, code, answers) in [(good.clone(), 0, 1), (format!("{good}{{}}\n"), 2, 1)] {
+        let mut child = Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
+            .args(["notes-helper", "--repo", path(directory.path())])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run ci-planner");
+        child.stdin.take().expect("a piped stdin").write_all(input.as_bytes()).expect("write the requests");
+        let output = child.wait_with_output().expect("collect ci-planner");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("\"unproved\":true").count(), answers, "{stdout}");
+        assert_eq!(stderr.contains("line 2: /additions"), code == 2, "{stderr}");
+    }
+}
+
+#[test]
+fn lint_portability_reports_every_package_for_every_supplier() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let repository = scratch.path();
+    std::fs::create_dir_all(repository.join("src")).expect("create src");
+    write(repository, "Cargo.toml", "[package]\nname = \"app\"\nedition = \"2024\"\n");
+    write(&repository.join("src"), "lib.rs", "pub fn a() {}\n");
+    git(repository, &["init", "-q"]);
+    git(repository, &["config", "core.autocrlf", "false"]);
+    git(repository, &["add", "-A"]);
+    git(repository, &["commit", "-q", "-m", "base"]);
+    // Not committed: the report is about the checkout.
+    write(&repository.join("src"), "lib.rs", "#[cfg(unix)]\npub fn a() {}\n");
+    let output = ci_planner(&["lint-portability", "--repo", path(repository)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "macos-latest: 1 of 1 packages portable\n  app: eligible\n\
+         windows-latest: 0 of 1 packages portable\n  app: src/lib.rs:1: cfg(unix) is true on Linux and false on Windows\n"
+    );
+}
+
+/// A pull request that edits the shipped function of the one package:
+/// `(base, head)`, checked out clean.
+fn shipped_change(root: &Path) -> (String, String) {
+    planning_repository(root);
+    write(root, "Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\"]\n");
+    write(root, "Cargo.lock", "version = 4\n\n[[package]]\nname = \"alpha-core\"\nversion = \"0.1.0\"\n");
+    write(root, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.98.1\"\n");
+    std::fs::create_dir_all(root.join("alpha/src")).expect("create alpha/src");
+    write(&root.join("alpha"), "Cargo.toml", "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let library = "pub fn one() -> u32 {\n    1\n}\n\n#[test]\nfn counts() {\n    assert_eq!(one(), 1);\n}\n";
+    write(&root.join("alpha/src"), "lib.rs", library);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "a package"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    write(&root.join("alpha/src"), "lib.rs", &library.replace("    1\n", "    2 - 1\n"));
+    git(root, &["commit", "-q", "-am", "a shipped change"]);
+    (base, git(root, &["rev-parse", "HEAD"]))
+}
+
+/// The matrix of what a document says is `ci_planner`'s `candidates` tests;
+/// this is that asking for one leaves the plan and stdout alone, and that a
+/// plan already in hand is described without selecting again.
+#[test]
+fn select_writes_the_candidate_selection_beside_an_unchanged_plan() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = shipped_change(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let [plan, other, out, again] = ["plan.json", "other.json", "candidates.json", "again.json"].map(|name| scratch.path().join(name));
+    let run = |head: &str, extra: &[&str]| {
+        let mut args = vec!["select", "--repo", path(repository.path()), "--base", &base, "--head", head];
+        args.extend(["--event", "pull_request", "--resolved-plan"]);
+        args.extend(extra);
+        args.extend(["--", "alpha/src/lib.rs"]);
+        ci_planner(&args)
+    };
+    let read = |path: &Path| std::fs::read_to_string(path).expect("a written document");
+
+    let plain = run(&head, &["--plan-out", path(&plan)]);
+    assert_eq!(plain.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&plain.stderr));
+    let described = run(&head, &["--plan-out", path(&other), "--candidate-out", path(&out)]);
+    assert_eq!(described.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&described.stderr));
+    assert_eq!((&plain.stdout, read(&plan)), (&described.stdout, read(&other)));
+    assert!(read(&out).contains(r#""match":"exact","test":"counts""#), "{}", read(&out));
+
+    let alone = run(&head, &["--candidate-plan", path(&plan), "--candidate-out", path(&again)]);
+    assert_eq!(alone.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&alone.stderr));
+    assert!(alone.stdout.is_empty(), "nothing was selected");
+    assert_eq!(read(&again), read(&out));
+
+    // A document that cannot be written loses nothing but itself.
+    let nowhere = scratch.path().join("absent/candidates.json");
+    let unwritten = run(&head, &["--candidate-out", path(&nowhere)]);
+    assert_eq!((unwritten.status.code(), &unwritten.stdout), (Some(0), &plain.stdout));
+    assert!(String::from_utf8_lossy(&unwritten.stderr).contains("could not write the candidate selection"));
+
+    let never = scratch.path().join("never.json");
+    let refusals: [(&str, &[&str], i32, &str); 3] = [
+        (&base, &["--candidate-plan", path(&plan), "--candidate-out", path(&never)], 1, "/head: is"),
+        (&head, &["--candidate-plan", path(&plan)], 2, "argument --candidate-plan: requires --candidate-out"),
+        (&head, &["--candidate-plan", path(&nowhere), "--candidate-out", path(&never)], 1, "absent"),
+    ];
+    for (head, extra, code, why) in refusals {
+        assert_refused(&run(head, extra), code, why, &never);
+    }
 }

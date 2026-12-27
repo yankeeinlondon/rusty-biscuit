@@ -28,7 +28,7 @@ mod checkout;
 mod resolve;
 mod verification;
 
-pub use checkout::{checkout_departure, hidden_departure};
+pub use checkout::{UncommittedChange, checkout_departure, hidden_departure, uncommitted_changes};
 pub use resolve::{
     LOOKUP_SNAPSHOT_KIND, LOOKUP_SNAPSHOT_VERSION, ResolutionReport, Resolved, lookup_snapshot_text,
     read_lookup_snapshot, resolve,
@@ -69,6 +69,11 @@ const fn flag(name: &'static str) -> AdapterOption {
     AdapterOption { name, takes_value: false }
 }
 
+/// The packages whose Linux work the proven run did only in part.
+pub const REDUCED_PACKAGES_FILE: &str = "--reduced-packages-file";
+/// The packages whose Linux lint alone is planned again.
+pub const LINT_PACKAGES_FILE: &str = "--lint-packages-file";
+
 /// The trusted inputs of a planning context that a `select` request does not
 /// carry.
 pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
@@ -76,6 +81,8 @@ pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
     value("--integration-ref"),
     value("--request-mode"),
     value("--whole-run-proof"),
+    value(REDUCED_PACKAGES_FILE),
+    value(LINT_PACKAGES_FILE),
     flag("--partial-paths"),
 ];
 
@@ -89,6 +96,10 @@ pub const RESOLVE_COMMAND_OPTIONS: &[AdapterOption] =
 /// `ci-planner apply`'s bound-evidence options.
 pub const BOUND_APPLY_OPTIONS: &[AdapterOption] =
     &[value("--verification"), value("--scope"), flag("--overlay-failures")];
+
+/// `ci-planner select`'s options for the document describing its plan
+/// ([`crate::selection::test_code::shipped`]).
+pub const CANDIDATE_OPTIONS: &[AdapterOption] = &[value("--candidate-out"), value("--candidate-plan")];
 
 /// An argument vector with the adapter's options taken out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -205,6 +216,20 @@ impl ContextFlags {
             whole_run_proof,
             partial_paths: split.flag("--partial-paths"),
         })
+    }
+
+    /// [`REDUCED_PACKAGES_FILE`] or [`LINT_PACKAGES_FILE`], given only with
+    /// the verified proof whose digest covers the list.
+    ///
+    /// # Errors
+    ///
+    /// A usage error when `--whole-run-proof` is not given with it.
+    pub fn package_list_file<'s>(&self, split: &'s SplitArgs, option: &str) -> Result<Option<&'s str>> {
+        let file = split.value(option);
+        if file.is_some() && self.whole_run_proof.is_none() {
+            return Err(PlanError::usage(format!("argument {option}: requires --proven-event and --whole-run-proof")));
+        }
+        Ok(file)
     }
 }
 

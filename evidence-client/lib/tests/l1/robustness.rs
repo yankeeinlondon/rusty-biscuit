@@ -1941,8 +1941,14 @@ fn robustness_gate_input_policy_fields() {
         ("lockfile null", &|d| d["lockfile_path"] = serde_json::Value::Null, Some("/lockfile_path")),
         ("lockfile absent", &|d| { d.as_object_mut().unwrap().remove("lockfile_path"); }, Some("/lockfile_path")),
         ("version absent", &|d| { d.as_object_mut().unwrap().remove("schema_version"); }, Some("/schema_version")),
-        ("version as text", &|d| d["schema_version"] = "1".into(), Some("/schema_version")),
-        ("version 2", &|d| d["schema_version"] = 2.into(), Some("/schema_version")),
+        ("version as text", &|d| d["schema_version"] = "2".into(), Some("/schema_version")),
+        ("version 1", &|d| d["schema_version"] = 1.into(), Some("/schema_version")),
+        ("version 3", &|d| d["schema_version"] = 3.into(), Some("/schema_version")),
+        ("version as a float", &|d| d["schema_version"] = 2.0.into(), Some("/schema_version")),
+        ("algorithm absent", &|d| { d.as_object_mut().unwrap().remove("identity_algorithm"); }, Some("/identity_algorithm")),
+        ("algorithm null", &|d| d["identity_algorithm"] = serde_json::Value::Null, Some("/identity_algorithm")),
+        ("algorithm as text", &|d| d["identity_algorithm"] = "2".into(), Some("/identity_algorithm")),
+        ("algorithm 1", &|d| d["identity_algorithm"] = 1.into(), Some("/identity_algorithm")),
         ("unknown member", &|d| d["global_paths"] = serde_json::json!([]), Some("/global_paths")),
     ];
     let mut failures = Vec::new();

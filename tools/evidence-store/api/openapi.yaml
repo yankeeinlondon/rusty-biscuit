@@ -1256,7 +1256,11 @@ components:
         test_filter:
           type: string
           minLength: 1
-          description: Only on an L1 cell.
+          description: Only on an L1 cell, or on an L1, L2, or browser cell whose `filter_kind` is `test-code`.
+        filter_kind:
+          type: string
+          enum: [test-input, test-code]
+          description: Only beside a `test_filter`; absent there means `test-input`.
     ObservationHost:
       type: object
       additionalProperties: false

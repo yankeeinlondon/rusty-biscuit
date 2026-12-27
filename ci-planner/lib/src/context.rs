@@ -17,7 +17,7 @@
 
 mod framing;
 
-pub use framing::{frame_source, implementation_digest};
+pub use framing::{LOCKED_PACKAGE, frame_source, implementation_digest, locked_package};
 
 include!(concat!(env!("OUT_DIR"), "/implementation.rs"));
 
@@ -123,6 +123,10 @@ pub enum Unpublishable {
     ManualFull,
     /// Change paths given with a diff kind whose key does not bind them.
     UnboundPaths,
+    /// The search for affected tests ran out of time, or could not read what
+    /// it needed, so ordinary scope was planned where another host might
+    /// narrow it.
+    AnalysisUnavailable,
 }
 
 impl Unpublishable {
@@ -135,6 +139,7 @@ impl Unpublishable {
             Self::Release => "release",
             Self::ManualFull => "manual-full",
             Self::UnboundPaths => "unbound-paths",
+            Self::AnalysisUnavailable => "analysis-unavailable",
         }
     }
 }
@@ -419,7 +424,7 @@ pub(crate) fn exclusion_expiries(policy: &Object) -> Vec<ExclusionExpiry> {
 /// SHA-256 and length, the policy date, the next policy boundary (the
 /// earlier of the approvals' and the day after the earliest member
 /// exclusion expiry), and the exclusion snapshot. `None` when the context is
-/// unpublishable.
+/// unpublishable or the outcome is [withheld](Outcome::withheld).
 ///
 /// Pass only an outcome calculated without evidence: accepted cells or
 /// rejections would publish one host's evidence as everyone's selection.
@@ -430,7 +435,7 @@ pub(crate) fn exclusion_expiries(policy: &Object) -> Vec<ExclusionExpiry> {
 /// ([`crate::admission::check_plan_against_context`]) or the claim breaks
 /// the claim contract.
 pub fn selection_claim(context: &PreparedContext, outcome: &Outcome) -> Result<Option<SelectionClaim>> {
-    let Some(shared) = context.context() else {
+    let Some(shared) = context.context().filter(|_| outcome.withheld.is_none()) else {
         return Ok(None);
     };
     crate::admission::check_plan_against_context(&outcome.plan, shared)?;

@@ -322,6 +322,19 @@ class SeedRunTests(unittest.TestCase):
         self.assertIn("contracts, frontend", detail)
         self.assertEqual(["alpha/windows-latest/L1"], [cell.key for cell in result.unproved()])
 
+    def test_a_narrowed_level_1_cell_is_unsupported_and_never_run_as_the_whole_tier(self) -> None:
+        plan = plan_of(
+            ("alpha", "windows-latest", "L1", "pending"),
+            ("beta", "windows-latest", "L1", "pending"),
+        )
+        plan["cells"][0].update({"test_filter": "(binary_id(=alpha::l1))", "filter_kind": "test-code"})
+        rigs = Rigs()
+        result = Pass(self.directory / "plan.json", plan, "c" * 40, ["windows"], None, rigs.verify)
+        result.refresh()
+        seed.run(result, HOSTS, self.state_path, {"schema_version": 1}, rigs.leg)
+        self.assertEqual([("beta", "windows")], rigs.calls)
+        self.assertEqual("unsupported", self.statuses(result)["alpha/windows-latest/L1"])
+
     def test_a_pending_higher_tier_beside_a_pending_level_1_does_not_inherit_its_outcome(self) -> None:
         plan = plan_of(
             ("alpha", "windows-latest", "L1", "pending"),

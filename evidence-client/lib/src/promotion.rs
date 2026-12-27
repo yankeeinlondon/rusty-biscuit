@@ -667,7 +667,7 @@ impl Promoter<'_> {
         format!("{}/{}/{}", lookup.cell.package, lookup.cell.environment, lookup.cell.gate)
     }
 
-    /// The requested cells' input keys at the head, with a narrowed key
+    /// The requested cells' input keys at the head, with a `test-input` key
     /// probed in every environment, as a reader probes it.
     async fn lookups(&self, head_tree: &ObjectId) -> Result<Vec<Lookup>, EvidenceError> {
         let plan = self.request.plan();
@@ -676,7 +676,7 @@ impl Promoter<'_> {
             let planned = plan.cell(wanted).expect("a request names only plan cells");
             let descriptors = input_descriptors(self.git, plan, planned, self.request.head(), head_tree).await?;
             for (order, inputs) in descriptors.into_iter().enumerate() {
-                let cells: Vec<CellKey> = if matches!(inputs, InputDescriptor::Narrowed { .. }) {
+                let cells: Vec<CellKey> = if planned.crosses_environments() {
                     ENVIRONMENTS
                         .iter()
                         .map(|environment| CellKey {
@@ -825,8 +825,8 @@ impl Promoter<'_> {
             InputDescriptor::Identity(expected) => {
                 let plan = self.request.plan();
                 let maintenance = plan.cell(cell).filter(|planned| planned.maintenance_bearing());
-                let paths = plan.input_paths(&cell.package, &cell.gate);
-                if maintenance.is_none() && paths.is_none() {
+                let inputs = plan.cell_inputs(&cell.package, &cell.gate);
+                if maintenance.is_none() && inputs.is_none() {
                     return Ok(ContextOutcome::InputsUnproved);
                 }
                 // A maintenance identity binds the environment, so the cache
@@ -836,11 +836,11 @@ impl Promoter<'_> {
                     Some(identity) => identity.clone(),
                     None => {
                         let original = ObjectId(head.to_owned());
-                        let identity = match (maintenance, paths) {
+                        let identity = match (maintenance, inputs) {
                             (Some(planned), _) => maintenance_gate_identity(self.git, plan, planned, &original)
                                 .await?
                                 .expect("a maintenance-bearing cell has a maintenance identity"),
-                            (None, Some(paths)) => gate_input_identity(self.git, &original, &paths, Some(&cell.gate)).await?,
+                            (None, Some(inputs)) => gate_input_identity(self.git, &original, &inputs).await?,
                             (None, None) => unreachable!("refused above"),
                         };
                         self.identities.insert(cache, identity.clone());

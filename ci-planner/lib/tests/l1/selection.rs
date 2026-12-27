@@ -273,8 +273,8 @@ mod request_validation {
             "argument --event: invalid choice: 'merge' (choose from 'pull_request', 'push', 'schedule', 'workflow_dispatch')"
         );
         assert_eq!(
-            usage(parse(&["--plan-generation", "14"], &inputs)),
-            "argument --plan-generation: invalid choice: 14 (choose from 10, 11, 12, 13)"
+            usage(parse(&["--plan-generation", "16"], &inputs)),
+            "argument --plan-generation: invalid choice: 16 (choose from 10, 11, 12, 13, 14, 15)"
         );
         assert_eq!(
             usage(parse(&["--plan-generation", "ten"], &inputs)),
@@ -841,6 +841,7 @@ mod cells {
         whole_environment_evidence,
     };
     use evidence_client::plan_contract::{REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION};
+    use evidence_client::plan_contract::selectors::Selector;
 
     pub(crate) const COMPATIBLE: u32 = RESOLVED_PLAN_SCHEMA_VERSION;
     pub(crate) const REPORTING: u32 = REPORTING_PLAN_SCHEMA_VERSION;
@@ -1256,7 +1257,7 @@ mod cells {
             assert!(!cell.contains("requires_node"), "no suite needs Node");
         }
         assert_eq!(cells[&key("wsl2-ubuntu", "L1")].str_of("compile_coverage_from"), Some("ubuntu-latest archive build"));
-        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         assert!(!cells[&key("ubuntu-latest", "lint")].contains("profile"));
     }
 
@@ -1470,12 +1471,39 @@ mod cells {
         assert!(cell_evidence(&plain, &pass("prior-local", None), None, COMPATIBLE).expect("evidence").is_some());
     }
 
+    /// The same tests run for another reason answer another question. A record
+    /// without a kind predates the second one, so it is `test-input`.
+    #[test]
+    fn a_narrowed_cell_takes_only_evidence_of_its_own_kind() {
+        let of_kind = |kind: Option<&str>| {
+            let (mut cell, mut accepted) = (l1_cell(Some("(test(=a))")), pass("local", Some("(test(=a))")));
+            if let Some(kind) = kind {
+                cell.insert("filter_kind", kind);
+                accepted.values_mut().for_each(|entry| {
+                    entry.insert("filter_kind", kind);
+                });
+            }
+            (cell, accepted)
+        };
+        let kinds = [None, Some("test-input"), Some("test-code")];
+        for wanted in kinds {
+            for ran in kinds {
+                let same = wanted.unwrap_or("test-input") == ran.unwrap_or("test-input");
+                let found = cell_evidence(&of_kind(wanted).0, &of_kind(ran).1, None, COMPATIBLE).expect("evidence");
+                assert_eq!(found.is_some(), same, "{ran:?} for {wanted:?}");
+            }
+            assert_eq!(cell_evidence(&l1_cell(None), &of_kind(wanted).1, None, COMPATIBLE), Ok(None), "{wanted:?} for a whole tier");
+        }
+    }
+
     #[test]
     fn the_reporting_generation_takes_lint_and_check_from_the_verifier() {
         let record = policy_record("a");
+        let before = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], 12).expect("cells"));
+        assert_eq!(before[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false), "no note carried a lint yet");
         let old = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], COMPATIBLE).expect("cells"));
         let new = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], REPORTING).expect("cells"));
-        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true), "from a note's lint");
         assert_eq!(new[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         let l1 = obj! { "origin" => "local" };
         let lint = obj! { "origin" => "local", "outcome" => "pass" };
@@ -1612,24 +1640,34 @@ mod cells {
             line: 1,
             embedded: false,
             product,
-            unit: unit.map(str::to_owned),
+            unit: unit.map(selector),
+            whole_tier: false,
+        }
+    }
+
+    /// `binary` or `binary!test`.
+    fn selector(text: &str) -> Selector {
+        match text.split_once('!') {
+            Some((binary, test)) => Selector::exact(binary, test),
+            None => Selector::binary(text),
         }
     }
 
     #[test]
     fn a_read_document_schedules_one_narrowed_linux_l1_cell() {
         let record = with(policy_record("reader"), "companion_suites", ci_planner::doc::strings(["homelab-frontend"]));
-        let cells = test_input_only_cells(&record, "reader", &kinds(&["lib", "example"]), &environments_for_tests(), "why", "(t)")
+        let cells = test_input_only_cells(&record, "reader", &kinds(&["lib", "example"]), &environments_for_tests(), "why", &[selector("reader::l1!t")], COMPATIBLE)
             .expect("cells");
         assert_eq!(cells.len(), 1);
         let cell = &cells[0];
         assert_eq!((cell.str_of("environment"), cell.str_of("gate")), (Some("ubuntu-latest"), Some("L1")));
-        assert_eq!(cell.str_of("test_filter"), Some("(t)"));
+        assert_eq!(cell.str_of("test_filter"), Some("(binary_id(=reader::l1) & test(=t))"));
+        assert_eq!(cell.str_of("filter_kind"), Some("test-input"));
         assert_eq!(cell.str_of("selection_reason"), Some("why"));
         assert_eq!(cell.strings_of("target_kinds"), Some(kinds(&["lib"])));
         assert!(!cell.contains("companions"), "a narrowed cell runs no companion");
         assert_eq!(cell.bool_of("reusable"), Some(true));
-        let without = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", "(t)");
+        let without = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", &[selector("reader::l1!t")], COMPATIBLE);
         assert_eq!(without, Ok(Vec::new()));
     }
 
@@ -1638,11 +1676,11 @@ mod cells {
         let workspace = workspace();
         let members = members(&workspace);
         let references = [
-            reference("beta-app", "docs/b.md", Some("binary_id(beta-app::l1) & test(=reads_b)"), false),
-            reference("beta-app", "docs/a.md", Some("binary_id(beta-app::l1) & test(=reads_a)"), false),
-            reference("gamma-tool", "docs/a.md", Some("binary_id(gamma-tool) & test(=g)"), false),
+            reference("beta-app", "docs/b.md", Some("beta-app::l1!reads_b"), false),
+            reference("beta-app", "docs/a.md", Some("beta-app::l1!reads_a"), false),
+            reference("gamma-tool", "docs/a.md", Some("gamma-tool!g"), false),
             reference("gamma-tool", "docs/c.md", None, false),
-            reference("alpha-core", "docs/a.md", Some("binary_id(alpha-core) & test(=covered)"), false),
+            reference("alpha-core", "docs/a.md", Some("alpha-core!covered"), false),
             reference("zlib-sys", "docs/embedded.md", Some("never"), true),
         ];
         let mut records = vec![
@@ -1653,8 +1691,8 @@ mod cells {
             },
         ];
         let mut cells = Vec::new();
-        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests()).expect("selected");
-        assert_eq!(selected, BTreeSet::from(["beta-app-id".to_owned(), "gamma-tool-id".to_owned()]));
+        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
+        assert_eq!(selected.into_keys().collect::<Vec<_>>(), ["beta-app-id", "gamma-tool-id"]);
         let filters: Vec<(&str, &str)> = cells
             .iter()
             .map(|cell| (cell.str_of("package").expect("package"), cell.str_of("test_filter").expect("a filter")))
@@ -1662,10 +1700,12 @@ mod cells {
         assert_eq!(
             filters,
             [
-                ("beta-app", "(binary_id(beta-app::l1) & test(=reads_a)) | (binary_id(beta-app::l1) & test(=reads_b))"),
-                ("gamma-tool", "(binary_id(gamma-tool) & test(=g))"),
+                ("beta-app", "(binary_id(=beta-app::l1) & test(=reads_a)) | (binary_id(=beta-app::l1) & test(=reads_b))"),
+                ("gamma-tool", "(binary_id(=gamma-tool) & test(=g))"),
             ]
         );
+        let stated: Vec<Json> = ["beta-app::l1!reads_a", "beta-app::l1!reads_b"].map(|text| selector(text).to_json()).into();
+        assert_eq!(cells[0].array_of("selectors"), Some(&stated[..]));
         assert_eq!(
             cells[0].str_of("selection_reason"),
             Some("test input docs/a.md changed (and 1 more); runs only the 2 test unit(s) of beta-app that read it")
@@ -1690,6 +1730,39 @@ mod cells {
     }
 
     #[test]
+    fn a_plan_of_an_earlier_generation_keeps_the_filter_text_it_always_had() {
+        for generation in [10, 12] {
+            let cells = test_input_only_cells(
+                &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why",
+                &[selector("reader"), selector("reader::l1!t")], generation,
+            )
+            .expect("cells");
+            assert_eq!(cells[0].str_of("test_filter"), Some("(binary_id(reader)) | (binary_id(reader::l1) & test(=t))"));
+            assert!(!cells[0].contains("filter_kind") && !cells[0].contains("selectors"), "{generation}");
+        }
+    }
+
+    #[test]
+    fn a_filter_no_command_line_can_carry_leaves_the_whole_tier() {
+        let units: Vec<Selector> = (0..600).map(|n| Selector::binary(format!("reader::{n:0>40}"))).collect();
+        let cells = test_input_only_cells(
+            &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why", &units, COMPATIBLE,
+        )
+        .expect("cells");
+        assert_eq!(cells[0].str_of("execution"), Some("execute"));
+        assert!(!cells[0].contains("test_filter") && !cells[0].contains("filter_kind"), "{:?}", cells[0]);
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so the whole tier runs"));
+
+        let units: Vec<Selector> = (0..600).map(|n| Selector::exact("reader::l1", format!("{n:0>40}"))).collect();
+        let cells = test_input_only_cells(
+            &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why", &units, COMPATIBLE,
+        )
+        .expect("cells");
+        assert_eq!(cells[0].str_of("test_filter"), Some("(binary_id(=reader::l1))"));
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so every test of their binaries runs"));
+    }
+
+    #[test]
     fn a_gates_false_or_l1_less_reader_is_not_selected() {
         let mut workspace = workspace();
         let quiet = workspace.policy.get_mut("beta-app").and_then(Json::as_object_mut).expect("a record");
@@ -1702,7 +1775,7 @@ mod cells {
             reference("gamma-tool", "docs/a.md", Some("t2"), false),
         ];
         let (mut records, mut cells) = (Vec::new(), Vec::new());
-        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests()).expect("selected");
+        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
         assert!(selected.is_empty() && records.is_empty() && cells.is_empty());
     }
 }
@@ -2232,11 +2305,12 @@ pub(crate) mod scope {
     use ci_planner::apply::{AppliedEvidence, apply_accepted_cells};
     use ci_planner::doc::{Json, Object, ObjectExt, strings};
     use ci_planner::error::Result;
-    use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
+    use ci_planner::host::{Entry, EntryKind, Output, Revision, SourceTree, Tools, Workspace};
     use ci_planner::obj;
     use ci_planner::projection::legacy_scope_document;
     use ci_planner::request::SelectRequest;
     use ci_planner::selection::scope::{ScopeInputs, calculate_scope};
+    use evidence_client::git_inputs::routes::{GitTreeView, Refinement};
     use evidence_client::plan_contract::{PolicyDate, REPORTING_PLAN_SCHEMA_VERSION};
 
     pub(crate) const ROOT: &str = "/ws";
@@ -2390,6 +2464,8 @@ pub(crate) mod scope {
         /// `Tools::run` answers by argument prefix (program first).
         pub runs: Vec<(Vec<String>, Output)>,
         pub env: BTreeMap<String, String>,
+        /// What `Tools::refined_inputs` answers for every package.
+        pub refinement: Option<std::result::Result<Refinement, String>>,
         pub calls: RefCell<Vec<Vec<String>>>,
     }
 
@@ -2437,6 +2513,7 @@ pub(crate) mod scope {
                 runs: Vec::new(),
                 // A Cargo home nothing reads: no source replacement applies.
                 env: BTreeMap::from([("CARGO_HOME".to_owned(), "/cargo-home".to_owned())]),
+                refinement: None,
                 calls: RefCell::new(Vec::new()),
             }
         }
@@ -2485,8 +2562,8 @@ pub(crate) mod scope {
         pub(crate) fn scope(&self, inputs: &ScopeInputs) -> Result<(Object, Vec<String>)> {
             let (metadata, table, policy) = self.facts();
             let mut diagnostics = Vec::new();
-            let plan = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
-            Ok((plan, diagnostics))
+            let scope = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
+            Ok((scope.plan, diagnostics))
         }
 
         pub(crate) fn plan(&self, inputs: &ScopeInputs) -> Object {
@@ -2537,6 +2614,24 @@ pub(crate) mod scope {
     }
 
     impl Tools for Fixture {
+        /// The checkout, on both sides: these tests name what changed.
+        fn source_tree(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<SourceTree>> {
+            SourceTree::index(GitTreeView::of_files(self.files.clone()))
+        }
+
+        fn files(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+            Ok(Some(GitTreeView::of_files(self.files.clone())))
+        }
+
+        fn refined_inputs(&self, _root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
+            self.record(["refined_inputs", commit, package].into_iter().map(str::to_owned).chain(input_paths.iter().cloned()).collect());
+            match &self.refinement {
+                Some(Ok(refinement)) => Ok(Some(refinement.clone())),
+                Some(Err(why)) => Err(PlanError::runtime(why.clone())),
+                None => Ok(None),
+            }
+        }
+
         fn cargo_metadata(&self, _root: &Path) -> Result<Output> {
             Ok(Output { status: 0, stdout: self.metadata.clone(), stderr: Vec::new() })
         }
@@ -3012,6 +3107,52 @@ pub(crate) mod scope {
         assert_eq!(plan.str_of("rust_toolchain"), Some("1.98.1"));
     }
 
+    #[test]
+    fn a_plan_states_the_refined_inputs_of_every_package_at_its_head() {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let mut fixture = Fixture::new(&table, &pair());
+        let refinement = Refinement { exclusions: owned(&["alpha/lib/tests/a.rs"]), additions: owned(&["shared/b.rs"]) };
+        fixture.refinement = Some(Ok(refinement));
+        let request = inputs(&[LIBRARY], Some("pull_request"));
+        let plan = fixture.plan(&request);
+        let packages = list(&plan, "packages");
+        assert!(!packages.is_empty());
+        for package in packages.iter().copied() {
+            assert_eq!(texts(package, "input_exclusions"), ["alpha/lib/tests/a.rs"]);
+            assert_eq!(texts(package, "input_additions"), ["shared/b.rs"]);
+            let mut asked = owned(&["refined_inputs", &request.head, package.str_of("package").unwrap()]);
+            asked.extend(texts(package, "input_paths"));
+            assert!(fixture.calls_of("refined_inputs").contains(&asked), "{asked:?}");
+        }
+
+        // The build keys and closures are the unrefined plan's.
+        let unrefined = Fixture::new(&table, &pair()).plan(&request);
+        for (stated, plain) in packages.iter().zip(list(&unrefined, "packages")) {
+            assert!(!plain.contains("input_exclusions") && !plain.contains("input_additions"), "{plain:?}");
+            let mut stated = (*stated).clone();
+            stated.remove("input_exclusions");
+            stated.remove("input_additions");
+            assert_eq!(&stated, plain);
+        }
+        assert_eq!(plan.get("cells"), unrefined.get("cells"));
+        assert_eq!(plan.get("builds"), unrefined.get("builds"));
+
+        // The predecessor generation never carries them.
+        let mut predecessor = request.clone();
+        predecessor.plan_generation = 12;
+        assert!(list(&fixture.plan(&predecessor), "packages").iter().all(|package| !package.contains("input_exclusions")));
+    }
+
+    #[test]
+    fn inputs_that_cannot_be_refined_are_reported_and_leave_the_plan_whole() {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let mut fixture = Fixture::new(&table, &pair());
+        fixture.refinement = Some(Err("the pack is damaged".to_owned()));
+        let (plan, diagnostics) = fixture.scope(&inputs(&[LIBRARY], Some("pull_request"))).expect("a plan");
+        assert!(list(&plan, "packages").iter().all(|package| !package.contains("input_exclusions")));
+        assert!(diagnostics.iter().any(|line| line.contains("are not refined") && line.contains("the pack is damaged")), "{diagnostics:?}");
+    }
+
     fn passes(plan: &Object, wanted: &dyn Fn(&Object) -> bool) -> Vec<Json> {
         list(plan, "cells")
             .into_iter()
@@ -3041,7 +3182,8 @@ pub(crate) mod scope {
         with_evidence.accepted_cells = accepted.clone();
         let evidence = AppliedEvidence { accepted_cells: &accepted, ..AppliedEvidence::default() };
         let applied = apply_accepted_cells(&Json::Object(resolved), &evidence, None, today()).expect("applied");
-        assert_eq!(applied, Json::Object(fixture.plan(&with_evidence)));
+        let resolved = Json::Object(fixture.plan(&with_evidence));
+        assert_eq!(ci_planner::doc::canonical(&applied), ci_planner::doc::canonical(&resolved));
     }
 
     #[test]
@@ -3052,8 +3194,10 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn applying_lint_evidence_equals_resolving_with_it_in_the_reporting_generation() {
-        apply_equals_resolve(REPORTING_PLAN_SCHEMA_VERSION, &|cell| cell.str_of("gate") == Some("lint"));
+    fn applying_lint_evidence_equals_resolving_with_it() {
+        for generation in [evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION] {
+            apply_equals_resolve(generation, &|cell| cell.str_of("gate") == Some("lint"));
+        }
     }
 
     #[test]
@@ -3543,12 +3687,12 @@ mod anchors {
         let table = every_environment_after_merge();
         let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
             .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
+        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, None, "bootstrap-no-run").expect("an input");
         let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
         let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
         assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
         assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
+        let error = full_recovery_anchor_input(&environments, None, None, None, "because").expect_err("refused").to_string();
         assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
     }
 
@@ -3862,6 +4006,27 @@ mod release {
         assert_eq!(result.str_of("outcome"), Some("rejected"));
         assert_eq!(result.str_of("reason"), Some("changelog-input"));
         assert_eq!(result.str_of("path"), Some("alpha/lib/CHANGELOG.md"));
+    }
+
+    /// The compiler follows more spellings than the search for test inputs.
+    #[test]
+    fn a_changelog_only_the_compiled_routes_show_rejects_the_release() {
+        const CHANGELOG: &str = "alpha/lib/CHANGELOG.md";
+        const MANIFEST: &str = "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        for (case, library, notes, read) in [
+            ("an included file", "include!(\"notes.in\");\n", "pub const LOG: &str = include_str!(\"../CHANGELOG.md\");\n", true),
+            ("the package's directory", "pub const LOG: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/CHANGELOG.md\"));\n", "", true),
+            ("nothing", "", "", false),
+        ] {
+            let committed = [(CHANGELOG, "# Changes\n"), ("alpha/lib/src/lib.rs", library), ("alpha/lib/src/notes.in", notes)];
+            let mut fixture = guarded(&pair(), &verdict("conforming"), 0, &committed);
+            fixture.files.extend(committed.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())));
+            fixture.files.insert("Cargo.toml".to_owned(), b"[workspace]\nmembers = [\"alpha/lib\"]\n".to_vec());
+            fixture.files.insert("alpha/lib/Cargo.toml".to_owned(), MANIFEST.as_bytes().to_vec());
+            let result = settled(&fixture, &verified(r#"["alpha-core"]"#));
+            assert_eq!(result.str_of("reason"), Some(if read { "changelog-input" } else { "verified" }), "{case}");
+            assert_eq!(result.str_of("path"), read.then_some(CHANGELOG), "{case}");
+        }
     }
 
     #[test]

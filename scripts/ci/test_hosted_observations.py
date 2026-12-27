@@ -41,11 +41,16 @@ import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+from real_planner import install as install_planner  # noqa: E402
 from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 
 REPOSITORY = "owner/repo"
 WORKFLOW_REF = "owner/repo/.github/workflows/ci.yml@refs/heads/main"
 ABSENT = object()
+
+
+def setUpModule() -> None:
+    install_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
 
 
 class FakeGitHub:
@@ -153,6 +158,7 @@ class HostedFixture(unittest.TestCase):
         self.scratch.mkdir()
 
     def tearDown(self) -> None:
+        local_evidence.close_helpers()
         os.chdir(self.previous_cwd)
         self.temporary_directory.cleanup()
 
@@ -293,6 +299,13 @@ class HostedFixture(unittest.TestCase):
         path.write_text(schema.canonical(self.plan(head)), encoding="utf-8")
         return path
 
+    def identities_file(self, plan: Path) -> Path:
+        """What the scope job uploads beside `plan`."""
+        path = plan.with_name(f"identities-of-{plan.name}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, hosted_observations.main(["identities", "--plan", str(plan), "--out", str(path)]))
+        return path
+
     # -- a finished producer cell, as the workflow leaves it ------------------
 
     def stage_cell(
@@ -368,10 +381,12 @@ class HostedFixture(unittest.TestCase):
         plan: Path | None = None,
         out: Path | None = None,
         cell: str | None = None,
+        identities: Path | None = None,
     ) -> tuple[int, Path, str]:
         out = out or (stage.parent / "observation" / hosted_observations.OBSERVATION_FILE)
+        plan = plan or self.plan_file()
         argv = [
-            "emit", "--plan", str(plan or self.plan_file()),
+            "emit", "--plan", str(plan), "--identities", str(identities or self.identities_file(plan)),
             "--cell", cell or f"{package}/{environment}/L1",
             "--stage", str(stage), "--gate-outcome", gate_outcome,
             "--run-id", run, "--attempt", str(attempt), "--workflow", WORKFLOW_REF,
@@ -426,11 +441,11 @@ class HostedFixture(unittest.TestCase):
         )
         return json.loads(artifact["files"][hosted_observations.OBSERVATION_FILE])
 
-    def publish_run(self, run: str = "100") -> tuple[int, str]:
+    def publish_run(self, run: str = "100", *extra: str) -> tuple[int, str]:
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
             code = hosted_observations.main(
-                ["publish", "--repository", REPOSITORY, "--run-id", run],
+                ["publish", "--repository", REPOSITORY, "--run-id", run, *extra],
                 fetch=self.github.fetch,
             )
         return code, errors.getvalue()
@@ -816,7 +831,7 @@ class CompanionOnlyEmitTests(HostedFixture):
             "an edit outside the declared inputs keeps the identity",
         )
         self.assertNotEqual(
-            local_evidence.gate_input_identity(["pkg/alpha/src/lib.rs"], self.second),
+            local_evidence.path_identity(["pkg/alpha/src/lib.rs"], self.second),
             identity(self.plan(), alpha_second, self.second),
             "domain-tagged: never the plain input identity",
         )
@@ -1044,6 +1059,174 @@ ARTIFACT_DAMAGE = {
     "completion expired": lambda github: github.expire("100", _COMPLETION),
     "api down": lambda github: setattr(github, "broken", True),
 }
+
+
+class IdentitiesFileTests(HostedFixture):
+    """The scope job's identities document: written, read, and vouching for
+    what a run publishes."""
+
+    def document(self) -> dict:
+        return json.loads(self.identities_file(self.plan_file()).read_text(encoding="utf-8"))
+
+    def edited(self, edit) -> Path:
+        document = self.document()
+        edit(document)
+        path = self.root / "edited-identities.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return path
+
+    def published(self) -> list[str]:
+        collection = self.remote_collection("ubuntu-latest", self.second)
+        return sorted(o["cell"]["package"] for o in collection["observations"]) if collection else []
+
+    def test_every_planned_cell_is_stated_under_the_identity_the_verifier_computes(self) -> None:
+        plan = self.plan()
+        document = self.document()
+        self.assertEqual(
+            sorted((c["package"], c["environment"], c["gate"]) for c in plan["cells"]),
+            [(c["package"], c["environment"], c["gate"]) for c in document["cells"]],
+        )
+        self.assertEqual((self.second, schema.identity(schema.canonical(plan))),
+                         (document["head"], document["plan_digest"]))
+        for cell in document["cells"]:
+            self.assertEqual(
+                local_evidence.gate_input_identity(plan, cell["package"], cell["gate"], self.second),
+                cell["identity"],
+            )
+
+    def test_the_document_vouches_for_what_its_plan_recorded(self) -> None:
+        self.finish_cell("alpha", "ubuntu-latest")
+        code, errors = self.publish_run("100", "--identities", str(self.identities_file(self.plan_file())))
+        self.assertEqual((0, ["alpha"]), (code, self.published()), errors)
+
+    def refused(self, edit, message: str) -> None:
+        self.finish_cell("alpha", "ubuntu-latest")
+        code, errors = self.publish_run("100", "--identities", str(self.edited(edit)))
+        self.assertEqual((hosted_observations.EXIT_REJECTED, []), (code, self.published()), errors)
+        self.assertIn(message, errors)
+
+    def test_a_document_of_another_head_vouches_for_nothing(self) -> None:
+        self.refused(lambda d: d.update(head=self.first), f"describes head {self.first[:12]}")
+
+    def test_a_document_of_another_plan_vouches_for_nothing(self) -> None:
+        self.refused(lambda d: d.update(plan_digest="0" * 64), "describes plan 000000000000")
+
+    def test_another_identity_for_the_cell_is_refused(self) -> None:
+        self.refused(lambda d: [cell.update(identity="0" * 64) for cell in d["cells"]], "states 000000000000")
+
+    def test_a_cell_the_document_omits_is_withheld_and_the_rest_are_published(self) -> None:
+        self.finish_cell("alpha", "ubuntu-latest")
+        self.finish_cell("beta", "ubuntu-latest")
+        path = self.edited(lambda d: d.update(cells=[c for c in d["cells"] if c["package"] != "beta"]))
+        code, errors = self.publish_run("100", "--identities", str(path))
+        self.assertEqual((hosted_observations.EXIT_REJECTED, ["alpha"]), (code, self.published()), errors)
+        self.assertIn("states no identity for beta/ubuntu-latest/L1", errors)
+
+    def test_a_producer_records_nothing_for_a_cell_the_document_omits(self) -> None:
+        stage, completion_path = self.stage_cell("alpha", "ubuntu-latest")
+        code, out, errors = self.run_emit("alpha", "ubuntu-latest", stage, completion_path,
+                                          identities=self.edited(lambda d: d.update(cells=[])))
+        self.assertEqual((hosted_observations.EXIT_REFUSED, False), (code, out.exists()))
+        self.assertIn("states no identity for alpha/ubuntu-latest/L1", errors)
+
+    def test_an_earlier_attempts_observation_is_left_out_beside_a_current_one(self) -> None:
+        """Rerunning every job plans again; the first attempt's artifacts remain."""
+        self.finish_cell("beta", "ubuntu-latest")
+        again = self.plan()
+        again["base"] = self.second
+        plan = self.root / "again.json"
+        plan.write_text(schema.canonical(again), encoding="utf-8")
+        self.finish_cell("alpha", "ubuntu-latest", attempt=2, plan=plan)
+        code, errors = self.publish_run("100", "--identities", str(self.identities_file(plan)))
+        self.assertEqual((0, ["alpha"]), (code, self.published()), errors)
+
+    def test_one_runs_document_cannot_go_with_the_recovery_sweep(self) -> None:
+        code, errors = self.recover("--identities", str(self.identities_file(self.plan_file())))
+        self.assertEqual(hosted_observations.EXIT_REJECTED, code)
+        self.assertIn("--recent", errors)
+
+    def test_an_unreadable_document_publishes_nothing(self) -> None:
+        self.refused(lambda d: d.pop("cells"), "edited-identities.json: /cells is required")
+
+
+class IdentitiesReaderTests(unittest.TestCase):
+    """Every malformed identities document is refused at the member at fault."""
+
+    VALID = {
+        "schema_version": 1,
+        "head": "a" * 40,
+        "plan_digest": "b" * 64,
+        "cells": [
+            {"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "identity": "c" * 64},
+            {"package": "beta", "environment": "ubuntu-latest", "gate": "L1", "identity": "d" * 64},
+        ],
+    }
+
+    def read(self, content: bytes) -> hosted_observations.Identities:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "identities.json"
+            path.write_bytes(content)
+            return hosted_observations.load_identities(path)
+
+    def assert_refused(self, label: str, content: bytes, message: str) -> None:
+        with self.subTest(label), self.assertRaises(hosted_observations.HostedError) as refusal:
+            self.read(content)
+        self.assertIn(message, str(refusal.exception), label)
+
+    def test_the_unedited_document_reads(self) -> None:
+        read = self.read(json.dumps(self.VALID).encode())
+        self.assertEqual(("a" * 40, "b" * 64), (read.head, read.plan_digest))
+        self.assertEqual("d" * 64, read.cells[("beta", "ubuntu-latest", "L1")])
+        self.assertEqual({}, self.read(json.dumps({**self.VALID, "cells": []}).encode()).cells)
+
+    def test_a_malformed_member_is_refused_where_it_is(self) -> None:
+        cell = "/cells/1"
+        cases = [
+            ("schema_version", [None, "1", 1.0, True, 2], "/schema_version is "),
+            ("head", [None, 7, "", "A" * 40, "a" * 39], "/head is not a full Git object ID"),
+            ("plan_digest", [None, 7, "", "b" * 63], "/plan_digest is not a SHA-256"),
+            ("cells", [None, {}, "x"], "/cells must be a list"),
+        ]
+        for name, values, message in cases:
+            for value in values:
+                self.assert_refused(f"{name}={value!r}", json.dumps({**self.VALID, name: value}).encode(), message)
+            absent = {key: value for key, value in self.VALID.items() if key != name}
+            self.assert_refused(f"{name} absent", json.dumps(absent).encode(), f"/{name} is required")
+        for name in ("package", "environment", "gate", "identity"):
+            problem = "is not a SHA-256" if name == "identity" else "must be a non-empty string"
+            for value in (None, 7, "", ["x"]):
+                document = json.loads(json.dumps(self.VALID))
+                document["cells"][1][name] = value
+                self.assert_refused(f"{name}={value!r}", json.dumps(document).encode(), f"{cell}/{name} {problem}")
+            document = json.loads(json.dumps(self.VALID))
+            del document["cells"][1][name]
+            self.assert_refused(f"{name} absent", json.dumps(document).encode(), f"{cell}/{name} is required")
+        for label, entry in (("null", None), ("string", "x")):
+            document = {**self.VALID, "cells": [self.VALID["cells"][0], entry]}
+            self.assert_refused(f"a {label} cell", json.dumps(document).encode(), f"{cell} must be an object")
+
+    def test_unknown_unsorted_and_repeated_entries_are_refused(self) -> None:
+        first, second = self.VALID["cells"]
+        for label, document, message in (
+            ("unknown", {**self.VALID, "extra": 1}, "/extra is not a known member"),
+            ("unknown in a cell", {**self.VALID, "cells": [{**first, "extra": 1}]}, "/cells/0/extra is not a known member"),
+            ("unsorted", {**self.VALID, "cells": [second, first]}, "/cells/1 is out of order or repeated"),
+            ("repeated", {**self.VALID, "cells": [first, first]}, "/cells/1 is out of order or repeated"),
+        ):
+            self.assert_refused(label, json.dumps(document).encode(), message)
+
+    def test_a_document_that_is_not_one_strict_object_is_refused(self) -> None:
+        valid = json.dumps(self.VALID)
+        for label, content in (
+            ("empty", b""),
+            ("truncated", valid[:-1].encode()),
+            ("trailing", (valid + "{}").encode()),
+            ("duplicate key", valid.replace("{", '{"head": "x", ', 1).encode()),
+            ("nan", valid.replace('"schema_version": 1', '"schema_version": NaN').encode()),
+            ("not UTF-8", valid.encode().replace(b"alpha", b"\xff\xfe")),
+        ):
+            self.assert_refused(label, content, "identities.json: the document is unreadable")
+        self.assert_refused("a list", b"[]", "identities.json: the document must be an object")
 
 
 class DiscoveryTests(HostedFixture):

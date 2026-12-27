@@ -10,6 +10,7 @@ import {
   forecast,
   measureAccountUsage,
   percentile,
+  parseNote,
   percentiles,
   runInventory,
   walkNotesRef,
@@ -65,6 +66,20 @@ function sources(notes: NotesSnapshot, overrides: Partial<Sources> = {}): Source
 }
 
 const options = { days: 30, runs: 30 };
+
+describe("parseNote", () => {
+  it("measures a version-4 note's observations and leaves its command records out", () => {
+    const plain = collection(observation("one", "alpha", "pass", 10));
+    const note = JSON.stringify({ ...JSON.parse(plain), schema_version: 4, commands: [{ observation: {}, proof: {}, members: {} }] });
+    const measure = (text: string) => {
+      const parsed = parseNote(text, "ubuntu-latest", "h");
+      if (parsed.kind !== "collection") throw new Error(JSON.stringify(parsed));
+      return parsed.observations;
+    };
+    expect(measure(note)).toEqual(measure(plain).map((observation) => ({ ...observation, source_version: 4 })));
+    expect(parseNote(note.replace('"schema_version":4', '"schema_version":5'), "ubuntu-latest", "h").kind).toBe("unparseable");
+  });
+});
 
 describe("percentiles", () => {
   it("uses nearest rank on known inputs", () => {

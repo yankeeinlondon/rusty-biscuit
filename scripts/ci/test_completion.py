@@ -74,6 +74,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -412,6 +413,7 @@ class ValidatorHarness(unittest.TestCase):
         include_manifest: bool = True,
         write_backend_proofs: bool = True,
         manifest_text: str | None = None,
+        extra: tuple[str, ...] = (),
     ) -> tuple[int, str, Path]:
         """Run the real CLI the producer runs; return exit, stderr, --out path.
 
@@ -468,6 +470,7 @@ class ValidatorHarness(unittest.TestCase):
                 "1",
                 "--out",
                 str(out_path),
+                *extra,
             ],
             capture_output=True,
             text=True,
@@ -1632,6 +1635,26 @@ class WorkflowBoundaryTests(ValidatorHarness):
             **options,  # type: ignore[arg-type]
         )
 
+    def test_a_contract_carries_a_narrowed_cells_kind_and_selectors(self):
+        """The job hands these to the listing; a whole tier hands over nothing."""
+        whole = self.row_contract()
+        self.assertEqual(("", "", "[]"), tuple(whole[name] for name in ("test_filter", "filter_kind", "selectors")))
+        selectors = [{"binary_id": f"{self.PACKAGE}::l2", "match": "binary"}]
+        narrow = schema.selector_filter(selectors)
+        original = self.plan
+        self.addCleanup(setattr, self, "plan", original)
+        for members, kind, recorded in (
+            ({"test_filter": narrow, "filter_kind": "test-code", "selectors": selectors}, "test-code", selectors),
+            # A plan from before the kind existed narrowed for changed inputs only.
+            ({"test_filter": narrow}, "test-input", []),
+        ):
+            with self.subTest(kind=kind):
+                self.plan = json.loads(json.dumps(original))
+                self.l2_cell().update(members)
+                contract = self.row_contract()
+                self.assertEqual((narrow, kind), (contract["test_filter"], contract["filter_kind"]))
+                self.assertEqual(recorded, json.loads(contract["selectors"]))
+
     def test_the_plan_requires_only_the_hostable_backend_of_the_cell(self):
         self.assertEqual([], schema.validate_resolved_plan(self.plan))
         cell = self.l2_cell()
@@ -1760,6 +1783,16 @@ class ShippedSelectionTests(unittest.TestCase):
         other = "(binary_id(claudine::l1) & test(=docs::another))"
         self.assertTrue(self.narrowed_problems(shipped, other))
         self.assertTrue(self.narrowed_problems(self.tier_filter("L1", self.PACKAGE), self.NARROW))
+
+    def test_a_plans_narrowing_reaches_only_the_tiers_a_cell_can_narrow(self):
+        for tier in ("L1", "L2", "browser"):
+            with self.subTest(tier):
+                self.assertEqual(
+                    f"({self.tier_filter(tier)}) & ({self.NARROW})", self.tier_filter(tier, BISCUIT_TEST_NARROW=self.NARROW)
+                )
+        for tier in ("L3", "real", "sanity"):
+            with self.subTest(tier):
+                self.assertEqual(self.tier_filter(tier), self.tier_filter(tier, BISCUIT_TEST_NARROW=self.NARROW))
 
     def test_a_narrowing_does_not_excuse_a_wrong_tier_expression(self):
         wrong = f"(test(/(^|::)level2_/)) & ({self.NARROW})"
@@ -2206,6 +2239,345 @@ class ShippedListingProjectionTests(unittest.TestCase):
             "--message-format libtest-json",
             completed.stderr,
         )
+
+
+class CommandOnlyTests(ValidatorHarness):
+    """`--command-only`: one developer machine's Clippy run, for a lint cell
+    whose other suites CI may still owe."""
+
+    def lint_plan(self, **members: object) -> dict:
+        def suite(name: str, **extra: object) -> dict:
+            return {"name": name, "environment": "ubuntu-latest", "recipe": f"just {name}",
+                    "counts": None, "counts_reason": "a lint gate reports no test counts", **extra}
+
+        cell = cell_record(
+            gate="lint", target_kinds=[], compile_coverage_from="",
+            companions=[suite("docs"), suite("frontend"), suite("guard")], **members,
+        )
+        return plan_document(cells=[cell])
+
+    def certify(self, plan: dict, companions: dict, *extra: str) -> tuple[int, str, list | None]:
+        code, stderr, out = self.validate(
+            plan=plan, companions=companions, cell="claudine/ubuntu-latest/lint",
+            include_manifest=False, artifacts=self.root / "none", extra=extra,
+        )
+        record = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
+        return code, stderr, record
+
+    def test_the_record_lists_only_the_suites_that_passed(self) -> None:
+        results = {"docs": {"outcome": "success"}, "frontend": {"outcome": "failure"}}
+        plan = self.lint_plan()
+        code, stderr, record = self.certify(plan, results, "--command-only")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("ubuntu-latest", record["environment"])
+        self.assertEqual(["docs"], sorted(record["companions"]), record)
+        code, stderr, _ = self.certify(plan, results)
+        self.assertEqual(1, code, "CI's own cell still needs every suite")
+        self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_a_run_elsewhere_needs_the_plan_to_accept_it_and_keeps_its_own_name(self) -> None:
+        eligible = {"macos-latest": {"state": "eligible"},
+                    "windows-latest": {"state": "refused", "reason": "src/lib.rs:5: cfg(windows) differs"}}
+        plan = self.lint_plan(native_lint=eligible)
+        passed = {"docs": {"outcome": "success"}}
+        code, stderr, record = self.certify(plan, passed, "--command-only", "--ran-on", "macos-latest")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("macos-latest", record["environment"], "never rewritten as Linux")
+        self.assertNotIn("companions", record, "a suite's result elsewhere proves nothing for Linux")
+
+        for case, document, where, why in (
+            ("refused", plan, "windows-latest", "cfg(windows) differs"),
+            ("unlisted", plan, "wsl2-ubuntu", "accepts no lint"),
+            ("not a pull request", self.lint_plan(), "macos-latest", "accepts no lint"),
+            ("no Clippy", self.lint_plan(native_lint=eligible, companions_only=True), "macos-latest", "runs no Clippy"),
+        ):
+            with self.subTest(case):
+                (self.root / "completion.json").unlink(missing_ok=True)
+                code, stderr, record = self.certify(document, passed, "--command-only", "--ran-on", where)
+                self.assertNotEqual(0, code)
+                self.assertIn(why, stderr)
+                self.assertIsNone(record)
+
+    def test_the_flags_apply_to_a_lint_alone(self) -> None:
+        code, stderr, _ = self.validate(extra=("--command-only",))
+        self.assertNotEqual(0, code)
+        self.assertIn("runs no Clippy", stderr)
+        code, stderr, _ = self.validate(extra=("--ran-on", "macos-latest"))
+        self.assertEqual(2, code)
+        self.assertIn("--ran-on needs --command-only", stderr)
+
+
+class NarrowedCellTests(unittest.TestCase):
+    """What a narrowed cell's listing and backend proof must show.
+
+    One filter is the union of a cell's selectors, so nextest is content when
+    any of them matches; these rules look at each one.
+    """
+
+    LISTING = {
+        "tests": ["alpha::l1::plain", "alpha::l1::cases::case_1", "alpha::l1::cases::case_2"],
+        "ignored": ["alpha::l1::parked"],
+        "excluded": [],
+        "binaries": ["alpha::l1"],
+    }
+
+    def problems(self, *selectors: dict, **listing: object) -> list[str]:
+        return completion.selector_problems({**self.LISTING, **listing}, list(selectors))
+
+    def test_a_selector_that_selected_a_test_is_satisfied(self) -> None:
+        for selector in (
+            {"binary_id": "alpha::l1", "match": "exact", "test": "plain"},
+            {"binary_id": "alpha::l1", "match": "family", "test": "cases"},
+            {"binary_id": "alpha::l1", "match": "family", "test": "plain"},
+            {"binary_id": "alpha::l1", "match": "binary"},
+        ):
+            with self.subTest(selector):
+                self.assertEqual([], self.problems(selector))
+
+    def test_a_selector_that_selected_nothing_is_refused_beside_ones_that_did(self) -> None:
+        good = {"binary_id": "alpha::l1", "match": "exact", "test": "plain"}
+        for why, selector in (
+            ("misspelled", {"binary_id": "alpha::l1", "match": "exact", "test": "plian"}),
+            ("a parameterized test is a family, not one name", {"binary_id": "alpha::l1", "match": "exact", "test": "cases"}),
+            ("a prefix of a name is not its family", {"binary_id": "alpha::l1", "match": "family", "test": "cas"}),
+            ("another binary", {"binary_id": "alpha::l2", "match": "exact", "test": "plain"}),
+            ("a module path is not a binary", {"binary_id": "alpha", "match": "family", "test": "l1"}),
+            ("a binary with no selected test", {"binary_id": "alpha", "match": "binary"}),
+        ):
+            with self.subTest(why):
+                problems = self.problems(good, selector)
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn("completion-selector-unmatched", problems[0])
+
+    def test_an_ignored_test_is_named_as_the_reason(self) -> None:
+        (problem,) = self.problems({"binary_id": "alpha::l1", "match": "exact", "test": "parked"})
+        self.assertIn("#[ignore]d", problem)
+
+    def test_a_listing_without_binaries_cannot_prove_a_selector(self) -> None:
+        for binaries in (None, "alpha::l1"):
+            with self.subTest(binaries):
+                (problem,) = self.problems({"binary_id": "alpha::l1", "match": "binary"}, binaries=binaries)
+                self.assertIn("completion-manifest-provenance", problem)
+
+    def test_the_listing_records_the_selectors_the_plan_named(self) -> None:
+        selectors = [{"binary_id": "alpha::l1", "match": "binary"}]
+        narrow = schema.selector_filter(selectors)
+        cell = {"environment": "ubuntu-latest", "gate": "L1", "profile": "ci", "package": "alpha",
+                "test_filter": narrow, "filter_kind": "test-code", "selectors": selectors}
+        selection = {"filter": f"({TIER_SELECTIONS['L1']}) & ({narrow})", "profile": "ci", "test_args": ""}
+        self.assertEqual([], completion.selection_problems({**selection, "selectors": selectors}, cell))
+        for recorded in ({}, {"selectors": []}, {"selectors": [{"binary_id": "alpha::l2", "match": "binary"}]}):
+            with self.subTest(recorded):
+                (problem,) = completion.selection_problems({**selection, **recorded}, cell)
+                self.assertIn("the listing recorded selectors", problem)
+
+    def test_the_selector_question_answers_without_a_record(self) -> None:
+        """What `just ci-local` asks before it runs a narrowed cell."""
+        with tempfile.TemporaryDirectory(prefix="completion-selectors-") as temporary:
+            manifest = Path(temporary) / "listing.json"
+
+            def ask(selectors: str, document: str | None = None) -> tuple[int, str]:
+                manifest.write_text(document or json.dumps({"packages": {"alpha": self.LISTING}}), encoding="utf-8")
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    code = completion.main(["selectors", "--package", "alpha", "--expected-manifest", str(manifest),
+                                            "--selectors", selectors])
+                return code, errors.getvalue()
+
+            binary = self.LISTING["binaries"][0]
+            self.assertEqual((0, ""), ask(json.dumps([{"binary_id": binary, "match": "binary"}])))
+            code, said = ask(json.dumps([{"binary_id": binary, "match": "binary"},
+                                         {"binary_id": binary, "match": "exact", "test": "renamed"}]))
+            self.assertEqual(1, code)
+            self.assertIn(f"completion-selector-unmatched: the plan selected {binary}::renamed", said)
+            for selectors, document in (("[", None), ("[1]", None), ("[]", "{}"), ("[]", "[]"), ("[]", "not JSON")):
+                with self.subTest(selectors=selectors, document=document):
+                    code, said = ask(selectors, document)
+                    self.assertEqual(2, code)
+                    self.assertTrue(said)
+
+    def test_a_backend_no_selected_test_uses_is_owed_only_by_a_whole_tier(self) -> None:
+        whole = {"package": "alpha", "environment": "ubuntu-latest", "gate": "L2", "backends": ["tmux"]}
+        narrowed = {**whole, "test_filter": "(binary_id(=alpha::l2))"}
+        unused = backend_proofs_document([], ["tmux"])
+        self.assertEqual([], completion.backend_problems(narrowed, unused))
+        self.assertEqual(1, len(completion.backend_problems(whole, unused)))
+        # No verdict at all is a producer that never ran the check.
+        for proofs in (None, {}, {"tmux": None}, {"tmux": {}}, {"tmux": {"proven": None}}):
+            with self.subTest(proofs):
+                self.assertEqual(1, len(completion.backend_problems(narrowed, proofs)))
+
+
+#: Every tier's tests in one binary, with no terminal or browser behind any of
+#: them, so running the L2 and browser recipes opens no window.
+NARROWED_TESTS = """\
+mod tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+mod level2_tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+mod browser_tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+"""
+
+
+@tool_guard.requires_tools(
+    "just",
+    "cargo",
+    "jq",
+    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+    detail="Each tier's recipe runs over a real crate.",
+)
+class NarrowedRecipeTests(unittest.TestCase):
+    """A narrowed cell through `_expected_manifest`, its tier's recipe, and `completion.py`."""
+
+    #: Tier → its recipe and the module its tests live in.
+    TIERS = {
+        "L1": ("_test", "tier"),
+        "L2": ("_test_l2", "level2_tier"),
+        "browser": ("_test_browser", "browser_tier"),
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="completion-narrowed-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+        for relative, content in {
+            "Cargo.toml": '[package]\nname = "narrowed-probe"\nversion = "0.0.0"\n'
+                          'edition = "2021"\npublish = false\n\n[workspace]\n',
+            "src/lib.rs": "",
+            "tests/probe.rs": NARROWED_TESTS,
+            ".config/nextest.toml": '[profile.ci.junit]\npath = "test-results.xml"\n',
+        }.items():
+            (cls.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (cls.root / relative).write_text(content, encoding="utf-8")
+        subprocess.run(
+            ["cargo", "nextest", "run", "--no-run", "--manifest-path", str(cls.root / "Cargo.toml"),
+             "--target-dir", str(cls.root / "target")],
+            capture_output=True, text=True, timeout=900, cwd=cls.root, check=True,
+            env={**os.environ, "NEXTEST_PROFILE": "ci"},
+        )
+
+    def produce(self, tier: str, *selectors: tuple[str, str]) -> dict:
+        """List, run, and certify `tier` narrowed to `(match, test)` selectors."""
+        recipe, module = self.TIERS[tier]
+        backends = ["tmux"] if tier == "L2" else []
+        planned = [
+            {"binary_id": "narrowed-probe::probe", "match": match, "test": f"{module}::{test}"}
+            for match, test in sorted(selectors, key=lambda selector: selector[1])
+        ]
+        narrow = schema.selector_filter(planned)
+        stage = Path(tempfile.mkdtemp(prefix=f"stage-{tier}-", dir=self.root))
+        environment = {
+            **os.environ,
+            "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+            "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+            "BISCUIT_JUNIT_TARGET_DIR": str(self.root / "target"),
+            "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+            "BISCUIT_SLOW_TESTS": "off",
+            # More than one thread never opens the shared terminal pane.
+            "BISCUIT_L2_THREADS": "2",
+            # Every planned L2 cell requires a backend; no test here drives one.
+            "BISCUIT_TEST_REQUIRED_BACKENDS": ",".join(backends),
+            "BISCUIT_TEST_NARROW": narrow,
+            "BISCUIT_TEST_SELECTORS": json.dumps(planned),
+            "NEXTEST_PROFILE": "ci",
+        }
+
+        def just(*arguments: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                # Forward slashes: the recipe re-reads its arguments through bash.
+                ["just", *arguments, "--manifest-path", (self.root / "Cargo.toml").as_posix(),
+                 "--target-dir", (self.root / "target").as_posix()],
+                capture_output=True, text=True, timeout=300, cwd=ROOT, env=environment,
+            )
+
+        listing = just("_expected_manifest", tier, "narrowed-probe")
+        self.assertEqual(0, listing.returncode, listing.stdout + listing.stderr)
+        run = just(recipe, "narrowed-probe")
+        plan = plan_document(
+            packages=[package_record(package="narrowed-probe", area="probe")],
+            areas=[{"area": "probe", "selection_reason": "fixture", "packages": ["narrowed-probe"],
+                    "execution_path": "rows"}],
+            cells=[cell_record(package="narrowed-probe", area="probe", gate=tier, test_filter=narrow,
+                               filter_kind="test-code", selectors=planned,
+                               **({"backends": backends} if backends else {}))],
+        )
+        (stage / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        manifest = json.loads((stage / f"expected-{tier}.json").read_text(encoding="utf-8"))
+        verdict = subprocess.run(
+            [sys.executable, str(COMPLETION), "--plan", str(stage / "plan.json"),
+             "--cell", f"narrowed-probe/ubuntu-latest/{tier}",
+             "--expected-manifest", str(stage / f"expected-{tier}.json"), "--artifacts", str(stage),
+             "--target", manifest["target"], "--run", "77", "--attempt", "1", "--out", str(stage / "completion.json"),
+             *(["--backend-proofs", str(stage / "backend-proofs.json")] if backends else [])],
+            capture_output=True, text=True, timeout=120, cwd=ROOT,
+        )
+        report = stage / tier / "narrowed-probe.xml"
+        ran = sorted(re.findall(r'<testcase name="([^"]+)"', report.read_text(encoding="utf-8"))) if report.is_file() else []
+        record = stage / "completion.json"
+        return {
+            "exit": run.returncode, "output": run.stdout + run.stderr, "ran": ran, "module": module,
+            "certified": verdict.returncode == 0, "refusal": verdict.stdout + verdict.stderr,
+            "record": json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None,
+        }
+
+    def selected_tests_alone_run_and_complete(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "plain"), ("family", "cases"))
+        self.assertEqual(0, result["exit"], result["output"])
+        module = result["module"]
+        self.assertEqual([f"{module}::cases::case_1", f"{module}::cases::case_2", f"{module}::plain"], result["ran"])
+        self.assertTrue(result["certified"], result["refusal"])
+        self.assertTrue(result["record"]["complete"])
+
+    def one_missing_selector_refuses_the_record(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "plain"), ("exact", "renamed_since"))
+        self.assertEqual(0, result["exit"], "nextest is satisfied by the selector that matched")
+        self.assertFalse(result["certified"])
+        self.assertIn("completion-selector-unmatched", result["refusal"])
+        self.assertIn("renamed_since", result["refusal"])
+        self.assertIsNone(result["record"])
+
+    def selecting_nothing_fails_the_gate(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "renamed_since"))
+        self.assertNotEqual(0, result["exit"], result["output"])
+        self.assertIn("no tests to run", result["output"])
+        self.assertFalse(result["certified"])
+
+    def test_an_l1_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("L1")
+
+    def test_an_l2_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("L2")
+
+    def test_a_browser_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("browser")
+
+    def test_an_l1_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("L1")
+
+    def test_an_l2_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("L2")
+
+    def test_a_browser_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("browser")
+
+    def test_an_l1_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("L1")
+
+    def test_an_l2_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("L2")
+
+    def test_a_browser_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("browser")
 
 
 class AuditEndToEndTests(unittest.TestCase):

@@ -139,15 +139,15 @@ fn blocking_object(evidence: &BlockingEvidence, mut entry: Object) -> Object {
 /// check-by-L1 substitution). With it (a reporting plan), it is the
 /// evidence of every accepted decision, in request order: the final
 /// per-cell answer, including accepted lint and check cells, which the
-/// planner applies as given.
+/// planner applies as given. A partial lint credit
+/// ([`super::COMMAND_PASS`]) is listed too.
 pub fn accepted_json(result: &VerificationResult) -> Json {
     if result.decided_acceptance {
         return Json::Array(
             result
                 .decisions
                 .iter()
-                .filter(|decision| decision.state == CellState::Accepted)
-                .map(|decision| Json::Object(decision.evidence.clone().expect("an accepted decision carries its evidence")))
+                .filter_map(|decision| decision.evidence.clone().map(Json::Object))
                 .collect(),
         );
     }

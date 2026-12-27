@@ -322,6 +322,19 @@ pub fn unproven_backends(
         .collect()
 }
 
+/// [`unproven_backends`] of a run narrowed to selected tests, which leaves out
+/// a backend that `records` never mentions: no selected test asked for it.
+/// One a test asked for and did not get is still unproven.
+#[must_use]
+pub fn unproven_backends_asked_for(
+    required: &BTreeSet<Backend>,
+    records: &[ExecutionRecord],
+) -> BTreeSet<Backend> {
+    let mut unproven = unproven_backends(required, records);
+    unproven.retain(|backend| records.iter().any(|record| record.backend == backend.as_str()));
+    unproven
+}
+
 /// Count records for `backend` with each decision, as `(run, skip, panic)`.
 #[must_use]
 pub fn decision_counts(backend: Backend, records: &[ExecutionRecord]) -> (usize, usize, usize) {

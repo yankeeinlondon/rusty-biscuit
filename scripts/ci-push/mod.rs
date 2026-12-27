@@ -317,7 +317,7 @@ impl fmt::Display for WithholdReason {
                 "the local run wrote no plan, so what it ran cannot be tied to the outgoing tree"
             }
             WithholdReason::EmptyManifest => {
-                "the run staged no L1/L2 report and no maintenance check result: every recordable cell was already covered by prior evidence, or none was planned for this host"
+                "the run staged no test report, maintenance check result, lint, or check to record: prior evidence already covered every such cell, or none was planned for this host"
             }
             WithholdReason::Incomplete => {
                 "a process outside the gates still held their output when they ended, so the run is not known to be complete"
@@ -833,8 +833,15 @@ fn run_gates(
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
     }
 
-    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes && flow.bucket.activation().writes() {
-        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
+    // A Git note carries lint commands and no other proof; a bucket bundle
+    // cites the listings and companion results too.
+    let staged = match flow.bucket.authority() {
+        Authority::Notes => Some("commands"),
+        _ if flow.bucket.activation().writes() => Some("1"),
+        _ => None,
+    };
+    if let Some(staged) = staged.filter(|_| plan_in.is_some()) {
+        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), staged.into()));
     }
 
     // Only a run of the reviewed plan can earn reuse, so only it is

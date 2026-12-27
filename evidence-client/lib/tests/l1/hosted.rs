@@ -1257,6 +1257,7 @@ impl Attempt {
         std::fs::create_dir_all(temp.path().join("checkout")).expect("checkout");
         let request = BeginRequest {
             plan: proof_plan(),
+            native_environment: None,
             cells: vec![CellKey { package: "alpha".into(), environment: environment.into(), gate: gate.into() }],
             mode,
             checkout: temp.path().join("checkout"),
@@ -1588,6 +1589,7 @@ impl CompanionAttempt {
         let key = CellKey { package: "alpha".into(), environment: environment.into(), gate: "L1".into() };
         let request = BeginRequest {
             plan: companion_plan(),
+            native_environment: None,
             cells: vec![key.clone()],
             mode: ExecutionMode::Native,
             checkout: temp.path().join("checkout"),
@@ -1798,7 +1800,7 @@ fn a_bash_only_proof_still_binds_its_checkout_and_selection() {
         ("ubuntu-latest", "execution-checkout", |proof| proof.checkout.after.tracked = Check::Fail),
         ("ubuntu-latest", "execution-filter", |proof| {
             if let evidence_client::contracts::Selection::Tests { filter, .. } = &mut proof.coverage.selection {
-                *filter = Some("test(=one)".into());
+                *filter = Some(crate::common::test_input("test(=one)"));
             }
         }),
     ]);

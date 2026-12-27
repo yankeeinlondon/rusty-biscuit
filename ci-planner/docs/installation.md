@@ -174,9 +174,9 @@ from that release and never edited by hand.
   "provenance": {"name": "distribution-provenance.json", "sha256": "<64 hex>"},
   "compatibility": {
     "kind": "ci_planner_compatibility", "schema_version": 1, "planner_version": "0.1.0",
-    "plan_read": [10, 11], "plan_write": [10, 11], "plan_default_write": 10,
+    "plan_read": [10, 11, 12, 13, 14, 15], "plan_write": [10, 11, 12, 13, 14, 15], "plan_default_write": 14,
     "context_version": 1, "envelope_version": 1, "conflict_version": 1, "inbox_protocol": 2,
-    "gate_input_policy_version": 1, "gate_input_policy_sha256": "<64 hex>",
+    "gate_input_policy_version": 2, "gate_input_policy_sha256": "<64 hex>",
     "build_key_version": 1, "implementation_sha256": "<64 hex>"
   },
   "assets": {

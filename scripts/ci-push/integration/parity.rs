@@ -205,6 +205,7 @@ fn as_the_recipe_reads(plan: &Value, package: &str, environment: &str) -> Value 
         "commit": cell["evidence"]["evidence"]["commit"],
         "build": cell["build"],
         "test_filter": cell["test_filter"],
+        "filter_kind": cell["filter_kind"],
     })
 }
 
@@ -476,6 +477,33 @@ fn a_docs_only_follow_up_skips_the_cells_prior_evidence_covers() {
     run.assert_says("Running pre-push validation from the reviewed plan");
     run.assert_says(&format!("gate-inputs-changed: beta/{}/L1", fixture.environment));
     assert_reuses_alpha_from(&fixture, head_a);
+}
+
+/// The review narrows a package whose only change is test code, and states
+/// each package's refined inputs, as the plan CI calculates for the same
+/// commits does.
+#[test]
+fn a_review_narrows_a_test_only_change_as_ci_does() {
+    let fixture = Evidence::new();
+    fixture.follow_up("pkg/beta/tests/extra.rs", "#[test]\nfn extra() {\n    assert!(true);\n}\n");
+    fixture.capture_gate();
+
+    let run = fixture.push_feature(Some("strict"));
+
+    run.assert_exit(0);
+    let fed = fixture.fed_plan();
+    let l1 = |package: &str| {
+        let cells = fed["cells"].as_array().unwrap();
+        cells.iter().find(|cell| cell["package"] == package && cell["gate"] == "L1").unwrap_or_else(|| panic!("{fed:#}"))
+    };
+    let narrowed = l1("beta");
+    assert_eq!(narrowed["filter_kind"], json!("test-code"), "{narrowed:#}");
+    // The fixture's `src/lib.rs` is not Rust, so the search is not complete.
+    assert_eq!(narrowed["selectors"], json!([{"binary_id": "beta::extra", "match": "binary"}]), "{narrowed:#}");
+    assert!(l1("alpha").get("test_filter").is_none(), "alpha changed its source");
+    for package in fed["packages"].as_array().unwrap() {
+        assert!(package["input_exclusions"].is_array(), "{package:#}");
+    }
 }
 
 /// The plan the gates were fed reuses alpha's L1 cell from `commit`'s

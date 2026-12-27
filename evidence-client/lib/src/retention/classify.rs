@@ -42,7 +42,8 @@ struct Member<'a> {
     /// The hosted run that produced it, with its test filter (a record's
     /// input key already fixes the cell and coverage; the filter is kept so
     /// the rule reads as the resolver's).
-    hosted: Option<(HostedRun<'a>, Option<&'a Json>)>,
+    /// The hosted run and the cell's `test_filter` and `filter_kind`.
+    hosted: Option<(HostedRun<'a>, [Option<&'a Json>; 2])>,
 }
 
 /// The observations of `record`, with their retry chains.
@@ -62,7 +63,7 @@ fn members(record: &CellRecord) -> Vec<Member<'_>> {
                 complete: observation.completion() == "complete"
                     && observation.run_completion() == "complete",
                 retries: chain(observation.retry_of(), &links),
-                hosted: HostedRun::of_observation(observation).map(|run| (run, observation.cell().get("test_filter"))),
+                hosted: HostedRun::of_observation(observation).map(|run| (run, ["test_filter", "filter_kind"].map(|name| observation.cell().get(name)))),
             });
         }
     }
@@ -80,7 +81,7 @@ fn members(record: &CellRecord) -> Vec<Member<'_>> {
                 pass: body.outcome == "pass",
                 complete: true,
                 retries: chain(body.retry_of.as_deref(), &links),
-                hosted: HostedRun::of_command(body).map(|run| (run, None)),
+                hosted: HostedRun::of_command(body).map(|run| (run, [None, None])),
             });
         }
     }

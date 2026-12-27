@@ -77,6 +77,9 @@
 //!   does, with the planner library this package links: the projection on
 //!   stdout, or the refusal on stderr and exit 1 (the `ci-local` recipe's
 //!   carried-plan call, which a test has no built `ci-planner` for).
+//! - `notes_helper`: answer `notes-helper` as `ci-planner notes-helper` does,
+//!   over this process's stdin and stdout (the gate-input identities
+//!   `local_evidence.py` asks for); any other argv falls through.
 //! - `exit`: the exit code (default 0).
 
 use std::collections::BTreeMap;
@@ -128,6 +131,8 @@ struct Behavior {
     hang: bool,
     #[serde(default)]
     project_plan: bool,
+    #[serde(default)]
+    notes_helper: bool,
     #[serde(default)]
     exit: u8,
     #[serde(default)]
@@ -289,10 +294,24 @@ fn act(exe: &Path, behavior: &Behavior, argv: &[String], stdin: Option<&[u8]>) -
     if behavior.hang {
         hang();
     }
+    if behavior.notes_helper && argv == ["notes-helper"] {
+        return notes_helper();
+    }
     if behavior.project_plan {
         return project_plan(argv);
     }
     ExitCode::from(behavior.exit)
+}
+
+fn notes_helper() -> ExitCode {
+    let root = std::env::current_dir().expect("the helper runs in the checkout");
+    match ci_planner::notes::serve(&root, std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ci-planner: error: {error}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn project_plan(argv: &[String]) -> ExitCode {

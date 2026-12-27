@@ -15,7 +15,7 @@ use evidence_client::plan_contract::{
     release_verdict_problems, reporting_mode, validate_anchor_input, validate_resolved_plan,
 };
 
-/// `test_schema.plan()`, the Python suite's valid version-12 fixture, as
+/// The version-12 plan of `test_schema.plan()`, as
 /// `json.dumps` writes it (member order is significant to messages that
 /// render a whole object).
 const FIXTURE: &str = r#"{"schema_version":12,"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","change_class":"package","change_inventory":{"diff_available":true,"paths":{"configuration":[],"documentation":[],"source":["claudine/lib/src/lib.rs"],"other":[]},"counts":{"configuration":0,"documentation":0,"source":1,"other":0,"total":1},"deleted":[]},"full_scope":false,"full_scope_gates":[],"areas":[{"area":"claudine","selection_reason":"source change under claudine/","packages":["claudine"],"execution_path":"rows"}],"packages":[{"package":"claudine","area":"claudine","selection_reason":"source change in claudine/lib/src/lib.rs","gates":["lint","check","L1"],"targets":["lib","test"],"tiers":["L1"],"test_args":"","check_args":"-p claudine","l2_backends":[],"runner_tools":[],"archive_includes":[],"sidecars":[],"companion_suites":[],"l1_include_slow":false,"native":{}}],"source_packages":["claudine"],"reverse_dependencies":["claudine-cli"],"environments":[{"name":"ubuntu-latest","runner":"ubuntu-latest","native_key":"ubuntu-latest","capabilities":{"tmux":true,"headless_browser":true,"node_pnpm":true,"archive_only":false}},{"name":"windows-latest","runner":"windows-latest","native_key":"windows-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"macos-latest","runner":"macos-latest","native_key":"macos-latest","capabilities":{"tmux":true,"headless_browser":false,"node_pnpm":false,"archive_only":false}},{"name":"wsl2-ubuntu","runner":"windows-latest","native_key":"ubuntu-latest","capabilities":{"tmux":false,"headless_browser":false,"node_pnpm":false,"archive_only":true}}],"cells":[{"package":"claudine","area":"claudine","environment":"ubuntu-latest","gate":"L1","execution":"execute","origin":"ci","state":"pending","reusable":true,"target_kinds":["lib","test"],"compile_coverage_from":"L1","selection_reason":"source package on a required environment","build":"0123456789abcdef","profile":"ci"}],"builds":[{"key":"0123456789abcdef","package":"claudine","producer":"ubuntu-latest","artifact":"build-claudine-ubuntu-latest-0123456789abcdef","compatible_environments":["ubuntu-latest"],"compatibility_reason":"x86_64-unknown-linux-gnu archive produced on ubuntu-latest","consumers":[{"environment":"ubuntu-latest","gate":"L1"}],"identity":{"source_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","lockfile":"fedcba9876543210","rust":"1.97.1","nextest":"latest","host":"x86_64-unknown-linux-gnu","target":"x86_64-unknown-linux-gnu","profile":"test","rustflags":"","cargo_config":[],"linker":"cc","archive_format":"tar.zst","package":"claudine","target_kinds":["lib","test"],"features":"","native":[],"archive_includes":[],"sidecars":[]}}],"accepted_evidence":[],"skip_policy":{"source":".github/ci/ci-baseline.toml","content_hash":"0123456789abcdef","entries":[]},"policy_gaps":[],"prohibited_cells":[],"job_estimate":3,"preflight_os":["ubuntu-latest"],"preflight_reason":"package-local change","flags":{}}"#;
@@ -528,11 +528,11 @@ fn frozen_plan_mutations_name_their_rule() {
     check(
         "unknown schema version",
         &frozen,
-        &[(r#"set"#, r#"/schema_version"#, r#"14"#)],
+        &[(r#"set"#, r#"/schema_version"#, r#"16"#)],
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 14, this tool writes 12 and reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version 16, this tool writes 14 and reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
     check(
@@ -552,7 +552,7 @@ fn frozen_plan_mutations_name_their_rule() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 8, this tool writes 12 and reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version 8, this tool writes 14 and reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
     check(
@@ -562,7 +562,7 @@ fn frozen_plan_mutations_name_their_rule() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version True, this tool writes 12 and reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version True, this tool writes 14 and reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
 }
@@ -586,7 +586,7 @@ fn document_shape_refusals_match_schema_py() {
         "2026-11-25",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 99, this tool writes 12 and reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version 99, this tool writes 14 and reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
     check(
@@ -1420,7 +1420,7 @@ fn reporting_generation_refusals_match_schema_py() {
         "2026-11-21",
         false,
         &[
-            r#"unknown-schema-version: resolved plan is version 9, this tool writes 12 and reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version 9, this tool writes 14 and reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
     check(
@@ -1559,7 +1559,7 @@ fn reporting_generation_refusals_match_schema_py() {
         "2026-11-21",
         true,
         &[
-            r#"malformed-receipt: cell alpha/macos-latest/L1 carries blocking_evidence, which only versions 10 and 11 define"#,
+            r#"malformed-receipt: cell alpha/macos-latest/L1 carries blocking_evidence, which no version before 10 defines"#,
         ],
     );
 }
@@ -1912,7 +1912,7 @@ fn plan_generation_refusals_match_schema_py() {
         r#"{"schema_version": 9}"#,
         &[],
         &[
-            r#"unknown-schema-version: resolved plan is version 9, this tool reads 10, 11, 12, 13"#,
+            r#"unknown-schema-version: resolved plan is version 9, this tool reads 10, 11, 12, 13, 14, 15"#,
         ],
     );
     check_direct(
@@ -2171,7 +2171,7 @@ mod maintenance_generations {
     use evidence_client::plan_contract::coverage::component_contract;
     use evidence_client::plan_contract::fields::MAINTENANCE_PLAN_SHAPES;
 
-    const DEFINES: &str = "which only versions 12 and 13 define";
+    const DEFINES: &str = "which no version before 12 defines";
     const GAP: &str = r#"{"capability":"cargo_toolchain","governed":true,"policy":".github/ci/environments.json","owner":"@o","reason":"no Rust toolchain in the guest","expiry":"2027-01-31"}"#;
     const RETIRED_SCOPE: &str = r#"{"selected":"never read"}"#;
 
@@ -2315,6 +2315,61 @@ mod maintenance_generations {
             .iter()
             .map(|(location, members)| ((*location).to_owned(), members.iter().map(|member| (*member).to_owned()).collect()))
             .collect();
+        assert_eq!(ported, shipped);
+    }
+}
+
+mod refined_generations {
+    use super::{PolicyDate, edit, read, validate_resolved_plan};
+    use evidence_client::canonical::{Json, Object};
+    use evidence_client::plan_contract::fields::REFINED_PLAN_SHAPES;
+
+    fn member<'a>(object: &'a Object, name: &str) -> &'a Json {
+        object.get(name).unwrap_or_else(|| panic!("no member {name}"))
+    }
+
+    fn text<'a>(object: &'a Object, name: &str) -> &'a str {
+        member(object, name).as_str().expect("text")
+    }
+
+    /// `test_schema.RefinedPlanTests` replays the same file, so the two
+    /// validators cannot differ on a case or in its text.
+    #[test]
+    fn each_case_is_judged_as_the_shared_file_states() {
+        let fixture = read(&biscuit_test_harness::manifest_dir!().join("../../scripts/ci/fixtures/resolved-plan/refined-plan-cases.json"));
+        let fixture = fixture.as_object().expect("an object");
+        let judged = PolicyDate::parse(text(fixture, "judged")).expect("a date");
+        let cases = member(fixture, "cases").as_array().expect("cases");
+        assert!(cases.len() > 80, "the file lost cases: {}", cases.len());
+        for case in cases {
+            let case = case.as_object().expect("a case");
+            let mut document = member(fixture, "plan").clone();
+            for change in member(case, "edits").as_array().expect("edits") {
+                let change = change.as_object().expect("an edit");
+                let value = change.get("value").map(evidence_client::canonical::canonical);
+                document = edit(&document, &[(text(change, "op"), text(change, "at"), value.as_deref().unwrap_or_default())]);
+            }
+            let expected: Vec<&str> =
+                member(case, "problems").as_array().expect("problems").iter().map(|problem| problem.as_str().expect("text")).collect();
+            assert_eq!(validate_resolved_plan(&document, judged, false), expected, "{}", text(case, "name"));
+        }
+    }
+
+    #[test]
+    fn the_shape_table_is_the_contract_artifacts() {
+        let contract = read(&biscuit_test_harness::manifest_dir!().join("../../.github/ci/schemas/contract.json"));
+        let plan = member(contract.as_object().expect("an object"), "resolved_plan").as_object().expect("an object");
+        let shipped: Vec<(String, Vec<&str>)> = member(plan, "refined_shapes")
+            .as_object()
+            .expect("an object")
+            .iter()
+            .map(|(location, members)| {
+                let members = members.as_array().expect("a list").iter().map(|member| member.as_str().expect("text"));
+                (location.to_string_lossy(), members.collect())
+            })
+            .collect();
+        let ported: Vec<(String, Vec<&str>)> =
+            REFINED_PLAN_SHAPES.iter().map(|(location, members)| ((*location).to_owned(), members.to_vec())).collect();
         assert_eq!(ported, shipped);
     }
 }

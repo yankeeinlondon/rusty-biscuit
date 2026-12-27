@@ -459,6 +459,38 @@ pub(super) fn ordinal(year: i64, month: i64, day: i64) -> i64 {
     days + day
 }
 
+/// Whether `record`'s filter selects tests by what they compile. A record
+/// without a `filter_kind` was narrowed to tests that read a changed file.
+pub(super) fn is_test_code(record: &Object) -> bool {
+    is(record.get("filter_kind"), "test-code")
+}
+
+/// What `record`'s filter may narrow, and how a message says so
+/// (`schema.filterable_gates`).
+pub(super) struct Narrowable {
+    pub gates: &'static [&'static str],
+    pub name: &'static str,
+    pub phrase: &'static str,
+}
+
+impl Narrowable {
+    pub fn of(record: &Object) -> Self {
+        if is_test_code(record) {
+            Self {
+                gates: super::fields::BUILD_GATES,
+                name: "test-code test_filter",
+                phrase: "an L1, L2 or browser",
+            }
+        } else {
+            Self {
+                gates: &["L1"],
+                name: "test_filter",
+                phrase: "an L1",
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

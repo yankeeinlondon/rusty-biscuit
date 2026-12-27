@@ -49,8 +49,8 @@ The source is `canonical_main`, `local_cache`, or `unavailable`. The
 ## The activation decision
 
 Run `evidence-client activation` to learn which generations this binary
-must plan and write: the previous ones (resolved-plan 10, version-1 cell
-records and hosted envelopes) or the attempt-proof ones (resolved-plan 11,
+must plan and write: the previous ones (resolved-plan 14, version-1 cell
+records and hosted envelopes) or the attempt-proof ones (resolved-plan 15,
 version-2 records and envelopes). The decision combines canonical main's
 authority, the trusted pin committed on main, and this binary's own
 generation table; the rule is in
@@ -72,9 +72,9 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
   for every decision. There is no `--output` flag.
 
 ```json
-{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":13,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
-{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
-{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
+{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":15,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
+{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":14,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":14,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
 ```
 
 | Field | Meaning |
@@ -83,7 +83,7 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
 | `reason` | `authority-notes`, `authority-paused`, `pin-absent`, `pin-unread`, `pin-invalid`, `pin-not-capable`, `runtime-not-capable`, or `enabled`. |
 | `detail` | One sentence for a person. It never names a host path or a credential. |
 | `authority` | The authority the decision used. |
-| `plan_generation` | The resolved-plan version to write: 11 when `active`, otherwise 10. |
+| `plan_generation` | The resolved-plan version to write: 15 when `active`, otherwise 14. |
 | `proof_writes` | The `capture finish --proof-writes` value: `attempt-proof` when `active`, otherwise `legacy`. |
 | `envelope_version` | The `hosted emit --envelope-version` value: 2 when `active`, otherwise 1. |
 | `credit` | `false` only when `refused`: reuse no evidence, so every planned cell executes. |
@@ -116,7 +116,7 @@ one JSON value, and projects the result.
   key set, types, and values. When the binary cannot start, exits nonzero
   (an older client without the command exits 2), or prints anything else,
   it prints a decision with reason `client-unavailable`, the error as
-  `detail`, plan generation 12, and authority `paused` unless `--authority`
+  `detail`, plan generation 14, and authority `paused` unless `--authority`
   named one. It is `legacy`, with `credit` and `writes` true, only where the
   rule answers without reading the runtime: `--authority notes`,
   `--authority paused`, and `--authority r2` without `--pin`. Every other
@@ -256,7 +256,7 @@ the decision is a human table. `--cells` is accepted for callers of
 - **`--advisory FILE`** also writes the
   [`ci-evidence-advisory`](contracts.md#ci-evidence-advisory) document of the
   same evaluation: one typed outcome per requirement of the plan. It needs a
-  version 11 (or historical 9) plan (exit 2 otherwise, before the authority is read) and is
+  reporting plan, version 11, 13, or 15 or historical 9 (exit 2 otherwise, before the authority is read) and is
   written only for a completed evaluation. If it cannot be written, a
   `warning: advisory-unavailable: …` line goes to stderr and the exit code
   is unchanged.
@@ -278,7 +278,7 @@ Stdout is one `decision` document, version 1:
 | Member | Meaning |
 | --- | --- |
 | `cells` | one entry per plan cell, in plan order. `state` is `accepted`, `missing`, `rejected`, or `unavailable`; only `accepted` lets work be skipped, and its `evidence` is the entry the planner applies |
-| `accepted_policy` | `decided` for a version 11 (or historical 9) plan, `resolved` for any other |
+| `accepted_policy` | `decided` for a reporting plan (version 11, 13, or 15, or historical 9), `resolved` for any other |
 | `accepted` | under `resolved`, exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy. Under `decided`, the evidence of every `accepted` cell in plan order, after plan policy: a check covered by its L1 says `covered_by: "L1"`, and a lint or check proved by its own command says `covered_by: "command"` and `completion: "complete"`, with no test counts |
 | `rejections` | exactly the list the Python wrote to `--rejections` |
 | `blocked` | `blocking_evidence`'s map as a list, for `ci-planner`'s inherited-blocker check |
@@ -315,7 +315,9 @@ record header spells them. It reads Git only: no storage and no authority.
 
 A cell with a declared input closure has its gate-input identity first
 (when Git can prove it) and always its exact tree; a narrowed cell has
-`narrowed/<filter digest>/tree-<tree>`. Exit 2 for an invalid plan, head,
+`narrowed/<filter digest>/tree-<tree>`, or
+`narrowed-test-code/<filter digest>/tree-<tree>` when its `filter_kind` is
+`test-code`. Exit 2 for an invalid plan, head,
 or `--cell`, or a `--cell` the plan lacks.
 
 ### `inspect`
@@ -490,7 +492,8 @@ evidence-client retry-predecessor --head <rev> --environment <env> --package <pk
 ```sh
 evidence-client capture begin --plan plan.json --cell <pkg>/<env>/<gate> [--cell ...] \
   --mode native|archive --checkout <abs dir> --isolation private-snapshot|disposable-checkout|shared \
-  --staging <new abs dir> [--retry-of ID ...] [--filter EXPR] [--features ARGS] [--output PATH ...]
+  --staging <new abs dir> [--retry-of ID ...] [--filter EXPR]
+  [--native-environment ENV] [--features ARGS] [--output PATH ...]
 evidence-client capture finish --staging <dir> --session <id> --run-root <dir> \
   [--collection FILE] [--command FILE --command-argv JSON ...] --outcome completed|failed|cancelled \
   --rust V [--nextest V] [--tool NAME=VERSION ...] --target TRIPLE --profile P [--rustflags TEXT] \
@@ -523,7 +526,20 @@ or the bucket.
   `--filter EXPR` is the filter the run applies to every `--cell` it names,
   so each must be planned with exactly that `test_filter`; cells selected
   differently need separate captures, or the library's per-cell `filters`
-  (as the pre-push hook binds them).
+  (as the pre-push hook binds them). `--native-environment ENVIRONMENT`
+  names where the run executes when it is not the cells' environment, for
+  example a macOS host running a Linux cell's changed-document tests:
+
+  ```sh
+  evidence-client capture begin --plan plan.json --cell alpha/ubuntu-latest/L1 \
+    --native-environment macos-latest --filter "$filter" \
+    --mode native --checkout "$PWD" --isolation disposable-checkout --staging "$staging"
+  ```
+
+  The session then holds `alpha/macos-latest/L1`. It exits 2 for a cell that
+  only its own environment can prove, and when the plan already has that
+  package and gate on the named environment; see
+  [Running another environment's cell](recording.md#running-another-environments-cell).
 - **`capture finish`** needs the `session` ID `begin` printed and refuses a
   session file that changed. `--collection` and the `--command` files are
   read once; every report they cite is copied into staging before it is

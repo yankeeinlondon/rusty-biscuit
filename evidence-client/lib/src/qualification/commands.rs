@@ -6,13 +6,24 @@
 //! from the exact admitted head with the exact dependent list.
 //! [`CommandPolicy::Scheduling`] lets a reporting plan's scheduled lint or
 //! check be satisfied: a pass must also carry an attempt proof of a native
-//! run on the planned environment with the planned invocation, tools, build
-//! settings, target kinds, and every companion activity. Scheduling never
-//! credits a check that compiles dependents; [`super::decide`] executes it.
+//! run on the planned environment with the planned arguments, tools, build
+//! settings, and target kinds, and, for a check, every companion activity.
+//! Scheduling never credits a check that compiles dependents;
+//! [`super::decide`] executes it.
+//!
+//! A scheduled lint is credited in parts. Its record proves Clippy, and each
+//! companion suite needs its own passing result from the same run on the
+//! exact tree; [`CommandDecision::remaining_companions`] names those that
+//! still execute. A Linux lint on a pull request also accepts a local lint of
+//! an environment its plan marks eligible ([`PlannedCell::native_lint`]),
+//! compared with that environment's own contract; such a record proves no
+//! companion. A failure there denies the credit but says nothing about Linux,
+//! so it never blocks the cell.
 //!
 //! Under either policy a command observation qualifies for a plan cell when
-//! it is the same cell and environment, its planned invocation (target
-//! kinds, dependents, companions) is exactly the plan cell's, and its
+//! it is the same cell and environment (but for the local lint above), its
+//! planned invocation (target kinds, dependents, and, except for a scheduled
+//! lint, companions) is exactly the plan cell's, and its
 //! committed inputs are those of the head: the same tree, or equal gate
 //! input identities at the recorded and requested heads. A pass needs its
 //! original `status.json` and completion record, verified against the
@@ -26,13 +37,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::canonical::python::head as prefix;
 use crate::contracts::{AttemptProof, CommandGroup, CommandObservation, SupplementalRef, command_artifact_problems};
 use crate::error::EvidenceError;
-use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::git_inputs::{CellInputs, GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::CellKey;
 
 use super::CellState;
-use super::execution::{Expectation, command_refusal};
+use super::execution::{Expectation, command_refusal, proved_companions};
 use super::lineage::HostedRun;
-use super::plan::{Plan, PlannedCell};
+use super::plan::{NativeLint, Plan, PlannedCell};
 
 /// Which question a command resolution answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +83,10 @@ pub struct CommandDecision {
     /// The surviving qualifying observation IDs, sorted, when
     /// [`Self::failed`] or [`Self::conflict`]; empty otherwise.
     pub survivors: Vec<String>,
+    /// For an accepted scheduled lint, the planned companion suites the
+    /// cited observation does not prove, in plan order: they still execute.
+    /// Empty for every other decision.
+    pub remaining_companions: Vec<String>,
 }
 
 /// Resolves `cell`'s command proofs among `groups` at `head` under `policy`.
@@ -112,34 +127,49 @@ pub async fn resolve_command_proofs(
         .collect();
     let mut reasons = Vec::new();
     let mut qualifying: Vec<&CommandObservation> = Vec::new();
+    // The companions each scheduled lint pass leaves to execute, by ID.
+    let mut remaining: HashMap<&str, Vec<String>> = HashMap::new();
     let mut considered = 0;
+    let scheduled_lint = policy == CommandPolicy::Scheduling && cell.gate == "lint";
     let mut identities: HashMap<ObjectId, InputIdentity> = HashMap::new();
     let maintenance = super::maintenance_gate_identity(git, plan, planned, head).await?;
     for observation in groups.iter().flat_map(CommandGroup::observations) {
         let body = observation.body();
-        if body.package != cell.package || body.gate != cell.gate || body.environment != cell.environment {
+        if body.package != cell.package || body.gate != cell.gate {
+            continue;
+        }
+        let own = body.environment == cell.environment;
+        if !own && !scheduled_lint {
             continue;
         }
         considered += 1;
         let id12 = prefix(observation.id(), 12);
         let commit9 = prefix(&body.head, 9);
-        if let Some(mismatch) = invocation_mismatch(observation, planned) {
+        if !own && !planned.lint_supplied_by(&body.environment) {
+            let why = match planned.native_lint.get(&body.environment) {
+                Some(NativeLint::Refused(why)) => why.as_str(),
+                Some(NativeLint::Eligible) => "the cell runs only its companion suites",
+                None => "only a pull request's plan accepts a local lint of another environment",
+            };
+            reasons.push(format!(
+                "native-lint-refused: {label} command observation {id12} ran on {}, which cannot stand for it: {why}",
+                body.environment
+            ));
+            continue;
+        }
+        if let Some(mismatch) = invocation_mismatch(observation, planned, !scheduled_lint) {
             reasons.push(format!(
                 "command-invocation-mismatch: {label} command observation {id12} {mismatch}"
             ));
             continue;
         }
-        if let Some(expected) = &maintenance {
-            // Rule 9: a maintenance command (the sweep syntax lint) is never
-            // scheduling evidence; release readiness reuses it only under the
-            // same recorded identity, exact tree or not.
-            if policy == CommandPolicy::Scheduling {
-                reasons.push(format!(
-                    "not-reusable: {label} command observation {id12} ran maintenance checks, which a scheduled \
-                     lint always executes"
-                ));
-                continue;
-            }
+        if policy == CommandPolicy::Release
+            && let Some(expected) = &maintenance
+        {
+            // Rule 9: release readiness reuses a maintenance command (the
+            // sweep syntax lint) only under the same recorded identity, exact
+            // tree or not. Scheduling never credits it, so what a scheduled
+            // lint compares is its Clippy inputs.
             match expected {
                 InputIdentity::Proved(expected) if &body.gate_input_identity == expected => {}
                 InputIdentity::Proved(_) => {
@@ -173,7 +203,7 @@ pub async fn resolve_command_proofs(
                 continue;
             }
         } else if body.tree != head_tree.0 {
-            let Some(paths) = plan.input_paths(&cell.package, &cell.gate) else {
+            let Some(inputs) = plan.cell_inputs(&cell.package, &cell.gate) else {
                 reasons.push(format!(
                     "gate-inputs-changed: {label} command observation {id12} ran on {commit9}, \
                      and the plan declares no build closure for it, so equivalence with this \
@@ -181,8 +211,8 @@ pub async fn resolve_command_proofs(
                 ));
                 continue;
             };
-            let before = identity_at(git, &mut identities, ObjectId(body.head.clone()), &paths, &cell.gate).await?;
-            let after = identity_at(git, &mut identities, head.clone(), &paths, &cell.gate).await?;
+            let before = identity_at(git, &mut identities, ObjectId(body.head.clone()), &inputs).await?;
+            let after = identity_at(git, &mut identities, head.clone(), &inputs).await?;
             match (before, after) {
                 (InputIdentity::Proved(before), InputIdentity::Proved(after)) if before == after => {}
                 (InputIdentity::Proved(_), InputIdentity::Proved(_)) => {
@@ -224,7 +254,7 @@ pub async fn resolve_command_proofs(
                 let expectation = Expectation {
                     plan,
                     planned,
-                    ran_on: &cell.environment,
+                    ran_on: &body.environment,
                     label: format!("{label} command observation {id12}"),
                 };
                 let supplied = supplied.cloned().unwrap_or_default();
@@ -237,6 +267,15 @@ pub async fn resolve_command_proofs(
                 if let Some(refusal) = command_refusal(supplied.proof.as_ref(), &expectation, &available) {
                     reasons.push(refusal);
                     continue;
+                }
+                if let Some(proof) = supplied.proof.as_ref().filter(|_| scheduled_lint) {
+                    let proved = if own && body.tree == head_tree.0 {
+                        proved_companions(proof, &body.invocation, planned)
+                    } else {
+                        Vec::new()
+                    };
+                    let left = planned.companions.iter().map(|companion| companion.name.clone());
+                    remaining.insert(observation.id(), left.filter(|name| !proved.contains(name)).collect());
                 }
             }
         } else {
@@ -256,6 +295,7 @@ pub async fn resolve_command_proofs(
         failed,
         conflict,
         survivors,
+        remaining_companions: Vec::new(),
     };
     if qualifying.is_empty() {
         let state = if considered == 0 {
@@ -280,6 +320,17 @@ pub async fn resolve_command_proofs(
         }
     }
     survivors.sort_by(|left, right| left.id().cmp(right.id()));
+    // The cell's own environment decides alone whenever it says anything.
+    let native = !survivors.iter().any(|observation| observation.body().environment == cell.environment);
+    if native && survivors.iter().any(|observation| observation.body().outcome != "pass") {
+        reasons.push(format!(
+            "native-lint-failed: a local lint of the same inputs failed on another environment, so none stands for {label}"
+        ));
+        return Ok(decision(CellState::Rejected, reasons, None, false, false, Vec::new()));
+    }
+    if !native {
+        survivors.retain(|observation| observation.body().environment == cell.environment);
+    }
     let outcomes: BTreeSet<&str> = survivors.iter().map(|observation| observation.body().outcome.as_str()).collect();
     let ids = || -> Vec<String> { survivors.iter().map(|observation| observation.id().to_owned()).collect() };
     if outcomes.len() > 1 {
@@ -292,27 +343,22 @@ pub async fn resolve_command_proofs(
     if outcomes.contains("fail") {
         return Ok(decision(CellState::Rejected, reasons, None, true, false, ids()));
     }
-    Ok(decision(
-        CellState::Accepted,
-        reasons,
-        Some(survivors[0].id().to_owned()),
-        false,
-        false,
-        Vec::new(),
-    ))
+    let left = |observation: &CommandObservation| remaining.get(observation.id()).map_or(0, Vec::len);
+    let cited = *survivors.iter().min_by_key(|observation| left(observation)).expect("a qualifying observation survives");
+    let accepted = decision(CellState::Accepted, reasons, Some(cited.id().to_owned()), false, false, Vec::new());
+    Ok(CommandDecision { remaining_companions: remaining.remove(cited.id()).unwrap_or_default(), ..accepted })
 }
 
 async fn identity_at(
     git: &dyn GitObjects,
     identities: &mut HashMap<ObjectId, InputIdentity>,
     commit: ObjectId,
-    paths: &[String],
-    gate: &str,
+    inputs: &CellInputs,
 ) -> Result<InputIdentity, EvidenceError> {
     if let Some(known) = identities.get(&commit) {
         return Ok(known.clone());
     }
-    let computed = gate_input_identity(git, &commit, paths, Some(gate)).await?;
+    let computed = gate_input_identity(git, &commit, inputs).await?;
     identities.insert(commit, computed.clone());
     Ok(computed)
 }
@@ -326,8 +372,10 @@ fn sorted_unique(items: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Why the recorded invocation is not the plan cell's, or `None`.
-fn invocation_mismatch(observation: &CommandObservation, planned: &PlannedCell) -> Option<String> {
+/// Why the recorded invocation is not the plan cell's, or `None`. Its
+/// companions are compared only with `companions`; a scheduled lint credits
+/// them one by one instead.
+fn invocation_mismatch(observation: &CommandObservation, planned: &PlannedCell, companions: bool) -> Option<String> {
     let invocation = &observation.body().invocation;
     if invocation.target_kinds != sorted_unique(&planned.target_kinds) {
         return Some(format!(
@@ -342,6 +390,9 @@ fn invocation_mismatch(observation: &CommandObservation, planned: &PlannedCell) 
             invocation.dependents.join(", "),
             sorted_unique(&planned.dependents).join(", ")
         ));
+    }
+    if !companions {
+        return None;
     }
     let recorded: Vec<(&str, &str)> = invocation
         .companions
@@ -374,6 +425,9 @@ async fn supersedes(
     ancestry: &mut HashMap<(String, String), bool>,
 ) -> Result<bool, EvidenceError> {
     let (left, right) = (newer.body(), older.body());
+    if left.environment != right.environment {
+        return Ok(false);
+    }
     if left.head == right.head {
         let same_run = (&left.environment, &left.tree, &left.run.run_id)
             == (&right.environment, &right.tree, &right.run.run_id);

@@ -1195,8 +1195,9 @@ class ResultCompletenessTests(PlannerFixture):
             )
 
     def test_an_area_with_all_test_cells_reused_still_owns_a_result_slice(self) -> None:
-        # Lint always executes, even when every test cell has prior evidence.
-        # The area's slice must include those local-origin results alongside it.
+        # With no recorded lint, lint executes even when every test cell has
+        # prior evidence. The area's slice must include those local-origin
+        # results alongside it.
         plan = self.plan("playa/cli/src/main.rs")
         playa_cells = [cell for cell in self.cells(plan) if cell["area"] == "playa"]
         self.assertTrue(playa_cells, "the fixture must select the playa area")
@@ -1209,6 +1210,7 @@ class ResultCompletenessTests(PlannerFixture):
                 "origin": "local",
             }
             for cell in playa_cells
+            if cell["gate"] != "lint"
         ]
         reused = self.plan("playa/cli/src/main.rs", accepted_cells=accepted)
         states = {
@@ -1224,7 +1226,6 @@ class ResultCompletenessTests(PlannerFixture):
         self.assertEqual(1, len(lint))
         self.assertEqual("pending", lint[0]["state"])
         self.assertEqual("ci", lint[0]["origin"])
-        self.assertFalse(lint[0]["reusable"])
 
         scheduled = self.scheduled(reused)
         self.assertIn(
@@ -2736,9 +2737,8 @@ class ReportingGenerationTests(PlannerFixture):
 
     def test_every_reporting_plan_validates_and_dispatches_what_version_10_does(self) -> None:
         # The one dispatch difference is Rule 9's eligibility flag: the
-        # verifier proves lint and companion activity, so those cells become
-        # reusable. Rows, builds, areas, and packages are the same document;
-        # version 11 alone also states the toolchain attempts are compared with.
+        # verifier proves companion activity, so those cells become reusable.
+        # Rows, builds, areas, and packages are the same document.
         for files, resolution in self.corpus():
             with self.subTest(files=files, **resolution):
                 old = self.plan(*files, **resolution)
@@ -2746,8 +2746,6 @@ class ReportingGenerationTests(PlannerFixture):
                 stripped = {k: v for k, v in new.items() if k not in schema.REPORTING_PLAN_FIELDS}
                 stripped["schema_version"] = old["schema_version"]
                 self.assertEqual(new["rust_toolchain"], rust_channel())
-                self.assertNotIn("rust_toolchain", old)
-                del stripped["rust_toolchain"]
                 for plan in (old, stripped):
                     for cell in plan["cells"]:
                         cell.pop("reusable")
@@ -2888,9 +2886,12 @@ class ReportingCommandEvidenceTests(PlannerFixture):
         ):
             cells = self.lint_and_check(plan)
             self.assertEqual({"reuse"}, {cell["execution"] for cell in cells.values()})
-        # Version 8 keeps lint non-reusable and ignores a direct check result.
+        # The ordinary generation reuses a recorded lint, and still ignores a
+        # direct check result: its note carries none.
         old = self.lint_and_check(self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct))
-        self.assertEqual({"execute"}, {cell["execution"] for cell in old.values()})
+        self.assertEqual(
+            {"lint": "reuse", "check": "execute"}, {cell["gate"]: cell["execution"] for cell in old.values()}
+        )
 
     def test_a_dependent_check_and_a_guard_cell_execute_whatever_is_accepted(self) -> None:
         plain = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=REPORTING)

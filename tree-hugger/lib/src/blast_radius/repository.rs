@@ -21,7 +21,7 @@ use sniff::filesystem::repo::{
     CargoLockDependencies, CargoLockPackageId, Package, PackageEcosystem, RepoInfo, parse_cargo_lock_dependencies,
 };
 
-use crate::change::compare::{CompareOptions, Unit, UnitOutcome, compare_units};
+use crate::change::compare::{ComparedSides, CompareOptions, Unit, UnitOutcome, compare_units};
 use crate::change::{CachePolicy, FileLevelChange, SymbolChange};
 use crate::package::capture::{
     BaseSide, BaseTree, CapturedBase, CapturedCurrent, ChangedSource, CurrentSide, LocalReadObserver,
@@ -432,8 +432,9 @@ pub fn repository_facts(request: RepositoryRequest<'_>) -> Result<RepositoryFact
     coverage.extend(owners.coverage.drain(..));
 
     let options = CompareOptions { cache: request.cache, include_formatting: false, include_locals: false, language: None };
+    let sides = ComparedSides::Checkout { eol: &eol, root: &root, base_tree: base_tree.as_ref() };
     let (indexes, units): (Vec<usize>, Vec<Unit>) = units.into_iter().unzip();
-    let outcomes = compare_units(units, &eol, &root, base_tree.as_ref(), &options)?;
+    let outcomes = compare_units(units, &sides, &options)?;
     for (index, outcome) in indexes.into_iter().zip(outcomes) {
         let row: &mut LedgerRow = &mut rows[index];
         match outcome {

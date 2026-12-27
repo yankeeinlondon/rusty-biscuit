@@ -25,8 +25,8 @@ fn compatibility_prints_the_library_generation_table() {
         }
     }
     assert_eq!(document["existing"]["collection"], 3);
-    // The highest plan generation read; the planner writes 12 by default.
-    assert_eq!(document["existing"]["resolved-plan"], 13);
+    // The highest plan generation read; the planner writes 14 by default.
+    assert_eq!(document["existing"]["resolved-plan"], 15);
     // The transport generations activation requires (plan Rule 15).
     assert_eq!(document["introduced"]["inbox_submission"], 2);
     assert_eq!(document["introduced"]["hosted_observation_envelope"], 2);

@@ -311,9 +311,9 @@ fn the_writer_records_under_exactly_the_keys_the_reader_probes() {
             {"package": "gamma", "environment": ENVIRONMENT, "gate": "L1", "reusable": true},
         ],
     }));
-    let paths = plan.input_paths("alpha", "L1").expect("alpha declares a closure");
+    let inputs = plan.cell_inputs("alpha", "L1").expect("alpha declares a closure");
     let InputIdentity::Proved(identity) =
-        ready(gate_input_identity(&EmptyTree, &ObjectId(HEAD.to_owned()), &paths, Some("L1"))).expect("git answers")
+        ready(gate_input_identity(&EmptyTree, &ObjectId(HEAD.to_owned()), &inputs)).expect("git answers")
     else {
         panic!("every identity is provable at an empty tree");
     };
@@ -349,7 +349,7 @@ fn the_writer_records_under_exactly_the_keys_the_reader_probes() {
         expected.sort();
         assert_eq!(written, expected, "{}: the writer's keys are the reader's", planned.cell.package);
     }
-    let narrowed = InputDescriptor::narrowed("test(beta::fast)", tree.clone()).segments().expect("segments").join("/");
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input("test(beta::fast)"), tree.clone()).segments().expect("segments").join("/");
     let keys: Vec<(String, String)> = records(&recorded).into_keys().collect();
     assert_eq!(
         keys,
@@ -375,9 +375,9 @@ fn a_published_recording_is_accepted_by_evaluate() {
             {"package": "beta", "environment": ENVIRONMENT, "gate": "L1", "reusable": true, "test_filter": "test(beta::fast)"},
         ],
     }));
-    let paths = plan.input_paths("alpha", "L1").expect("closure");
+    let inputs = plan.cell_inputs("alpha", "L1").expect("closure");
     let InputIdentity::Proved(identity) =
-        ready(gate_input_identity(&EmptyTree, &ObjectId(HEAD.to_owned()), &paths, Some("L1"))).expect("git answers")
+        ready(gate_input_identity(&EmptyTree, &ObjectId(HEAD.to_owned()), &inputs)).expect("git answers")
     else {
         panic!("provable");
     };

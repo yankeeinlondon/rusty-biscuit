@@ -2249,33 +2249,48 @@ fn inline_path_rows(repo: &Repo, file: &str, name: &str) -> Vec<String> {
     dependents(&tree_hugger::blast_radius(request).unwrap(), name)
 }
 
-#[test]
-fn inline_path_selects_the_authored_directory_at_each_nesting_level() {
-    for (root, host, selected, stale, written) in [
-        ("#[path = \"wiring\"] pub mod scope { pub mod inner; }", "",
-            "src/wiring/inner.rs", "src/scope/inner.rs", "crate::scope::inner::pick"),
-        ("pub mod host;", "#[path = \"wiring\"] pub mod scope { pub mod inner; }",
-            "src/wiring/inner.rs", "src/host/scope/inner.rs", "crate::host::scope::inner::pick"),
-        ("pub mod host;", "pub mod outer { #[path = \"wiring\"] pub mod scope { pub mod inner; } }",
-            "src/host/outer/wiring/inner/mod.rs", "src/host/outer/scope/inner/mod.rs", "crate::host::outer::scope::inner::pick"),
-        ("#[path = \"first\"] pub mod outer { #[path = \"second\"] pub mod scope { pub mod inner; } }", "",
-            "src/first/second/inner.rs", "src/first/scope/inner.rs", "crate::outer::scope::inner::pick"),
-    ] {
-        let repo = package(&[
-            ("src/lib.rs", &format!("{root}\npub mod entry;\n")),
-            ("src/host.rs", host),
-            ("src/entry.rs", &format!("pub fn run() -> u8 {{ {written}() }}\npub fn relay() -> u8 {{ run() }}")),
-            (selected, "pub fn pick() -> u8 { 8 }"),
-            (stale, "pub fn pick() -> u8 { 7 }"),
-        ]);
-        repo.edit(selected, "{ 8 }", "{ 9 }");
-        repo.edit(stale, "{ 7 }", "{ 10 }");
-        let column = 22 + written.len() - "pick".len();
-        assert_eq!(inline_path_rows(&repo, selected, "pick"), [
-            format!("Resolved src/entry.rs#run — Call {written}@1:{column}"),
-            "Resolved @2 src/entry.rs#relay — Call run@2:24".to_string(),
-        ], "{selected}");
-        assert_eq!(inline_path_rows(&repo, stale, "pick"), Vec::<String>::new(), "{stale}");
+fn assert_inline_path_directory(root: &str, host: &str, selected: &str, stale: &str, written: &str) {
+    let repo = package(&[
+        ("src/lib.rs", &format!("{root}\npub mod entry;\n")),
+        ("src/host.rs", host),
+        ("src/entry.rs", &format!("pub fn run() -> u8 {{ {written}() }}\npub fn relay() -> u8 {{ run() }}")),
+        (selected, "pub fn pick() -> u8 { 8 }"),
+        (stale, "pub fn pick() -> u8 { 7 }"),
+    ]);
+    repo.edit(selected, "{ 8 }", "{ 9 }");
+    repo.edit(stale, "{ 7 }", "{ 10 }");
+    let column = 22 + written.len() - "pick".len();
+    assert_eq!(inline_path_rows(&repo, selected, "pick"), [
+        format!("Resolved src/entry.rs#run — Call {written}@1:{column}"),
+        "Resolved @2 src/entry.rs#relay — Call run@2:24".to_string(),
+    ]);
+    assert_eq!(inline_path_rows(&repo, stale, "pick"), Vec::<String>::new());
+}
+
+/// One test per row, so no test builds every row's repository.
+macro_rules! path_cases {
+    ($group:ident => $assert:ident { $($name:ident($($arg:expr),+ $(,)?);)+ }) => {
+        mod $group {
+            $(
+                #[test]
+                fn $name() {
+                    super::$assert($($arg),+);
+                }
+            )+
+        }
+    };
+}
+
+path_cases! {
+    inline_path_selects_the_authored_directory_at_each_nesting_level => assert_inline_path_directory {
+        in_the_root("#[path = \"wiring\"] pub mod scope { pub mod inner; }", "",
+            "src/wiring/inner.rs", "src/scope/inner.rs", "crate::scope::inner::pick");
+        in_a_file("pub mod host;", "#[path = \"wiring\"] pub mod scope { pub mod inner; }",
+            "src/wiring/inner.rs", "src/host/scope/inner.rs", "crate::host::scope::inner::pick");
+        inside_an_inline_module("pub mod host;", "pub mod outer { #[path = \"wiring\"] pub mod scope { pub mod inner; } }",
+            "src/host/outer/wiring/inner/mod.rs", "src/host/outer/scope/inner/mod.rs", "crate::host::outer::scope::inner::pick");
+        at_two_levels("#[path = \"first\"] pub mod outer { #[path = \"second\"] pub mod scope { pub mod inner; } }", "",
+            "src/first/second/inner.rs", "src/first/scope/inner.rs", "crate::outer::scope::inner::pick");
     }
 }
 
@@ -2391,8 +2406,9 @@ fn inline_path_and_external_controls_distinguish_fixed_and_conditional_routes() 
     }
 }
 
-#[test]
-fn inline_path_reads_outer_and_inner_attributes_as_rust_syntax() {
+/// A package whose `inner` module has a changed file in both directories an
+/// inline `scope` could name.
+fn inline_scope_with_two_candidates() -> Repo {
     let repo = package(&[
         ("src/lib.rs", "pub mod entry;\npub mod host;"),
         ("src/host.rs", "pub mod outer { pub mod scope { pub mod inner; } }"),
@@ -2403,22 +2419,32 @@ fn inline_path_reads_outer_and_inner_attributes_as_rust_syntax() {
     for (path, old) in [("src/host/outer/wiring/inner.rs", "{ 8 }"), ("src/host/outer/scope/inner.rs", "{ 7 }")] {
         repo.edit(path, old, "{ 9 }");
     }
-    for (outer, inner) in [
-        (r###"#[ /* comment */ path /* name */ = r##"wiring"## ]"###, ""),
-        (r#"#[path = "w\x69r\u{69}ng"]"#, ""),
-        (r#"#[r#path = "wiring"]"#, ""),
-        ("", "#![path = \"wiring\"]"),
-        ("#[path = \"wiring\"]", "#![path = \"scope\"]"),
-    ] {
-        repo.write("src/host.rs", format!("pub mod outer {{ {outer} pub mod scope {{ {inner} pub mod inner; }} }}"));
-        assert_eq!(inline_path_rows(&repo, "src/host/outer/wiring/inner.rs", "pick"), [
-            "Resolved src/entry.rs#run — Call crate::host::outer::scope::inner::pick@1:56",
-        ], "{outer} {inner}");
-        assert!(inline_path_rows(&repo, "src/host/outer/scope/inner.rs", "pick").is_empty(), "{outer} {inner}");
-    }
+    repo
+}
 
+fn assert_inline_path_syntax(outer: &str, inner: &str) {
+    let repo = inline_scope_with_two_candidates();
+    repo.write("src/host.rs", format!("pub mod outer {{ {outer} pub mod scope {{ {inner} pub mod inner; }} }}"));
+    assert_eq!(inline_path_rows(&repo, "src/host/outer/wiring/inner.rs", "pick"), [
+        "Resolved src/entry.rs#run — Call crate::host::outer::scope::inner::pick@1:56",
+    ]);
+    assert!(inline_path_rows(&repo, "src/host/outer/scope/inner.rs", "pick").is_empty());
+}
+
+path_cases! {
+    inline_path_reads_outer_and_inner_attributes_as_rust_syntax => assert_inline_path_syntax {
+        comments_and_a_raw_string(r###"#[ /* comment */ path /* name */ = r##"wiring"## ]"###, "");
+        escapes(r#"#[path = "w\x69r\u{69}ng"]"#, "");
+        a_raw_identifier(r#"#[r#path = "wiring"]"#, "");
+        an_inner_attribute("", "#![path = \"wiring\"]");
+        outer_before_inner("#[path = \"wiring\"]", "#![path = \"scope\"]");
+    }
+}
+
+#[test]
+fn inline_path_ignores_a_feature_named_path() {
+    let repo = inline_scope_with_two_candidates();
     repo.write("src/lib.rs", "#[cfg_attr(feature = \"path\", allow(dead_code))] pub mod host;\npub mod entry;");
-    repo.write("src/host.rs", "pub mod outer { pub mod scope { pub mod inner; } }");
     assert_eq!(inline_path_rows(&repo, "src/host/outer/scope/inner.rs", "pick"), [
         "Resolved src/entry.rs#run — Call crate::host::outer::scope::inner::pick@1:56",
     ]);

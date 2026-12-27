@@ -143,7 +143,15 @@ failed finishes a **failing** proof, which is kept like a passing one. When
 the capture cannot finish (for example the checkout changed), the envelope
 is still written, without a proof, and the reason is printed as a
 `::warning` annotation: the observation is never lost to its proof, though
-under a version-11 or version-13 plan a pass without one is unproved.
+under a reporting plan (version 11, 13, or 15) a pass without one is unproved.
+
+A cell of any test tier that the plan narrowed to some of its tests is emitted
+the same way. The job passes `--filter` with the cell's `test_filter` to
+`capture begin`, and the observation and proof carry that filter with the
+plan's `filter_kind`, so ingestion files the result under the narrowed cell's
+own key and it never stands for the whole tier. For example, a job that ran
+two of an L2 cell's tests stores under `narrowed-test-code/<filter
+digest>/tree-<tree>`; see [Object keys](input-identity.md#object-keys).
 
 A **companion-only** cell (a Bash-only row: cases, no Cargo) gets a
 [toolchain-free](contracts.md#attempt-proofs) attempt proof. It ran no Rust

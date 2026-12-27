@@ -1,0 +1,73 @@
+{
+  "head": "f999a4cdcc962d8c153730b636afddc56d422017",
+  "kind": "candidate-selection",
+  "packages": [
+    {
+      "binaries": [
+        "alpha",
+        "alpha::browser",
+        "alpha::l1",
+        "alpha::level2"
+      ],
+      "package": "alpha",
+      "search_limits": [],
+      "tiers": [
+        {
+          "candidates": [
+            {
+              "binary_id": "alpha::l1",
+              "match": "exact",
+              "test": "cases::halves"
+            }
+          ],
+          "environments": [
+            "macos-latest",
+            "ubuntu-latest"
+          ],
+          "gate": "L1",
+          "reasons": [
+            "every L1 test of alpha: no test of it was found that uses `half` (alpha/lib/src/lib.rs:8)",
+            "tests of alpha::l1 use `half` (alpha/lib/src/lib.rs:8)"
+          ],
+          "selection": [
+            {
+              "binary_id": "alpha",
+              "match": "binary"
+            },
+            {
+              "binary_id": "alpha::l1",
+              "match": "exact",
+              "test": "cases::halves"
+            }
+          ],
+          "whole_tier": false
+        },
+        {
+          "candidates": [],
+          "environments": [
+            "macos-latest",
+            "ubuntu-latest"
+          ],
+          "gate": "L2",
+          "reasons": [],
+          "selection": [],
+          "whole_tier": false
+        },
+        {
+          "candidates": [],
+          "environments": [
+            "macos-latest",
+            "ubuntu-latest"
+          ],
+          "gate": "browser",
+          "reasons": [],
+          "selection": [],
+          "whole_tier": false
+        }
+      ]
+    }
+  ],
+  "plan_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "schema_version": 1,
+  "search_depth": 3
+}

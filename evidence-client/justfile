@@ -96,11 +96,23 @@ all:
 
 # ----------------------------------------------------------------------------
 
-# Compare the frozen parity, qualification, and differential corpora with today's Python (POSIX hosts)
+# Compare the frozen parity, qualification, and differential corpora with today's Python, and the Just dumps with the installed `just` (POSIX hosts)
 fixtures-check:
+    @python3 -I tests/fixtures/just/capture.py --check
     @python3 -I tests/fixtures/capture_parity.py --check
     @python3 -I tests/fixtures/qualification/capture.py --check
     @python3 -I tests/fixtures/differential/capture.py --check
+
+# Print what the route index finds at each commit, and how long it took (release build)
+route-index +revs="HEAD":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    commits=""
+    for rev in "$@"; do
+        commits+="$(git rev-parse --verify --end-of-options "$rev^{commit}") "
+    done
+    EVIDENCE_CLIENT_ROUTE_INDEX="$commits" cargo nextest run --release -p evidence-client \
+        -E 'test(=input_routes::route_index_report)' --run-ignored only --no-capture
 
 # Recapture the differential fixture from this repository's notes, then rewrite its report (POSIX hosts)
 differential:

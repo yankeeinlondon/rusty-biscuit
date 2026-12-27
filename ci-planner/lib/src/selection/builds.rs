@@ -325,8 +325,10 @@ pub fn requirement_row(cell: &Object, package: &Object, environment: &Object) ->
     if gate == "check" {
         coverage.insert("dependents", strings(optional_sorted(cell, "dependents")?));
     }
-    if let Some(filter) = cell.get("test_filter") {
-        coverage.insert("test_filter", filter.clone());
+    for name in ["test_filter", "filter_kind", "selectors"] {
+        if let Some(value) = cell.get(name) {
+            coverage.insert(name, value.clone());
+        }
     }
     if companions_only {
         coverage.insert("companions_only", true);

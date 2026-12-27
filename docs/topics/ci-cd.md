@@ -108,7 +108,7 @@ that were never published and commits Git no longer has. It takes `--limit N`, `
 
 The receipt is not stored as-is. `scripts/ci/observation_notes.py` turns each of its cells into an
 immutable **observation** (cited by report digest) and unions them into the **observation
-collection** (schema version 3) on `refs/notes/ci-local/<environment>`, so the next package, a
+collection** (schema version 3, or 4 when it also carries the lints the hook ran) on `refs/notes/ci-local/<environment>`, so the next package, a
 retry, or another host at the same head adds to the note instead of replacing it. The union is
 written locally first, then the remote ref is fetched, merged, and pushed without force, retrying a
 lost race up to five times; a failure leaves the proof on the local ref and the covered cells
@@ -138,7 +138,8 @@ A **complete** run is evidence whether it passed or failed; `strict` and `warn` 
 A gate that staged no report is recorded `partial` and refused for reuse, so a compile failure
 cannot pass for a tested cell. An L2 cell is `partial` unless a backend it required actually drove
 a test — an absent backend makes the suite *skip*, and nextest prints PASS in about 0.02 s.
-`lint` stages no test report and remains CI-origin. A `check` cell can reuse the package's
+`lint` stages no test report, so the hook records it separately; a passing one can satisfy the Linux
+lint cell ([a lint you already ran](../cicd/evidence.md#a-lint-you-already-ran)). A `check` cell can reuse the package's
 verified, unfiltered L1 on the same environment; it links that evidence without claiming test
 counts as a check measurement. A scheduled check that compiles unchanged dependents always
 executes and never reuses a local receipt, and the planner refuses any plan whose cell names an
@@ -280,7 +281,8 @@ sniff
   Unit tests (L1)       ✓       ✓       ✗         ○
 ```
 
-`✓` passed, `○` is not tested yet, `✗` failed last time, `△` is a known gap that is never tested, `⊘` is
+`✓` passed, `◐` passed only the tests your change affects and not the whole suite, `○` is not tested
+yet, `✗` failed last time, `△` is a known gap that is never tested, `⊘` is
 blocked by a recorded constraint, and `–` is not needed on that system. Test types no package needs are
 named below the table.
 
@@ -292,9 +294,14 @@ up to five recent runs, so it improves with use:
 |---|---|
 | Local tests | The results each push records, adjusted to how many tests the suite has now |
 | Local lint and compile | `~/.rusty-biscuit/test-timings/local-checks.jsonl`, which `just ci-local` adds to after each pass |
-| GitHub | Past job times, read with `gh` and kept in `~/.rusty-biscuit/test-timings/github-jobs.json` |
+| GitHub | Past job times, read with `gh` and kept in `~/.rusty-biscuit/test-timings/github-suite-jobs.json` |
 
-`+` marks a suite GitHub stopped at its time limit, and `?` one that has not been timed yet.
+`+` marks a suite GitHub stopped at its time limit. `?` marks work with no estimate: it has not been timed
+yet, or it runs [only some of a suite's tests](../cicd/test-inputs.md#preview-it), which the whole suite's
+time says nothing about. Such partial runs are also left out of every estimate.
+
+Only a pull request runs part of a suite. Windows and WSL2 normally start after the merge, which runs
+suites whole, so the table shows them that way.
 
 It covers the packages your branch changed. On a checkout of `main` nothing differs, so name the
 packages or areas you want, or pass `--all` to list every package in the repository, changed or not.
@@ -333,7 +340,7 @@ A verifier or overlay that fails prints a warning with its message, and the prev
 as it was planned, with no reused cell. Under
 `r2` the preview also reads the
 [activation decision](#which-evidence-generations-a-run-uses) from canonical main, as the hook
-does: it plans generation 13 only when the decision is `active`, and when the decision is `refused`
+does: it plans generation 15 only when the decision is `active`, and when the decision is `refused`
 or cannot be read it runs no verifier and says why, for example:
 
 ```text
@@ -444,7 +451,7 @@ Publication stays advisory and never changes the hook's exit status:
 | --- | --- |
 | Submitted | the cell count, and the inbox ref and commit it now holds (`submitted`, not yet stored) |
 | Inbox submission failed | the bundle is retained locally with its path and the `evidence-client inbox submit --bundle <id>` retry; CI runs the cells |
-| The run could not be staged | no validation receipt, with the reason |
+| The run could not be staged | no validation receipt, with the reason; a lint of the same run is submitted in a bundle of its own |
 | `paused` | the run is retained locally as a pending bundle and not uploaded |
 | Activation `refused` | no validation receipt: nothing new is recorded or published |
 
@@ -579,9 +586,9 @@ test cell's proof cites the public listing of the tests the gates selected,
 which the hook places beside the public reports as
 `<package>-<gate>.expected.json`; an observation left without a proof is
 printed as a `capture: unproved:` line, and earns no reuse under a
-reporting-generation plan (version 13, or its predecessor 11). The hook stages no lint or check
-observation: the public inbox admits a command observation only from the
-hosted `ci.yml` workflow. A withheld or failed
+reporting-generation plan (version 15, or its predecessors 13 and 11). The bundle also holds the lints and
+checks the hook ran ([local commands](evidence-client/docs/recording.md#local-commands)).
+A withheld or failed
 publication never blocks the push, and it never changes the gates' exit
 status; CI then plans and runs those cells itself.
 
@@ -723,12 +730,58 @@ post-merge run contains only Windows and WSL2 tests. Linux still compiles the
 programs WSL2 runs. If the pull request was behind `main`, the run contains
 Linux too. A condition that cannot be checked counts as not met.
 
-The pull request's run records what it tested as an artifact named
-`ci-validation-v1-<tree>-<base>-<head>`, kept for seven days. The push looks
-for it with `scripts/ci/reuse_validation.py check`, waiting up to 10 minutes
-for jobs that finish after `ci-gate`, and then plans with
-`--proven-event pull_request`. The run's scope summary says "less Linux" when
-this happened. A re-check and a full run never skip Linux this way.
+Two kinds of package are exceptions, and the push still leaves out the rest:
+
+- The pull request's run did only part of the package's Linux work. The push
+  does all of it.
+- The package's code differs between Linux and macOS or Windows, for example
+  because it has a `#[cfg(target_os = "linux")]` function, so
+  [no other system's lint can stand for Linux's](../cicd/evidence.md#a-lint-you-already-ran).
+  The push runs its Linux lint again, and nothing else of it on Linux.
+
+The pull request's run records what it tested in a **run receipt**: an artifact
+named `ci-validation-v2-<tree>-<base>-<head>`, kept for seven days. The name
+says which files were tested, and the one file inside, `ci-validation.json`,
+says what the run left out:
+
+```json
+{
+  "schema_version": 2,
+  "tree": "<files that were tested>",
+  "base": "<commit the pull request started from>",
+  "head": "<pull request's last commit>",
+  "run_id": 1234567890,
+  "attempt": 1,
+  "reduced_packages": ["biscuit-hash"],
+  "lint_packages": ["biscuit-file"],
+  "digest": "<SHA-256 of the rest of this document>"
+}
+```
+
+`reduced_packages` lists the packages whose Linux work was only partly done,
+including each one whose Linux lint a Mac's or Windows machine's lint
+satisfied. `lint_packages` lists the packages of the second kind above whose
+lint this run did on Linux. A package is never in both: all of its Linux work
+includes its lint. An empty list means there are none. What the push does
+depends on what it finds:
+
+| The push finds | Linux work in the post-merge run |
+|---|---|
+| A matching receipt with two empty lists | None |
+| A matching receipt with `biscuit-hash` in `reduced_packages` | Everything the push would plan for `biscuit-hash` |
+| A matching receipt with `biscuit-file` in `lint_packages` | The lint of `biscuit-file` |
+| No receipt, one of version 1, or one that is damaged, edited, missing a list, or from another run | All of it |
+| A receipt the planner cannot use, for example because a listed package no longer exists | All of it, with a warning on the run |
+
+The push looks for the receipt with `scripts/ci/reuse_validation.py check`,
+waiting up to 10 minutes for jobs that finish after `ci-gate`. The "PR
+validation reuse" section of the run's summary gives the result, including why
+a receipt was refused. The planner then receives the proof as
+`--proven-event pull_request`, and the two lists as `--reduced-packages-file`
+and `--lint-packages-file`. The "CI scope" table says "less Linux" when Linux
+was left out and names any restored packages, with "(lint only)" beside each one
+the push only lints. A re-check and a full run never
+skip Linux this way.
 
 #### Request a re-check or a full run
 
@@ -890,9 +943,9 @@ covered cells unspecified.
 
 #### Which evidence generations a run uses
 
-Evidence formats come in generations. The previous one is resolved-plan
-version 8 with version 1 cell records; the attempt-proof one is
-resolved-plan version 9 (which also lists what the run report should cover)
+Evidence formats come in generations. The ordinary one is resolved-plan
+version 14 with version 1 cell records; the attempt-proof one is
+resolved-plan version 15 (which also lists what the run report should cover)
 with version 2 records that carry attempt proofs. Before the scope job plans
 anything, its **Decide the evidence generations** step asks once which
 generation this run uses, and every later step reads that one answer.
@@ -905,11 +958,11 @@ cannot switch itself over):
 
 ```mermaid
 flowchart TD
-    A{Authority} -->|notes or paused| L["legacy: plan 12, no client launched"]
+    A{Authority} -->|notes or paused| L["legacy: plan 14, no client launched"]
     A -->|r2| D["evidence-client activation --authority r2 --pin (main's pin)"]
-    D -->|legacy| L2[plan 12, legacy capture]
-    D -->|active| G[plan 13, attempt-proof capture, advisory written]
-    D -->|refused| R[plan 12, no evidence credited, nothing new written]
+    D -->|legacy| L2[plan 14, legacy capture]
+    D -->|active| G[plan 15, attempt-proof capture, advisory written]
+    D -->|refused| R[plan 14, no evidence credited, nothing new written]
     D -->|command missing or failed, main pins a client| R2["refused (client-unavailable)"]
     D -->|command missing or failed, main pins nothing| L3["legacy (client-unavailable)"]
 ```
@@ -927,7 +980,7 @@ The step publishes these scope job outputs:
 
 | Output | Values | Used for |
 |---|---|---|
-| `plan_generation` | `12` or `13` | `13` adds `--plan-generation 13` to the planner and the evidence overlay; `12` passes no flag |
+| `plan_generation` | `14` or `15` | the `--plan-generation` the planner and the evidence overlay are given; a pinned planner too old to write it is asked for the one before, `12` or `13` |
 | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
 | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
 | `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
@@ -936,8 +989,8 @@ The step publishes these scope job outputs:
 The scope summary shows the decision in one row, for example:
 
 ```text
-| evidence activation | legacy (pin-not-capable), plan generation 12: canonical main's pin does not advertise … |
-| evidence advisory | unavailable (plan-generation-8) |
+| evidence activation | legacy (pin-not-capable), plan generation 14: canonical main's pin does not advertise … |
+| evidence advisory | unavailable (plan-generation-14) |
 ```
 
 What each decision changes in the scope job:
@@ -966,7 +1019,7 @@ What each decision changes in the scope job:
   becomes evidence.
 
 **The evidence advisory.** When the authority is `r2`, credit is allowed, and
-the written plan is version 9, the same `evidence-client verify` call also
+the written plan is version 15 (or 13, from an older pinned planner), the same `evidence-client verify` call also
 writes `evidence-advisory.json`. A separate, best-effort step uploads it as
 the `ci-evidence-advisory` artifact (kept 3 days); a failed upload costs the
 report its evidence section and nothing else. Asking for the advisory cannot
@@ -979,7 +1032,7 @@ written, the scope output `advisory_unavailable` says why:
 | `authority-notes`, `authority-paused` | the authority is not `r2` |
 | `full-run` | a manual `full` run verifies no evidence |
 | `credit-refused` | the activation decision refused credit, so no verifier ran |
-| `plan-generation-8` | the plan states no reporting requirements |
+| `plan-generation-14` (or `12`) | the plan states no reporting requirements |
 | `verifier-failed` | the verifier exited non-zero |
 | `advisory-unwritten` | the verifier succeeded but could not write the advisory |
 
@@ -989,7 +1042,7 @@ follows the answer the same way:
 
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
-| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 13` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
+| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 15` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
 | `just test-evidence` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
 | `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
@@ -1196,11 +1249,18 @@ and companion suites — lives in each package's `[package.metadata.ci]`; enviro
 live in `.github/ci/environments.json`. Non-source files select no package jobs by suffix alone,
 and `workflow_dispatch` remains the explicit full-workspace path. A file compiled code reads is
 an input: embedded into shipped code it
-is that package's source, and read by a test it schedules one Linux L1 cell narrowed to exactly
-those tests. That narrowed cell can reuse an exact-tree run with the identical filter from any
-host. Another package's source is eligible only when the reader declares it in
-`[package.metadata.ci.tests] source-inputs`; for example,
-`source-inputs = ["scripts/kache-host.sh"]`. Internal prompt directories schedule nothing.
+is that package's source, whichever directory it is in and whatever the event, and read by a test it
+schedules one Linux L1 cell narrowed to exactly those tests. A Rust file that several packages
+compile selects all of them
+([example](../cicd/test-inputs.md#a-file-that-a-package-compiles)).
+That narrowed cell can reuse an exact-tree run with the identical filter from any
+host, and the run's report lists it under
+[Work narrowed for this change](../cicd/test-inputs.md#what-the-runs-report-shows). Another package's source
+that a test opens while it runs is eligible only when the reader declares it in `[package.metadata.ci.tests] source-inputs`; for example,
+`source-inputs = ["scripts/kache-host.sh"]`. A test that examines only some recipes of a Just
+file declares them in `just-recipes`, and an edit elsewhere in the file does not run it
+([example](../cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)). Internal prompt
+directories schedule nothing.
 CI-suite ownership also selects the packages listed below. See
 [test inputs](../cicd/test-inputs.md) and [testing strategy](../testing-strategy.md).
 
@@ -1873,7 +1933,7 @@ the slices into one view and applies no policy at all.
 
 The rollup step also writes `coverage-proof.json` beside the slice, before the verdict runs, so a
 slice whose verdict fails still says which cells it proved. Each plan cell of the area gets one
-disposition from the verdict's own rules — `proven`, `proven-narrowed` (an L1 narrowed by
+disposition from the verdict's own rules — `proven`, `proven-narrowed` (a test cell narrowed by
 `test_filter`, which never proves the whole tier), `failed`, `missing`, `accepted-gap`,
 `skipped-excused`, `nothing-to-run`, or `unproved` — with the rule codes behind it, and findings no
 cell owns (an unplanned completion record, an unreadable baseline) land in `global_findings`, which
@@ -2145,15 +2205,16 @@ reports its own work even when it [leaves Linux out](#when-a-merge-skips-linux).
 
 The successful-scope mode renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded companion counts, the
-Linux-only `ci` lint **command** duration labeled as such, and each cell's literal `ci` /
-`local` / `prior-local` origin. A measurement it does not have renders as `not recorded` with the
+Linux lint **command** duration labeled as such, and each cell's literal `ci` /
+`local` / `prior-local` origin. A lint that another environment's record satisfied reads, for
+example, `lint satisfied by macos-latest (local)`. A measurement it does not have renders as `not recorded` with the
 reason, never as `0`. There is no `cicd` origin.
 
 #### Evidence coverage in the run report
 
 The run report also answers a second question: for every cell the plan
 *requires* on each environment, what evidence exists? Only a reporting-generation
-plan (version 13, or its predecessor 11) states those requirements, including the ones on environments this event does
+plan (version 15, or its predecessors 13 and 11) states those requirements, including the ones on environments this event does
 not dispatch. The scope job's verifier types one outcome per requirement and
 writes a `ci-evidence-advisory` artifact (contract:
 [`evidence-client/docs/contracts.md`](../../evidence-client/docs/contracts.md#ci-evidence-advisory)).
@@ -2228,7 +2289,32 @@ plan after the scope job's evidence overlay rewrote it, so its bytes are not
 the ones the verifier hashed. The overlay never adds or removes a cell, so the
 exact requirement set is what ties the advisory to the plan.
 
-A version 12 or 10 plan states no requirements. With no evidence flag its report is
+#### Candidate selections in the run report
+
+On a pull request the report ends with a second advisory section, **Candidate
+selections (advisory)**. A change to shipped code runs every test of its
+package; this section asks whether running only the tests that use the change
+would have caught the same failures. The scope job searches for those tests
+after it has published the plan and uploads the answer as the
+`ci-candidate-selection` artifact. `ci-rollup summarize` first lists what the
+search proposes (for each package and tier, the tests it named, what would run,
+and why), whatever the run's results are. It then compares that with the failed
+tests in the area slices:
+
+```sh
+ci-rollup summarize --plan resolved-plan.json --results ci-results-alpha.json \
+  --candidate-selection candidate-selection.json \
+  --plan-sha256 "$(sha256sum resolved-plan.json | cut -d' ' -f1)"
+```
+
+Neither the search nor the comparison can fail the run or change what it
+schedules, and `ci-gate` does not depend on either. When there is nothing to
+compare, the section says `Not compared:` and why, and lists no proposal. How
+to read the proposals, what each state means, and how to review a possible
+miss are in
+[Candidate selections](../../ci-planner/docs/operations.md#candidate-selections).
+
+A version 14, 12, or 10 plan states no requirements. With no evidence flag its report is
 unchanged; with one, the section is a single line saying the plan states no
 reporting requirements.
 

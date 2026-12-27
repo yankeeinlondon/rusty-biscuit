@@ -186,8 +186,9 @@ pub fn outcome_fields(
 ///
 /// The reason is decided over the area's members, first match wins: an
 /// explicit full scope; all `release_candidates` (only when that set is
-/// non-empty); all `suite_owners`; all `input_readers`; all in either of
-/// those two; otherwise a source change. Members are named sorted.
+/// non-empty); all `suite_owners`; all `input_readers`; all `test_code`; all
+/// in one of those three; otherwise a source change. Members are named
+/// sorted.
 ///
 /// # Errors
 ///
@@ -197,6 +198,7 @@ pub fn area_records(
     full_scope: bool,
     suite_owners: &BTreeSet<String>,
     input_readers: &BTreeSet<String>,
+    test_code: &BTreeSet<String>,
     release_candidates: &BTreeSet<String>,
 ) -> Result<Vec<Object>> {
     let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
@@ -226,6 +228,15 @@ pub fn area_records(
         }
         if within(input_readers) {
             return format!("changed test input read by package(s) {named}");
+        }
+        if within(test_code) {
+            return format!("changed test code of package(s) {named}");
+        }
+        let selected_by_tests = |member: &String| input_readers.contains(member) || test_code.contains(member);
+        if members.iter().any(|member| test_code.contains(member))
+            && members.iter().all(|member| suite_owners.contains(member) || selected_by_tests(member))
+        {
+            return format!("changed suite input, test input, or test code of package(s) {named}");
         }
         if members
             .iter()

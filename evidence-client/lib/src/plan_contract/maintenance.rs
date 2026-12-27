@@ -13,7 +13,7 @@ use crate::canonical::{Json, JsonString, Object};
 
 use super::fields::{MAINTENANCE_ATTACHMENT_FIELDS, MAINTENANCE_COMPANION_GATES};
 use super::support::{array, is, is_true, nonblank_str, normalized_path_list, object, r, shape, st, str_list, strings};
-use super::{PolicyDate, RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION};
+use super::{PREDECESSOR_PLAN_SCHEMA_VERSION, PolicyDate};
 
 /// Every maintenance shape a plan of `version`, a generation that predates
 /// them, carries (`schema._maintenance_generation_problems`): a
@@ -70,8 +70,8 @@ pub(super) fn generation_problems(document: &Object, version: u32) -> Vec<String
         .into_iter()
         .map(|(location, member)| {
             format!(
-                "malformed-receipt: resolved plan version {version} {location} carries {member}, which only versions \
-                 {RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION} define"
+                "malformed-receipt: resolved plan version {version} {location} carries {member}, which no version \
+                 before {PREDECESSOR_PLAN_SCHEMA_VERSION} defines"
             )
         })
         .collect()

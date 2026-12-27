@@ -29,9 +29,11 @@ use std::time::Duration;
 use crate::EvidenceClient;
 use crate::anchors::{CitationUnverified, CitedCertification, CoverageCitation, ENVIRONMENTS_PATH, EnvironmentPolicy};
 use crate::canonical::{Json, load_strict};
+use crate::contracts::{FilterKind, TestFilter};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, Keys, Scope};
+use crate::plan_contract::selectors::selects;
 use crate::qualification::{
     ConsultedVersion, ObservedCells, QualifiedObservation, ReportingFacts, RetainedRecord, Source, VerificationRequest,
     VerifiedBytes, observation_supersedes,
@@ -790,15 +792,22 @@ fn observation_citation(observation: &QualifiedObservation) -> EvidenceCitation 
 
 fn coverage_text(observation: &QualifiedObservation) -> String {
     match (&observation.test_filter, observation.narrowed) {
-        (Some(filter), _) => format!("narrowed to {filter}"),
+        (Some(filter), _) => match filter.kind {
+            FilterKind::TestInput => format!("narrowed to {}", filter.expression),
+            FilterKind::TestCode => format!("narrowed to {} ({})", filter.expression, filter.kind.as_str()),
+        },
         (None, true) => "narrowed (unreadable filter)".to_owned(),
         (None, false) => "whole tier".to_owned(),
     }
 }
 
-/// Whether a narrowing filter names `test`: only a union of exact
-/// `test(=NAME)` terms names a test; any other expression names none.
-pub(crate) fn filter_names(filter: &str, test: &str) -> bool {
+/// Whether a narrowing filter names `test` of `binary`: a union of exact
+/// `test(=NAME)` terms, or an expression derived from a plan's selectors. Any
+/// other expression names none.
+pub(crate) fn filter_names(filter: &str, binary: &str, test: &str) -> bool {
+    if selects(filter, binary, test) {
+        return true;
+    }
     filter.split('|').any(|term| term.trim().strip_prefix("test(=").and_then(|rest| rest.strip_suffix(')')) == Some(test))
 }
 
@@ -855,7 +864,7 @@ struct Builder<'a> {
 struct Obligation {
     required: bool,
     /// Each coverage that must be proven: `None` for the whole tier.
-    coverages: BTreeSet<Option<String>>,
+    coverages: BTreeSet<Option<TestFilter>>,
     accepted_gap: bool,
     /// Plans (by index) that inherit the cell.
     inherited: Vec<usize>,
@@ -1097,10 +1106,10 @@ impl<'a> Builder<'a> {
 
     /// The observations of `cell` with this coverage: the whole tier, or the
     /// whole tier plus those narrowed to exactly `filter`.
-    fn group(&self, cell: &CellKey, filter: Option<&str>) -> Vec<&'a QualifiedObservation> {
+    fn group(&self, cell: &CellKey, filter: Option<&TestFilter>) -> Vec<&'a QualifiedObservation> {
         self.observations(cell)
             .iter()
-            .filter(|observation| !observation.narrowed || (filter.is_some() && observation.test_filter.as_deref() == filter))
+            .filter(|observation| !observation.narrowed || (filter.is_some() && observation.test_filter.as_ref() == filter))
             .collect()
     }
 
@@ -1109,7 +1118,7 @@ impl<'a> Builder<'a> {
         let mut failures = Vec::new();
         let mut measurements = Vec::new();
         for observation in self.observations(cell) {
-            let covers = !observation.narrowed || observation.test_filter.as_deref().is_some_and(|filter| filter_names(filter, name));
+            let covers = !observation.narrowed || observation.test_filter.as_ref().is_some_and(|filter| filter_names(&filter.expression, binary, name));
             if !covers {
                 continue;
             }
@@ -1145,17 +1154,17 @@ impl<'a> Builder<'a> {
 
     /// Findings from the qualified observations; returns every proven
     /// `(cell, coverage)`.
-    async fn evidence_findings(&mut self, retained: &[&RetainedFinding]) -> BTreeSet<(CellKey, Option<String>)> {
+    async fn evidence_findings(&mut self, retained: &[&RetainedFinding]) -> BTreeSet<(CellKey, Option<TestFilter>)> {
         let env = self.env();
         let cells: Vec<CellKey> = self.evidence.cells.keys().filter(|cell| cell.environment == env).cloned().collect();
         let mut proven = BTreeSet::new();
         for cell in cells {
             let observations = self.observations(&cell);
-            let mut filters: BTreeSet<Option<String>> = BTreeSet::from([None]);
+            let mut filters: BTreeSet<Option<TestFilter>> = BTreeSet::from([None]);
             filters.extend(observations.iter().filter(|observation| observation.narrowed).filter_map(|observation| observation.test_filter.clone().map(Some)));
             let mut tests: BTreeSet<(String, String)> = BTreeSet::new();
             for filter in &filters {
-                let group = self.group(&cell, filter.as_deref());
+                let group = self.group(&cell, filter.as_ref());
                 let frontier = self.order.frontier(&group).await;
                 if !frontier.is_empty() && frontier.iter().all(|observation| observation.outcome == "pass") {
                     proven.insert((cell.clone(), filter.clone()));
@@ -1899,3 +1908,25 @@ fn describe_unverified(reason: &CitationUnverified) -> String {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan_contract::selectors::{Selector, selector_filter};
+
+    #[test]
+    fn a_narrowing_covers_only_the_tests_either_filter_form_names() {
+        let derived = selector_filter(&[Selector::family("a::l2", "cases"), Selector::exact("a::l2", "one")]);
+        for (filter, binary, test, covered) in [
+            ("test(=one) | test(=two)", "a::l1", "two", true),
+            ("test(=one) | test(=two)", "a::l1", "three", false),
+            (derived.as_str(), "a::l2", "one", true),
+            (derived.as_str(), "a::l2", "cases::case_1", true),
+            (derived.as_str(), "a::l1", "one", false),
+            (derived.as_str(), "a::l2", "two", false),
+            // What it selects is unknown, so it covers no test's failure.
+            ("test(/one/)", "a::l1", "one", false),
+        ] {
+            assert_eq!(filter_names(filter, binary, test), covered, "{filter}: {binary} {test}");
+        }
+    }
+}

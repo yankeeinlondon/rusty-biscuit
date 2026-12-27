@@ -15,7 +15,8 @@ use test_toolkit::{
     ExecutionDecision, ExecutionRecord, HarnessSpec, Level, LevelDecision, RUN_LEVEL3,
     append_backend_execution, backend_executions_path, decision_counts, evaluate_harness,
     parse_required_backends, read_backend_executions, record_backend_execution, required_backends,
-    stage_dir, unproven_backends, workspace_root,
+    stage_dir, unproven_backends, unproven_backends_asked_for,
+    workspace_root,
 };
 
 /// Clears every gate-relevant variable so a test observes only what it sets.
@@ -528,4 +529,24 @@ fn require_level_still_accepts_a_bare_label() {
     assert_eq!(spec.backend(), None);
 
     test_toolkit::require_level!(Level::L1, true, "PTY (/dev/ptmx)");
+}
+
+#[test]
+fn a_narrowed_run_owes_only_the_backends_its_selected_tests_asked_for() {
+    let required = BTreeSet::from([Backend::Tmux]);
+    let record = |backend: Backend, decision: ExecutionDecision| ExecutionRecord {
+        backend: backend.as_str().to_owned(),
+        test: "a::level2_one".to_owned(),
+        decision: decision.as_str().to_owned(),
+    };
+    for (why, records, owed) in [
+        ("no selected test is backend-gated", vec![], false),
+        ("only another backend was asked for", vec![record(Backend::Kitty, ExecutionDecision::Skip)], false),
+        ("it drove a test", vec![record(Backend::Tmux, ExecutionDecision::Run)], false),
+        ("a selected test skipped for want of it", vec![record(Backend::Tmux, ExecutionDecision::Skip)], true),
+        ("a selected test failed for want of it", vec![record(Backend::Tmux, ExecutionDecision::Panic)], true),
+    ] {
+        let expected = if owed { required.clone() } else { BTreeSet::new() };
+        assert_eq!(unproven_backends_asked_for(&required, &records), expected, "{why}");
+    }
 }

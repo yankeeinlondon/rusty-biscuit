@@ -25,6 +25,7 @@ mod attachment;
 mod attempt_proof;
 mod cell_record;
 mod command;
+mod command_record;
 mod cutover_state;
 mod document;
 mod maintenance;
@@ -35,6 +36,7 @@ mod pointers;
 mod promotion_boundary;
 mod proofs;
 mod release_manifest;
+mod test_filter;
 
 pub use anchor_envelope::*;
 pub use cutover_state::*;
@@ -63,6 +65,9 @@ pub use command::{
     ArtifactRef, COMMAND_GATES, CommandGroup, CommandObservation, CommandObservationBody,
     CommandRun, Companion, Invocation, command_artifact_problems,
 };
+pub use command_record::{
+    COMMAND_COLLECTION_SCHEMA_VERSION, COMMAND_COLLECTION_SIZE_LIMIT, CommandRecord, parse_note_collection,
+};
 pub use document::{
     CONTROL_DOCUMENT_LIMIT, Document, DocumentError, Fields, RECORD_SIZE_LIMIT, array, count,
     git_object, hex_identity, nested, one_of, positive, sha256, sorted_strings, string,
@@ -73,11 +78,13 @@ pub use maintenance::{
 };
 pub use original::{
     CARGO_REPORTS, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, COMPLETIONS, ENVIRONMENTS,
-    FAILURE_DETAIL_LIMIT, GATES, LEGACY_RECEIPT_SCHEMA_VERSION, OUTCOMES, PRODUCER_KINDS,
+    BUILD_GATES, FAILURE_DETAIL_LIMIT, FILTER_KINDS, GATES, LEGACY_RECEIPT_SCHEMA_VERSION, OUTCOMES, PRODUCER_KINDS,
     RECEIPT_SCHEMA_VERSION, REPORT_STORES, receipt_cell_problems, validate_collection,
     validate_observation, validate_receipt,
 };
 pub use parse::{Observation, ParsedCollection, ReportReference, parse_collection, parse_receipt};
+pub use test_filter::{FilterKind, TestFilter, narrows};
+pub(crate) use test_filter::spell;
 pub use pointers::{CellIndex, MainPointer};
 pub use proofs::{
     COMPLETION_RECORD_SCHEMA_VERSION, EXPECTED_MANIFEST_SCHEMA_VERSION, MEMBER_LIMIT, ProofCell,
@@ -93,28 +100,42 @@ pub struct Generation {
 }
 
 /// The plan generation the planner writes
-/// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`). Versions 12 and 13 are 10 and
-/// 11 plus the maintenance shapes: a companion-only L1 cell, `maintenance`
-/// companion attachments, `cargo_gap`, and coverage `components` and
-/// `component_coverage`.
-pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 12;
+/// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`). Versions 14 and 15 are 12 and
+/// 13 plus the change-aware members: `filter_kind` and `selectors` beside a
+/// `test_filter`, `input_exclusions` and `input_additions` beside
+/// `input_paths`, `reductions`, `reduced_packages`, `restored`,
+/// `lint_suppliers`, a lint cell's `native_lint` and `clippy_evidence`, and
+/// an evidence record's `supplied_by`.
+pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 14;
 
 /// The plan generation that carries the reporting facts
 /// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`). The highest this client
 /// reads, so it is the `resolved-plan` generation [`EXISTING`] advertises: a
 /// pin that advertises it can read every plan the planner may be switched to
 /// write.
-pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 15;
 
 /// The generation [`RESOLVED_PLAN_SCHEMA_VERSION`] succeeds
 /// (`schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION`): still read, and written on
-/// request, but it never carries a maintenance shape.
-pub const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
+/// request, but it never carries a change-aware member. Versions 12 and 13
+/// are 10 and 11 plus the maintenance shapes: a companion-only L1 cell,
+/// `maintenance` companion attachments, `cargo_gap`, and coverage
+/// `components` and `component_coverage`.
+pub const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 12;
 
 /// The generation [`REPORTING_PLAN_SCHEMA_VERSION`] succeeds
 /// (`schema.py::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`), read and written
 /// on the same terms as [`PREDECESSOR_PLAN_SCHEMA_VERSION`].
-pub const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+pub const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generation before [`PREDECESSOR_PLAN_SCHEMA_VERSION`]
+/// (`schema.py::EARLIER_PLAN_SCHEMA_VERSION`): still read, and written on
+/// request, without a maintenance shape or a change-aware member.
+pub const EARLIER_PLAN_SCHEMA_VERSION: u32 = 10;
+
+/// The reporting generation paired with [`EARLIER_PLAN_SCHEMA_VERSION`]
+/// (`schema.py::EARLIER_REPORTING_PLAN_SCHEMA_VERSION`).
+pub const EARLIER_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// The stored generation that carried the reporting arrays before version 11
 /// (`schema.py::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION`). Read as history,

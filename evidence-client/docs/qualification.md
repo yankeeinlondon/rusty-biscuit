@@ -128,17 +128,18 @@ plan.json: /cells/0/environment: invalid-plan: must be one of ubuntu-latest, win
 Fields qualification does not read are ignored, so a plan that grows new
 fields stays readable.
 
-The reader accepts resolved-plan versions 7 through 13. The planner writes
-12, or 13 when the [activation](cutover.md#activate-the-attempt-proof-generations)
-is `active`, and 10 or 11 only when asked; 11 is 10 plus the reporting arrays,
-and 12 and 13 are 10 and 11 plus the maintenance shapes (companion-only L1
+The reader accepts resolved-plan versions 7 through 15. The planner writes
+14, or 15 when the [activation](cutover.md#activate-the-attempt-proof-generations)
+is `active`, and 10 to 13 only when asked; 11 is 10 plus the reporting arrays,
+12 and 13 are 10 and 11 plus the maintenance shapes (companion-only L1
 cells, `maintenance` attachments, `cargo_gap`, and component coverage), which
-every earlier generation refuses. Versions 7, 8, and 9 are
+every earlier generation refuses, and 14 and 15 are 12 and 13 plus filter
+selectors, each package's refined inputs, and scope reductions. Versions 7, 8, and 9 are
 historical: they appear only in stored plans and still carry the retired
 `archive_guard` member, which nothing here interprets. Historical 9 carries
 the reporting arrays, so it reads like 11, and 7 and 8 read like 10. Below,
-"a version-11 plan" includes 13 and historical 9, and "a version-10 plan"
-includes 12, 7, and 8. See [schema versions](../../docs/cicd/schema-versions.md) for the
+"a version-11 plan" includes 13, 15, and historical 9, and "a version-10 plan"
+includes 12, 14, 7, and 8. See [schema versions](../../docs/cicd/schema-versions.md) for the
 full history.
 
 | Field | Rule |
@@ -147,17 +148,19 @@ full history.
 | `packages` | absent, or a list of objects |
 | `packages[].package` | a string |
 | `packages[].input_paths` | absent or `[]` means the package has no closure, so only exact-tree evidence counts; otherwise a list of strings; `null` or any other type is invalid |
+| `packages[].input_exclusions`, `input_additions` | both absent, or both a list of strings: the package's [refined inputs](input-identity.md#the-plans-copy-of-the-refinement) at the plan's head |
 | `cells` | a list of objects; required |
 | `cells[].package` | a string |
 | `cells[].environment` | one of the four environments |
 | `cells[].gate` | one of the five gates |
 | `cells[].reusable` | a boolean; required |
 | `cells[].test_filter` | absent or a string; `""` means not narrowed |
+| `cells[].filter_kind` | absent (read as `test-input`), `test-input`, or `test-code`; only beside a `test_filter` |
 | `cells[].build` | absent or a string |
 | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
-| `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
+| `environments`, `reporting_environments`, `lint_suppliers` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
 | `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 11) |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
@@ -210,8 +213,16 @@ tree (`tree-{tree}`). When the plan declares a closure for the package and
 the head's gate-input identity can be computed, it is also looked up by that
 identity, which finds evidence from older commits whose inputs did not
 change. A narrowed cell (one with a `test_filter`) is looked up only under
-its filter and the head's tree, in all four environments, because a
-narrowed run proves only its exact tree but may come from any environment.
+its filter, its kind, and the head's tree, because a narrowed run proves only
+its exact tree. Its kind decides where the lookup happens:
+
+| `filter_kind` | Selected because | Looked up in |
+| --- | --- | --- |
+| `test-input` | these tests read a changed file | all four environments |
+| `test-code` | these tests use changed test code | the cell's own environment |
+
+[Changed files that tests read](../../docs/cicd/test-inputs.md) explains why
+the two differ.
 
 **One observation, one candidate.** A writer records a cell under each of
 its input keys, and a pull-request reader reads several prefixes, so the same
@@ -402,7 +413,8 @@ A recorded pass may carry an *attempt proof*: the checkout isolation, the
 execution mode, platform, tools, and build settings, and the coverage the
 attempt ran. The proof is compared with the plan, never with the producer's
 name. The environment's contract comes from the plan's `environments` and
-`reporting_environments` records (`environments.json` version 3): whether
+`reporting_environments` records, then its `lint_suppliers` records
+(`environments.json` version 3; the first record of a name wins): whether
 it runs only archives (`capabilities.archive_only`), and the build target,
 profile, `rustflags`, `cargo_config`, linker, nextest version, and
 architecture of the record named by its `native_key`. A proof records the
@@ -441,8 +453,11 @@ always `provided`: it is there or not, and has nothing to compare.
 | native-capable (`archive_only: false`) | a compatible native run, or a verified archive of the planned build |
 | archive-only (WSL2) | only a verified, relocated archive of the planned build |
 
-A narrowed cell's exact filter may be proved from any environment, but the
-attempt must still satisfy the contract of the environment it ran on.
+A narrowed `test-input` cell may be proved from any environment, but the
+attempt must still satisfy the contract of the environment it ran on. So a
+WSL2 run counts only when it ran a verified, relocated archive, whichever
+cell it is offered for. A `test-code` cell is proved only in its own
+environment.
 
 A pass without a proof (an observation no proof supplements, a receipt, or a
 version-1 receipt) proves nothing under a version-11 plan: no field it
@@ -570,9 +585,15 @@ execution-filter: sniff/ubuntu-latest/L1 observation 1a2b3c4d5e6f selected "test
 ```
 
 A filter the planner narrowed the cell to (the cell's `test_filter`) is the
-one exception: a run of exactly that filter proves the narrowed cell, and it
-may come from any environment, as long as it satisfies the contract of the
-environment it ran on.
+one exception: a run of exactly that filter, for the same reason
+(`filter_kind`), proves the narrowed cell. A `test-input` run may come from
+any environment, as long as it satisfies the contract of the environment it
+ran on; a `test-code` run must come from the cell's own.
+
+The exception works in one direction only. A run of selected tests never
+satisfies a whole tier, a `check` cell, a release's readiness, or a coverage
+certification. A whole-tier run does not satisfy a narrowed cell here either:
+the planner prefers a reusable whole-tier result before it narrows a cell.
 
 ### The plan's policy
 
@@ -581,18 +602,20 @@ environment it ran on.
 | a `check` that also compiles unchanged dependents | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
 | any cell the plan marks `reusable: false` (in a version-10 plan: lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
 | any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
-| a narrowed cell | accepted only through exact-tree evidence of the same filter; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
+| a narrowed cell | accepted only through exact-tree evidence of the same filter and kind; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
 
-A version-11 plan's lint and check cells are decided here in full, whatever
-their `reusable` flag says:
+A reporting plan's lint and check cells (version 11, 13, or 15), and a
+version-14 plan's lint cells, are decided here in full, whatever their
+`reusable` flag says:
 
 | Cell | Decision |
 | --- | --- |
-| a lint running `archive-path-guard` (even as its only companion) | `Missing` with `not-reusable`: the scan always runs |
+| a lint that runs only companion suites, such as a lone `archive-path-guard` scan | `Missing` with `not-reusable`: those suites always run |
 | a check that compiles dependents | `Missing` with `not-reusable` |
 | a lint or check with a qualifying command failure, or a pass and failure nothing orders | `Rejected`; no L1 substitutes for it |
 | a lint or check with a passing command observation that qualifies for scheduling | `Accepted`; the entry says `covered_by: command` and carries no test counts |
+| a lint whose Clippy is proved and one of whose companion suites is not | `Missing`, with an entry whose `outcome` is `command-pass` and whose `remaining_companions` names those suites; the planner keeps the cell for them alone. `archive-path-guard` and maintenance checks are always among them |
 | any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1's attempt proof says it compiled natively; an L1 that ran from an archive compiled nothing, and one without a proof proves no compilation (`check-not-covered`) |
 | any other lint | `Missing` with `missing-receipt` |
 
@@ -699,10 +722,10 @@ working.
 | `malformed-record` | an index or record in the bucket exists and does not validate |
 | `not-reusable` | the plan says evidence never stands in for this cell |
 | `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
-| `missing-receipt` | (a version-11 lint) no qualifying passing command evidence |
+| `missing-receipt` | (a lint) no qualifying passing command evidence |
 | `command-invocation-mismatch` | a command observation ran another invocation than the plan cell's |
 | `command-proof-missing` | a passing command observation lacks its original status or completion record, or they do not match it |
-| `narrowed-mismatch` | the accepted evidence is of another selection: another filter, or narrowed evidence for a full tier |
+| `narrowed-mismatch` | the accepted evidence is of another selection: another filter, the same filter of another kind, or narrowed evidence for a full tier |
 | `execution-*` | an attempt proof does not match the plan (see [Execution qualification](#execution-qualification)) |
 | `inbox-unavailable`, `durable-evidence-unavailable` | a source could not be read in full |
 | `inbox-pending` | an inbox submission's tested source has not landed in an eligible scope yet (a diagnostic; the submission is not a candidate) |
@@ -771,7 +794,7 @@ target, that target must be the environment's. A toolchain-free proof
 offered for a cell with Cargo work is `execution-build`, because nothing in
 it shows the cell's Rust build.
 
-**Reading a version-13 maintenance plan.** A requirement row's `coverage`
+**Reading a maintenance plan of version 13 or 15.** A requirement row's `coverage`
 follows its cell:
 
 | Row | `mode` | `profile` | Also allowed |
@@ -784,7 +807,7 @@ follows its cell:
 Cargo L1 on WSL2). It is allowed only beside a companion-only L1 row whose
 `gap` is null, must be a complete governed record, and must name the same
 gap as its cell. A null `cargo_gap`, one on any other row, or one beside a
-`gap` is `invalid-plan`. Version 12 has no requirement rows, so only its
+`gap` is `invalid-plan`. Versions 12 and 14 have no requirement rows, so only its
 cells carry these shapes.
 
 ## Readiness of lint and check commands
@@ -795,7 +818,7 @@ command was proven at a head, under one of two policies:
 | Policy | Used by | A pass must also |
 | --- | --- | --- |
 | `CommandPolicy::Release` | release readiness | nothing more; a check that compiles dependents proves only the exact head and its exact dependent list |
-| `CommandPolicy::Scheduling` | version-11 reuse | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
+| `CommandPolicy::Scheduling` | deciding what CI skips | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
 
 A command observation qualifies for a plan cell when all of these hold:
 
@@ -811,6 +834,15 @@ A command observation qualifies for a plan cell when all of these hold:
   both match the observation's digests and name its cell and run
   (`command-proof-missing` otherwise).
 
+For scheduling, the attempt proof is then compared with the plan setting by
+setting. A lint of the right package run with one other flag, feature, target
+kind, profile, compiler, or build wrapper setting is refused, and the reason
+names the setting. For a lint run without `-D warnings`:
+
+```text
+execution-build: … built with flags [], and a planned lint on ubuntu-latest builds with ["-D", "warnings"]
+```
+
 A failure needs no artifacts and stays visible as `failed-cell`. Attempts
 are ordered as test observations are: a retry link within one run, a later
 attempt of the same hosted workflow run, or Git ancestry. The decision is `Accepted` only when every surviving observation
@@ -820,6 +852,35 @@ is a fully proven pass.
 let decision =
     resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git, CommandPolicy::Release).await?;
 ```
+
+### Lints from another environment
+
+CI lints on Linux only. On a pull request, a lint from macOS or Windows can
+stand for it when both systems compile the same code. Three things must hold:
+
+1. the plan is a pull request's, of version 14 or 15;
+2. the Linux lint cell's `native_lint` calls that environment `eligible`
+   ([how the planner decides](ci-planner/docs/overview.md#which-packages-lint-the-same-everywhere));
+3. the record qualifies by every rule above *for the environment it ran on*:
+   a macOS lint must have macOS's target, build settings, and compiler.
+
+The accepted entry is for the Linux cell and says who supplied it:
+
+```json
+{"package": "alpha", "environment": "ubuntu-latest", "gate": "lint",
+ "outcome": "pass", "covered_by": "command", "supplied_by": "macos-latest"}
+```
+
+| Recorded | Decision for the Linux lint |
+| --- | --- |
+| a macOS pass, `eligible` | satisfied, `supplied_by: macos-latest` |
+| a macOS pass, `refused` | runs; the rejection repeats the plan's reason |
+| a macOS pass, then a macOS or Linux failure at a later commit | runs; the failure is newer |
+| a WSL2 pass | runs; WSL2 never supplies a lint |
+| any macOS or Windows pass, on a push, a full run, or a release | runs |
+
+A companion suite's result never crosses environments, so every suite of the
+Linux cell still runs there.
 
 ## How this is tested
 
@@ -864,9 +925,9 @@ sources, refused submissions, and unavailable capability. Reuse results
 identify the inbox ref and exact synthetic commit, or the durable index
 and its exact revision.
 
-For a version-11 plan, the command observations a submission carries are
-candidates for its lint and check cells too. No producer submits one today:
-the pre-push hook records no lint or check observation, and a public
-submission admits a command observation only when its run names the
-`.github/workflows/ci.yml` workflow. In practice a lint or check is proved
-only by a hosted CI run, through its durable record.
+For a reporting plan, the command observations a submission carries are
+candidates for its lint and check cells too. The pre-push hook submits the
+lints and checks it ran. A public submission admits a command observation only
+when its run is the submitter's own capture session (`local:capture`), so
+nobody can submit one that claims to be a hosted run's
+([local commands](recording.md#local-commands)).

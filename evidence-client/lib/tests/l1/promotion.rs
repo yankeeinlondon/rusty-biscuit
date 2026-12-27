@@ -352,7 +352,8 @@ fn observation(package: &str, outcome: &str, run: &str, retry_of: Option<&str>, 
     observation
 }
 
-fn collection(world: &World, head: u64, observations: Vec<Value>) -> Vec<u8> {
+fn collection(world: &World, head: u64, mut observations: Vec<Value>) -> Vec<u8> {
+    observations.sort_by(|left, right| left["observation_id"].as_str().cmp(&right["observation_id"].as_str()));
     json!({"schema_version": 3, "environment": MACOS, "head": id(head), "tree": world.repo.tree(head), "observations": observations})
         .to_string()
         .into_bytes()
@@ -551,6 +552,31 @@ fn an_absent_record_is_a_miss_and_the_boundary_still_completes() {
     assert_eq!(outcomes(&boundary), [("alpha".into(), CellOutcome::Promoted), ("beta".into(), CellOutcome::Missing)]);
     assert_eq!(boundary.missed().cloned().collect::<Vec<_>>(), [cell("beta")]);
     assert!(world.store.bytes(&keys().latest(&cell("beta")).expect("key").0).is_none());
+}
+
+/// Selected tests are not the tier, whichever reason selected them: a merge
+/// carries nothing of them to a plan that asks for the whole cell.
+#[test]
+fn a_narrowed_pass_is_never_promoted_to_a_whole_cell() {
+    for filter in [crate::common::test_input("test(=one)"), crate::common::test_code("test(=one)")] {
+        let world = world(vec![merged(1, P1, M1, "refs/heads/feature-1")]);
+        let mut observed = observation("alpha", "pass", "run-1", None, &claimed(&world, "alpha", P1));
+        observed.as_object_mut().expect("object").remove("observation_id");
+        observed["cell"]["test_filter"] = json!(filter.expression);
+        if filter.kind == evidence_client::contracts::FilterKind::TestCode {
+            observed["cell"]["filter_kind"] = json!(filter.kind.as_str());
+        }
+        let body = load_strict(observed.to_string().as_bytes(), usize::MAX).expect("loads");
+        observed["observation_id"] = observation_identity(body.as_object().expect("object")).into();
+        let inputs = InputDescriptor::narrowed(&filter, ObjectId(world.repo.tree(P1)));
+        publish(&world, &Scope::PullRequest(1), "alpha", &inputs, &[collection(&world, P1, vec![observed])]);
+
+        let boundary = promote(&world, M1).expect("promotion completes");
+
+        assert_eq!(outcomes(&boundary)[0], ("alpha".into(), CellOutcome::Missing), "{filter}");
+        assert!(world.store.bytes(&keys().latest(&cell("alpha")).expect("key").0).is_none(), "{filter}");
+        assert!(main_record(&world, "alpha", &inputs).is_none(), "{filter}");
+    }
 }
 
 #[test]

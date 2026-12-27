@@ -34,7 +34,6 @@ pub use manifest::{
 
 use crate::contracts::{Availability, CONTROL_DOCUMENT_LIMIT, CellRecord, Document, MEMBER_LIMIT, RECORD_SIZE_LIMIT};
 use crate::error::EvidenceError;
-use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, encode_segment};
 use crate::storage::ObjectKey;
 use crate::storage::ObjectStore;
@@ -105,19 +104,6 @@ fn parse_scope(text: &str) -> Option<Scope> {
         return number.parse().ok().map(Scope::PullRequest);
     }
     text.strip_prefix("branches/").map(|digest| Scope::Branch { digest: digest.to_owned() })
-}
-
-fn parse_inputs(text: &str) -> Option<InputDescriptor> {
-    if !manifest::is_inputs(text) {
-        return None;
-    }
-    if let Some(tree) = text.strip_prefix("tree-") {
-        return Some(InputDescriptor::Tree(ObjectId(tree.to_owned())));
-    }
-    if let Some((digest, tree)) = text.strip_prefix("narrowed/").and_then(|rest| rest.split_once("/tree-")) {
-        return Some(InputDescriptor::Narrowed { filter_digest: digest.to_owned(), tree: ObjectId(tree.to_owned()) });
-    }
-    Some(InputDescriptor::Identity(text.to_owned()))
 }
 
 fn disk(path: &Path, error: io::Error) -> EvidenceError {
@@ -539,7 +525,7 @@ fn target_indexes(manifest: &PendingManifest) -> Result<Vec<String>, EvidenceErr
         .targets
         .iter()
         .map(|target| {
-            let inputs = parse_inputs(&target.inputs).ok_or_else(unreadable)?;
+            let inputs = InputDescriptor::parse(&target.inputs).ok_or_else(unreadable)?;
             Ok(keys.cell_index(&scope, &target.cell, &inputs)?.0)
         })
         .collect()
@@ -801,7 +787,7 @@ pub(crate) async fn publish(
     let blobs = StagedBlobs { bundle, manifest: &manifest };
     let mut targets = Vec::with_capacity(manifest.targets.len());
     for target in &manifest.targets {
-        let inputs = parse_inputs(&target.inputs)
+        let inputs = InputDescriptor::parse(&target.inputs)
             .ok_or_else(|| integrity(&bundle.directory, "a target names an unreadable input key"))?;
         let index = keys.cell_index(&scope, &target.cell, &inputs)?;
         let state = if acknowledgments.contains(&index.0) {

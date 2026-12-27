@@ -24,7 +24,7 @@ use super::config::{ConfigLimit, PackageConfig};
 use crate::blast_radius::{TestPlacement, UnplacedReason};
 use super::inventory::{PackageInventory, PackageScope};
 use crate::file::source_file::SourceFile;
-use crate::shared::{FileSymbolIndex, Occurrence, ProgrammingLanguage, SymbolRecord, SymbolRef, TextSpan};
+use crate::shared::{FileSymbolIndex, Occurrence, ProgrammingLanguage, SymbolId, SymbolRecord, SymbolRef, TextSpan};
 
 /// The languages that share one resolver: a TypeScript file can import a
 /// JavaScript one, a C++ file includes C headers, and a Bash script can
@@ -231,6 +231,24 @@ pub(crate) struct TestPlacementFact {
     pub placement: TestPlacement,
 }
 
+/// One placement of a runnable test, with what its attributes and the
+/// modules around it say about running it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListedTest {
+    /// The test's file identity.
+    pub path: PathBuf,
+    pub id: SymbolId,
+    pub placement: TestPlacement,
+    /// The `cfg` predicates other than exactly `test` that this placement
+    /// depends on, as written; several are joined as `all(…)`.
+    pub condition: Option<String>,
+    /// `#[ignore]`, conditional or not.
+    pub ignored: bool,
+    /// The function is not one test under its own name for certain: an
+    /// `rstest` family, or an attribute macro that may rewrite it.
+    pub expands: bool,
+}
+
 /// A use context the placement model does not cover: in `target` when the
 /// route is known to be in that target, else anywhere in the package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -299,6 +317,15 @@ pub(crate) struct ImplClause {
     pub span: TextSpan,
     pub trait_path: Vec<String>,
     pub self_type: Option<(Vec<String>, TextSpan)>,
+}
+
+/// See [`PackageResolver::text_use`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TextUseSite {
+    pub path: PathBuf,
+    pub line: u32,
+    /// The declaration that may be used.
+    pub name: String,
 }
 
 /// A package resolver for one language family and side.
@@ -431,6 +458,25 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// (an import reaches into it), an exported macro.
     fn used_implicitly(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
         false
+    }
+
+    /// Whether an attribute macro on the function named at `byte` of `site`
+    /// may turn it into a test, or into something used under another name.
+    fn may_be_rewritten(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
+        false
+    }
+
+    /// The first place in the package, by path and line, where an attribute or
+    /// a format string may use `declaration`: text that is no occurrence, so
+    /// no search finds it. Matched by name, also for a declaration the
+    /// package no longer has.
+    fn text_use(&self, _declaration: &super::ReferenceSeed) -> Option<TextUseSite> {
+        None
+    }
+
+    /// Every placement of every runnable test declared in `site`.
+    fn list_tests(&self, _site: &UseSite<'_>) -> Vec<ListedTest> {
+        Vec::new()
     }
 
     /// Every placement of the runnable test `record` declared in `site`.

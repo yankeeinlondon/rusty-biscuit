@@ -17,12 +17,13 @@ use ci_planner::error::{PlanError, Result};
 use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
 use ci_planner::inputs::scan::{self, Target, l1_features, normalize, targets_from_metadata, transcluded};
 use ci_planner::inputs::{
-    CHANGE_BUCKETS, InputReader, archive_guard_eligible, archive_guard_selection_reason, change_bucket,
+    CHANGE_BUCKETS, InputReader, RecipeChanges, archive_guard_eligible, archive_guard_selection_reason, change_bucket,
     change_inventory, committed_reader, declared_source_inputs, is_package_source_path, markdown_documents,
     normalized_path, normalized_paths, package_has_tests, source_paths_by_package, suite_owner_paths,
     test_input_references, worktree_reader,
 };
 use ci_planner::obj;
+use ci_planner::selection::cells::earlier_filter;
 use ci_planner::tables;
 
 // ---------------------------------------------------------------------------
@@ -46,14 +47,14 @@ fn runtime(result: Result<impl std::fmt::Debug>) -> String {
 
 /// A checkout held in memory. Directories are implied by file paths, plus
 /// `dirs` for empty ones. Every read and listing is logged.
-struct Tree {
+pub(crate) struct Tree {
     root: PathBuf,
-    files: BTreeMap<String, Vec<u8>>,
+    pub(crate) files: BTreeMap<String, Vec<u8>>,
     reads: RefCell<Vec<String>>,
 }
 
 impl Tree {
-    fn new(files: &[(&str, &str)]) -> Self {
+    pub(crate) fn new(files: &[(&str, &str)]) -> Self {
         Self {
             root: PathBuf::from("/repo"),
             files: files
@@ -225,7 +226,7 @@ fn owners(files: &[&str]) -> Vec<String> {
     for (id, _) in source_paths_by_package(&files, Path::new("/repo"), &packages).expect("owned") {
         selected.insert(id);
     }
-    for (id, _) in suite_owner_paths(&files, &packages).expect("owned") {
+    for (id, _) in suite_owner_paths(&files, &packages, &BTreeSet::new()).expect("owned") {
         selected.insert(id);
     }
     selected.into_iter().collect()
@@ -337,7 +338,7 @@ fn inputs_of_two_owners_select_both() {
 #[test]
 fn a_suite_trigger_records_the_input_that_selected_it() {
     let packages = tooling_packages();
-    let owned = suite_owner_paths(&strings(&[".github/workflows/_area-ci.yml"]), &ids(&packages)).expect("owned");
+    let owned = suite_owner_paths(&strings(&[".github/workflows/_area-ci.yml"]), &ids(&packages), &BTreeSet::new()).expect("owned");
     assert_eq!(
         owned,
         vec![("test-toolkit".to_owned(), strings(&[".github/workflows/_area-ci.yml"]))]
@@ -778,7 +779,7 @@ fn references_with(files: &[(&str, &str)], candidates: &[&str], options: Index<'
     scan::scan(&targets, &worktree_reader(&tree), &strings(candidates), &include_slow)
         .expect("scanned")
         .into_iter()
-        .map(|reference| (reference.path, reference.unit, reference.product))
+        .map(|reference| (reference.path, reference.unit.as_ref().map(earlier_filter), reference.product))
         .collect()
 }
 
@@ -1445,10 +1446,11 @@ fn source_input_units(changed: &[&str], declared: &[&str]) -> Vec<(String, Strin
         &BTreeSet::new(),
         &source_inputs,
         None,
+        &RecipeChanges::default(),
     )
     .expect("references")
     .into_iter()
-    .map(|reference| (reference.path, reference.package, reference.unit))
+    .map(|reference| (reference.path, reference.package, reference.unit.as_ref().map(earlier_filter)))
     .collect()
 }
 
@@ -1532,10 +1534,11 @@ fn a_test_reading_a_transcluding_document_reads_its_fragments() {
         &BTreeSet::new(),
         &BTreeMap::new(),
         None,
+        &RecipeChanges::default(),
     )
     .expect("references");
     let found: Vec<(String, Option<String>)> =
-        references.into_iter().map(|reference| (reference.path, reference.unit)).collect();
+        references.into_iter().map(|reference| (reference.path, reference.unit.as_ref().map(earlier_filter))).collect();
     assert_eq!(
         found,
         vec![(
@@ -1557,6 +1560,7 @@ fn nothing_is_read_when_no_path_is_a_candidate() {
         &BTreeSet::new(),
         &BTreeMap::new(),
         None,
+        &RecipeChanges::default(),
     )
     .expect("references");
     assert!(references.is_empty());
@@ -1723,6 +1727,9 @@ fn a_tracked_path_git_cannot_read_is_an_error() {
 struct Corpus {
     root: PathBuf,
     blobs: PathBuf,
+    /// Each blob already read, by digest. Most recorded paths share a blob,
+    /// and on Windows every file open is scanned by antivirus software.
+    loaded: RefCell<BTreeMap<String, Vec<u8>>>,
     files: BTreeMap<String, String>,
     listings: BTreeMap<String, Vec<Entry>>,
     stats: BTreeMap<String, String>,
@@ -1741,7 +1748,11 @@ impl Workspace for Corpus {
 
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         if let Some(digest) = self.files.get(path) {
+            if let Some(bytes) = self.loaded.borrow().get(digest) {
+                return Ok(Some(bytes.clone()));
+            }
             let bytes = std::fs::read(self.blobs.join(digest)).map_err(|error| PlanError::runtime(error.to_string()))?;
+            self.loaded.borrow_mut().insert(digest.clone(), bytes.clone());
             return Ok(Some(bytes));
         }
         match self.stats.get(path).map(String::as_str) {
@@ -1783,7 +1794,6 @@ fn string_map(object: &Object) -> BTreeMap<String, String> {
 
 #[test]
 fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
-    let started = Instant::now();
     let reference = biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference");
     let case_dir = reference.join("cases/pr-docs-hook");
     let blobs = reference.join("blobs");
@@ -1820,6 +1830,7 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
     let workspace = Corpus {
         root: PathBuf::from("/corpus"),
         blobs: blobs.clone(),
+        loaded: RefCell::default(),
         files: string_map(inputs.object_of("files").expect("files")),
         listings,
         stats: string_map(inputs.object_of("stats").expect("stats")),
@@ -1870,6 +1881,12 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
     let lists = case.object_of("path_lists").expect("path lists");
     let mut changed = lists.strings_of("changed").expect("changed");
     changed.extend(lists.strings_of("renamed_from").expect("renamed_from"));
+    // The time limit is the search's: opening the fixture's files takes most of
+    // a loaded Windows host's time here.
+    for path in workspace.files.keys() {
+        workspace.read(path).expect("a recorded file");
+    }
+    let started = Instant::now();
     let references = test_input_references(
         &changed,
         &workspace,
@@ -1878,9 +1895,11 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
         &include_slow,
         &source_inputs,
         None,
+        &RecipeChanges::default(),
     )
     .expect("every read is recorded");
-    let units: BTreeSet<String> = references.iter().filter_map(|reference| reference.unit.clone()).collect();
+    let searched = started.elapsed();
+    let units: BTreeSet<String> = references.iter().filter_map(|reference| reference.unit.as_ref().map(earlier_filter)).collect();
 
     let plan = json(&std::fs::read_to_string(case_dir.join("plan.json")).expect("plan.json"));
     let narrowed: Vec<String> = plan
@@ -1901,7 +1920,7 @@ fn the_pr_docs_hook_case_finds_its_narrowed_tests_from_recorded_inputs() {
             assert!(units.contains(unit), "{unit} is not among {units:?}");
         }
     }
-    assert!(started.elapsed().as_secs_f64() < 5.0, "took {:?}", started.elapsed());
+    assert!(searched.as_secs_f64() < 10.0, "took {searched:?}");
 }
 
 /// `os.walk` and `Path.rglob` list a symbolic link to a directory but never

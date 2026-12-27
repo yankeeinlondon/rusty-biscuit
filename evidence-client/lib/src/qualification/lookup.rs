@@ -436,9 +436,8 @@ pub async fn input_descriptors(
         if let InputIdentity::Proved(identity) = maintenance {
             descriptors.push(InputDescriptor::Identity(identity));
         }
-    } else if let Some(paths) = plan.input_paths(&cell.package, &cell.gate)
-        && let InputIdentity::Proved(identity) =
-            gate_input_identity(git, head, &paths, Some(&cell.gate)).await?
+    } else if let Some(inputs) = plan.cell_inputs(&cell.package, &cell.gate)
+        && let InputIdentity::Proved(identity) = gate_input_identity(git, head, &inputs).await?
     {
         descriptors.push(InputDescriptor::Identity(identity));
     }
@@ -446,16 +445,10 @@ pub async fn input_descriptors(
     Ok(descriptors)
 }
 
-/// Whether `planned`'s narrowed key is probed in every environment: a
-/// document-only reader's exact-tree result stands in across hosts, while a
-/// maintenance result proves only the environment that ran it.
-pub(crate) fn probes_every_environment(planned: &PlannedCell) -> bool {
-    !planned.maintenance_bearing()
-}
-
 /// The lookups of each resolved cell: its [`input_descriptors`], with a
-/// narrowed key probed in all four environments unless the cell is
-/// maintenance-bearing.
+/// `test-input` key probed in all four environments unless the cell is
+/// maintenance-bearing, and a lint key in each environment the cell has a
+/// [`PlannedCell::native_lint`] verdict for, so a refusal can be reported.
 async fn lookups(
     git: &dyn GitObjects,
     request: &VerificationRequest,
@@ -479,16 +472,9 @@ async fn lookups(
         let descriptors =
             input_descriptors(git, request.plan(), planned, request.head(), head_tree).await?;
         for descriptor in descriptors {
-            if matches!(descriptor, InputDescriptor::Narrowed { .. }) && probes_every_environment(planned) {
-                for environment in ENVIRONMENTS {
-                    let cell = CellKey {
-                        environment: (*environment).to_owned(),
-                        ..wanted.clone()
-                    };
-                    add(cell, descriptor.clone(), &wanted)?;
-                }
-            } else {
-                add(wanted.clone(), descriptor, &wanted)?;
+            for environment in planned.evidence_environments() {
+                let cell = CellKey { environment: environment.to_owned(), ..wanted.clone() };
+                add(cell, descriptor.clone(), &wanted)?;
             }
         }
     }

@@ -13,7 +13,7 @@
 //!   non-zero when the run must not merge. It must run even when every producer
 //!   job failed.
 //! - `summarize` folds several area result documents into one reader-facing
-//!   view and, for a version 11 plan, renders the scope job's evidence
+//!   view and, for a reporting plan, renders the scope job's evidence
 //!   advisory. It applies no policy at all.
 //!
 //! The split is observation versus judgement. `rollup` never consults the
@@ -50,6 +50,9 @@ use serde::{Deserialize, Serialize};
 
 #[path = "ci-change-inventory.rs"]
 mod change_inventory;
+
+#[path = "ci-rollup-candidates.rs"]
+mod candidates;
 
 // The hook's strict loader: refuses duplicate keys at any depth, which a
 // typed `serde_json` read ignores in every field it does not declare.
@@ -108,7 +111,7 @@ const COMPANION_REPORT_FILE: &str = "companions.json";
 
 /// The resolved-plan generation the planner writes by default
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 12;
+const PLAN_SCHEMA_VERSION: u32 = 14;
 
 /// The plan generation that adds the reporting arrays
 /// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
@@ -118,17 +121,26 @@ const PLAN_SCHEMA_VERSION: u32 = 12;
 /// generation does. Generations 8 and 9 are their predecessors with the
 /// retired top-level `archive_guard`; [`load_plan`] refuses them like any
 /// other generation.
-const REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 15;
 
-/// The generations 12 and 13 succeed, still read
+/// The generations 14 and 15 succeed, still read
 /// (`scripts/ci/schema.py::PREDECESSOR_PLAN_SCHEMA_VERSION` and
 /// `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION`): the same shapes without the
-/// maintenance ones, which `schema.validate_resolved_plan` refuses in them.
-const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 10;
-const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+/// change-aware members, which `schema.validate_resolved_plan` refuses in
+/// them.
+const PREDECESSOR_PLAN_SCHEMA_VERSION: u32 = 12;
+const PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION: u32 = 13;
+
+/// The generations before those, also without the maintenance shapes
+/// (`scripts/ci/schema.py::EARLIER_PLAN_SCHEMA_VERSION` and
+/// `EARLIER_REPORTING_PLAN_SCHEMA_VERSION`).
+const EARLIER_PLAN_SCHEMA_VERSION: u32 = 10;
+const EARLIER_REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// `scripts/ci/schema.py::READABLE_PLAN_SCHEMA_VERSIONS`.
-const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
+const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 6] = [
+    EARLIER_PLAN_SCHEMA_VERSION,
+    EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
     PREDECESSOR_PLAN_SCHEMA_VERSION,
     PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
     PLAN_SCHEMA_VERSION,
@@ -138,7 +150,8 @@ const READABLE_PLAN_SCHEMA_VERSIONS: [u32; 4] = [
 /// Whether `version` is a readable generation that carries the reporting
 /// arrays (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSIONS`).
 fn reports(version: u32) -> bool {
-    version == REPORTING_PLAN_SCHEMA_VERSION || version == PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+    [EARLIER_REPORTING_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION]
+        .contains(&version)
 }
 
 /// The readable generations as a message lists them.
@@ -619,6 +632,10 @@ struct Cell {
     /// What satisfied a reused cell. Absent on a CI-origin cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evidence: Option<Evidence>,
+    /// `lint satisfied by <environment> (<origin>)`, on a lint cell whose
+    /// Clippy a recorded lint satisfied ([`PlanCell::lint_credit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lint_credit: Option<String>,
     /// Whether policy scheduled this cell for this run.
     scheduled: bool,
     /// Exact identities of every test observed as skipped, plus — on a legacy
@@ -1394,6 +1411,8 @@ struct ExpectedCell {
     /// A conflict's blocking evidence, shown beside the result the cell still
     /// owes. Context only: it never decides the cell's state.
     blocking_context: Option<String>,
+    /// [`PlanCell::lint_credit`]. Context only, as `blocking_context` is.
+    lint_credit: Option<String>,
     /// Cargo target kinds the gate covers, from the plan.
     target_kinds: Vec<String>,
     /// Where the cell's compile coverage came from, from the plan.
@@ -1425,6 +1444,7 @@ impl ExpectedCell {
             accepted_gap: false,
             prohibition: None,
             blocking_context: None,
+            lint_credit: None,
             target_kinds: Vec::new(),
             compile_coverage_from: String::new(),
             build: None,
@@ -1641,6 +1661,31 @@ struct ResolvedPlan {
     reporting_environments: Vec<PlanEnvironmentName>,
     #[serde(default)]
     reporting_requirements: Vec<ReportingRequirement>,
+    /// The work the planner narrowed or left out for this change. An omitted
+    /// tier has no cell, so this is the only place a report can name it.
+    /// Required from version 14 by the planner's own validators; defaulted
+    /// here for an earlier plan, which narrows nothing this way.
+    #[serde(default)]
+    reductions: Vec<Reduction>,
+}
+
+/// One `{package, environment, gate}` that runs less than its whole tier.
+#[derive(Clone, Debug, Deserialize)]
+struct Reduction {
+    package: String,
+    environment: String,
+    gate: String,
+    state: ReductionState,
+    reasons: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ReductionState {
+    /// The plan's cell carries a `test_filter`.
+    Filtered,
+    /// The plan carries no Cargo work for it, and usually no cell at all.
+    Omitted,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1648,7 +1693,7 @@ struct PlanEnvironmentName {
     name: String,
 }
 
-/// One `{package, environment, gate}` a version 11 plan requires evidence for.
+/// One `{package, environment, gate}` a reporting plan requires evidence for.
 #[derive(Clone, Debug, Deserialize)]
 struct ReportingRequirement {
     package: String,
@@ -1674,12 +1719,14 @@ struct CoverageAnchor {
     reopened_cells: Vec<serde_json::Value>,
 }
 
-/// A package the plan selected. Only the name is read here: the area travels on
-/// every cell, and a `gates = false` package's governance stays in the policy
+/// A package the plan selected. The area also travels on every cell; a `gates = false` package's governance stays in the policy
 /// document, which is the only place that carries its owner and expiry.
 #[derive(Clone, Debug, Deserialize)]
 struct PlanPackage {
     package: String,
+    /// Read only to place a tier the plan left out, which has no cell.
+    #[serde(default)]
+    area: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1705,6 +1752,10 @@ struct PlanCell {
     build: Option<String>,
     #[serde(default)]
     evidence: Option<PlanEvidence>,
+    /// What satisfied an executing lint cell's Clippy, leaving it only
+    /// companion suites to run.
+    #[serde(default, deserialize_with = "present")]
+    clippy_evidence: Option<PlanEvidence>,
     #[serde(default)]
     failure_reason: Option<String>,
     /// The verifier's typed disposition (`schema.py::blocking_evidence_problems`).
@@ -1712,10 +1763,23 @@ struct PlanCell {
     /// only meaning `default` supplies: a present `null` is refused.
     #[serde(default, deserialize_with = "present")]
     blocking_evidence: Option<PlanBlockingEvidence>,
-    /// The filterset narrowing an L1 cell to the tests a changed input names.
-    /// Absent means the whole tier; a present `null` is refused.
+    /// The filterset narrowing an L1, L2, or browser cell to the tests this
+    /// change affects. Absent means the whole tier; a present `null` is
+    /// refused.
     #[serde(default, deserialize_with = "present")]
     test_filter: Option<String>,
+    /// Why the cell is narrowed. Absent on a filter written before the field
+    /// existed, which is always [`FilterKind::TestInput`].
+    #[serde(default, deserialize_with = "present")]
+    filter_kind: Option<FilterKind>,
+    /// The decision `test_filter` was derived from, one entry per test binary,
+    /// test, or test family. Absent on a filter from an earlier plan.
+    #[serde(default, deserialize_with = "present")]
+    selectors: Option<Vec<PlanSelector>>,
+    /// Why the plan carries the cell. The only reason stated for one narrowed
+    /// to the readers of a changed file: `reductions` lists ordinary cells.
+    #[serde(default, deserialize_with = "present")]
+    selection_reason: Option<String>,
     #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
@@ -1733,6 +1797,84 @@ struct PlanCell {
     /// companion, which is the distinction the diagnostic has to draw.
     #[serde(default)]
     companions_only: bool,
+}
+
+impl PlanCell {
+    /// Whose recorded lint satisfied this cell's Clippy, when that is not
+    /// plain reuse of the cell's own result: another environment's lint, or
+    /// one that left the cell companion suites to run.
+    fn lint_credit(&self) -> Option<String> {
+        let (record, rest) = match (&self.clippy_evidence, &self.evidence) {
+            (Some(record), _) => (record, "; only the cell's checks ran in CI"),
+            (None, Some(record)) if record.supplied_by.is_some() => (record, ""),
+            _ => return None,
+        };
+        let environment = record.supplied_by.as_deref().unwrap_or(&self.environment);
+        let origin = record.origin.unwrap_or(self.origin);
+        Some(format!("lint satisfied by {environment} ({origin}){rest}"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum FilterKind {
+    #[default]
+    TestInput,
+    TestCode,
+}
+
+impl FilterKind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::TestInput => "`test-input`: only the tests that read a changed file",
+            Self::TestCode => "`test-code`: only the tests that use changed test code",
+        }
+    }
+}
+
+/// The tests of one test binary a narrowed cell runs.
+#[derive(Clone, Debug, Deserialize)]
+struct PlanSelector {
+    binary_id: String,
+    #[serde(rename = "match")]
+    matcher: SelectorMatch,
+    /// Present unless the whole binary is selected.
+    #[serde(default, deserialize_with = "present")]
+    test: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum SelectorMatch {
+    Binary,
+    Exact,
+    Family,
+}
+
+impl PlanSelector {
+    fn describe(&self) -> String {
+        let binary = code_span(&self.binary_id);
+        let test = code_span(self.test.as_deref().unwrap_or_default());
+        match self.matcher {
+            SelectorMatch::Binary => format!("every test in {binary}"),
+            SelectorMatch::Exact => format!("{binary} {test}"),
+            SelectorMatch::Family => format!("{binary} {test} and its cases"),
+        }
+    }
+}
+
+/// The named tests a table cell lists before the rest become a count: a
+/// selection may hold hundreds, and a step summary has a size limit.
+const LISTED_SELECTORS: usize = 10;
+
+/// `selectors` as one table cell. A count of the ones left out names `file`,
+/// which holds them all.
+fn listed_selectors(selectors: &[PlanSelector], file: &str) -> String {
+    let mut listed: Vec<String> = selectors.iter().take(LISTED_SELECTORS).map(PlanSelector::describe).collect();
+    if selectors.len() > LISTED_SELECTORS {
+        listed.push(format!("and {} more in `{file}`", selectors.len() - LISTED_SELECTORS));
+    }
+    cell_text(&listed.join("<br>"))
 }
 
 /// Deserialize a field that may be absent but, when present, is never `null`.
@@ -1813,6 +1955,9 @@ struct PlanEvidence {
     report: Option<String>,
     #[serde(default)]
     evidence: Option<EvidenceLink>,
+    /// The environment a credited lint ran on, when it is not the cell's.
+    #[serde(default, deserialize_with = "present")]
+    supplied_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2063,13 +2208,15 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
     };
     let reporting = reports(version);
     // The reporting generation a message names: the one paired with this
-    // plan's (13 for 12, 11 for 10).
+    // plan's.
     let partner = if reporting {
         version
-    } else if version == PLAN_SCHEMA_VERSION {
-        REPORTING_PLAN_SCHEMA_VERSION
     } else {
-        PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION
+        match version {
+            EARLIER_PLAN_SCHEMA_VERSION => EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
+            PREDECESSOR_PLAN_SCHEMA_VERSION => PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+            _ => REPORTING_PLAN_SCHEMA_VERSION,
+        }
     };
     for name in REPORTING_PLAN_FIELDS {
         match (reporting, value.get(name)) {
@@ -2132,6 +2279,7 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             .map(|companion| companion.name.clone())
             .collect();
         expectation.companions_only = cell.companions_only;
+        expectation.lint_credit = cell.lint_credit();
         if !expectation.maintenance_suites.is_empty() {
             expectation.companion_report = Some(format!(
                 "companions/{}/{}/{COMPANION_REPORT_FILE}",
@@ -3355,6 +3503,8 @@ fn classify_one(
         evidence: reused
             .filter(|_| !reuse_contested)
             .map(|result| result.evidence.clone()),
+        // Lint has no JUnit report, so its cell is built by `status_cells`.
+        lint_credit: None,
         scheduled,
         // JUnit-backed tiers compile no dependents; only a check status does.
         dependents: Vec::new(),
@@ -3571,7 +3721,9 @@ fn status_cells(
                 .into_iter()
                 .chain(status.and_then(dependents_note))
                 .chain(expectation.blocking_context.clone())
+                .chain(expectation.lint_credit.clone())
                 .collect(),
+            lint_credit: expectation.lint_credit.clone(),
             ..blank_cell(expectation.key.clone())
         });
     }
@@ -3842,6 +3994,7 @@ fn blank_cell(key: CellKey) -> Cell {
         target_kinds: Vec::new(),
         compile_coverage_from: String::new(),
         evidence: None,
+        lint_credit: None,
         scheduled: false,
         skipped_tests: Vec::new(),
         failed_tests: Vec::new(),
@@ -4456,8 +4609,8 @@ fn skip_findings(
 enum Disposition {
     /// `PASS` with no blocking finding, on a whole-tier cell.
     Proven,
-    /// `PASS` with no blocking finding, on an L1 cell narrowed by
-    /// `test_filter`: it proves the narrowed selection, never the whole tier.
+    /// `PASS` with no blocking finding, on an L1, L2, or browser cell narrowed
+    /// by `test_filter`: it proves the narrowed selection, never the whole tier.
     ProvenNarrowed,
     /// `FAIL`, including an omitted known failure.
     Failed,
@@ -4688,7 +4841,7 @@ fn render_grid(rollup: &Rollup) -> String {
             out.push_str(&format!(
                 "| `{}` | {} | {} | `{}`{} |\n",
                 cell_text(&cell.key.to_string()),
-                cell.origin,
+                cell_text(cell.lint_credit.as_deref().unwrap_or(cell.origin.label())),
                 cell_text(&evidence.measurements),
                 cell_text(&evidence.locator()),
                 if evidence.host.is_empty() {
@@ -5361,7 +5514,7 @@ struct Advisory {
     outcomes: Vec<(AdvisoryCell, &'static str)>,
 }
 
-/// What a version 11 plan requires evidence for, in the order its advisory
+/// What a reporting plan requires evidence for, in the order its advisory
 /// reports it: the dispatch cells in plan order, then the other reporting
 /// requirements in requirement order
 /// (`evidence_client::qualification::Plan::evaluation_plan`).
@@ -5916,6 +6069,15 @@ fn markdown_cell(text: &str) -> String {
     out
 }
 
+/// `text` as one code span, whatever backticks it holds. A table cell still
+/// needs [`cell_text`] around it.
+fn code_span(text: &str) -> String {
+    let longest = text.split(|character| character != '`').map(str::len).max().unwrap_or_default();
+    let fence = "`".repeat(longest + 1);
+    let pad = if longest > 0 { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
 /// A commit ID as a code span when it is one, escaped text otherwise.
 fn markdown_commit(text: &str) -> String {
     if is_hex(text, 40) {
@@ -6155,14 +6317,21 @@ SUMMARIZE OPTIONS:
   --pr-live-head <sha|unreadable>
                                  GitHub's current PR source head; the report labels
                                  the PR head current, stale, or unverified
+  --candidate-selection <file>   the scope job's candidate-selection document; adds
+                                 the section comparing it with the failed tests
+  --plan-sha256 <hex>            the SHA-256 of the --plan file, which that document
+                                 must name
+  --candidate-misses <file>      the reviewed misses
+                                 (default .github/ci/candidate-misses.toml)
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
 
   One of --plan or --results is required.
 
-  A version 11 plan, or any evidence flag, adds the evidence coverage section:
+  A reporting plan, or any evidence flag, adds the evidence coverage section:
   per reporting environment, the required count and the verifier's outcome
   counts, each evidence source's availability, and the consulted R2 index
-  versions and inbox refs. Its problems never fail the command.
+  versions and inbox refs. Its problems never fail the command, and neither do
+  the candidate selection's or the reviewed misses'.
 
   Folds area slices into one view and applies NO policy: no baseline, no gap
   acceptance, no missing-cell rule, no merge decision. Each area's own rollup
@@ -6451,7 +6620,10 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         )?;
     }
 
-    let markdown = render_grid(&rollup);
+    let mut markdown = render_grid(&rollup);
+    if let Some(plan) = &plan {
+        markdown.push_str(&render_partial_coverage(plan, &areas));
+    }
     append_summary(args, &markdown)?;
     print!("{markdown}");
 
@@ -6648,7 +6820,8 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
     };
 
     let coverage = evidence_coverage(args, plan.as_ref());
-    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref());
+    let candidates = candidates::candidate_report(args, plan.as_ref(), &slices);
+    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref(), candidates.as_ref());
     append_summary(args, &markdown)?;
     print!("{markdown}");
     Ok(0)
@@ -6665,15 +6838,21 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
 /// a second claim here could contradict a red area.
 #[cfg(test)]
 fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
-    render_report_with(plan, slices, None)
+    render_report_with(plan, slices, None, None)
 }
 
-/// [`render_report`] with the evidence coverage section, when there is one,
-/// before the closing sentence.
-fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: Option<&EvidenceCoverage>) -> String {
+/// [`render_report`] with the evidence coverage and candidate selection
+/// sections, when there are any, before the closing sentence.
+fn render_report_with(
+    plan: Option<&ResolvedPlan>,
+    slices: &[Rollup],
+    coverage: Option<&EvidenceCoverage>,
+    candidates: Option<&candidates::CandidateReport>,
+) -> String {
     let mut out = String::new();
     if let Some(plan) = plan {
         out.push_str(&render_change_report(plan));
+        out.push_str(&render_partial_coverage(plan, &[]));
     }
     if !slices.is_empty() {
         out.push_str(&render_combined_summary(slices));
@@ -6699,6 +6878,9 @@ fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: 
     }
     if let Some(coverage) = coverage {
         out.push_str(&render_evidence_coverage(plan, coverage));
+    }
+    if let Some(candidates) = candidates {
+        out.push_str(&candidates.render());
     }
     out.push_str(
         "The merge decision belongs to `ci-gate` and the other required checks; this report \
@@ -6760,6 +6942,70 @@ fn render_change_report(plan: &ResolvedPlan) -> String {
         }
         out.push('\n');
     }
+    out
+}
+
+/// The plan's file name, in the artifact the scope job publishes it as.
+const PLAN_FILE: &str = "resolved-plan.json";
+
+/// What this run did not run in full, and why: every narrowed cell, and every
+/// tier the plan left out. Empty when the plan narrowed nothing in `areas`
+/// (every area when `areas` is empty).
+///
+/// A left-out tier usually has no cell, so its area is read from the package's
+/// record or from its other cells.
+fn render_partial_coverage(plan: &ResolvedPlan, areas: &[String]) -> String {
+    let in_scope = |package: &str| {
+        areas.is_empty()
+            || plan.cells.iter().any(|cell| cell.package == package && areas.contains(&cell.area))
+            || plan
+                .packages
+                .iter()
+                .any(|known| known.package == package && known.area.as_ref().is_some_and(|area| areas.contains(area)))
+    };
+    let mut rows: BTreeMap<(&str, &str, &str), (String, String, String)> = BTreeMap::new();
+    for cell in plan.cells.iter().filter(|cell| in_scope(&cell.package)) {
+        let Some(filter) = &cell.test_filter else { continue };
+        let tests = match cell.selectors.as_deref() {
+            Some(selectors) if !selectors.is_empty() => listed_selectors(selectors, PLAN_FILE),
+            _ => cell_text(&code_span(filter)),
+        };
+        rows.insert(
+            (&cell.package, &cell.environment, &cell.gate),
+            (
+                cell.filter_kind.unwrap_or_default().describe().to_owned(),
+                tests,
+                cell.selection_reason.clone().unwrap_or_default(),
+            ),
+        );
+    }
+    for entry in plan.reductions.iter().filter(|entry| in_scope(&entry.package)) {
+        let row = rows.entry((&entry.package, &entry.environment, &entry.gate)).or_default();
+        row.2 = entry.reasons.join("; ");
+        if entry.state == ReductionState::Omitted {
+            row.0 = "left out: no test, build, or lint work was scheduled".to_owned();
+            row.1 = "none".to_owned();
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "## Work narrowed for this change\n\n\
+         These cells ran less than their whole tier, so a pass covers only the tests listed. \
+         The complete lists are in `resolved-plan.json`, in this run's resolved-plan artifact.\n\n\
+         | cell | what ran | affected tests | why |\n| --- | --- | --- | --- |\n",
+    );
+    for ((package, environment, gate), (ran, tests, why)) in rows {
+        out.push_str(&format!(
+            "| `{}` | {} | {} | {} |\n",
+            cell_text(&format!("{package}/{environment}/{gate}")),
+            cell_text(&ran),
+            tests,
+            markdown_cell(if why.is_empty() { "not recorded" } else { &why }),
+        ));
+    }
+    out.push('\n');
     out
 }
 
@@ -6961,9 +7207,9 @@ fn companion_tally(cells: &[&Cell]) -> String {
 
 /// The lint gate's command duration, labeled as what it is.
 ///
-/// Lint is CI-origin and Linux-only (`_package-ci.yml`): a local receipt
-/// carries no JUnit evidence for it, so nothing else can produce this row. Its
-/// duration is the `just _lint` command's, not the job's elapsed time (R14).
+/// A lint cell is always Linux's, but a recorded local lint may have satisfied
+/// it, and then its row says whose. The duration is the `just _lint` command's,
+/// not the job's elapsed time (R14).
 fn render_lint_report(slices: &[Rollup]) -> String {
     let lint = Tier::parse("lint");
     let cells: Vec<&Cell> = slices
@@ -6977,7 +7223,7 @@ fn render_lint_report(slices: &[Rollup]) -> String {
 
     let mut out = String::from("## Lint command duration\n\n");
     out.push_str(
-        "The Linux-only `ci` lint result. Duration is the lint COMMAND's, not the job's \
+        "The Linux lint result. Duration is the lint COMMAND's, not the job's \
          elapsed time.\n\n",
     );
     out.push_str("| package | environment | origin | command duration |\n| --- | --- | --- | --- |\n");
@@ -6986,7 +7232,7 @@ fn render_lint_report(slices: &[Rollup]) -> String {
             "| {} | {} | {} | {} |\n",
             cell_text(&cell.key.package),
             cell_text(&cell.key.environment),
-            cell.origin.label(),
+            cell_text(cell.lint_credit.as_deref().unwrap_or(cell.origin.label())),
             match cell.duration_s {
                 Some(duration) => format_duration(duration),
                 None => format!("{UNRECORDED} (the producer recorded no command duration)"),

@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use evidence_client::plan_contract::{
-    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, PREDECESSOR_PLAN_SCHEMA_VERSION,
-    REPORTING_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION,
+    HISTORICAL_PLAN_SCHEMA_VERSIONS, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION, READABLE_PLAN_SCHEMA_VERSIONS,
+    REPORTING_PLAN_SCHEMA_VERSIONS,
 };
 
 use crate::doc::{Json, Object, compact, strings};
@@ -256,11 +256,7 @@ pub fn fresh_output_guard_demand(plan: &Object) -> Result<Vec<Object>> {
         }
         return Ok(demand);
     }
-    let known = is(RESOLVED_PLAN_SCHEMA_VERSION)
-        || is(PREDECESSOR_PLAN_SCHEMA_VERSION)
-        || HISTORICAL_PLAN_SCHEMA_VERSIONS
-            .iter()
-            .any(|version| is(*version));
+    let known = READABLE_PLAN_SCHEMA_VERSIONS.iter().chain(HISTORICAL_PLAN_SCHEMA_VERSIONS).any(|version| is(*version));
     if !known {
         return Err(PlanError::runtime(format!(
             "resolved plan version {} states no fresh-output guard rule",

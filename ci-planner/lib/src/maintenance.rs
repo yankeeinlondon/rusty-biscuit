@@ -18,6 +18,7 @@
 //! ([`crate::policy::ownership_problems`]).
 
 pub mod sweep;
+pub mod sync_recipe;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -69,7 +70,7 @@ pub struct MaintenanceSuite {
 }
 
 /// Every maintenance registration.
-pub const SUITES: &[&MaintenanceSuite] = &[&sweep::SWEEP];
+pub const SUITES: &[&MaintenanceSuite] = &[&sweep::SWEEP, &sync_recipe::SYNC_RECIPE];
 
 impl MaintenanceSuite {
     /// The paths whose change selects this suite, sorted: its scripts and its

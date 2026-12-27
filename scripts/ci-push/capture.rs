@@ -126,6 +126,7 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
     let request = BeginRequest {
         plan: bytes,
         cells,
+        native_environment: Some(environment.clone()),
         mode: ExecutionMode::Native,
         checkout: root.to_path_buf(),
         isolation: Isolation::DisposableCheckout,
@@ -150,22 +151,45 @@ pub(super) struct Selected {
     pub(super) filters: BTreeMap<CellKey, String>,
 }
 
-/// The plan's head and the cells of `environment` this host runs: every
-/// cell left executing, and a whole-tier L1/L2 cell reused from a failure,
-/// which `just ci-local` reruns (it never reruns a narrowed one).
+/// The plan's head and the cells a host of `environment` runs, as
+/// `just ci-local` selects them: every executing cell of its own, an L1/L2
+/// cell reused from a failure, which is rerun, and two kinds of another
+/// environment's executing cell: a `test-input` cell where the plan has no
+/// L1 cell of its own here, and a lint the plan says one of this environment
+/// stands for (`native_lint`). A cell whose maintenance checks prove only
+/// their own environment is not bound: its reader runs here as feedback.
 pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, String> {
     let plan: serde_json::Value = serde_json::from_slice(plan).map_err(|error| format!("the reviewed plan is not JSON: {error}"))?;
     let head = plan.get("head").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let text = |cell: &serde_json::Value, name: &str| cell.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let (mut cells, mut filters) = (Vec::new(), BTreeMap::new());
-    let planned = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten();
-    for cell in planned.filter(|cell| text(cell, "environment") == environment) {
+    let planned: Vec<&serde_json::Value> = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten().collect();
+    let own = |cell: &serde_json::Value| text(cell, "environment") == environment;
+    for cell in &planned {
         let filter = text(cell, "test_filter");
-        let rerun = matches!(text(cell, "gate").as_str(), "L1" | "L2")
-            && filter.is_empty()
-            && text(cell, "execution") == "reuse"
-            && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
-        if text(cell, "execution") != "execute" && !rerun {
+        let gate = text(cell, "gate");
+        let executes = text(cell, "execution") == "execute";
+        let runs = if own(cell) {
+            let rerun = matches!(gate.as_str(), "L1" | "L2")
+                && text(cell, "execution") == "reuse"
+                && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
+            executes || rerun
+        } else if gate == "lint" {
+            executes
+                && cell.get("companions_only").and_then(serde_json::Value::as_bool) != Some(true)
+                && cell.get("native_lint").and_then(|suppliers| suppliers.get(environment)?.get("state")?.as_str()) == Some("eligible")
+        } else {
+            let maintenance = cell.get("companions").and_then(serde_json::Value::as_array).into_iter().flatten()
+                .any(|companion| companion.get("maintenance").is_some_and(|value| !value.is_null()));
+            // A plan written before filters had kinds holds only `test-input` ones.
+            executes
+                && gate == "L1"
+                && !filter.is_empty()
+                && matches!(text(cell, "filter_kind").as_str(), "" | "test-input")
+                && !maintenance
+                && !planned.iter().any(|other| own(other) && text(other, "gate") == "L1" && text(other, "package") == text(cell, "package"))
+        };
+        if !runs {
             continue;
         }
         let key = CellKey { package: text(cell, "package"), environment: text(cell, "environment"), gate: text(cell, "gate") };
@@ -288,12 +312,14 @@ impl BuildFacts {
 /// `evidence_client::recording::observe` from the compiler, nextest
 /// version, and environment `just ci-local` recorded in [`BUILD_FACTS_FILE`],
 /// the Cargo configuration files the worktree's builds read, and the
-/// runner tools the bound cells need on this host.
+/// runner tools the bound cells need on this host. A host without nextest can
+/// still prove a lint, so its absence is recorded; `capture::finish` refuses a
+/// nextest result without the version.
 ///
 /// # Errors
 ///
-/// Why no facts can be recorded: the file is missing or incomplete, or (when
-/// proofs are written) a build setting cannot be established
+/// Why no facts can be recorded: the file is missing or lacks a compiler or
+/// build fact, or (when proofs are written) a build setting cannot be established
 /// (`observe::observe_build`).
 pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites) -> Result<(Tools, ActualBuild), String> {
     let facts = BuildFacts::read(reports)?;
@@ -310,7 +336,7 @@ pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites
     required.dedup();
     let provides: Vec<String> = PROVIDES.iter().map(|name| (*name).to_owned()).collect();
     let others = observe::observe_tools(&required, &provides, &[], checkout, &probe);
-    let tools = Tools { rust: Some(facts.field("rust")?), nextest: Some(facts.field("nextest")?), others };
+    let tools = Tools { rust: Some(facts.field("rust")?), nextest: facts.field("nextest").ok(), others };
     Ok((tools, build))
 }
 

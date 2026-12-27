@@ -7,10 +7,12 @@
 //!
 //! | Field | Rule |
 //! | --- | --- |
-//! | `schema_version` | the integer 7, 8, 9, 10, 11, 12, or 13 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `schema_version` | an integer from 7 to 15 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `head` | absent or a string: the commit the plan was resolved for |
 //! | `packages` | absent (no closures) or a list of objects |
 //! | `packages[].package` | string |
 //! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
+//! | `packages[].input_exclusions`, `input_additions` | both absent, or both lists of strings; one alone is invalid |
 //! | `cells[].package` | string |
 //! | `cells[].environment` | one of the four environments |
 //! | `cells[].gate` | one of the five gates |
@@ -28,20 +30,21 @@
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
 //!
-//! Versions 11, 13, and historical 9 also carry the reporting arrays
+//! Versions 11, 13, 15, and historical 9 also carry the reporting arrays
 //! ([`PlanGeneration::reports`]), read by [`reporting`] and exposed through
-//! [`Plan::reporting`]; a version 7, 8, 10, or 12 plan carrying any of them, or a
+//! [`Plan::reporting`]; any other version carrying one of them, or a
 //! `packages[].reporting_only`, is refused. Such a generation's reporting
 //! facts are [`ReportingFacts::Unknown`], never an empty selection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{
     Json, Object, Problem, canonical, child_pointer, identity, index_pointer,
 };
-use crate::contracts::{ENVIRONMENTS, GATES};
+use crate::contracts::{ENVIRONMENTS, FILTER_KINDS, FilterKind, GATES, TestFilter};
 use crate::error::EvidenceError;
-use crate::git_inputs::{PackageClosure, cell_input_paths};
+use crate::git_inputs::routes::Refinement;
+use crate::git_inputs::{CellInputs, ObjectId, PackageClosure, cell_inputs};
 use crate::keys::CellKey;
 
 pub mod environment;
@@ -80,7 +83,7 @@ pub struct PlannedCell {
     pub cell: CellKey,
     /// The narrowed test filter; `None` for a full-tier cell (absent or
     /// empty in the plan).
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     pub backends: Vec<String>,
     pub build: Option<String>,
     /// The planner's verdict on whether evidence may ever stand in for the
@@ -102,6 +105,17 @@ pub struct PlannedCell {
     /// Carried only as a reporting requirement: evaluated for the
     /// advisory, never dispatched or accepted for dispatch.
     pub reporting_only: bool,
+    /// Whether a local lint on each named environment may stand for this
+    /// Linux lint, and why not when it may not. Only a pull request's plan
+    /// states any.
+    pub native_lint: BTreeMap<String, NativeLint>,
+}
+
+/// The planner's verdict on one environment's lint standing for Linux lint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeLint {
+    Eligible,
+    Refused(String),
 }
 
 /// One build record: its key and the feature arguments it was keyed on.
@@ -116,8 +130,9 @@ pub struct PlannedBuild {
 /// Versions 7, 8, and 9 are stored history: they also carry the retired
 /// `archive_guard` scan scope, which no reader here interprets. Versions 10
 /// and 11 are 8 and 9 without it, and 12 and 13 are 10 and 11 with the
-/// maintenance shapes, which this reader reads whatever the generation
-/// (`validate_resolved_plan` refuses them before 12).
+/// maintenance shapes, and 14 and 15 are 12 and 13 with the change-aware
+/// members. This reader reads those whatever the generation
+/// (`validate_resolved_plan` refuses them in an earlier one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanGeneration {
     /// Historical: read for stored plans and hosted recovery.
@@ -130,13 +145,52 @@ pub enum PlanGeneration {
     V10,
     /// Version 10 plus the reporting arrays.
     V11,
-    /// What the planner writes: version 10 plus the maintenance shapes.
+    /// What the planner wrote before version 14: version 10 plus the
+    /// maintenance shapes. Still written on request.
     V12,
     /// Version 12 plus the reporting arrays.
     V13,
+    /// What the planner writes: version 12 plus the change-aware members.
+    V14,
+    /// Version 14 plus the reporting arrays.
+    V15,
 }
 
 impl PlannedCell {
+    /// Whether another environment's exact-tree run can prove the cell: a
+    /// `test-input` filter selects tests that only read a changed file. A
+    /// maintenance result proves only the environment that ran it.
+    pub fn crosses_environments(&self) -> bool {
+        self.test_filter.as_ref().is_some_and(|filter| filter.kind == FilterKind::TestInput) && !self.maintenance_bearing()
+    }
+
+    /// Whether a run on `environment` can prove the cell: its own always
+    /// can, another only for a `test-input` filter or a lint whose
+    /// [`Self::native_lint`] verdict there is eligible.
+    pub fn admits_run_on(&self, environment: &str) -> bool {
+        self.cell.environment == environment || self.crosses_environments() || self.lint_supplied_by(environment)
+    }
+
+    /// The environments whose records can concern the cell: its own, every one
+    /// for a `test-input` filter, and each with a lint verdict, eligible or
+    /// not.
+    pub fn evidence_environments(&self) -> Vec<&str> {
+        if self.crosses_environments() {
+            return ENVIRONMENTS.to_vec();
+        }
+        let mut environments = vec![self.cell.environment.as_str()];
+        if self.cell.gate == "lint" && !self.companions_only {
+            environments.extend(self.native_lint.keys().map(String::as_str).filter(|name| *name != self.cell.environment));
+        }
+        environments
+    }
+
+    /// Whether `environment`'s lint can stand for this cell's Clippy. A cell
+    /// that runs only its companions has none left to supply.
+    pub fn lint_supplied_by(&self, environment: &str) -> bool {
+        self.cell.gate == "lint" && !self.companions_only && self.native_lint.get(environment) == Some(&NativeLint::Eligible)
+    }
+
     /// Whether any companion is a maintenance attachment, whose result binds
     /// the cell to [`super::maintenance_gate_identity`].
     pub fn maintenance_bearing(&self) -> bool {
@@ -156,47 +210,74 @@ impl PlanGeneration {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => crate::contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
-            Self::V10 => crate::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION,
-            Self::V11 => crate::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
-            Self::V12 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
-            Self::V13 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V10 => crate::contracts::EARLIER_PLAN_SCHEMA_VERSION,
+            Self::V11 => crate::contracts::EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V12 => crate::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION,
+            Self::V13 => crate::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V14 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
+            Self::V15 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
         }
     }
 
-    /// Whether the generation carries the reporting arrays (version 11 or
-    /// 13, or historical 9), and with them the decided lint/check acceptance,
+    /// Whether the generation carries the reporting arrays (version 11, 13,
+    /// or 15, or historical 9), and with them the decided lint/check acceptance,
     /// command observations, and stated fresh-output guards.
     pub fn reports(self) -> bool {
-        matches!(self, Self::V9 | Self::V11 | Self::V13)
+        matches!(self, Self::V9 | Self::V11 | Self::V13 | Self::V15)
+    }
+
+    /// Whether a plan of the generation takes a lint cell's own command
+    /// evidence. An earlier plan without reporting arrays always executes lint.
+    pub fn credits_lint(self) -> bool {
+        self.reports() || self == Self::V14
     }
 
     fn of(number: u64) -> Option<Self> {
-        [Self::V7, Self::V8, Self::V9, Self::V10, Self::V11, Self::V12, Self::V13]
-            .into_iter()
-            .find(|generation| u64::from(generation.number()) == number)
+        [
+            Self::V7,
+            Self::V8,
+            Self::V9,
+            Self::V10,
+            Self::V11,
+            Self::V12,
+            Self::V13,
+            Self::V14,
+            Self::V15,
+        ]
+        .into_iter()
+        .find(|generation| u64::from(generation.number()) == number)
     }
 }
 
 /// What a plan says about pre-reuse requirements and fresh-output guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportingFacts<'a> {
-    /// A version 7, 8, 10, or 12 plan states neither. A consumer runs every guard its
+    /// A generation without the reporting arrays states neither. A consumer runs every guard its
     /// plan could need and reports no requirement as satisfied or absent.
     Unknown { generation: PlanGeneration },
-    /// A version 11 (or historical 9) plan's statement; each list may be empty.
+    /// A reporting plan's statement; each list may be empty.
     Known(&'a Reporting),
+}
+
+/// What a package record states about its lint and check commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PackageCommands {
+    check_args: Option<String>,
+    runner_tools: Vec<String>,
 }
 
 /// The validated facts of a resolved plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     generation: PlanGeneration,
+    head: Option<ObjectId>,
     packages: Vec<PackageClosure>,
     cells: Vec<PlannedCell>,
     builds: Vec<PlannedBuild>,
     reporting: Option<Reporting>,
-    contracts: std::collections::BTreeMap<String, Result<ExecutionContract, String>>,
+    contracts: BTreeMap<String, Result<ExecutionContract, String>>,
     rust_toolchain: Option<String>,
+    commands: BTreeMap<String, PackageCommands>,
 }
 
 impl Plan {
@@ -236,6 +317,26 @@ impl Plan {
         self.rust_toolchain.as_deref()
     }
 
+    /// The exact command a `lint` or `check` cell runs, as every producer
+    /// records it: the shared lint recipe, or `cargo check` with the package's
+    /// planned arguments. `None` when the plan states no arguments for a
+    /// check's package, or `cell` runs no command.
+    pub fn planned_command(&self, cell: &CellKey) -> Option<Vec<String>> {
+        match cell.gate.as_str() {
+            "lint" => Some(["just", "_lint", &cell.package].map(str::to_owned).to_vec()),
+            "check" => {
+                let arguments = self.commands.get(&cell.package)?.check_args.as_deref()?;
+                Some(["cargo", "check"].into_iter().chain(arguments.split_whitespace()).map(str::to_owned).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// The `runner_tools` the record of `package` names.
+    pub(crate) fn runner_tools(&self, package: &str) -> &[String] {
+        self.commands.get(package).map_or(&[], |commands| &commands.runner_tools)
+    }
+
     /// The pre-reuse requirements and guard selection, separate from the
     /// dispatch [`cells`](Self::cells).
     pub fn reporting(&self) -> ReportingFacts<'_> {
@@ -261,6 +362,38 @@ impl Plan {
 
     pub fn cell(&self, key: &CellKey) -> Option<&PlannedCell> {
         self.cells.iter().find(|planned| &planned.cell == key)
+    }
+
+    /// The planned cell a run of `key`'s package and gate on `key`'s
+    /// environment can satisfy: that cell itself, or, when the plan has none
+    /// there, another environment's cell that admits the run
+    /// ([`PlannedCell::admits_run_on`]).
+    pub fn satisfied_by(&self, key: &CellKey) -> Option<&PlannedCell> {
+        self.cell(key).or_else(|| {
+            self.cells.iter().find(|planned| {
+                planned.cell.package == key.package
+                    && planned.cell.gate == key.gate
+                    && planned.admits_run_on(&key.environment)
+            })
+        })
+    }
+
+    /// The filter a nextest run of `key`'s package and gate applied on its
+    /// environment: the plan's own cell there decides, unless it runs no
+    /// Cargo tests. Without one, the run can only have been another
+    /// environment's `test-input` cell, and a record that left the filter
+    /// out would claim the whole tier.
+    pub fn test_filter_here(&self, key: &CellKey) -> Option<&TestFilter> {
+        match self.cell(key).filter(|planned| !planned.companions_only) {
+            Some(own) => own.test_filter.as_ref(),
+            None => self
+                .cells
+                .iter()
+                .filter(|planned| planned.cell.package == key.package && planned.cell.gate == key.gate)
+                .filter(|planned| planned.cell.environment != key.environment)
+                .filter_map(|planned| planned.test_filter.as_ref())
+                .find(|filter| filter.kind == FilterKind::TestInput),
+        }
     }
 
     /// `local_evidence._planned_features`: the features of the build the
@@ -326,14 +459,16 @@ impl Plan {
                 executes: false,
                 requirement_features: Some(coverage.features.clone()),
                 reporting_only: true,
+                native_lint: BTreeMap::new(),
             });
         }
         plan
     }
 
-    /// `local_evidence.cell_input_paths`: `None` means exact tree only.
-    pub fn input_paths(&self, package: &str, gate: &str) -> Option<Vec<String>> {
-        cell_input_paths(&self.packages, package, gate)
+    /// What the identity of a cell of `package` under `gate` covers; `None`
+    /// means exact tree only.
+    pub fn cell_inputs(&self, package: &str, gate: &str) -> Option<CellInputs> {
+        cell_inputs(&self.packages, package, gate, self.head.as_ref())
     }
 }
 
@@ -370,6 +505,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
             None
         }
     };
+    let head = optional_string(root, "", "head", problems).ok()?.map(ObjectId);
     let cells = cells?;
     let mut seen = BTreeSet::new();
     for (index, planned) in cells.iter().enumerate() {
@@ -401,17 +537,37 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
     };
     Some(Plan {
         generation,
+        head,
         packages,
         cells,
         builds,
         reporting,
         contracts: environment::read(root),
         rust_toolchain,
+        commands: read_commands(root),
     })
 }
 
+/// A package without a string `check_args` states none, so no check of it is
+/// ever compared as equal.
+fn read_commands(root: &Object) -> BTreeMap<String, PackageCommands> {
+    let packages = root.get("packages").and_then(Json::as_array).unwrap_or_default();
+    packages
+        .iter()
+        .filter_map(|package| {
+            let package = package.as_object()?;
+            let tools = package.get("runner_tools").and_then(Json::as_array).unwrap_or_default();
+            let commands = PackageCommands {
+                check_args: package.get("check_args").and_then(Json::as_str).map(str::to_owned),
+                runner_tools: tools.iter().filter_map(Json::as_str).map(str::to_owned).collect(),
+            };
+            Some((package.get("package")?.as_str()?.to_owned(), commands))
+        })
+        .collect()
+}
+
 fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
-    let readable = "7, 8, 9, 10, 11, 12, or 13";
+    let readable = "7 to 15";
     let detail = match root.get("schema_version") {
         None => format!("is required; this reader reads versions {readable}"),
         Some(value) => match value.as_u64() {
@@ -419,7 +575,7 @@ fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGen
                 Some(generation) => return Some(generation),
                 None => format!("is {number}; this reader reads versions {readable}"),
             },
-            None => format!("must be the integer {readable}"),
+            None => format!("must be an integer from {readable}"),
         },
     };
     problem(problems, "/schema_version", &detail);
@@ -556,9 +712,25 @@ fn read_package(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> 
         None => Some(None),
         Some(value) => strings(value, &child_pointer(pointer, "input_paths"), problems).map(Some),
     };
+    let stated = ["input_exclusions", "input_additions"].map(|name| object.contains(name));
+    let refinement = match stated {
+        [false, false] => Some(None),
+        [true, true] => {
+            let exclusions = string_list(object, pointer, "input_exclusions", problems);
+            let additions = string_list(object, pointer, "input_additions", problems);
+            exclusions
+                .zip(additions)
+                .map(|(exclusions, additions)| Some(Refinement { exclusions, additions }))
+        }
+        _ => {
+            problem(problems, pointer, "input_exclusions and input_additions are written together");
+            None
+        }
+    };
     Some(PackageClosure {
         package: package?,
         input_paths: input_paths?,
+        refinement: refinement?,
     })
 }
 
@@ -587,7 +759,7 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
             None
         }
     };
-    let test_filter = optional_string(object, pointer, "test_filter", problems);
+    let test_filter = read_filter(object, pointer, problems);
     let build = optional_string(object, pointer, "build", problems);
     let backends = string_list(object, pointer, "backends", problems);
     let target_kinds = string_list(object, pointer, "target_kinds", problems);
@@ -605,13 +777,14 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         }
     };
     let execution = optional_string(object, pointer, "execution", problems);
+    let native_lint = read_native_lint(object, pointer, problems);
     Some(PlannedCell {
         cell: CellKey {
             package: package?,
             environment: environment?,
             gate: gate?,
         },
-        test_filter: test_filter.ok()?.filter(|filter| !filter.is_empty()),
+        test_filter: test_filter?,
         backends: backends?,
         build: build.ok()?,
         reusable: reusable?,
@@ -622,7 +795,51 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         executes: execution.ok()?.is_none_or(|execution| execution == "execute"),
         requirement_features: None,
         reporting_only: false,
+        native_lint: native_lint?,
     })
+}
+
+/// A cell's `native_lint` verdicts; absent is none.
+fn read_native_lint(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<BTreeMap<String, NativeLint>> {
+    let Some(value) = object.get("native_lint") else { return Some(BTreeMap::new()) };
+    let at = child_pointer(pointer, "native_lint");
+    let Some(suppliers) = value.as_object() else {
+        problem(problems, &at, "must be an object when present");
+        return None;
+    };
+    let mut verdicts = Some(BTreeMap::new());
+    for (name, verdict) in suppliers.sorted() {
+        let name = name.to_string_lossy();
+        let at = child_pointer(&at, &name);
+        let member = |field: &str| verdict.as_object().and_then(|verdict| verdict.get(field)).and_then(Json::as_str);
+        let read = match (member("state"), member("reason")) {
+            (Some("eligible"), None) => NativeLint::Eligible,
+            (Some("refused"), Some(reason)) => NativeLint::Refused(reason.to_owned()),
+            _ => {
+                problem(problems, &at, "must be eligible, or refused with a reason");
+                verdicts = None;
+                continue;
+            }
+        };
+        if let Some(verdicts) = verdicts.as_mut() {
+            verdicts.insert(name, read);
+        }
+    }
+    verdicts
+}
+
+/// A cell's or coverage row's `test_filter` and `filter_kind`. The outer
+/// `None` means a problem was recorded.
+fn read_filter(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<Option<TestFilter>> {
+    let expression = optional_string(object, pointer, "test_filter", problems);
+    let kind = optional_string(object, pointer, "filter_kind", problems).ok()?;
+    // Absent in every generation before 14, which knew only one kind.
+    let kind = kind.map_or(Some(FilterKind::TestInput), |kind| FilterKind::parse(&kind));
+    let Some(kind) = kind else {
+        problem(problems, &child_pointer(pointer, "filter_kind"), &format!("must be one of {}", FILTER_KINDS.join(", ")));
+        return None;
+    };
+    Some(expression.ok()?.filter(|filter| !filter.is_empty()).map(|filter| TestFilter::new(kind, filter)))
 }
 
 fn read_companion(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedCompanion> {

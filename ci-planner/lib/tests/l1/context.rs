@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ci_planner::context::{
-    ContextRequest, IMPLEMENTATION_FILES, IMPLEMENTATION_SHA256, POLICY_INPUTS, PreparedContext, RepositoryIdentity,
-    Unpublishable, frame_input, frame_source, implementation_digest, prepare_context, selection_claim,
+    ContextRequest, IMPLEMENTATION_FILES, IMPLEMENTATION_SHA256, LOCKED_PACKAGE, POLICY_INPUTS, PreparedContext,
+    RepositoryIdentity, Unpublishable, frame_input, frame_source, implementation_digest, locked_package, prepare_context,
+    selection_claim,
 };
 use ci_planner::error::Result;
 use ci_planner::host::{Entry, EntryKind, Workspace};
@@ -117,7 +118,7 @@ pub(crate) fn request() -> ContextRequest {
         environments: Vec::new(),
         whole_run_proof: None,
         post_merge_proof: None,
-        resolved_plan_version: evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION,
+        resolved_plan_version: evidence_client::plan_contract::EARLIER_PLAN_SCHEMA_VERSION,
         policy_date: today(),
         worktree_preview: false,
         partial_paths: false,
@@ -158,18 +159,45 @@ mod implementation {
             "evidence-client/lib/src/plan_contract.rs",
             "evidence-client/lib/src/plan_contract/maintenance.rs",
             "evidence-client/lib/src/plan_contract/transport.rs",
+            "evidence-client/lib/src/git_inputs/routes/index.rs",
+            "tree-hugger/lib/src/blast_radius/snapshot.rs",
+            "tree-hugger/lib/queries/rust/references.scm",
         ] {
             assert!(IMPLEMENTATION_FILES.contains(&expected), "{expected} is not covered");
         }
-        assert!(IMPLEMENTATION_FILES.windows(2).all(|pair| pair[0] < pair[1]), "sorted and unique");
+        let locked = IMPLEMENTATION_FILES.iter().position(|path| path.starts_with(LOCKED_PACKAGE)).expect("locked packages");
+        assert!(IMPLEMENTATION_FILES[..locked].windows(2).all(|pair| pair[0] < pair[1]), "sorted and unique");
+        assert_eq!(IMPLEMENTATION_FILES[locked..], ["Cargo.lock#tree-sitter", "Cargo.lock#tree-sitter-rust"]);
         let root = biscuit_test_harness::manifest_dir!().join("../..");
         let contents: Vec<Vec<u8>> = IMPLEMENTATION_FILES
             .iter()
-            .map(|path| std::fs::read(path.split('/').fold(root.clone(), |full, part| full.join(part))).expect("a source"))
+            .map(|path| match path.strip_prefix(LOCKED_PACKAGE) {
+                Some(name) => locked_package(&std::fs::read_to_string(root.join("Cargo.lock")).expect("the lock"), name).into_bytes(),
+                None => std::fs::read(path.split('/').fold(root.clone(), |full, part| full.join(part))).expect("a source"),
+            })
             .collect();
         let files: Vec<(&str, &[u8])> =
             IMPLEMENTATION_FILES.iter().copied().zip(contents.iter().map(Vec::as_slice)).collect();
         assert_eq!(implementation_digest(&files), IMPLEMENTATION_SHA256);
+    }
+
+    #[test]
+    fn a_changed_search_query_or_grammar_version_changes_the_digest() {
+        let query = "tree-hugger/lib/queries/rust/references.scm";
+        let lock = |version: &str| {
+            format!("version = 4\n\n[[package]]\nname = \"tree-sitter\"\nversion = \"{version}\"\n\n[[package]]\nname = \"tree-sitter-rust\"\nversion = \"0.24.2\"\n")
+        };
+        let digest = |query_text: &str, version: &str| {
+            let locked = locked_package(&lock(version), "tree-sitter");
+            implementation_digest(&[(query, query_text.as_bytes()), ("Cargo.lock#tree-sitter", locked.as_bytes())])
+        };
+        let before = digest("(call_expression) @call", "0.26.9");
+        assert_eq!(digest("(call_expression) @call", "0.26.9"), before);
+        assert_ne!(digest("(macro_invocation) @call", "0.26.9"), before);
+        assert_ne!(digest("(call_expression) @call", "0.26.10"), before);
+        assert_eq!(locked_package(&lock("1"), "tree-sitter"), "[[package]]\nname = \"tree-sitter\"\nversion = \"1\"");
+        assert_eq!(locked_package(&lock("1").replace('\n', "\r\n"), "tree-sitter"), locked_package(&lock("1"), "tree-sitter"));
+        assert_eq!(locked_package(&lock("1"), "tree"), "");
     }
 
     #[test]

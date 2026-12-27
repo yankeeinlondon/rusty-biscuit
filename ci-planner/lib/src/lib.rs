@@ -25,6 +25,7 @@
 //! | [`context`] | planning contexts: the lookup key, the implementation and policy digests, approval state, selection claims |
 //! | [`adapter`] | the context, resolve, and bound-apply steps a workflow runs as separate commands |
 //! | [`admission`] | lookup admission of published and open-submission selections, named misses, [`resolve_selection`] |
+//! | [`notes`] | `notes-helper`: gate-input identities for the Git-note scripts |
 //! | [`tables`] | the reference's module constants and suite registry |
 //! | [`projection`] | rows, preflight, owner matrix, slices, job estimate, the legacy scope document |
 
@@ -40,6 +41,7 @@ pub mod error;
 pub mod host;
 pub mod inputs;
 pub mod maintenance;
+pub mod notes;
 pub mod policy;
 pub mod projection;
 pub mod request;

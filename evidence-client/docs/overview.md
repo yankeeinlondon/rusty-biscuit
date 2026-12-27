@@ -80,10 +80,11 @@ must also show it ran the way the plan requires: a clean, isolated checkout,
 the environment's OS, architecture, and build settings, and a native run or
 a verified archive as the environment admits. The plan's policy then
 applies: a check that compiles unchanged dependents always runs; in a
-version 11 or 13 plan a lint or check is skipped through its own proven
+reporting plan (version 11, 13, or 15) a lint or check is skipped through its own proven
 command run, and any other check also through its package's native L1; in a
-version 10 or 12 plan lint and a cell running an ordinary companion suite
-always run, and a check is skipped only through its passing L1. Finally every version read is checked
+plan of version 10 or 12 lint and a cell running an ordinary companion suite
+always run, and a check is skipped only through its passing L1; version 14 is
+the same except that a recorded lint can satisfy its lint cells. Finally every version read is checked
 again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid
@@ -130,7 +131,7 @@ Commands whose callers already depend on other codes, such as
 `evidence_client::contracts` lists every document generation the client
 accepts. The existing ones (collection 3, receipt 2 with legacy receipt 1,
 scope receipt 1 (retired: advertised as history, read by no command), certification 2 with 1 still read, expected listing 2, completion 1, resolved
-plan 10 through 13 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
+plan 10 through 15 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
 and `scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree.
 The documents introduced for R2 storage started at version 1; the
 attempt-proof generations moved the cell record, the inbox submission, and
@@ -146,7 +147,8 @@ Which generations a caller writes is the
 | --- | --- | --- |
 | `contracts` | document generations; original-generation validators, the receipt adapter, and proof checks; the versioned R2 documents (cell records, command observations, attachments, cell indexes, main pointers, attachment manifests); the other R2 documents (**planned**) ([contracts.md](contracts.md)) | partial |
 | `canonical` | the strict JSON loader, canonical JSON bytes, and SHA-256 identities ([contracts.md](contracts.md#loading-json)) | built |
-| `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
+| `git_inputs` | committed-input identity and its refinement, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
+| `git_inputs::routes`, `git_inputs::just` | which Cargo targets compile a file at a commit, and which Just recipes, settings, and variables a gate runs ([input-routes.md](input-routes.md)); the CI planner's use of routes for selection is **planned** | built |
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
 | `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s point lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
 | `plan_contract` | the resolved-plan wire contract shared with the CI planner, and plan transport: the planning context, selection claims, lookup records, conflict markers, and the planner compatibility report ([plan-transport.md](plan-transport.md)) | built |

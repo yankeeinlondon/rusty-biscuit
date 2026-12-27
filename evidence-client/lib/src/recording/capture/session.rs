@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use crate::canonical::{Json, Object, Problem, canonical, child_pointer, load_strict};
 use crate::contracts::{
     CONTROL_DOCUMENT_LIMIT, CheckOutcome, CheckoutChecks, DocumentError, ENVIRONMENTS, ExecutionMode,
-    Fields, GATES, Isolation, OPERATING_SYSTEMS, array, git_object, nested, one_of, sha256,
-    sorted_strings, string,
+    FILTER_KINDS, Fields, FilterKind, GATES, Isolation, OPERATING_SYSTEMS, array, git_object, nested, one_of, sha256,
+    sorted_strings, string, TestFilter,
 };
 use crate::keys::CellKey;
 
@@ -129,12 +129,16 @@ pub struct SessionDocument {
     /// The plan's head, and its tree.
     pub head: String,
     pub tree: String,
-    /// Every selected cell; all of one environment.
+    /// Every selected cell; all of one environment, the one the run executes
+    /// on. One the plan does not hold is bound to the cell of another
+    /// environment it may satisfy ([`Plan::satisfied_by`]).
+    ///
+    /// [`Plan::satisfied_by`]: crate::qualification::Plan::satisfied_by
     pub cells: Vec<CellKey>,
     pub mode: ExecutionMode,
     /// The test filter each selected cell's run applied, by cell; a cell
     /// absent from it ran its whole tier. Every key is one of `cells`.
-    pub filters: BTreeMap<CellKey, String>,
+    pub filters: BTreeMap<CellKey, TestFilter>,
     /// Cargo feature arguments overriding the plan's (`""` is the default
     /// features); absent when the plan's are used.
     pub features: Option<String>,
@@ -179,15 +183,15 @@ fn boolean(value: &Json, pointer: &str) -> Result<bool, Vec<Problem>> {
 
 impl SessionDocument {
     /// The test filter `cell`'s run applied; `None` for its whole tier.
-    pub fn filter(&self, cell: &CellKey) -> Option<&str> {
-        self.filters.get(cell).map(String::as_str)
+    pub fn filter(&self, cell: &CellKey) -> Option<&TestFilter> {
+        self.filters.get(cell)
     }
 
     /// The one filter every cell ran, when they share one. Such a session
     /// is written in the top-level form, byte for byte what every earlier
     /// writer wrote, so a single-cell producer's session (hosted, rig) and
     /// a pinned reader of it are unaffected by per-cell selections.
-    fn shared_filter(&self) -> Option<&str> {
+    fn shared_filter(&self) -> Option<&TestFilter> {
         let first = self.filter(self.cells.first()?)?;
         self.cells.iter().all(|cell| self.filter(cell) == Some(first)).then_some(first)
     }
@@ -205,7 +209,7 @@ impl SessionDocument {
             if shared.is_none()
                 && let Some(filter) = self.filter(cell)
             {
-                object.insert("filter", Json::string(filter));
+                write_filter(&mut object, filter);
             }
             cells.push(Json::Object(object));
         }
@@ -243,7 +247,7 @@ impl SessionDocument {
             .insert("host", host)
             .insert("smoke", Json::Array(smoke));
         if let Some(filter) = shared {
-            object.insert("filter", Json::string(filter));
+            write_filter(&mut object, filter);
         }
         if let Some(features) = &self.features {
             object.insert("features", Json::string(features));
@@ -308,14 +312,35 @@ impl SessionDocument {
     }
 }
 
+/// A filter as a session spells it: `filter`, and `filter_kind` where the
+/// kind is not `test-input`.
+fn write_filter(object: &mut Object, filter: &TestFilter) {
+    object.insert("filter", Json::string(&filter.expression));
+    if let Some(kind) = filter.written_kind() {
+        object.insert("filter_kind", kind);
+    }
+}
+
+/// The outer `None` means a problem was recorded.
+fn read_filter(fields: &mut Fields<'_>) -> Option<Option<TestFilter>> {
+    let filter = fields.optional("filter", string)?;
+    let kind = fields.optional("filter_kind", one_of(FILTER_KINDS))?;
+    if filter.is_none() && kind.is_some() {
+        fields.problem("filter_kind", "invalid-field", "is present only beside a filter");
+        return None;
+    }
+    let kind = kind.and_then(|kind| FilterKind::parse(&kind)).unwrap_or(FilterKind::TestInput);
+    Some(filter.map(|filter| TestFilter::new(kind, filter)))
+}
+
 /// A selected cell and its own filter, present only when the cells' filters
 /// differ.
-fn read_cell(value: &Json, pointer: &str) -> Result<(CellKey, Option<String>), Vec<Problem>> {
+fn read_cell(value: &Json, pointer: &str) -> Result<(CellKey, Option<TestFilter>), Vec<Problem>> {
     nested(value, pointer, "cell", |fields| {
         let package = fields.required("package", string);
         let environment = fields.required("environment", one_of(ENVIRONMENTS));
         let gate = fields.required("gate", one_of(GATES));
-        let filter = fields.optional("filter", string);
+        let filter = read_filter(fields);
         Some((CellKey { package: package?, environment: environment?, gate: gate? }, filter?))
     })
 }
@@ -360,7 +385,7 @@ fn read_body(fields: &mut Fields<'_>) -> Option<SessionDocument> {
     let tree = fields.required("tree", git_object);
     let cells = fields.required("cells", |value, pointer| array(value, pointer, read_cell));
     let mode = fields.required("mode", one_of(MODES));
-    let filter = fields.optional("filter", string);
+    let filter = read_filter(fields);
     let features = fields.optional("features", text);
     let predecessors = fields.required("predecessors", |value, pointer| {
         let ids = sorted_strings(value, pointer)?;
@@ -373,8 +398,8 @@ fn read_body(fields: &mut Fields<'_>) -> Option<SessionDocument> {
     let before = fields.required("before", read_checks);
     let host = fields.required("host", read_host);
     let smoke = fields.required("smoke", |value, pointer| array(value, pointer, read_smoke));
-    let selected: Vec<(CellKey, Option<String>)> = cells?;
-    let filter: Option<String> = filter?;
+    let selected: Vec<(CellKey, Option<TestFilter>)> = cells?;
+    let filter: Option<TestFilter> = filter?;
     let per_cell = selected.iter().any(|(_, own)| own.is_some());
     if per_cell && (filter.is_some() || selected.iter().all(|(_, own)| own == &selected[0].1)) {
         // One form per selection: a shared filter is only ever top level,
