@@ -70,6 +70,9 @@ macro_rules! schemas {
             commands.sort_unstable();
             let mut tested = vec![$(stringify!($command).replace('_', "-")),+];
             tested.sort_unstable();
+            // `connect` has a second one, for the options that change the configuration.
+            commands.push("setup");
+            commands.sort_unstable();
             assert_eq!(tested, commands);
             assert_eq!(files, commands.iter().map(|command| format!("{command}.yaml")).collect::<Vec<_>>());
         }
@@ -78,7 +81,7 @@ macro_rules! schemas {
 
 schemas! {
     status connections topics latest search history message watch stats silent gaps export
-    connect disconnect publish clear_retained
+    connect disconnect publish clear_retained setup
 }
 
 /// What `--request-id` finds is one of two kinds of record.

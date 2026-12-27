@@ -30,7 +30,7 @@ fn text(value: impl Into<String>) -> RenderNode {
     RenderNode::text(value)
 }
 
-fn paragraph(value: impl Into<String>) -> RenderNode {
+pub fn paragraph(value: impl Into<String>) -> RenderNode {
     RenderNode::paragraph(vec![text(value)])
 }
 
@@ -72,6 +72,11 @@ fn table_width(columns: &[(&str, ColumnAlign)], rows: &[Vec<String>]) -> u32 {
         cells.max().unwrap_or(0).max(visible_width(name)) + 3
     };
     columns.iter().enumerate().map(widest).sum::<u32>() + 1
+}
+
+/// One `name: value` line.
+pub fn facts_line(name: &str, value: &str) -> RenderNode {
+    RenderNode::paragraph(fact(name, value))
 }
 
 fn fact(name: &str, value: &str) -> Vec<RenderNode> {

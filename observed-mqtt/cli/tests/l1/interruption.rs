@@ -18,12 +18,12 @@ fn stop(process: u32, signal: &str) {
 }
 
 #[cfg(unix)]
-fn interrupt(process: u32) {
+pub fn interrupt(process: u32) {
     stop(process, "-INT");
 }
 
 #[cfg(windows)]
-fn interrupt(process: u32) {
+pub fn interrupt(process: u32) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
@@ -43,7 +43,7 @@ fn start(fake: &Fake, arguments: &[&str]) -> Command {
     command
 }
 
-async fn end(child: std::process::Child) -> Ran {
+pub async fn end(child: std::process::Child) -> Ran {
     let output = tokio::task::spawn_blocking(move || child.wait_with_output()).await.unwrap().unwrap();
     Ran {
         code: output.status.code(),

@@ -47,6 +47,6 @@ pub use client::Client;
 pub use config::Config;
 pub use error::{
     ApprovalProblem, ConfigError, ConfigMismatch, ConnectionProblem, Error, ErrorCode, ErrorDetail,
-    OutputProblem, PathProblem, ProbeProblem, ServiceProblem, StorageProblem, Violation, WarningCode,
+    OutputProblem, PathProblem, ProbeProblem, RefusedFilter, ServiceProblem, StorageProblem, Violation, WarningCode,
 };
 pub use strict::is_unambiguous_json;

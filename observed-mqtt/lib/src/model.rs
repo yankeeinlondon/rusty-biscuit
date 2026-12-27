@@ -536,6 +536,28 @@ pub struct ReloadResult {
     pub restart: Vec<RestartSetting>,
 }
 
+/// What `mqtt connect` changed in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupResult {
+    /// The brokers whose settings differ from before, sorted.
+    pub affected: Vec<ProfileId>,
+    pub file_changed: bool,
+    pub application: SetupApplication,
+}
+
+/// Whether a daemon uses the configuration as it is saved now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupApplication {
+    Applied,
+    /// No daemon is running. The next one to start uses it.
+    Stopped,
+    /// The running daemon has to be restarted first.
+    RestartRequired,
+    /// It could not be applied, or nobody can tell whether it was.
+    Failed,
+}
+
 /// The recorded outcome of a reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

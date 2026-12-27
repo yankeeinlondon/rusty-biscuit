@@ -20,7 +20,7 @@ fn a_missing_daemon_is_a_failure_and_not_a_quiet_device() {
     let missing = dir.path().join("run");
     let ran = mqtt(Some(&missing), &HISTORY);
     assert_eq!((ran.code, ran.stdout.as_str()), (Some(1), ""));
-    assert!(ran.stderr.contains("mqtt.daemon.unavailable") && ran.stderr.contains("not running"), "{ran:?}");
+    assert!(ran.stderr.starts_with("No mqttd is running") && ran.stderr.contains("mqttd run"), "{ran:?}");
 
     for format in ["json", "json5", "yaml", "toml"] {
         let ran = mqtt(Some(&missing), &[&HISTORY[..], &["--output", format]].concat());

@@ -1,4 +1,4 @@
-use observed_mqtt::model::{Cursor, Encoding, Message, Page, PayloadView, Receipt, Seq};
+use observed_mqtt::model::{Cursor, Encoding, Message, Page, PayloadView, Receipt, Seq, SetupApplication, SetupResult};
 use observed_mqtt::wire::{Envelope, Operation, OperationClass};
 use observed_mqtt::{Error, ErrorCode, ErrorDetail, Violation};
 use serde_json::{Value, json};
@@ -95,6 +95,8 @@ fn error_codes_are_frozen() {
             "mqtt.config.invalid",
             "mqtt.config.stale_edit",
             "mqtt.setup.probe_failed",
+            "mqtt.setup.broker_rejected",
+            "mqtt.setup.apply_failed",
             "mqtt.service.failed",
             "mqtt.mcp.approval_failed",
             "mqtt.profile.unknown",
@@ -125,6 +127,32 @@ fn error_codes_are_frozen() {
             "mqtt.publish.unknown",
         ]
     );
+}
+
+/// The facts of a saved change stand beside `kind`, where scripts look for them.
+#[test]
+fn a_saved_change_that_is_not_in_effect_keeps_its_facts() {
+    let result = SetupResult {
+        affected: vec!["venice".parse().unwrap()],
+        file_changed: true,
+        application: SetupApplication::Failed,
+    };
+    let detail = ErrorDetail::Setup {
+        result,
+        request_id: Some(Uuid::nil()),
+        cause: Some(ErrorCode::DaemonUnavailable),
+        restart: Vec::new(),
+    };
+    let error = Error::new(ErrorCode::SetupApplyFailed, "m").with_detail(detail);
+    let written = serde_json::to_value(&error).unwrap();
+    assert_eq!(
+        written["detail"],
+        json!({
+            "kind": "setup", "affected": ["venice"], "file_changed": true, "application": "failed",
+            "request_id": Uuid::nil(), "cause": "mqtt.daemon.unavailable",
+        })
+    );
+    assert_eq!(serde_json::from_value::<Error>(written).unwrap(), error);
 }
 
 #[test]

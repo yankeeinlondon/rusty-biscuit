@@ -17,7 +17,7 @@ use observed_mqtt::wire::{
     RequestOrigin, SearchQuery, SearchScope, SessionRequest, SilentQuery, StatsQuery, StatusQuery, TopicsQuery,
     WatchQuery,
 };
-use observed_mqtt::{Client, Error, ErrorCode, ErrorDetail, locations};
+use observed_mqtt::{Client, Config, Error, ErrorCode, ErrorDetail, Violation, locations};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -161,8 +161,9 @@ impl Plan {
                 };
                 return Ok(Self::Export(query, to.clone()));
             }
-            Command::Connect { profile } => {
-                Request::Connect(SessionRequest { profile: profile.profile.clone() })
+            Command::Connect(connect) => {
+                let profile = connect.action.profile.clone().expect("main sets up brokers");
+                Request::Connect(SessionRequest { profile })
             }
             Command::Disconnect { profile } => {
                 Request::Disconnect(SessionRequest { profile: profile.profile.clone() })
@@ -206,8 +207,14 @@ impl Plan {
     }
 
     /// `id` names every request that this sends.
-    pub async fn run(self, id: Uuid, runtime_dir: Option<&Path>, printer: &Printer) -> ExitCode {
-        let caller = Caller { id, client: client(runtime_dir) };
+    pub async fn run(
+        self,
+        id: Uuid,
+        runtime_dir: Option<&Path>,
+        config: Option<&Path>,
+        printer: &Printer,
+    ) -> ExitCode {
+        let caller = Caller { id, client: client(runtime_dir, config) };
         match self {
             Self::Export(query, to) => {
                 printer.print(&caller.conclude(export::export(&caller, query, &to).await))
@@ -301,14 +308,22 @@ fn as_written(error: &Error) -> UsageError {
     }
 }
 
-fn client(runtime_dir: Option<&Path>) -> Result<Client, Error> {
-    let runtime_dir = match runtime_dir {
-        Some(runtime_dir) => runtime_dir.to_path_buf(),
-        None => locations::runtime_dir().ok_or_else(|| {
-            let message = "name the runtime directory with --runtime-dir";
-            Error::new(ErrorCode::DaemonUnavailable, message)
-        })?,
+/// A client for the daemon at `runtime_dir`, or else for the one that uses
+/// `config`, or else for the one in the standard place.
+fn client(runtime_dir: Option<&Path>, config: Option<&Path>) -> Result<Client, Error> {
+    let configured = match (runtime_dir, config) {
+        (None, Some(config)) => match Config::load(config) {
+            Ok(config) => Some(config.runtime_dir),
+            Err(error) if *error.violation() == Violation::NotFound => None,
+            Err(error) => return Err(error.into()),
+        },
+        _ => None,
     };
+    let runtime_dir = runtime_dir.map(Path::to_path_buf).or(configured).or_else(locations::runtime_dir);
+    let runtime_dir = runtime_dir.ok_or_else(|| {
+        let message = "name the runtime directory with --runtime-dir";
+        Error::new(ErrorCode::DaemonUnavailable, message)
+    })?;
     Ok(Client::new(Endpoint::new(&runtime_dir)?))
 }
 

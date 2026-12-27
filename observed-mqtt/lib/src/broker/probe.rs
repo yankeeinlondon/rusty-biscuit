@@ -10,6 +10,7 @@
 
 use std::io;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use super::{Client, End, Event, Events, Failure, LinkOptions, Target, io_problem
 use crate::error::{ConnectionProblem, Error};
 use crate::model::Grant;
 use crate::probe::{ProbeReason, ProbeReply, ProbeRequest, ProbeStage};
-use crate::profile::{Login, Profile, Subscription};
+use crate::profile::{Login, Profile, Protocol, Subscription};
 
 /// How long an attempt may take. Less than
 /// [`PROBE_DEADLINE`](crate::helper::PROBE_DEADLINE), so that a slow broker is
@@ -37,6 +38,9 @@ pub const TRIAL_LIMIT: Duration = Duration::from_secs(9);
 
 /// How long the broker may take to notice the goodbye.
 const GOODBYE: Duration = Duration::from_millis(500);
+
+/// The MQTT 5 reason code for a protocol version that a broker does not know.
+const UNSUPPORTED_VERSION: u8 = 0x84;
 
 /// How much of a server's first answer is kept, and how long to wait for the
 /// rest of its first line.
@@ -125,9 +129,17 @@ impl Trial<'_> {
         // Beyond the deadline of the whole attempt, which has its own outcome.
         let options =
             LinkOptions { connect_timeout: self.limit * 2, keep_alive: self.limit * 2, ack_queue: 16 };
-        let opened = self.target.open_with(options, Some(stream));
+        let stream = Recorded::new(stream);
+        let first = stream.first.clone();
+        let opened = self.target.open_with(options, Some(Box::new(stream)));
         let (client, mut events) = opened.ok_or(ConnectionProblem::Protocol)?;
-        let grants = self.subscribe(&client, &mut events).await?;
+        let grants = self.subscribe(&client, &mut events).await.map_err(|reason| {
+            let is_v5 = self.target.profile.protocol == Protocol::V5;
+            if is_v5 && refuses_version(&first.lock().unwrap_or_else(PoisonError::into_inner)) {
+                return ProbeReason::Rejected { reason_code: UNSUPPORTED_VERSION };
+            }
+            reason
+        })?;
         if client.close() {
             let goodbye = async { while events.next().await.is_ok() {} };
             let _ = timeout(GOODBYE, goodbye).await;
@@ -213,7 +225,7 @@ impl Trial<'_> {
 /// Why a TLS handshake failed. Only the first line of an HTTP response proves
 /// that the server does not speak TLS; other bytes that make no sense can also
 /// come from someone in between who wants a connection without encryption.
-async fn not_secured(error: &io::Error, mut stream: Recorded) -> ProbeReason {
+async fn not_secured(error: &io::Error, mut stream: Recorded<TcpStream>) -> ProbeReason {
     let problem = io_problem(error);
     let tls = error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>());
     if !matches!(tls, Some(rustls::Error::InvalidMessage(InvalidMessage::InvalidContentType))) {
@@ -222,14 +234,14 @@ async fn not_secured(error: &io::Error, mut stream: Recorded) -> ProbeReason {
     // The alert that rustls sent may already have made the server hang up, so
     // whatever arrived counts.
     let rest = async {
-        while !stream.first.contains(&b'\n') && stream.first.len() < FIRST_LINE {
+        while !stream.received().contains(&b'\n') && stream.received().len() < FIRST_LINE {
             if !matches!(stream.read(&mut [0; 64]).await, Ok(1..)) {
                 break;
             }
         }
     };
     let _ = timeout(FIRST_LINE_LIMIT, rest).await;
-    if is_http(&stream.first) { ProbeReason::NotTls {} } else { problem.into() }
+    if is_http(&stream.received()) { ProbeReason::NotTls {} } else { problem.into() }
 }
 
 /// Whether `bytes` begin with a status line such as `HTTP/1.1 400 Bad Request`.
@@ -246,19 +258,30 @@ fn is_http(bytes: &[u8]) -> bool {
         && !reason.iter().any(|byte| byte.is_ascii_control() && *byte != b'\t')
 }
 
-/// A connection that keeps the first bytes it received.
-struct Recorded {
-    stream: TcpStream,
-    first: Vec<u8>,
+/// Whether `bytes` are the CONNACK with which a broker that knows only MQTT
+/// 3.1.1 refuses a newer client. It has the older format, so the MQTT 5 client
+/// cannot read it.
+fn refuses_version(bytes: &[u8]) -> bool {
+    bytes == [0x20, 2, 0, 1]
 }
 
-impl Recorded {
-    fn new(stream: TcpStream) -> Self {
-        Self { stream, first: Vec::new() }
+/// A connection that keeps the first bytes it received.
+struct Recorded<S> {
+    stream: S,
+    first: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<S> Recorded<S> {
+    fn new(stream: S) -> Self {
+        Self { stream, first: Arc::default() }
+    }
+
+    fn received(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl AsyncRead for Recorded {
+impl<S: AsyncRead + Unpin> AsyncRead for Recorded<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
@@ -266,14 +289,16 @@ impl AsyncRead for Recorded {
     ) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
         ready!(Pin::new(&mut self.stream).poll_read(context, buffer))?;
-        let room = FIRST_LINE - self.first.len();
+        let mut first = self.received();
+        let room = FIRST_LINE - first.len();
         let new = &buffer.filled()[before..];
-        self.first.extend_from_slice(&new[..new.len().min(room)]);
+        first.extend_from_slice(&new[..new.len().min(room)]);
+        drop(first);
         Poll::Ready(Ok(()))
     }
 }
 
-impl AsyncWrite for Recorded {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Recorded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,

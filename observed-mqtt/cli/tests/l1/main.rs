@@ -22,4 +22,7 @@ mod process;
 mod schemas;
 #[path = "../common/service.rs"]
 mod service;
+mod setup;
+#[path = "../common/site.rs"]
+mod site;
 mod test_layout;

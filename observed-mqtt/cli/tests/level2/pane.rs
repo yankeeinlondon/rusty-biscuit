@@ -32,7 +32,7 @@ pub struct Screen {
     columns: usize,
 }
 
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

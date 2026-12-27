@@ -1,8 +1,10 @@
 //! `mqtt`: query the history a running `mqttd` has collected, and have it change
 //! a broker.
 //!
-//! Every command asks the daemon over its private local connection. None starts
-//! a daemon, contacts a broker itself, or opens the archive.
+//! Every query asks the daemon over its private local connection. Setting up
+//! brokers edits the configuration, has `mqttd` try a broker, and has the running
+//! daemon apply the change. This program contacts no broker itself and never
+//! opens the archive.
 //!
 //! Exit codes: 0 for success, 1 for a failure or an interruption, and 2 for
 //! unusable arguments.
@@ -11,6 +13,7 @@ mod args;
 mod execute;
 mod export;
 mod output;
+mod setup;
 
 use std::process::ExitCode;
 
@@ -32,7 +35,7 @@ fn main() -> ExitCode {
     if let Command::Completions { shell } = command {
         return args::print_completions(Some(*shell));
     }
-    let output = match Printer::new(&cli.output) {
+    let output = match Printer::new(&cli.output, cli.config.clone()) {
         Ok(output) => output,
         Err(error) => args::usage_error(error),
     };
@@ -52,7 +55,12 @@ fn main() -> ExitCode {
 async fn run(cli: Cli, output: &Printer) -> ExitCode {
     let id = Uuid::new_v4();
     let mut interrupted = std::pin::pin!(interruptions());
-    let runtime_dir = cli.runtime_dir.clone();
+    if let Some(Command::Connect(connect)) = cli.requested()
+        && connect.action.profile.is_none()
+    {
+        return setup::run(&cli, connect, id, output, interrupted).await;
+    }
+    let (runtime_dir, config) = (cli.runtime_dir.clone(), cli.config.clone());
     // This may read a payload from standard input, which can take any time.
     let planning = tokio::task::spawn_blocking(move || cli.requested().map(Plan::new));
     let plan = tokio::select! {
@@ -75,7 +83,7 @@ async fn run(cli: Cli, output: &Printer) -> ExitCode {
         // does not stop a change that mqttd has begun.
         biased;
         () = interrupted => {}
-        code = plan.run(id, runtime_dir.as_deref(), output) => return code,
+        code = plan.run(id, runtime_dir.as_deref(), config.as_deref(), output) => return code,
     }
     fail(output, id, interruption)
 }

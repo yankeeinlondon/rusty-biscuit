@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use uuid::Uuid;
 
-use crate::model::{RestartSetting, Seq};
+use crate::model::{RestartSetting, Seq, SetupResult};
 use crate::profile::ProfileId;
 use crate::topic::TopicFilter;
 
@@ -51,6 +51,11 @@ error_codes! {
     /// The program that tries out a broker is missing, does not fit this
     /// version, or failed. It says nothing about the broker.
     ProbeFailed => "mqtt.setup.probe_failed", retryable: false;
+    /// The broker that was tried refused the login, the connection, or a
+    /// subscription. Nothing was saved.
+    SetupBrokerRejected => "mqtt.setup.broker_rejected", retryable: false;
+    /// A change of the brokers was saved, but is not known to be in effect.
+    SetupApplyFailed => "mqtt.setup.apply_failed", retryable: false;
     /// The background service could not be installed, started, or stopped.
     ServiceFailed => "mqtt.service.failed", retryable: false;
     /// The user of an MCP host did not approve a change. Nothing was sent.
@@ -129,6 +134,10 @@ pub enum WarningCode {
     /// Retention has removed records from the requested window.
     #[serde(rename = "mqtt.coverage.pruned")]
     HistoryPruned,
+    /// The first broker is set up. From now on every program of this user can
+    /// publish to it, as far as the broker lets the login.
+    #[serde(rename = "mqtt.setup.can_publish")]
+    CanPublish,
 }
 
 macro_rules! violations {
@@ -568,6 +577,8 @@ pub enum ConfigMismatch {
     /// The path that the daemon was started with leads to another file or
     /// directory now.
     PathMoved,
+    /// The caller names another runtime directory than the configuration does.
+    RuntimeDir,
 }
 
 impl fmt::Display for ConfigMismatch {
@@ -576,6 +587,9 @@ impl fmt::Display for ConfigMismatch {
             ConfigMismatch::OtherFile => "the service uses another configuration file",
             ConfigMismatch::PathMoved => {
                 "the service's configuration path leads to another place since it started; restart the service"
+            }
+            ConfigMismatch::RuntimeDir => {
+                "the runtime directory that was named is not the one of this configuration"
             }
         })
     }
@@ -709,6 +723,31 @@ pub enum ErrorDetail {
     },
     /// The MQTT reason code the broker answered with.
     Broker { profile: ProfileId, reason_code: u8 },
+    /// Subscriptions that the broker refused.
+    Subscriptions { profile: ProfileId, refused: Vec<RefusedFilter> },
+    /// A change of the brokers that is saved, although the command failed.
+    Setup {
+        #[serde(flatten)]
+        result: SetupResult,
+        /// The reload that was asked for, if one was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<Uuid>,
+        /// What kept the change from taking effect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<ErrorCode>,
+        /// The settings that only a restart applies.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restart: Vec<RestartSetting>,
+    },
+}
+
+/// A refused subscription. The filter itself is left out, because errors end up
+/// in logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedFilter {
+    /// Which filter of the command or the configuration it is. The first is 1.
+    pub position: usize,
+    pub reason_code: u8,
 }
 
 /// A path need not be Unicode, but a report about it must still be writable.
@@ -766,8 +805,8 @@ impl Error {
             .with_detail(ErrorDetail::Path { path: path.to_path_buf(), problem })
     }
 
-    #[cfg(feature = "engine")]
-    pub(crate) fn config_mismatch(problem: ConfigMismatch) -> Self {
+    #[must_use]
+    pub fn config_mismatch(problem: ConfigMismatch) -> Self {
         Self::new(ErrorCode::DaemonConfigMismatch, problem.to_string())
             .with_detail(ErrorDetail::ConfigMismatch { problem })
     }

@@ -454,6 +454,26 @@ fn settings_whose_files_are_unusable_are_not_saved() {
     assert!(workspace.secrets().is_empty());
 }
 
+/// A new password has no file until the change is saved, which is no reason to
+/// refuse it. Everything else counts, and nothing is written.
+#[test]
+fn a_change_can_be_checked_before_anything_is_saved() {
+    let workspace = Workspace::with(&example());
+    let snapshot = EditSnapshot::open(&workspace.config()).unwrap();
+    let mut paris = new_profile("paris");
+    paris.login = Some(login("me", Some("secret")));
+    snapshot.check(&[Change::Add(paris), set_login("london", "me", Some("secret"))]).unwrap();
+
+    let ca_file = Some(workspace.path("absent.pem").to_str().unwrap().to_string());
+    let absent = edit("venice", ProfileEdit { ca_file, ..ProfileEdit::default() });
+    assert!(snapshot.check(&[absent]).unwrap_err().message().contains("profiles[0].ca_file"));
+    assert_eq!(snapshot.check(&[remove("rome")]).unwrap_err().code(), ErrorCode::ProfileUnknown);
+    fs::remove_file(workspace.path("external")).unwrap();
+    let kept = snapshot.check(&[enable("london", false)]).unwrap_err();
+    assert!(kept.message().contains("password_file"), "{kept}");
+    assert_eq!((workspace.text(), workspace.secrets()), (example(), Vec::new()));
+}
+
 #[test]
 fn an_edit_never_overwrites_one_it_did_not_see() {
     let stale = |change: &dyn Fn(&Workspace)| {
@@ -722,5 +742,84 @@ mod unix {
         assert_eq!(path_problem(&error), PathProblem::ReadOnly);
         assert_eq!(locked.unwrap().snapshot().config().unwrap().profiles.len(), 2);
         assert_eq!(files, ["config.toml", "external"]);
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::process::Command;
+
+    use sniff::os::{StableUserId, current_user_id};
+
+    use super::*;
+
+    fn succeeded(command: &mut Command) {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Whom the access list of `path` mentions, as `icacls` saves it: without
+    /// names, which depend on the language of Windows.
+    fn admitted(workspace: &Workspace, path: &Path) -> Vec<String> {
+        let saved = workspace.path("access-list");
+        succeeded(Command::new("icacls").arg(path).arg("/save").arg(&saved));
+        let bytes = fs::read(&saved).unwrap();
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        let text = String::from_utf16(&units).unwrap();
+        let (_, list) = text.split_once("D:").expect("an access list");
+        let mut users: Vec<String> = list
+            .split('(')
+            .skip(1)
+            .map(|entry| entry.split(')').next().unwrap().rsplit(';').next().unwrap().to_string())
+            .collect();
+        users.sort();
+        users.dedup();
+        users
+    }
+
+    fn refused(workspace: &Workspace) -> PathProblem {
+        let before = workspace.text();
+        let error = workspace.save(&[set_login("venice", "me", Some("secret"))]).unwrap_err();
+        assert_eq!(workspace.text(), before);
+        path_problem(&error)
+    }
+
+    #[test]
+    fn everything_that_is_created_admits_this_user_only() {
+        let Ok(StableUserId::WindowsSid(user)) = current_user_id() else { panic!("no user") };
+        // Windows abbreviates the built-in administrator account.
+        let user = if user.ends_with("-500") { "LA".to_string() } else { user };
+        let workspace = Workspace::new();
+        let path = workspace.path("new/config.toml");
+        let profile = NewProfile { login: Some(login("me", Some("secret"))), ..new_profile("venice") };
+        EditSnapshot::open(&path).unwrap().commit(&[Change::Add(profile)]).unwrap();
+        let secrets = workspace.path("new/secrets");
+        let files = names(&secrets);
+        assert_eq!(files.len(), 2, "{files:?}");
+        let created = files.into_iter().map(|name| secrets.join(name));
+        let others = ["new", "new/secrets", "new/config.toml", "new/config.toml.lock"].map(|name| workspace.path(name));
+        for path in created.chain(others) {
+            assert_eq!(admitted(&workspace, &path), [user.as_str()], "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_password_directory_that_others_can_use_is_refused() {
+        let workspace = Workspace::with(&example());
+        workspace.saved(&[set_login("venice", "me", Some("old"))]);
+        // "Everyone" has the same SID on every machine and in every language.
+        succeeded(Command::new("icacls").arg(workspace.path("secrets")).args(["/grant", "*S-1-1-0:(RX)"]));
+        assert_eq!(refused(&workspace), PathProblem::Shared);
+        assert_eq!(workspace.secrets().len(), 1);
+    }
+
+    #[test]
+    fn a_junction_in_place_of_the_password_directory_is_refused() {
+        let workspace = Workspace::with(&example());
+        fs::create_dir(workspace.path("elsewhere")).unwrap();
+        let (link, target) = (workspace.path("secrets"), workspace.path("elsewhere"));
+        succeeded(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target));
+        assert_eq!(refused(&workspace), PathProblem::Symlink);
+        assert!(names(&workspace.path("elsewhere")).is_empty());
     }
 }

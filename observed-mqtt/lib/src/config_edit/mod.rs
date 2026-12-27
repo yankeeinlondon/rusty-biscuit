@@ -179,6 +179,34 @@ impl EditSnapshot {
         bind(&self.source)
     }
 
+    /// Confirm that the configuration would be valid with `changes`, as far as
+    /// that can be told before they are saved. Writes nothing.
+    ///
+    /// ## Errors
+    ///
+    /// Those that [`commit`](Self::commit) would report about the changes or
+    /// the files they name.
+    pub fn check(&self, changes: &[Change]) -> Result<(), Error> {
+        let bytes = apply(&self.path, &self.source, changes)?.text().into_bytes();
+        let candidate = Config::from_bytes(&self.path, &bytes, &self.defaults);
+        let mut candidate = candidate.map_err(ConfigError::without_location)?;
+        // The files of new passwords do not exist yet.
+        for change in changes {
+            let (id, login) = match change {
+                Change::Add(NewProfile { id, login: Some(login), .. })
+                | Change::Edit(id, ProfileEdit { login: LoginEdit::Set(login), .. }) => (id, login),
+                _ => continue,
+            };
+            let profile = candidate.profiles.iter_mut().find(|profile| profile.id == *id);
+            if let Some(saved) = profile.and_then(|profile| profile.login.as_mut())
+                && login.password.is_some()
+            {
+                saved.password_file = None;
+            }
+        }
+        Ok(candidate.check_files()?)
+    }
+
     /// Save `changes` together, or none of them.
     ///
     /// ## Errors
@@ -279,14 +307,7 @@ impl LockedConfig {
         source.check_editable()?;
         let interrupted = |error: io::Error| Error::output(path, OutputProblem::from(&error));
 
-        let old = source.contents.as_ref().map_or(EMPTY.as_bytes(), |found| &found.bytes);
-        let syntax = || Error::from(ConfigError::new(path, None, None, Violation::Syntax));
-        let text = std::str::from_utf8(old).map_err(|_| syntax())?;
-        // The parser drops it, and it means nothing.
-        let mut document = Document::parse(text.trim_start_matches('\u{feff}')).ok_or_else(syntax)?;
-        for change in changes {
-            document.apply(change)?;
-        }
+        let document = apply(path, source, changes)?;
         let bytes = document.text().into_bytes();
         // Its lines are in no file yet, so a location would only mislead.
         let candidate = Config::from_bytes(path, &bytes, defaults).map_err(ConfigError::without_location)?;
@@ -312,6 +333,19 @@ impl LockedConfig {
         let obsolete = Obsolete { path: path.clone(), names };
         Ok(Saved { config: candidate, file_changed: true, durable: durable.is_ok(), obsolete })
     }
+}
+
+/// The configuration with `changes`, which need not be valid.
+fn apply(path: &Path, source: &Source, changes: &[Change]) -> Result<Document, Error> {
+    let old = source.contents.as_ref().map_or(EMPTY.as_bytes(), |found| &found.bytes);
+    let syntax = || Error::from(ConfigError::new(path, None, None, Violation::Syntax));
+    let text = std::str::from_utf8(old).map_err(|_| syntax())?;
+    // The parser drops it, and it means nothing.
+    let mut document = Document::parse(text.trim_start_matches('\u{feff}')).ok_or_else(syntax)?;
+    for change in changes {
+        document.apply(change)?;
+    }
+    Ok(document)
 }
 
 fn is_read_only(error: &Error) -> bool {

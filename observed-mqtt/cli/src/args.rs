@@ -14,7 +14,7 @@ use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum, ValueHint};
 use clap_complete::Shell;
 use clap_complete::env::Shells;
 use observed_mqtt::model::{Cursor, Seq};
-use observed_mqtt::profile::{ProfileId, Qos};
+use observed_mqtt::profile::{ProfileId, Protocol, Qos};
 use observed_mqtt::time::TimeBound;
 use observed_mqtt::topic::{TopicFilter, TopicName, TopicPrefix};
 use observed_mqtt::wire::{PageLimit, RangeLength, SearchScope, TopicDepth, WatchCount, WatchTimeout};
@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 const EXAMPLES: &str = "\
 Examples:
+  mqtt connect --add
   mqtt connections
   mqtt history --profile venice zigbee2mqtt/kitchen --since 15m
   mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h
@@ -35,10 +36,11 @@ Exit codes:
   1  the command failed, or was interrupted
   2  the command line is wrong; nothing was asked";
 
-/// Query the MQTT history that a running mqttd has collected
+/// Set up MQTT brokers, and query the history that mqttd collects from them
 ///
-/// connect, disconnect, publish, and clear-retained change something, as far as
-/// the broker allows it to mqttd's login. The others only read.
+/// Start with `mqtt connect --add`. publish and clear-retained change something
+/// at the broker, as far as it allows that to mqttd's login. connect and
+/// disconnect change the configuration. The others only read.
 #[derive(Parser)]
 #[command(name = "mqtt", bin_name = "mqtt", version, after_help = EXAMPLES)]
 #[command(arg_required_else_help = true, disable_help_subcommand = true)]
@@ -49,6 +51,14 @@ pub struct Cli {
     /// %LOCALAPPDATA%\observed-mqtt\run.
     #[arg(long, global = true, value_name = "DIR", env = "MQTT_RUNTIME_DIR", value_hint = ValueHint::DirPath)]
     pub runtime_dir: Option<PathBuf>,
+
+    /// The configuration of the mqttd to set up or to ask
+    ///
+    /// Defaults to ~/.config/observed-mqtt/config.toml, or on Windows to
+    /// %APPDATA%\observed-mqtt\config.toml. Its `runtime_dir` applies unless
+    /// --runtime-dir names another one.
+    #[arg(long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub config: Option<PathBuf>,
 
     #[command(flatten)]
     pub output: OutputArgs,
@@ -251,13 +261,15 @@ pub enum Command {
         #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, value_parser = OsStringValueParser::new().try_map(ExportPath::parse))]
         to: ExportPath,
     },
-    /// Enable a profile and connect it, or have it try again now
+    /// Set up brokers: add, edit, or remove one, or turn them on and off
     ///
-    /// Saves the choice in mqttd's configuration, so it survives a restart.
-    Connect {
-        #[command(flatten)]
-        profile: ProfileArg,
-    },
+    /// Without an option, choose in the terminal which of the configured brokers
+    /// to collect from. With none configured, add the first.
+    ///
+    /// Tries a new or edited broker before anything is saved. Asks for whatever
+    /// the options leave open, unless this is not a terminal or --output selects
+    /// another format.
+    Connect(Box<ConnectArgs>),
     /// Disconnect a profile and disable it until `connect`
     ///
     /// Until then mqttd collects nothing from this broker. Saves the choice in
@@ -298,6 +310,86 @@ pub enum Command {
     },
     /// Print a script that sets up Tab completion
     Completions { shell: Shell },
+}
+
+#[derive(Args)]
+pub struct ConnectArgs {
+    #[command(flatten)]
+    pub action: ConnectAction,
+    #[command(flatten)]
+    pub settings: BrokerArgs,
+    /// With --remove: do not ask first
+    #[arg(long, requires = "remove", help_heading = "What to do, at most one")]
+    pub yes: bool,
+}
+
+/// At most one of these.
+#[derive(Args)]
+#[group(multiple = false)]
+#[command(next_help_heading = "What to do, at most one")]
+pub struct ConnectAction {
+    /// Add a broker
+    #[arg(long)]
+    pub add: bool,
+    /// Change the address, subscriptions, or login of a broker
+    #[arg(long, value_name = "NAME")]
+    pub edit: Option<ProfileId>,
+    /// Remove a broker and the password that setup stored for it. Its history stays
+    #[arg(long, value_name = "NAME")]
+    pub remove: Option<ProfileId>,
+    /// Turn a broker on, or have it try again now. Needs a running mqttd
+    #[arg(long, value_name = "NAME")]
+    pub profile: Option<ProfileId>,
+}
+
+/// The settings of a broker, for `--add` and `--edit`.
+#[derive(Args)]
+#[command(next_help_heading = "Broker settings, for --add and --edit")]
+pub struct BrokerArgs {
+    /// The name of the new broker. Its history is stored under it
+    #[arg(long, value_name = "NAME", requires = "add")]
+    pub name: Option<ProfileId>,
+    /// A host, host:port, or URL such as mqtts://broker.example.com:8883
+    ///
+    /// Without a scheme, encryption is tried first. An unencrypted connection is
+    /// tried only if the broker certainly offers no encryption there.
+    // A string, because clap would repeat a refused value, and a URL can hold a
+    // password.
+    #[arg(long, value_name = "ADDRESS", value_hint = ValueHint::Url)]
+    pub address: Option<String>,
+    /// A topic filter to subscribe to. Repeat it for more; they replace the old list
+    #[arg(long = "filter", value_name = "FILTER")]
+    pub filters: Vec<TopicFilter>,
+    /// Log in with this name. Without a password, the name is sent alone
+    #[arg(long, value_name = "NAME", value_hint = ValueHint::Other)]
+    pub username: Option<String>,
+    /// A file with the password. It is copied into a private file
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Read the password from standard input. Then nothing is asked
+    #[arg(long)]
+    pub password_stdin: bool,
+    /// Connect without a login, and forget the old one
+    #[arg(long, conflicts_with_all = ["username", "password_file", "password_stdin", "allow_plaintext"])]
+    pub no_login: bool,
+    /// Permit sending the login to this address without encryption
+    #[arg(long)]
+    pub allow_plaintext: bool,
+    /// Trust the certificate authorities in this PEM file. Implies encryption
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub ca_file: Option<PathBuf>,
+    /// The MQTT version. By default 5 is tried first, then 3.1.1
+    #[arg(long, value_name = "VERSION", value_parser = protocol())]
+    pub protocol: Option<Protocol>,
+    /// Save even if the broker cannot be reached or refuses subscriptions
+    ///
+    /// Without a connection this also needs a whole URL and --protocol.
+    #[arg(long)]
+    pub save_anyway: bool,
+}
+
+fn protocol() -> impl TypedValueParser<Value = Protocol> {
+    PossibleValuesParser::new(["5", "3.1.1"]).try_map(Protocol::try_from)
 }
 
 #[derive(Args)]

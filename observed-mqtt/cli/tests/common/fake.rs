@@ -26,6 +26,8 @@ pub enum Reply {
 
 pub struct Fake {
     pub dir: Arc<TempDir>,
+    /// Which configuration it claims to use.
+    pub binding: Arc<Mutex<String>>,
     asked: Arc<Mutex<Vec<Value>>>,
     server: JoinHandle<()>,
 }
@@ -49,6 +51,8 @@ impl Fake {
         let mut listener = claim.listen().unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
+        let binding = Arc::new(Mutex::new("ab".repeat(32)));
+        let claimed = binding.clone();
         let server = tokio::spawn(async move {
             let _claim = claim;
             let mut silent = Vec::new();
@@ -59,7 +63,7 @@ impl Fake {
                 // Every change starts with this question. It is not the test's business.
                 let is_preflight = request["op"] == "config_identity";
                 let reply = if is_preflight {
-                    Reply::Data(json!({ "binding": "ab".repeat(32) }))
+                    Reply::Data(json!({ "binding": *claimed.lock().unwrap() }))
                 } else {
                     answer(&request)
                 };
@@ -89,7 +93,7 @@ impl Fake {
                 let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
             }
         });
-        Self { dir, asked, server }
+        Self { dir, binding, asked, server }
     }
 
     pub fn runtime_dir(&self) -> PathBuf {

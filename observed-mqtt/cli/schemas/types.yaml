@@ -5,6 +5,7 @@ types:
     failure:
         code: >-
             enum(mqtt.config.invalid, mqtt.config.stale_edit, mqtt.setup.probe_failed,
+            mqtt.setup.broker_rejected, mqtt.setup.apply_failed,
             mqtt.service.failed, mqtt.mcp.approval_failed,
             mqtt.profile.unknown,
             mqtt.request.invalid, mqtt.request.canceled, mqtt.topic.invalid, mqtt.filter.invalid,
@@ -18,7 +19,7 @@ types:
         message: string(required) -> for people; its wording can change
         detail: object -> typed facts about the failure; `kind` says which
         retryable: boolean(required) -> whether the same command can succeed later without a change
-    warning: enum(mqtt.coverage.gap, mqtt.coverage.pruned)
+    warning: enum(mqtt.coverage.gap, mqtt.coverage.pruned, mqtt.setup.can_publish)
     coverage: enum(complete, partial, unknown)
     message:
         seq: string(required) -> the message's ID, a decimal number
@@ -56,6 +57,14 @@ types:
             -> none of these shows that a device acted on a message
         started_at: string(required)
         finished_at: string -> left out while the outcome is pending
+    setup-result:
+        affected: string[](required) -> the brokers whose settings changed; empty when nothing had to change
+        file_changed: boolean(required) -> whether the configuration file was written
+        application: >-
+            enum(applied, stopped; required)
+            -> `stopped` means that no mqttd is running and the next one uses the change.
+            After a failure the error's `detail` holds the same facts, there also with
+            `restart_required` and `failed`
     recorded-receipt:
         - >-
             { kind: literal(profile; required), request_id: string(required),

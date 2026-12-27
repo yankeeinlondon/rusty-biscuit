@@ -163,6 +163,16 @@ async fn a_refused_greeting_reports_the_brokers_code_and_is_not_repeated() {
     }
 }
 
+/// Such a broker answers in the only format it knows.
+#[tokio::test]
+async fn an_old_broker_that_refuses_mqtt_5_is_understood() {
+    let broker = Broker::new().await;
+    let trial = start(request(&broker.url(), Protocol::V5), LIMIT);
+    broker.accept().await.raw(&[0x20, 2, 0, 1]).await;
+    let reason = ProbeReason::Rejected { reason_code: 0x84 };
+    assert_eq!(reply(trial).await, ProbeReply::Ended { stage: ProbeStage::Greeting, reason });
+}
+
 #[tokio::test]
 async fn refused_filters_are_reported_in_the_order_of_the_request() {
     for (protocol, code) in [(Protocol::V311, 0x80), (Protocol::V5, 0x87)] {

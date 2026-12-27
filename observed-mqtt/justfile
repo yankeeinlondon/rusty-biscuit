@@ -42,11 +42,11 @@ build *args="":
 
 # Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
 sanity:
-    @just _sanity_all "observed-mqtt --features engine; observed-mqtt-cli; observed-mqtt-daemon; observed-mqtt-mcp"
+    @just _sanity_all "observed-mqtt --features engine; observed-mqtt-cli --features test-mqttd; observed-mqtt-daemon; observed-mqtt-mcp"
 
 # test the library and all three binaries
 test *args="":
-    @just _test_all "observed-mqtt --features engine; observed-mqtt-cli; observed-mqtt-daemon; observed-mqtt-mcp" {{args}}
+    @just _test_all "observed-mqtt --features engine; observed-mqtt-cli --features test-mqttd; observed-mqtt-daemon; observed-mqtt-mcp" {{args}}
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
 slow-tests *args="":
@@ -113,7 +113,7 @@ lint:
 _lint_engine:
     @cargo clippy -p observed-mqtt --features engine --all-targets -- -D warnings
 
-# The same for the CLI's terminal tests.
+# The same for the CLI's tests, which need their own `mqttd`.
 _lint_terminal_tests:
     @cargo clippy -p observed-mqtt-cli --features terminal-tests --all-targets -- -D warnings
 
@@ -150,7 +150,7 @@ bench *args="":
 # Per-package LCOV coverage.
 coverage *args="":
     @just _coverage observed-mqtt --features engine {{args}}
-    @just _coverage observed-mqtt-cli {{args}}
+    @just _coverage observed-mqtt-cli --features test-mqttd {{args}}
     @just _coverage observed-mqtt-daemon {{args}}
     @just _coverage observed-mqtt-mcp {{args}}
 

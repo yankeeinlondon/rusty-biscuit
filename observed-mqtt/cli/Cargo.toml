@@ -11,16 +11,33 @@ autotests = false
 name = "mqtt"
 path = "src/main.rs"
 
+# The real `mqttd` with a simulated service manager, for the tests of
+# `mqtt connect`. A feature, because `mqtt` itself never links the engine.
+[[bin]]
+name = "observed-mqtt-fake-mqttd"
+path = "tests/bin/fake_mqttd/main.rs"
+required-features = ["test-mqttd"]
+test = false
+bench = false
+doc = false
+
 [features]
+test-mqttd = ["dep:observed-mqtt-daemon"]
 # Builds the tests that need a real terminal, `just test-l2`.
-terminal-tests = []
+terminal-tests = ["test-mqttd"]
 
 [dependencies]
 base64 = "0.22"
+# The questions of `mqtt connect`.
+biscuit-tui = { path = "../../biscuit-tui/lib" }
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false }
 biscuit-terminal = { path = "../../biscuit-terminal/lib" }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
 clap_complete = { version = "4.5", features = ["unstable-dynamic"] }
+# Puts the terminal right when a signal ends a question.
+crossterm = "0.29"
 observed-mqtt = { path = "../lib" }
+observed-mqtt-daemon = { path = "../daemon", optional = true }
 renderable = { path = "../../renderable" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -29,7 +46,7 @@ tempfile = "3"
 tokio = { version = "1.48", features = ["macros", "rt", "signal"] }
 # Finds text whose width depends on the terminal.
 unicode-width = "0.2"
-uuid = "1"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 biscuit-file = { path = "../../biscuit-file/lib" }
@@ -55,6 +72,7 @@ libc = "0.2"
 [[test]]
 name = "l1"
 path = "tests/l1/main.rs"
+required-features = ["test-mqttd"]
 
 [[test]]
 name = "level2"
@@ -69,7 +87,7 @@ l2-backends = ["tmux"]
 # test archive has no Cargo to build them with.
 sidecars = ["backend-proof", "harness-broker"]
 features = ["terminal-tests"]
-local-features = []
+local-features = ["test-mqttd"]
 
 [package.metadata.benchmarks]
 required = false
