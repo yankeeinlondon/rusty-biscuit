@@ -4065,10 +4065,10 @@ fn per_environment_rows_carry_counts_duration_and_the_plan_origin_vocabulary() {
 }
 
 #[test]
-fn a_lint_cell_is_reported_as_the_linux_only_ci_command_duration() {
+fn a_lint_cell_is_reported_as_the_linux_command_duration() {
     let markdown = render_report(None, &[reported_slice()]);
     assert!(markdown.contains("## Lint command duration"), "{markdown}");
-    assert!(markdown.contains("The Linux-only `ci` lint result"), "{markdown}");
+    assert!(markdown.contains("The Linux lint result"), "{markdown}");
     assert!(markdown.contains("| claudine | ubuntu-latest | ci | 43s |"), "{markdown}");
     // Lint is not a test tier: its duration must not be folded into the
     // environment's test duration.
@@ -4076,6 +4076,79 @@ fn a_lint_cell_is_reported_as_the_linux_only_ci_command_duration() {
         !markdown.contains("| ubuntu-latest | 2 |"),
         "the lint cell leaked into the test table: {markdown}"
     );
+}
+
+/// A lint another environment ran is reused under its supplier's name. A lint
+/// whose Clippy alone was satisfied still executes, and says what it ran.
+#[test]
+fn a_credited_lint_is_reported_under_the_environment_that_ran_it() {
+    let lint_evidence = |supplier: Option<&str>| {
+        let mut evidence = serde_json::json!({
+            "origin": "local", "outcome": "pass", "duration_s": 9,
+            "measurements": "not recorded", "evidence": {"ref": "refs/notes/ci-local/macos-latest", "commit": "f".repeat(40)},
+        });
+        if let Some(supplier) = supplier {
+            evidence["supplied_by"] = supplier.into();
+        }
+        evidence
+    };
+    let reused = |package: &str, supplier: Option<&str>| {
+        let mut cell = plan_cell_json(package, "ubuntu-latest", "lint", true);
+        cell["evidence"] = lint_evidence(supplier);
+        cell
+    };
+    let partial = |package: &str, supplier: Option<&str>| {
+        let mut cell = plan_cell_json(package, "ubuntu-latest", "lint", false);
+        cell["companions_only"] = true.into();
+        cell["companions"] = serde_json::json!([{"name": "archive-paths"}]);
+        cell["clippy_evidence"] = lint_evidence(supplier);
+        cell
+    };
+    let expected = plan_expected_cells(&plan_of(vec![
+        reused("alpha", Some("macos-latest")),
+        partial("beta", Some("macos-latest")),
+        partial("delta", None),
+        reused("omega", None),
+        plan_cell_json("zeta", "ubuntu-latest", "lint", false),
+    ]))
+    .expect("the plan is well formed");
+    let statuses = ["beta", "delta"].map(|package| {
+        status_json(&format!(
+            r#"{{"package":"{package}","job":"lint","environment":"ubuntu-latest","result":"success",
+                "companions":{{"archive-paths":{{"outcome":"success"}}}}}}"#
+        ))
+    });
+    let packages = ["alpha", "beta", "delta", "omega", "zeta"];
+    let cells = status_cells(&statuses, &scope_of(&packages), &[], &[], &expected);
+
+    let credit = |package: &str| find_cell(&cells, package, "ubuntu-latest", Tier::parse("lint")).lint_credit.clone();
+    assert_eq!(credit("alpha").as_deref(), Some("lint satisfied by macos-latest (local)"));
+    assert_eq!(credit("beta").as_deref(), Some("lint satisfied by macos-latest (local); only the cell's checks ran in CI"));
+    assert_eq!(credit("delta").as_deref(), Some("lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI"));
+    assert_eq!((credit("omega"), credit("zeta")), (None, None));
+    let state = |package: &str| find_cell(&cells, package, "ubuntu-latest", Tier::parse("lint")).state;
+    assert_eq!((state("alpha"), state("beta")), (CellState::Pass, CellState::Pass));
+    assert_eq!(state("zeta"), CellState::Missing, "a credit elsewhere is not this package's");
+
+    let rollup = rollup_of(cells, &packages);
+    let report = render_lint_report(std::slice::from_ref(&rollup));
+    assert!(report.contains("| alpha | ubuntu-latest | lint satisfied by macos-latest (local) | 9s |"), "{report}");
+    assert!(report.contains("| omega | ubuntu-latest | local | 9s |"), "{report}");
+    let summary = render_grid(&rollup);
+    assert!(summary.contains("| lint satisfied by macos-latest (local) | not recorded |"), "{summary}");
+    // The slice is a stored document: the credit survives it.
+    let stored: Rollup = serde_json::from_str(&serde_json::to_string(&rollup).unwrap()).unwrap();
+    assert_eq!(render_lint_report(&[stored]), report);
+}
+
+#[test]
+fn a_null_lint_credit_member_is_refused() {
+    for member in ["clippy_evidence", "supplied_by"] {
+        let mut cell = plan_cell_json("alpha", "ubuntu-latest", "lint", true);
+        let owner = if member == "supplied_by" { &mut cell["evidence"] } else { &mut cell };
+        owner[member] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<PlanCell>(cell).is_err(), "{member}");
+    }
 }
 
 /// The genuinely absent case: the producer staged no command duration at all,

@@ -413,6 +413,7 @@ class ValidatorHarness(unittest.TestCase):
         include_manifest: bool = True,
         write_backend_proofs: bool = True,
         manifest_text: str | None = None,
+        extra: tuple[str, ...] = (),
     ) -> tuple[int, str, Path]:
         """Run the real CLI the producer runs; return exit, stderr, --out path.
 
@@ -469,6 +470,7 @@ class ValidatorHarness(unittest.TestCase):
                 "1",
                 "--out",
                 str(out_path),
+                *extra,
             ],
             capture_output=True,
             text=True,
@@ -2237,6 +2239,72 @@ class ShippedListingProjectionTests(unittest.TestCase):
             "--message-format libtest-json",
             completed.stderr,
         )
+
+
+class CommandOnlyTests(ValidatorHarness):
+    """`--command-only`: one developer machine's Clippy run, for a lint cell
+    whose other suites CI may still owe."""
+
+    def lint_plan(self, **members: object) -> dict:
+        def suite(name: str, **extra: object) -> dict:
+            return {"name": name, "environment": "ubuntu-latest", "recipe": f"just {name}",
+                    "counts": None, "counts_reason": "a lint gate reports no test counts", **extra}
+
+        cell = cell_record(
+            gate="lint", target_kinds=[], compile_coverage_from="",
+            companions=[suite("docs"), suite("frontend"), suite("guard")], **members,
+        )
+        return plan_document(cells=[cell])
+
+    def certify(self, plan: dict, companions: dict, *extra: str) -> tuple[int, str, list | None]:
+        code, stderr, out = self.validate(
+            plan=plan, companions=companions, cell="claudine/ubuntu-latest/lint",
+            include_manifest=False, artifacts=self.root / "none", extra=extra,
+        )
+        record = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
+        return code, stderr, record
+
+    def test_the_record_lists_only_the_suites_that_passed(self) -> None:
+        results = {"docs": {"outcome": "success"}, "frontend": {"outcome": "failure"}}
+        plan = self.lint_plan()
+        code, stderr, record = self.certify(plan, results, "--command-only")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("ubuntu-latest", record["environment"])
+        self.assertEqual(["docs"], sorted(record["companions"]), record)
+        code, stderr, _ = self.certify(plan, results)
+        self.assertEqual(1, code, "CI's own cell still needs every suite")
+        self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_a_run_elsewhere_needs_the_plan_to_accept_it_and_keeps_its_own_name(self) -> None:
+        eligible = {"macos-latest": {"state": "eligible"},
+                    "windows-latest": {"state": "refused", "reason": "src/lib.rs:5: cfg(windows) differs"}}
+        plan = self.lint_plan(native_lint=eligible)
+        passed = {"docs": {"outcome": "success"}}
+        code, stderr, record = self.certify(plan, passed, "--command-only", "--ran-on", "macos-latest")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("macos-latest", record["environment"], "never rewritten as Linux")
+        self.assertNotIn("companions", record, "a suite's result elsewhere proves nothing for Linux")
+
+        for case, document, where, why in (
+            ("refused", plan, "windows-latest", "cfg(windows) differs"),
+            ("unlisted", plan, "wsl2-ubuntu", "accepts no lint"),
+            ("not a pull request", self.lint_plan(), "macos-latest", "accepts no lint"),
+            ("no Clippy", self.lint_plan(native_lint=eligible, companions_only=True), "macos-latest", "runs no Clippy"),
+        ):
+            with self.subTest(case):
+                (self.root / "completion.json").unlink(missing_ok=True)
+                code, stderr, record = self.certify(document, passed, "--command-only", "--ran-on", where)
+                self.assertNotEqual(0, code)
+                self.assertIn(why, stderr)
+                self.assertIsNone(record)
+
+    def test_the_flags_apply_to_a_lint_alone(self) -> None:
+        code, stderr, _ = self.validate(extra=("--command-only",))
+        self.assertNotEqual(0, code)
+        self.assertIn("runs no Clippy", stderr)
+        code, stderr, _ = self.validate(extra=("--ran-on", "macos-latest"))
+        self.assertEqual(2, code)
+        self.assertIn("--ran-on needs --command-only", stderr)
 
 
 class NarrowedCellTests(unittest.TestCase):

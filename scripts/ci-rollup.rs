@@ -629,6 +629,10 @@ struct Cell {
     /// What satisfied a reused cell. Absent on a CI-origin cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evidence: Option<Evidence>,
+    /// `lint satisfied by <environment> (<origin>)`, on a lint cell whose
+    /// Clippy a recorded lint satisfied ([`PlanCell::lint_credit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lint_credit: Option<String>,
     /// Whether policy scheduled this cell for this run.
     scheduled: bool,
     /// Exact identities of every test observed as skipped, plus — on a legacy
@@ -1404,6 +1408,8 @@ struct ExpectedCell {
     /// A conflict's blocking evidence, shown beside the result the cell still
     /// owes. Context only: it never decides the cell's state.
     blocking_context: Option<String>,
+    /// [`PlanCell::lint_credit`]. Context only, as `blocking_context` is.
+    lint_credit: Option<String>,
     /// Cargo target kinds the gate covers, from the plan.
     target_kinds: Vec<String>,
     /// Where the cell's compile coverage came from, from the plan.
@@ -1435,6 +1441,7 @@ impl ExpectedCell {
             accepted_gap: false,
             prohibition: None,
             blocking_context: None,
+            lint_credit: None,
             target_kinds: Vec::new(),
             compile_coverage_from: String::new(),
             build: None,
@@ -1742,6 +1749,10 @@ struct PlanCell {
     build: Option<String>,
     #[serde(default)]
     evidence: Option<PlanEvidence>,
+    /// What satisfied an executing lint cell's Clippy, leaving it only
+    /// companion suites to run.
+    #[serde(default, deserialize_with = "present")]
+    clippy_evidence: Option<PlanEvidence>,
     #[serde(default)]
     failure_reason: Option<String>,
     /// The verifier's typed disposition (`schema.py::blocking_evidence_problems`).
@@ -1779,6 +1790,22 @@ struct PlanCell {
     /// companion, which is the distinction the diagnostic has to draw.
     #[serde(default)]
     companions_only: bool,
+}
+
+impl PlanCell {
+    /// Whose recorded lint satisfied this cell's Clippy, when that is not
+    /// plain reuse of the cell's own result: another environment's lint, or
+    /// one that left the cell companion suites to run.
+    fn lint_credit(&self) -> Option<String> {
+        let (record, rest) = match (&self.clippy_evidence, &self.evidence) {
+            (Some(record), _) => (record, "; only the cell's checks ran in CI"),
+            (None, Some(record)) if record.supplied_by.is_some() => (record, ""),
+            _ => return None,
+        };
+        let environment = record.supplied_by.as_deref().unwrap_or(&self.environment);
+        let origin = record.origin.unwrap_or(self.origin);
+        Some(format!("lint satisfied by {environment} ({origin}){rest}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -1906,6 +1933,9 @@ struct PlanEvidence {
     report: Option<String>,
     #[serde(default)]
     evidence: Option<EvidenceLink>,
+    /// The environment a credited lint ran on, when it is not the cell's.
+    #[serde(default, deserialize_with = "present")]
+    supplied_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2227,6 +2257,7 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             .map(|companion| companion.name.clone())
             .collect();
         expectation.companions_only = cell.companions_only;
+        expectation.lint_credit = cell.lint_credit();
         if !expectation.maintenance_suites.is_empty() {
             expectation.companion_report = Some(format!(
                 "companions/{}/{}/{COMPANION_REPORT_FILE}",
@@ -3450,6 +3481,8 @@ fn classify_one(
         evidence: reused
             .filter(|_| !reuse_contested)
             .map(|result| result.evidence.clone()),
+        // Lint has no JUnit report, so its cell is built by `status_cells`.
+        lint_credit: None,
         scheduled,
         // JUnit-backed tiers compile no dependents; only a check status does.
         dependents: Vec::new(),
@@ -3666,7 +3699,9 @@ fn status_cells(
                 .into_iter()
                 .chain(status.and_then(dependents_note))
                 .chain(expectation.blocking_context.clone())
+                .chain(expectation.lint_credit.clone())
                 .collect(),
+            lint_credit: expectation.lint_credit.clone(),
             ..blank_cell(expectation.key.clone())
         });
     }
@@ -3937,6 +3972,7 @@ fn blank_cell(key: CellKey) -> Cell {
         target_kinds: Vec::new(),
         compile_coverage_from: String::new(),
         evidence: None,
+        lint_credit: None,
         scheduled: false,
         skipped_tests: Vec::new(),
         failed_tests: Vec::new(),
@@ -4783,7 +4819,7 @@ fn render_grid(rollup: &Rollup) -> String {
             out.push_str(&format!(
                 "| `{}` | {} | {} | `{}`{} |\n",
                 cell_text(&cell.key.to_string()),
-                cell.origin,
+                cell_text(cell.lint_credit.as_deref().unwrap_or(cell.origin.label())),
                 cell_text(&evidence.measurements),
                 cell_text(&evidence.locator()),
                 if evidence.host.is_empty() {
@@ -7127,9 +7163,9 @@ fn companion_tally(cells: &[&Cell]) -> String {
 
 /// The lint gate's command duration, labeled as what it is.
 ///
-/// Lint is CI-origin and Linux-only (`_package-ci.yml`): a local receipt
-/// carries no JUnit evidence for it, so nothing else can produce this row. Its
-/// duration is the `just _lint` command's, not the job's elapsed time (R14).
+/// A lint cell is always Linux's, but a recorded local lint may have satisfied
+/// it, and then its row says whose. The duration is the `just _lint` command's,
+/// not the job's elapsed time (R14).
 fn render_lint_report(slices: &[Rollup]) -> String {
     let lint = Tier::parse("lint");
     let cells: Vec<&Cell> = slices
@@ -7143,7 +7179,7 @@ fn render_lint_report(slices: &[Rollup]) -> String {
 
     let mut out = String::from("## Lint command duration\n\n");
     out.push_str(
-        "The Linux-only `ci` lint result. Duration is the lint COMMAND's, not the job's \
+        "The Linux lint result. Duration is the lint COMMAND's, not the job's \
          elapsed time.\n\n",
     );
     out.push_str("| package | environment | origin | command duration |\n| --- | --- | --- | --- |\n");
@@ -7152,7 +7188,7 @@ fn render_lint_report(slices: &[Rollup]) -> String {
             "| {} | {} | {} | {} |\n",
             cell_text(&cell.key.package),
             cell_text(&cell.key.environment),
-            cell.origin.label(),
+            cell_text(cell.lint_credit.as_deref().unwrap_or(cell.origin.label())),
             match cell.duration_s {
                 Some(duration) => format_duration(duration),
                 None => format!("{UNRECORDED} (the producer recorded no command duration)"),

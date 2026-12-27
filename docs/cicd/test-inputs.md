@@ -1,8 +1,9 @@
-# Changed files that tests read
+# Changed test inputs and test code
 
 This page explains how CI in this repository decides what to run when a change
 touches a file that is not source code — a Markdown document, a YAML schema, a
-JSON fixture — and when a run on a developer's machine may stand in for a CI
+JSON fixture — or [only the code of tests](#when-only-test-code-changed), and
+when a run on a developer's machine may stand in for a CI
 run. It also covers the sibling rule for a shell script that is registered as a
 [maintenance script](#registered-maintenance-scripts): a change to one runs that
 script's own checks instead of its package's Rust work. It assumes you know CI
@@ -20,7 +21,8 @@ The planner writes its decision as one JSON document, the **plan**, which every
 later CI job reads instead of deciding anything again.
 
 The planner selects packages by *source*: a changed `.rs` file (or another
-code suffix) selects the package that owns it. Everything else — docs,
+code suffix) selects the package that owns it, unless
+[only tests compile it](#when-only-test-code-changed). Everything else — docs,
 manifests, lockfiles, fixtures — selects nothing. That rule is what keeps CI
 affordable: a typo fix in a README does not rebuild and retest a package. A
 shell script inside a package's directory counts as source, so it selects that
@@ -168,11 +170,9 @@ the cell's `filter_kind` says which:
 | `filter_kind` | Why only some tests run | Where such a cell may be planned | Whose run satisfies it |
 |---|---|---|---|
 | `test-input` | a file that is not source changed, and these tests read it | L1 on `ubuntu-latest` | a run on any host (see [below](#when-a-local-run-stands-in-for-ci)) |
-| `test-code` (**planned**) | only test code changed, and these tests use it | L1, L2, or browser, on any environment | a run in the cell's own environment only |
+| `test-code` | only test code changed, and these tests use it | L1, L2, or browser, on any environment | a run in the cell's own environment only |
 
-The planner writes only `test-input` cells today. Everything that runs a cell
-or judges its result already accepts both, so a plan that holds a `test-code`
-cell runs and is checked correctly.
+A cell with both reasons is `test-code`, the stricter of the two.
 
 The kinds differ in whose run counts because they ask different questions.
 "Does this document still say what the test expects?" has one answer on every
@@ -195,7 +195,123 @@ the L2 tier on macOS:
 nextest. The three ways to select are described in
 [Filter selectors](../../.github/ci/schemas/README.md#filter-selectors).
 
-## What gets scheduled
+## When only test code changed
+
+Editing an assertion cannot break anything the package ships, and it cannot
+break the packages that depend on it, because neither compiles the test. So a
+pull request that changes only test code runs the tests that use the change, and
+Clippy. After the merge, `main` runs the package's whole Linux suite
+([below](#what-the-merge-still-owes)).
+
+For example, a pull request that edits one assertion in `darkmatter`'s tests
+plans this, and nothing else for that package:
+
+```text
+darkmatter/ubuntu-latest/lint
+darkmatter/ubuntu-latest/L1   only absent_property_contract::an_absent_property_is_a_null_whole_value
+darkmatter/macos-latest/L1    only absent_property_contract::an_absent_property_is_a_null_whole_value
+```
+
+It has no browser tests, no compile check of examples and benchmarks, and no
+compile check of the packages that depend on `darkmatter`.
+
+### How the planner decides
+
+```mermaid
+flowchart TD
+    A[A changed Rust file] --> B{Does only a test build<br/>compile it, before and<br/>after the change?}
+    B -->|No, or not known| O[Ordinary: the whole package]
+    B -->|Yes| C{Is the search able to<br/>account for the edit?}
+    C -->|Yes| T[The tests that use it]
+    C -->|No| D{Are the test binaries<br/>that compile it known<br/>and still there?}
+    D -->|Yes| W[Every test of those binaries]
+    D -->|No| O
+    T --> J[Join the answers for each package]
+    W --> J
+    J --> P[One cell per package,<br/>environment, and tier]
+```
+
+Each edit is decided on its own, for each test binary that compiles the file,
+and the answers are joined afterwards. So finding the test for one edit never
+hides another edit nothing was found for.
+
+This applies only to a pull request's complete list of changes. A push, a full
+run, a release, and a list of paths that leaves out a changed file are always
+planned in the ordinary way.
+
+### What each kind of edit selects
+
+Suppose the package `alpha` has a library, a test binary `tests/l1/`, and a
+second one, `tests/level2/`, for terminal (L2) tests.
+
+| Edit | What runs | Why |
+|---|---|---|
+| an assertion in the test `cases::three` | that test | it is the only thing that changed |
+| the body of `common::four()`, which two tests call | both tests | the search follows calls from a changed helper, up to three steps |
+| one case of a parameterized (`#[rstest]`) test | the test and all its generated cases | the case names are generated, so they are not known in advance |
+| a test in `tests/level2/` | that test, in the L2 tier | the test's name and binary decide its tier |
+| a `use` line, a deleted test, or a moved file | every test of `alpha::l1` | no single function changed, so there is nothing to follow |
+| a helper no test is found to use | every test of `alpha::l1` | the search may have missed a caller |
+| a test under `#[cfg(unix)]`, or one marked `#[ignore]` | every test of `alpha::l1` | naming a test that is not there would fail the cell on Windows |
+| a file `beta`'s tests include with `#[path]` | the tests found in `alpha`, and every test of the binary in `beta` | the search covers one package's directory |
+| `src/lib.rs`, even just its `#[cfg(test)] mod tests { … }` | the whole package, and a compile check of its dependents | the file also holds code that ships |
+| a `.rs` fixture no target compiles | the whole package | nothing shows what it is for |
+| the last file of a test binary, deleted | the whole package | the binary that held its tests is gone |
+
+"Every test of `alpha::l1`" still leaves out the other tiers and the compile
+checks. A tier runs whole when the binary's tests in it are all conditional,
+because no filter is then sure to match something on every system.
+
+### When a package never narrows
+
+Two things keep a whole package on the ordinary path, and one makes its edits
+widen to whole binaries. The plan, the run's report, and
+`just ci-local --plan` name the file and line.
+
+| What the plan says | Cause | What to do |
+|---|---|---|
+| ``may compile it outside its tests: …: `include!` has a computed path`` | shipped code includes a file the build script generates, and nothing shows what that file compiles | write the generated values as data the code reads, if it matters |
+| ``it may use … in a way that cannot be followed: …: `include_str!` has a computed path`` | a test macro builds a path that could name a Rust file | end the path with a literal (`concat!("samples/", $name, ".yaml")`), which rules out every `.rs` file |
+| `could not be searched completely: …: parsed only by recovering from a syntax error` | the Rust grammar does not understand a construct in the named file | rewrite the construct, or accept whole binaries |
+
+If the search takes more than four minutes, or a commit's files cannot be read,
+the planner plans ordinary scope for the entire pull request and does not share
+that plan with other runs.
+
+### What the merge still owes
+
+A narrowed cell proves only the tests it ran. It never counts as the package's
+whole suite, as a compile check, or as part of a release's proof. The plan
+lists every ordinary cell it narrowed or left out in `reductions`, and the
+packages whose Linux work that touched in `reduced_packages`.
+
+After the merge, the push to `main` plans each of those packages' ordinary
+Linux work again, even when the pull request passed on exactly the same files
+([When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux)).
+Windows and WSL2 are planned whole, as for any merge. No push runs macOS, so a
+macOS failure outside the selected tests is found by the next ordinary run of
+the package there.
+
+A test the search does not see (one a macro writes, for example) is
+run by that push rather than by the pull request.
+
+### Preview it
+
+```sh
+just ci-local --plan
+```
+
+prints, after the cells, what the change leaves out and why:
+
+```text
+Work narrowed for this change
+  darkmatter
+    L1 filtered on macos-latest, ubuntu-latest: test `absent_property_contract::…` of darkmatter::l1 changed (darkmatter/lib/tests/l1/absent_property_contract.rs:43)
+    browser omitted on ubuntu-latest: no changed test code reaches the browser tier
+    check omitted on ubuntu-latest: only test code changed, which no example, benchmark, or dependent compiles
+```
+
+## What a changed test input schedules
 
 The index runs only for changed, deleted, or renamed-away files that are not
 source, plus any source file a package declares as a `source-inputs` entry
@@ -207,7 +323,9 @@ source, plus any source file a package declares as a `source-inputs` entry
 - **In test code:** the package gets **one** L1 cell on `ubuntu-latest` whose
   `test_filter` names exactly the tests that read the file. No lint, no compile
   check, no other operating system, no dependent packages. If the plan already
-  runs that package's whole L1 suite, nothing is added. If the package is also
+  runs that package's whole L1 suite, nothing is added. If the package's own
+  test code changed too, its Linux L1 cell runs the tests of both, and its
+  cells on other systems run only the ones test code selected. If the package is also
   an unchanged dependent of a changed one, it is not compiled a second time in
   that package's dependents check: its own test build already compiles it
   against the change.
@@ -355,7 +473,7 @@ the hook, or the tree differs — CI runs the cell on Linux as usual.
 Whether a *test* behaves identically on every OS cannot be decided reliably
 from its code, and a hand-maintained "OS-independent" marker would drift. So
 the exception is justified by the *change*, which the planner knows exactly: a
-narrowed cell exists only when none of the package's source changed. The test
+`test-input` cell exists only when none of the package's source changed. The test
 code is therefore the same code that last passed on every OS; the only new
 input is the content of the file it reads, and whether that content satisfies
 the test does not depend on the OS.
@@ -366,8 +484,8 @@ same one the repository already accepts for Windows and WSL2, which are tested
 after merge: the post-merge run on `main` runs the full L1 of every package
 whose source changed on native Windows and WSL2, so a narrowed cell's test
 reaches those environments the next time its package's source changes. Linux
-and macOS run the full L1 of every package a change selects on its pull
-request.
+and macOS run the full L1 of every package whose shipped code a change selects
+on its pull request.
 
 A declared `source-inputs` file weakens the argument: a script can branch on
 the operating system itself, so a narrowed run on macOS does not show what the
@@ -615,6 +733,9 @@ it is scheduled. The full verifier rules and reason codes are in
 | The index | `ci-planner/lib/src/inputs/scan.rs` |
 | Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
 | Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
+| Which targets compile a file | `file_use` in `evidence-client/lib/src/git_inputs/routes/index.rs` ([details](../../evidence-client/docs/input-routes.md)) |
+| Which tests use an edit | `tree-hugger/lib/src/blast_radius/snapshot.rs` ([details](../../tree-hugger/docs/blast-radius.md#analyzing-two-committed-revisions)) |
+| Selection from test code | `ci-planner/lib/src/selection/changes.rs` (test-only or not) and `test_code.rs` (which tests), wired in `scope.rs` |
 | Rename sources | `scripts/ci/diff_scope.py` (`--renamed-from`) |
 | Narrowing in the test run | `_tier_filter`, `_test`, `_test_l2`, `_test_browser`, and `_expected_manifest` in `just/devops.just` |
 | What a hosted job is handed | `scripts/ci/cell_contract.py` (`test_filter`, `filter_kind`, `selectors`) |

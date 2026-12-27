@@ -123,8 +123,9 @@ the field set.
 Versions 14 and 15 are versions 12 and 13 plus the change-aware members
 (`REFINED_PLAN_SHAPES`): the `filter_kind` and `selectors` a `test_filter` is
 derived from, a package's `input_exclusions` and `input_additions`, the
-document's `reductions`, `reduced_packages`, and `restored`, a Linux lint
-cell's `native_lint`, and an evidence record's `supplied_by`. Versions 10 to
+document's `reductions`, `reduced_packages`, `restored`, and
+`lint_suppliers`, a Linux lint cell's `native_lint` and `clippy_evidence`, and
+an evidence record's `supplied_by`. Versions 10 to
 13 stay readable and are written on request, and refuse those members by
 generation (`_refined_generation_problems`).
 
@@ -203,9 +204,9 @@ MAINTENANCE_PLAN_SHAPES = {
 #: The members only `REFINED_PLAN_SCHEMA_VERSIONS` define, by the record that
 #: carries them.
 REFINED_PLAN_SHAPES = {
-    "document": ("reductions", "reduced_packages", "restored"),
+    "document": ("reductions", "reduced_packages", "restored", "lint_suppliers"),
     "package": ("input_exclusions", "input_additions"),
-    "cell": ("filter_kind", "selectors", "native_lint"),
+    "cell": ("filter_kind", "selectors", "native_lint", "clippy_evidence"),
     "cell_evidence": ("supplied_by",),
     "reporting_coverage": ("filter_kind", "selectors"),
 }
@@ -241,6 +242,13 @@ COLLECTION_SCHEMA_VERSION = 3
 #: A collection larger than this is refused at publication; the producer keeps
 #: its proof locally and the cells it covers stay scheduled for everyone else.
 COLLECTION_SIZE_LIMIT = 256 * 1024
+
+#: The collection a Git note carries when it also holds command evidence: a
+#: version-3 collection plus the required `commands`. Written only to Git
+#: notes; R2, the inbox, and hosted runs stay at version 3. A command record
+#: carries the bytes its observation and proof cite, hence the larger bound.
+COMMAND_COLLECTION_SCHEMA_VERSION = 4
+COMMAND_COLLECTION_SIZE_LIMIT = 1024 * 1024
 
 #: What a scheduled nightly publishes, per environment, once its final gate
 #: passed and every required audit ran: the proof that the environment's
@@ -1066,6 +1074,11 @@ CELL_FIELDS: dict[str, bool] = {
     #: each of `NATIVE_LINT_ENVIRONMENTS` the planner judged, whether a local
     #: lint there can stand for this cell (`NATIVE_LINT_FIELDS`).
     "native_lint": False,
+    #: Versions 14 and 15, on an executing companion-only `ubuntu-latest` lint
+    #: cell: the passing evidence that satisfied its Clippy, while the
+    #: companions it still owes run. Names the cell itself, and `supplied_by`
+    #: when a native lint supplied it.
+    "clippy_evidence": False,
 }
 
 #: The top-level arrays a reporting generation (`REPORTING_PLAN_SCHEMA_VERSIONS`
@@ -1096,6 +1109,11 @@ REFINED_PLAN_FIELDS: dict[str, bool] = {
     #: The packages a verified run receipt sent back to ordinary Linux scope.
     #: Absent rather than empty.
     "restored": False,
+    #: On a pull request: the environment records of the native lints the plan
+    #: schedules nothing for but whose local lint may stand for Linux lint,
+    #: sorted by name. They state the build contract that evidence is judged
+    #: against. Absent rather than empty.
+    "lint_suppliers": False,
 }
 
 #: One selected test, test family, or whole test binary; `test` is absent
@@ -1287,6 +1305,19 @@ COLLECTION_FIELDS: dict[str, bool] = {
     "tree": True,
     #: Sorted by `observation_id`; may be a real empty list (zero proof).
     "observations": True,
+}
+
+#: A version-4 collection. `commands` is sorted by
+#: `observation.observation_id`, unique, and may be empty.
+COMMAND_COLLECTION_FIELDS: dict[str, bool] = {**COLLECTION_FIELDS, "commands": True}
+
+COMMAND_RECORD_FIELDS: dict[str, bool] = {
+    #: A command observation (`command_observation` version 1).
+    "observation": True,
+    #: The attempt proof that supplements it (`attempt_proof` version 1).
+    "proof": True,
+    #: The bytes those two cite: member name to UTF-8 text.
+    "members": True,
 }
 
 #: One completed or attempted run of one cell. Immutable: its id is the
@@ -1617,6 +1648,12 @@ def contract() -> dict[str, Any]:
                 "proof": OBSERVATION_PROOF_FIELDS,
                 "report": OBSERVATION_REPORT_FIELDS,
                 "report_stores": list(OBSERVATION_REPORT_STORES),
+            },
+            "command_collection": {
+                "schema_version": COMMAND_COLLECTION_SCHEMA_VERSION,
+                "size_limit": COMMAND_COLLECTION_SIZE_LIMIT,
+                "document": COMMAND_COLLECTION_FIELDS,
+                "record": COMMAND_RECORD_FIELDS,
             },
             "counts": list(COUNT_FIELDS),
             "failure_detail_limit": FAILURE_DETAIL_LIMIT,
@@ -2532,6 +2569,13 @@ def _sorted_unique(where: str, keys: list[Any], what: str) -> list[str]:
     return problems
 
 
+def _environment_record(where: str, entry: Any, allowed: tuple[str, ...]) -> tuple[list[str], str | None]:
+    """The problems of one record of an environment list, and its name; `None` when it has none."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return [f"malformed-receipt: {where} must be a named environment record"], None
+    return _member(f"{where} name", entry["name"], allowed, "unknown-environment"), entry["name"]
+
+
 def _sorted_strings(where: str, value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return [f"malformed-receipt: {where} must be a list of strings"]
@@ -2579,11 +2623,11 @@ def _reporting(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
     names: list[str] = []
     for index, entry in enumerate(entries):
         where = f"resolved plan reporting_environments[{index}]"
-        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
-            problems.append(f"malformed-receipt: {where} must be a named environment record")
+        record_problems, name = _environment_record(where, entry, ENVIRONMENTS)
+        problems += record_problems
+        if name is None:
             continue
-        problems += _member(f"{where} name", entry["name"], ENVIRONMENTS, "unknown-environment")
-        names.append(entry["name"])
+        names.append(name)
         view.setdefault(entry["name"], entry)
         if entry["name"] in dispatch and dispatch[entry["name"]] != entry:
             problems.append(
@@ -2823,7 +2867,10 @@ def _cell_against_requirement(label: str, cell: dict[str, Any], coverage: Any) -
 
     A field the cell carries must equal the requirement's. An executing cell
     also carries every execution input the requirement names; a reused or
-    omitted cell may have shed them.
+    omitted cell may have shed them. A row states what its cell requires before
+    reuse, so a cell whose `clippy_evidence` satisfied Clippy has shed its
+    target kinds and any companion evidence covered, and is companion-only
+    where the row is not.
     """
     if not isinstance(coverage, dict):
         return []
@@ -2836,15 +2883,16 @@ def _cell_against_requirement(label: str, cell: dict[str, Any], coverage: Any) -
             f"differs from the requirement's {required!r}"
         )
 
-    if cell.get("target_kinds") != coverage.get("target_kinds"):
+    clippy_satisfied = "clippy_evidence" in cell
+    if not clippy_satisfied and cell.get("target_kinds") != coverage.get("target_kinds"):
         differs("target_kinds", cell.get("target_kinds"), coverage.get("target_kinds"))
     names = sorted(
         companion.get("name") for companion in cell.get("companions", [])
         if isinstance(companion, dict) and isinstance(companion.get("name"), str)
     ) if isinstance(cell.get("companions", []), list) else None
-    if names != coverage.get("companions"):
+    if not clippy_satisfied and names != coverage.get("companions"):
         differs("companions", names, coverage.get("companions"))
-    if cell.get("companions_only") != coverage.get("companions_only"):
+    if not clippy_satisfied and cell.get("companions_only") != coverage.get("companions_only"):
         differs("companions_only", cell.get("companions_only"), coverage.get("companions_only"))
     if cell.get("cargo_gap") != coverage.get("cargo_gap"):
         differs("cargo_gap", cell.get("cargo_gap"), coverage.get("cargo_gap"))
@@ -2856,6 +2904,14 @@ def _cell_against_requirement(label: str, cell: dict[str, Any], coverage: Any) -
         if name in cell or (executing and name in coverage):
             if cell.get(name) != coverage.get(name):
                 differs(name, cell.get(name), coverage.get(name))
+    required = coverage.get("companions")
+    if clippy_satisfied and (
+        names is None or not isinstance(required, list) or any(name not in required for name in names)
+    ):
+        problems.append(
+            f"malformed-receipt: {label}: the dispatch cell's companions {names!r} "
+            f"are not among the requirement's {required!r}"
+        )
     return problems
 
 
@@ -4421,7 +4477,9 @@ def _refined(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
         if "native_lint" in entry:
             problems += _native_lint(label, entry, document.get("event"))
         if isinstance(entry.get("evidence"), dict) and "supplied_by" in entry["evidence"]:
-            problems += _supplied_by(label, entry)
+            problems += _supplied_by(label, "evidence", entry)
+        if "clippy_evidence" in entry:
+            problems += _clippy_evidence(label, entry)
     for entry in _items(document.get("reporting_requirements")):
         if isinstance(entry.get("coverage"), dict):
             problems += _narrowing(
@@ -4434,6 +4492,8 @@ def _refined(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
     problems += _reductions(document)
     if "restored" in document:
         problems += _restored(document, packages)
+    if "lint_suppliers" in document:
+        problems += _lint_suppliers(document)
     return problems
 
 
@@ -4599,18 +4659,48 @@ def _native_lint(label: str, entry: dict[str, Any], event: Any) -> list[str]:
     return problems
 
 
-def _supplied_by(label: str, entry: dict[str, Any]) -> list[str]:
-    supplier = entry["evidence"]["supplied_by"]
+def _clippy_evidence(label: str, entry: dict[str, Any]) -> list[str]:
+    """The evidence that satisfied Clippy on a lint cell that still runs its companions."""
+    problems: list[str] = []
+    if (
+        entry.get("gate") != "lint"
+        or entry.get("environment") != "ubuntu-latest"
+        or entry.get("execution") != "execute"
+        or entry.get("companions_only") is not True
+    ):
+        problems.append(
+            f"malformed-receipt: {label} carries clippy_evidence, which only an executing companion-only "
+            "ubuntu-latest lint cell has"
+        )
+    evidence = entry["clippy_evidence"]
+    if not isinstance(evidence, dict):
+        return problems + [f"malformed-receipt: {label} clippy_evidence must be an object"]
+    problems += _member(f"{label} clippy_evidence outcome", evidence.get("outcome"), ("pass",), "malformed-receipt")
+    problems += [
+        f"malformed-receipt: {label} clippy_evidence {field} is {evidence.get(field)!r}, "
+        f"but the cell's is {entry.get(field)!r}"
+        for field in ("package", "environment", "gate")
+        if evidence.get(field) != entry.get(field)
+    ]
+    if "supplied_by" in evidence:
+        problems += _supplied_by(label, "clippy_evidence", entry)
+    return problems
+
+
+def _supplied_by(label: str, field: str, entry: dict[str, Any]) -> list[str]:
+    """`field` is `evidence` on a reused cell, or `clippy_evidence` on one that still executes."""
+    supplier = entry[field]["supplied_by"]
     problems = _member(
-        f"{label} evidence supplied_by", supplier, NATIVE_LINT_ENVIRONMENTS, "unknown-environment"
+        f"{label} {field} supplied_by", supplier, NATIVE_LINT_ENVIRONMENTS, "unknown-environment"
     )
     if problems:
         return problems
     suppliers = entry.get("native_lint")
     verdict = suppliers.get(supplier) if isinstance(suppliers, dict) else None
-    if entry.get("execution") != "reuse" or not isinstance(verdict, dict) or verdict.get("state") != "eligible":
+    execution, holder = ("reuse", "a reused") if field == "evidence" else ("execute", "an executing")
+    if entry.get("execution") != execution or not isinstance(verdict, dict) or verdict.get("state") != "eligible":
         problems.append(
-            f"malformed-receipt: {label} evidence is supplied by {supplier}, which only a reused cell whose "
+            f"malformed-receipt: {label} {field} is supplied by {supplier}, which only {holder} cell whose "
             "native_lint calls that environment eligible accepts"
         )
     return problems
@@ -4718,6 +4808,28 @@ def _restored(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
     if any(entry.get("name") == "ubuntu-latest" for entry in _items(document.get("proven_environments"))):
         problems.append("malformed-receipt: resolved plan restored packages to ubuntu-latest and calls it proven")
     return problems
+
+
+def _lint_suppliers(document: dict[str, Any]) -> list[str]:
+    """The environment records of the native lints the plan schedules nothing for."""
+    problems: list[str] = []
+    if document.get("event") != "pull_request":
+        problems.append("malformed-receipt: resolved plan carries lint_suppliers, which only a pull request's plan has")
+    entries = document["lint_suppliers"]
+    if not isinstance(entries, list) or not entries:
+        return problems + ["malformed-receipt: resolved plan lint_suppliers must be a non-empty list"]
+    scheduled = [entry.get("name") for entry in _items(document["environments"])]
+    names: list[str] = []
+    for index, entry in enumerate(entries):
+        where = f"resolved plan lint_suppliers[{index}]"
+        found, name = _environment_record(where, entry, NATIVE_LINT_ENVIRONMENTS)
+        problems += found
+        if name is None:
+            continue
+        names.append(name)
+        if name in scheduled:
+            problems.append(f"malformed-receipt: {where} names {name!r}, which the plan also schedules")
+    return problems + _sorted_unique("lint_suppliers", names, "environment")
 
 
 def plan_generation_problem(document: Any) -> str | None:
@@ -5182,6 +5294,80 @@ def validate_collection(document: Any) -> list[str]:
             visited.add(cursor)
             cursor = ids[cursor].get("retry_of") if cursor in ids else None
     return problems
+
+
+def validate_command_collection(document: Any) -> list[str]:
+    """Every reason `document` is not a valid version-4 note collection.
+
+    The version-3 collection inside it is judged by `validate_collection`. Of
+    `commands` only the shape is judged: `evidence-client` decides whether a
+    record's observation, proof, and members are sound.
+    """
+    if not isinstance(document, dict) or "schema_version" not in document:
+        return _keys("observation collection", document, COMMAND_COLLECTION_FIELDS)
+    if not is_version(document["schema_version"], COMMAND_COLLECTION_SCHEMA_VERSION):
+        return [
+            f"unknown-schema-version: collection is version {document['schema_version']!r}, "
+            f"this tool reads {COMMAND_COLLECTION_SCHEMA_VERSION}"
+        ]
+    problems = _keys("observation collection", document, COMMAND_COLLECTION_FIELDS)
+    if problems:
+        return problems
+    problems += validate_collection(without_commands(document))
+    commands = document["commands"]
+    if not isinstance(commands, list):
+        return problems + ["malformed-receipt: collection commands must be a list"]
+    previous: str | None = None
+    for index, record in enumerate(commands):
+        where = f"collection commands[{index}]"
+        found, observation_id = _command_record(where, record)
+        problems += found
+        if observation_id is None:
+            continue
+        if previous is not None and observation_id == previous:
+            problems.append(f"malformed-receipt: {where} repeats observation {observation_id[:12]}")
+        elif previous is not None and observation_id < previous:
+            problems.append(f"malformed-receipt: {where} is not in observation_id order")
+        previous = observation_id
+    return problems
+
+
+def without_commands(document: dict[str, Any]) -> dict[str, Any]:
+    """The version-3 collection inside a valid version-4 one."""
+    projection = {name: value for name, value in document.items() if name != "commands"}
+    return {**projection, "schema_version": COLLECTION_SCHEMA_VERSION}
+
+
+def _command_record(where: str, record: Any) -> tuple[list[str], str | None]:
+    """The shape problems of one command record, and its observation ID when it has one."""
+    problems = _keys(where, record, COMMAND_RECORD_FIELDS)
+    if problems:
+        return problems, None
+    observation_id = None
+    if not isinstance(record["observation"], dict):
+        problems.append(f"malformed-receipt: {where} observation must be an object")
+    else:
+        found = record["observation"].get("observation_id")
+        if isinstance(found, str) and re.fullmatch(r"[0-9a-f]{64}", found):
+            observation_id = found
+        else:
+            problems.append(f"malformed-receipt: {where} observation observation_id is not a digest: {found!r}")
+    if not isinstance(record["proof"], dict):
+        problems.append(f"malformed-receipt: {where} proof must be an object")
+    members = record["members"]
+    if not isinstance(members, dict) or not members:
+        return problems + [f"malformed-receipt: {where} members must be a non-empty object"], observation_id
+    for name in sorted(members):
+        if not name or not _is_text(name):
+            problems.append(f"malformed-receipt: {where} members has a name that is not non-empty UTF-8 text: {name!r}")
+        if not _is_text(members[name]):
+            problems.append(f"malformed-receipt: {where} members {name!r} must be UTF-8 text")
+    return problems, observation_id
+
+
+def _is_text(value: Any) -> bool:
+    """Whether `value` is a string UTF-8 can spell: no lone surrogate."""
+    return isinstance(value, str) and not any("\ud800" <= char <= "\udfff" for char in value)
 
 
 def _cell_key(cell: dict[str, Any]) -> tuple[str, str, str, str | None]:

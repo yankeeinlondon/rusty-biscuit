@@ -14,6 +14,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 |---|---|---|---|
 | [Resolved plan](#resolved-plan) | 14 (reads 10 through 15; writes 15 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`, and 10 through 13 only when asked) | `evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION` (the default `ci-planner` writes), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request; the compatibility document advertises it as `resolved-plan`), and their predecessors `PREDECESSOR_PLAN_SCHEMA_VERSION` and `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION` | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`, `REPORTING_PLAN_SCHEMA_VERSION`, their `PREDECESSOR_*` pair, and `MAINTENANCE_PLAN_SCHEMA_VERSIONS` (the Python validator, which `ci_planner_pin.py` also reads), `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, and `scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json`. `scripts/ci-push/documents.rs` takes both versions from `evidence_client::contracts`, and the archive-path guard mirrors none |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
+| [Run receipt](#run-receipt) (`ci-validation.json`) | 2 (version 1 is not read) | `scripts/ci/reuse_validation.py::RUN_RECEIPT_SCHEMA_VERSION` (writer and strict reader) | none: `evidence_client::reuse` still implements version 1, and no workflow calls it |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
 | [Coverage certification](#coverage-certification) | 2 (reads 1 as stored proof) | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
 | [Scope receipt](#scope-receipt) | 1 (retired: read only as history) | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | none: the Rust reader (`evidence_client::scope`) was removed with the transport |
@@ -219,10 +220,26 @@ changed:
 | Member | What it says | Written today |
 |---|---|---|
 | package `input_exclusions`, `input_additions` | the files a cell's [gate-input identity](../../evidence-client/docs/input-identity.md#the-packages-code) leaves out of, and adds to, `input_paths` | yes |
-| `filter_kind` and `selectors` on a filtered cell or requirement row | why it is filtered, and which tests of which test binary run; `test_filter` is the text built from them. Kind `test-input` is Linux L1 only; kind `test-code` is L1, L2, or browser on any environment | kind `test-input`; every reader accepts `test-code`, whose cells are **planned** |
-| top-level `reductions` and `reduced_packages` | which cells were narrowed or left out, and why | as empty lists; entries are **planned** |
-| top-level `restored` | packages returned to full Linux scope after an earlier run | **planned** |
-| lint cell `native_lint` and evidence `supplied_by` | a native lint that can stand in for Linux Clippy | **planned** |
+| `filter_kind` and `selectors` on a filtered cell or requirement row | why it is filtered, and which tests of which test binary run; `test_filter` is the text built from them. Kind `test-input` is Linux L1 only; kind `test-code` is L1, L2, or browser on any environment | yes; `test-code` only for a pull request ([when only test code changed](test-inputs.md#when-only-test-code-changed)) |
+| top-level `reductions` and `reduced_packages` | which ordinary cells were narrowed or left out, and why; and the packages among them that lost Linux work | yes, empty when nothing was |
+| top-level `restored` | packages returned to full Linux scope because the pull request's run did only part of their Linux work | yes, only on a push that had such a proof |
+| lint cell `native_lint` and evidence `supplied_by` | whether a macOS or Windows lint can stand in for Linux Clippy, and which one did | yes, only on a pull request ([a lint you already ran](evidence.md#a-lint-you-already-ran)) |
+| lint cell `clippy_evidence` | passing evidence already covers Clippy, and only the cell's companions run | yes |
+| top-level `lint_suppliers` | on a pull request, the environment records of the native lints the plan schedules nothing for, so their results can still be judged | yes, only on a pull request |
+
+`clippy_evidence` sits on a Linux lint cell that still has companion suites to
+run. For example, a package linted on a Mac whose archive guard must still run
+on Linux:
+
+```json
+{"package": "sniff", "environment": "ubuntu-latest", "gate": "lint",
+ "execution": "execute", "companions_only": true,
+ "clippy_evidence": {"package": "sniff", "environment": "ubuntu-latest", "gate": "lint",
+                     "outcome": "pass", "supplied_by": "macos-latest"}}
+```
+
+The evidence names the Linux cell it satisfies; `supplied_by` says where the
+lint really ran.
 
 The planner writes 14 by default and 15 when the activation decision is
 `active`. Every earlier generation refuses these members, naming the record:
@@ -259,6 +276,7 @@ The document that describes everything one run will do. Field contract:
 | 12 | Version 10 plus the maintenance shapes. On an L1 cell, `companions_only: true` means the cell's required work is its companions and not the package's Cargo tests, so the cell carries no build, profile, filter, or target kinds; `cargo_gap` beside it is the governed Cargo capability gap its package's Cargo tests stand under on that environment. A companion record's `maintenance` (exactly `{cases, inputs}`) attaches a registered maintenance suite, whose result is bound to the listed inputs and must report exactly the listed cases: `inputs` are sorted, canonical repository paths (at least one), and `cases` are sorted, unique lowercase IDs, none on a lint cell and at least one on L1. `cargo_gap` is a governed, unexpired gap; it rides only on a companion-only L1 cell, executing or not, and never beside `gap`. A coverage anchor's required cell may carry `components` (component name to coverage digest, whose identity is the cell's `contract`), and the row a `component_coverage` list stating which components this plan's own cell runs and which its anchor proves. A bump rather than an amendment, because a reader that does not know these shapes would treat a companion-only L1 as a Cargo cell, or a component-bearing anchor as a whole-cell proof. The default writer generation until 14; every reader was taught it with the writer. Every generation before it, historical ones included, refuses each shape by generation (`schema._maintenance_generation_problems`, `evidence_client::plan_contract::maintenance::generation_problems`); a companion-only lint cell is as old as version 7 and is not one. | — |
 | 13 | Version 11 plus the same maintenance shapes, with the requirement rows' `coverage` carrying `companions_only` and `cargo_gap` like their cells (a companion-only row's `mode` is `native` and it carries no `profile`). Written when the activation decision was `active`, until 15 replaced it. | — |
 | 14 | Version 12 plus the change-aware members in the table above, and the default writer generation. `test_filter` is now derived text: a filtered cell must carry `selectors`, a validator rebuilds the filter from them, and a filter over 16,384 bytes is refused, because Windows limits a whole command line to 32,767 characters. `reductions` and `reduced_packages` are required, so an absent list can never be read as "nothing was reduced". A bump rather than an amendment, because an older reader would miss that a package was narrowed. The Python and Rust validators give the same message for each case of `scripts/ci/fixtures/resolved-plan/refined-plan-cases.json`. | — |
+| 14/15 (amended for lint evidence) | The optional cell `clippy_evidence` and top-level `lint_suppliers` described above. In version 15 the requirement row keeps what the cell required before reuse, so a cell with `clippy_evidence` may have shed target kinds, become companion-only, and dropped companions the row still lists; a companion the row does not list is refused. No bump: absence means what it always did, no writer has written either, and the validators moved together. | — |
 | 14/15 (amended) | A `test-code` filter may ride on an L1, L2, or browser cell or requirement row, on any environment; `test-input` stays L1 on `ubuntu-latest`. No bump: no writer had written `test-code`, and the validators, recipes, completion check, and evidence readers that meet it moved together. | — |
 | 15 | Version 13 plus the same members, with `filter_kind` and `selectors` in the requirement rows' `coverage` like their cells. Written only under `--plan-generation 15`, which callers pass only when the activation decision is `active`; main's client pin must advertise `resolved-plan` 15 for the decision to be `active`. | — |
 
@@ -279,6 +297,19 @@ under `refs/notes/ci-local/<environment>` and read by
 
 Every plan bump since has left this at 2 on purpose.
 
+## Run receipt
+
+What a successful pull-request run tested, so the push that merges it can leave
+Linux out while the evidence authority is `notes`. It is a workflow artifact
+named `ci-validation-v<version>-<tree>-<base>-<head>`, unrelated to the
+validation receipt above. How a push uses it is in
+[When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux).
+
+| Version | Change | Source |
+|---|---|---|
+| 1 | The artifact's name was the whole receipt: tested tree, integration base, and head. Its file repeated the name and nothing read it. | — |
+| 2 | Adds a document, `ci-validation.json`, holding exactly `schema_version`, `tree`, `base`, `head`, `run_id`, `attempt`, `reduced_packages`, and `digest` (the SHA-256 of the canonical document without `digest`). `reduced_packages` lists the packages whose Linux work the run did only in part, which the push must restore: the plan's own list, plus each package whose Linux lint a macOS or Windows lint satisfied (no bump: the list means the same thing); a plan older than version 14 records an empty list. The push downloads the document and refuses it when any field, the digest, the run, or the attempt does not match. Version 1 cannot say what a run left out, so it no longer lets a push leave Linux out; such a push runs Linux in full. | — |
+
 ## Observation collection
 
 What a note under `refs/notes/ci-local/<environment>` carries from version 3 on:
@@ -291,6 +322,7 @@ and the publication rules are in the
 | Version | Change | Source |
 |---|---|---|
 | 3 | Introduced. Version-1 and -2 notes stay readable as one observation per cell and are never upgraded in place; an older reader that meets a version-3 note fails safe (the cells execute). The observation's `cell` is the unchanged version-2 receipt cell, which is why `RECEIPT_SCHEMA_VERSION` stays at 2. | `2026-10-08-windows-to-nightly` |
+| 4 | Version 3 plus the required `commands`: the lint and check runs recorded at the same commit, each with its proof and the bytes they cite. A note only: R2, the inbox, and hosted runs stay at version 3, and a note without a command record stays at version 3 too. The bound is 1 MiB, because a record carries its bytes; the version-3 collection inside keeps 256 KiB. A bump rather than an amendment, because a reader of 3 refuses an unknown field. Validated by `schema.validate_command_collection` and `contracts::parse_note_collection`. The pre-push hook writes one when it recorded a lint. | — |
 
 The Python readers now check the version **before** the field set and accept only
 an exact integer, as the rules above always required: a boolean `true` or the
@@ -539,7 +571,7 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | `cell_record` | 2 | Adds the required `attempt_proofs` map: an `attempt_proof` per retained test or command observation ID that has one; an empty map or a missing entry carries no supplemental proof. Version 1 stays readable and is still what a record without attempt proofs is written as. A merge keeps the higher generation and nothing lowers one, so a version-1-only client refuses a version-2 record instead of replacing it. |
 | `attempt_proof` | 1 | Introduced, only inside a version-2 `cell_record`. What one attempt established beyond its original observation: its binding (cell, head, tree, and original collection or run, never a storage scope), checkout isolation and before/after checks, execution mode, platform, tools, build settings and archive, and coverage (selection, backends, companions, and the bytes it cites, each bound by an `attempt-proof-member` attachment). |
 | `attempt_proof` | 1 (amended) | `execution.platform.target`, `execution.tools.rust`, and `execution.build` become optional, present together or absent together. A proof without them is toolchain-free: it records an attempt that ran no Rust toolchain (a Bash-only maintenance cell), is `native`, and names no `nextest`. Qualification accepts one only for a cell whose plan says its work is companions alone. No bump: every proof written before keeps its bytes and meaning, and the activation that writes proofs already requires a client that reads resolved-plan 13, which includes this reader. |
-| `command_observation` | 1 | Introduced. One run of a `lint` or `check` command in a hosted workflow, identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
+| `command_observation` | 1 | Introduced. One run of a `lint` or `check` command, by a hosted workflow (`run.workflow` is `.github/workflows/ci.yml`) or on a developer's machine (`local:capture`), identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
 | `cell_index`, `main_pointer` | 1 | Introduced. Name the current cell record revision, and the revision that proves a cell for one `main` commit, by key, digest, and size. |
 | `cell_index`, `main_pointer` | 2 | A random UUIDv4 identifies each new revision write attempt. SHA-256 and size verify the bytes independently. Version 1 digest keys remain readable. |
 | `attachment_manifest` | 1 | Introduced. A standalone, sorted list of attachments. |

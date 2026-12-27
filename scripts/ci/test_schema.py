@@ -2376,6 +2376,136 @@ def scope_receipt(**overrides: object) -> dict:
     return document
 
 
+def command_record(observation_id: str = "11" * 32, **overrides: object) -> dict:
+    return {
+        "observation": {"kind": "command_observation", "observation_id": observation_id},
+        "proof": {"kind": "attempt_proof"},
+        "members": {"status.json": '{"result":"success"}'},
+        **overrides,
+    }
+
+
+def command_collection(*commands: object, **overrides: object) -> dict:
+    return {**collection(observation()), "schema_version": 4, "commands": list(commands), **overrides}
+
+
+class CommandCollectionValidationTests(unittest.TestCase):
+    """The version-4 note collection: one edit of a valid document per case."""
+
+    FIRST, SECOND, THIRD = "11" * 32, "22" * 32, "33" * 32
+
+    def three(self) -> list[dict]:
+        return [command_record(name) for name in (self.FIRST, self.SECOND, self.THIRD)]
+
+    def check(self, document: object, *problems: str) -> None:
+        self.assertEqual(list(problems), schema.validate_command_collection(document))
+
+    def test_the_control_and_an_empty_list_are_valid(self):
+        self.check(command_collection(*self.three()))
+        self.check(command_collection())
+        self.check({**collection(), "schema_version": 4, "commands": []})
+        document = command_collection(*self.three())
+        self.assertEqual(document, schema.loads_strict(schema.canonical(document)))
+
+    def test_commands_that_are_not_a_list(self):
+        absent = command_collection()
+        del absent["commands"]
+        self.check(absent, "malformed-receipt: observation collection is missing required field 'commands'")
+        for bad in (None, {}, "commands", 7):
+            with self.subTest(commands=bad):
+                self.check(command_collection(commands=bad), "malformed-receipt: collection commands must be a list")
+
+    def test_a_bad_element_is_named_by_its_index(self):
+        where = "malformed-receipt: collection commands[1]"
+        without = command_record(self.SECOND)
+        del without["proof"]
+        cases = (
+            (None, f"{where} must be an object"),
+            ("record", f"{where} must be an object"),
+            (without, f"{where} is missing required field 'proof'"),
+            (command_record(self.SECOND, note="x"), f"{where} has unknown field 'note'"),
+            (command_record(self.SECOND, observation=None), f"{where} observation must be an object"),
+            (command_record(self.SECOND, proof=[]), f"{where} proof must be an object"),
+            (command_record(self.SECOND, members=None), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members=[]), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members={}), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members={"a": "x", "b": 7}), f"{where} members 'b' must be UTF-8 text"),
+            (command_record(self.SECOND, members={"a": "\ud800"}), f"{where} members 'a' must be UTF-8 text"),
+            (
+                command_record(self.SECOND, members={"": "x"}),
+                f"{where} members has a name that is not non-empty UTF-8 text: ''",
+            ),
+            (command_record("22"), f"{where} observation observation_id is not a digest: '22'"),
+            (command_record("AB" * 32), f"{where} observation observation_id is not a digest: {'AB' * 32!r}"),
+            (command_record(None), f"{where} observation observation_id is not a digest: None"),
+        )
+        for bad, problem in cases:
+            with self.subTest(problem=problem):
+                first, _, third = self.three()
+                self.check(command_collection(first, bad, third), problem)
+
+    def test_every_bad_element_is_reported(self):
+        self.check(
+            command_collection(None, 7),
+            "malformed-receipt: collection commands[0] must be an object",
+            "malformed-receipt: collection commands[1] must be an object",
+        )
+
+    def test_the_order_is_by_observation_id_and_unique(self):
+        first, second, _ = self.three()
+        self.check(
+            command_collection(second, first), "malformed-receipt: collection commands[1] is not in observation_id order"
+        )
+        self.check(
+            command_collection(first, first),
+            "malformed-receipt: collection commands[1] repeats observation 111111111111",
+        )
+
+    def test_the_collection_around_the_commands_is_held_to_version_3(self):
+        self.check(
+            command_collection(notes=[]), "malformed-receipt: observation collection has unknown field 'notes'"
+        )
+        self.check(
+            command_collection(None, observations=None),
+            "malformed-receipt: collection observations must be a list",
+            "malformed-receipt: collection commands[0] must be an object",
+        )
+
+    def test_the_version_is_read_first_and_neither_generation_reads_the_other(self):
+        for version in (3, 5, 4.0, "4", True, None):
+            with self.subTest(version=version):
+                self.check(
+                    {"schema_version": version},
+                    f"unknown-schema-version: collection is version {version!r}, this tool reads 4",
+                )
+        problems = schema.validate_collection(command_collection())
+        self.assertEqual(["unknown-schema-version: collection is version 4, this tool reads 3"], problems)
+        self.check([], "malformed-receipt: observation collection must be an object")
+
+    def test_the_text_is_loaded_strictly(self):
+        text = schema.canonical(command_collection(command_record()))
+        self.check(schema.loads_strict(text))
+        for name, bad in (
+            ("duplicate key", text[:-1] + ',"commands":[]}'),
+            ("trailing content", text + "{}"),
+            ("NaN", text.replace('"schema_version":4', '"schema_version":NaN')),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                schema.loads_strict(bad)
+
+    def test_the_contract_states_this_generation(self):
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["receipt"]
+        self.assertEqual(
+            {
+                "schema_version": 4,
+                "size_limit": 1024 * 1024,
+                "document": {**shipped["collection"]["document"], "commands": True},
+                "record": {"observation": True, "proof": True, "members": True},
+            },
+            shipped["command_collection"],
+        )
+
+
 class ScopeReceiptValidationTests(unittest.TestCase):
     def test_a_well_formed_scope_receipt_validates(self):
         self.assertEqual(schema.validate_scope_receipt(scope_receipt()), [])

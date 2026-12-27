@@ -27,6 +27,11 @@
   `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2, and its tests `serde_json` 1; the CLI adds `clap`
   and `biscuit-file` (default features off). No new crate enters the
   workspace graph. See [`ci-planner/docs/dependencies.md`](../ci-planner/docs/dependencies.md).
+- `ci-planner` adds a path dependency on `tree-hugger` with only the Rust
+  grammar (2026-12-26), to find the tests a change to test code reaches. Every
+  crate was already in the workspace graph. The root manifest gives
+  `tree-hugger` and its parser the same optimization in the dev profile as in
+  the test profile, because local callers run the planner's debug build.
 - `repo-deps` (`scripts/`) adds `ci-planner` and `biscuit-file`
   (`default-features = false`) to its `local-tools` feature (2026-11-25):
   the pre-push hook (`ci-push`) plans each reviewed push in process, and

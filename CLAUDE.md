@@ -41,7 +41,8 @@
   runners cannot supply: its proof is the pull request's local evidence)
   from the evidence available when
   scope resolves (while the authority is `notes`, a push also omits Linux when
-  its pull request's run passed on the identical tree and base), carries
+  its pull request's run passed on the identical tree and base, except for
+  the packages whose Linux work that run did only in part), carries
   unproved coverage forward from each environment's anchor, and certifies
   each environment on its own results on R2. Explicit `mode: full`
   validates the selected revision in full, without reuse. Windows and WSL2
@@ -84,6 +85,17 @@
   for a package that declares it in `[package.metadata.ci.tests]
   source-inputs`. Spell a test's repository reads in the forms the
   `rust-testing` skill lists. See `docs/cicd/test-inputs.md`.
+- **A pull request that changes only test code runs only the tests that use
+  it.** A Rust file that only test builds compile, on both sides of the change,
+  is not source: its package gets Linux lint and `test-code` cells filtered to
+  the affected tests, with no compile check of itself or its dependents. An
+  edit the search cannot account for runs its whole test binary; a file that
+  shipped code may compile, or a test binary that is gone, leaves the package
+  ordinary. The plan's `reductions` say what was left out, and the push that
+  merges the change restores the full Linux work of its `reduced_packages`.
+  Pushes, full runs, and releases never narrow this way. To keep a package
+  eligible, give a macro's `include_str!` path a literal ending. See
+  `docs/cicd/test-inputs.md`.
 - **The internal `prompts/` folders are never tested in CI.** A change under
   `prompts/`, `darkmatter/prompts/`, or `claudine/prompts/` schedules nothing.
   Tests of a prompt are opt-in (`prompt-tests`, `just test-prompts`), and a
@@ -174,9 +186,12 @@ those figures no longer apply. Refresh the figures with `gh run list
   developer machine, rig, or hosted runner. `wsl2-ubuntu` admits only a
   verified relocated archive, so a native WSL2 run never satisfies it; a
   native Windows run qualifies for `windows-latest` (for example `just
-  cross-check <pkg> --os windows --mode native`). The one exception: a narrowed test-input cell is satisfied by an
+  cross-check <pkg> --os windows --mode native`). Two exceptions: a narrowed test-input cell is satisfied by an
   exact-tree run carrying the same filter from any host
-  (`docs/cicd/test-inputs.md`).
+  (`docs/cicd/test-inputs.md`); and on a pull request the Linux lint of a
+  package whose code compiles the same on both systems (`just
+  lint-portability`) is satisfied by a recorded macOS or Windows lint, which
+  the push that merges it runs again on Linux (`docs/cicd/evidence.md`).
 
 ## Just Runner
 

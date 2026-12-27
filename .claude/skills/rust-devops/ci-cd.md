@@ -47,7 +47,11 @@ scoped request (a push, or a main dispatch in the default `mode: recheck`)
 plans every environment but macOS from current evidence. Under `notes` alone, a
 push omits Linux when `reuse_validation.py check` finds its pull request's
 successful run on the same tree and base and the previous merge's run finished
-(`--proven-event pull_request` beside `--full-recovery-anchors`). It carries coverage forward from each environment's R2
+(`--proven-event pull_request` beside `--full-recovery-anchors`). The run
+receipt (`ci-validation-v2-…`, `docs/topics/ci-cd.md`) lists the packages whose
+Linux work that run did only in part, and the push restores them
+(`--reduced-packages-file`); a receipt or planner that refuses means Linux in
+full. A scoped request carries coverage forward from each environment's R2
 anchor, keeps a same-input qualifying failure as a `known-failure` cell
 instead of executing it again, and ends with the advisory `post-merge-record`
 (`ci-post-merge-record-<attempt>`), outside `ci-gate`. `mode: full` validates
@@ -480,6 +484,25 @@ Reusable lessons from closing a "docs change ran no test" gap
   changed test code) may be any test tier and environment and is proved only
   in its own. Compare both, never the text alone: an absent `filter_kind` is
   `test-input`, and it is written only for `test-code`.
+- **A pull request's test-only change is narrowed; nothing else is.**
+  `selection/changes.rs` classifies (shipped > unknown > test-only, over both
+  sides), `selection/test_code.rs` selects, `test_code_selection` builds the
+  cells. Only a `.rs` file every route of which is a test build qualifies.
+  Uncertainty widens to the binary, never silently to nothing; a tier whose
+  known tests are all conditional or ignored runs whole, because a binary
+  selector that matches nothing fails its cell. See
+  [`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md#when-only-test-code-changed).
+- **Deferred environments are never narrowed.** The reporting view of a pull
+  request states what the merge owes, which is whole.
+- **A narrowed plan must say what it left out.** `reductions` compares the
+  final cells with the package's ordinary ones; `reduced_packages` feeds the
+  run receipt, and the push restores those packages
+  (`--reduced-packages-file`, a `Group` with `packages`). The restored
+  environment's anchor row still lists every package's requirements, so it
+  cannot certify from one package's run.
+- **A search that fails or times out must not be shared.**
+  `Outcome::withheld` keeps the claim unpublished; put the cause in the
+  diagnostics, never in the plan.
 - **A host's own cell decides what its run was.** It runs or records another
   environment's `test-input` cell only when the plan has no test cell of that
   package and tier here (`Plan::test_filter_here`, `stands_in` in
@@ -658,16 +681,29 @@ semantics:
   any cells that are not proven.
 - Local evidence may suppress only the equivalent L1/L2/browser cells it
   actually measured. `lint` and `check` stage no JUnit report, so they can
-  never come from a version-1 local receipt; under an `active` activation
-  the hook's local command observations (above) can prove them through the
-  command decision. A receipt is keyed by environment, so it never stands
+  never come from a receipt cell; the hook's local command observations prove
+  them through the command decision (lint alone under `notes`, both under an
+  `active` activation). A receipt is keyed by environment, so it never stands
   in for another OS, for Level 3, or for a companion suite it did not execute.
-  The one exception is a narrowed test-input cell, satisfied by an exact-tree
+  The two exceptions are a macOS or Windows lint (next item) and a narrowed
+  test-input cell, satisfied by an exact-tree
   run carrying the same filter from any host
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). A
   maintenance check's Bash result gets no such exception: it proves only its
   own environment (a WSL2 run proves the WSL2 cell), is bound to the content
   of its registration's inputs, and never supplies compile coverage.
+- **A recorded lint satisfies Linux's Clippy, never the cell's other checks.**
+  `evidence-client`'s `decide_lint` is the only judge; Python asks it through
+  `ci-planner notes-helper` (`{"command":"lint",…}`) and holds no lint rule.
+  Clippy proved with a suite unproved (always so for `archive-path-guard` and
+  maintenance checks) is `outcome: command-pass`: `apply` makes the cell
+  `companions_only` and records `clippy_evidence`. A macOS or Windows lint
+  needs a pull-request plan of generation 14 or 15 whose Linux lint cell's
+  `native_lint` says `eligible` (`selection/portability.rs`); the evidence then
+  carries `supplied_by`, and `reuse_validation.py` adds the package to the run
+  receipt's `reduced_packages` so the merge's push lints it on Linux. Never
+  rewrite the record's environment, and never write `native_lint` for another
+  event. See [`docs/cicd/evidence.md`](docs/cicd/evidence.md#a-lint-you-already-ran).
 - Once the activation is `active`, the environment is the one the attempt
   proof shows the run had, never the producer kind or host: the verifier
   compares the proof's Sniff platform (OS, WSL2, architecture, target),

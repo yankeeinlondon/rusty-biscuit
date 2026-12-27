@@ -135,6 +135,8 @@ pub(super) struct Gates {
     /// Under proof staging, the gates also ran `alpha`'s lint and its
     /// `frontend` companion suite and recorded both as `just ci-local` does.
     pub(super) lint: bool,
+    /// Under `lint`, the lint failed: a status and no completion record.
+    pub(super) lint_fails: bool,
     /// The plan the gates write in place of [`MACOS_EXECUTING`].
     pub(super) plan_document: Option<&'static str>,
     /// The gates staged a maintenance attachment's case results, as a
@@ -163,6 +165,7 @@ impl Default for Gates {
             report: Some(("alpha-L1.xml", "<testsuites/>")),
             build_env: "{}",
             lint: false,
+            lint_fails: false,
             plan_document: None,
             maintenance: false,
             manifest_text: None,
@@ -259,6 +262,8 @@ pub(super) struct Fake {
     pub(super) environment: Option<&'static str>,
     pub(super) variables: HashMap<String, OsString>,
     pub(super) submit_fails: bool,
+    /// What the planner says it could not decide for every host.
+    pub(super) withheld: Option<ci_planner::context::Unpublishable>,
     /// `(call, change)`: applied once, during `select-python`, `render`, or
     /// `submit`.
     pub(super) transition: Option<(&'static str, Transition)>,
@@ -278,6 +283,8 @@ pub(super) struct Fake {
     pub(super) public_listing: bool,
     /// The receipt each `publish-receipt` was handed.
     pub(super) published: Vec<Vec<u8>>,
+    /// The command records each `publish-receipt` was given, if any.
+    pub(super) published_commands: Vec<Vec<u8>>,
     /// The raw plan each `verify` was handed.
     pub(super) verified_plans: Vec<Vec<u8>>,
     pub(super) inbox_attempts: usize,
@@ -329,6 +336,7 @@ impl Fake {
             environment: Some("macos-latest"),
             variables,
             submit_fails: false,
+            withheld: None,
             transition: None,
             head_unreadable: false,
             status_unreadable: false,
@@ -338,6 +346,7 @@ impl Fake {
             runtime: Capabilities::runtime(),
             public_listing: false,
             published: Vec::new(),
+            published_commands: Vec::new(),
             verified_plans: Vec::new(),
             inbox_attempts: 0,
             inbox_failure: false,
@@ -650,6 +659,9 @@ impl PushSession for Fake {
             }
             _ => {
                 self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
+                if args.iter().any(|arg| arg == "--commands") {
+                    self.published_commands.push(std::fs::read(value(&args, "--commands")).unwrap());
+                }
                 Vec::new()
             }
         };
@@ -682,6 +694,7 @@ impl PushSession for Fake {
             plan,
             diagnostics: Vec::new(),
             exclusion_expiries: Vec::new(),
+            withheld: self.withheld,
         })
     }
 
@@ -749,19 +762,22 @@ impl PushSession for Fake {
         if gates.lint && variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") {
             let commands = reports.join("commands").join("alpha-lint");
             std::fs::create_dir_all(&commands).unwrap();
+            let result = if gates.lint_fails { "failure" } else { "success" };
             std::fs::write(
                 commands.join("status.json"),
-                r#"{"package":"alpha","job":"lint","environment":"macos-latest","result":"success"}"#,
+                format!(r#"{{"package":"alpha","job":"lint","environment":"macos-latest","result":"{result}"}}"#),
             )
             .unwrap();
-            std::fs::write(
+            if !gates.lint_fails {
+                std::fs::write(
                 commands.join("completion.json"),
                 format!(
                     r#"{{"schema_version":1,"package":"alpha","environment":"macos-latest","gate":"lint","complete":true,"head":"{}","run":"{}","attempt":1,"reports":[]}}"#,
                     self.head, variables["BISCUIT_CI_RUN_ID"]
                 ),
-            )
-            .unwrap();
+                )
+                .unwrap();
+            }
             std::fs::write(commands.join("argv.json"), r#"["just","_lint","alpha"]"#).unwrap();
             std::fs::create_dir_all(reports.join("companions")).unwrap();
             std::fs::write(
@@ -1548,6 +1564,17 @@ fn an_unpublishable_context_submits_nothing_and_says_so_once() {
     assert_eq!(said.len(), 1, "{:#?}", fake.emitted);
     assert!(said[0].contains("its planning context is unpublishable (anonymous)"), "{said:?}");
     assert_eq!(outcome.selection, SelectionPublication::Withheld("its planning context is unpublishable (anonymous)".to_owned()));
+}
+
+#[test]
+fn a_selection_another_host_might_narrow_is_not_submitted() {
+    let mut fake = publishing_fake();
+    fake.withheld = Some(ci_planner::context::Unpublishable::AnalysisUnavailable);
+    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(fake.submissions().is_empty());
+    let why = "its selection may differ on another host (analysis-unavailable)";
+    assert_eq!(outcome.selection, SelectionPublication::Withheld(why.to_owned()));
 }
 
 #[rstest]

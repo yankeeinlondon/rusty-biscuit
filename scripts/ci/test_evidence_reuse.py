@@ -1933,6 +1933,181 @@ class ObservationFixture(EvidenceFixture):
         return self.keys(accepted)
 
 
+COMMAND_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "command-record" / "macos-lint.json"
+
+
+class LintCommandTests(ObservationFixture):
+    """A version-4 note's lint record against a plan's Linux lint cell, through
+    the real `ci-planner notes-helper`. What makes a record qualify is held in
+    `evidence-client/lib/tests/l1/lint_credit.rs`."""
+
+    NATIVE = {"macos-latest": {"state": "eligible"}, "windows-latest": {"state": "refused", "reason": "alpha compiles build.rs"}}
+
+    def plan(self, **lint: object) -> dict:
+        document = super().plan()
+        settings = {entry["name"]: entry for entry in json.loads(COMMAND_FIXTURE.read_text())["plan"]["environments"]}
+        for entry in document["environments"]:
+            entry["build"] = settings[entry["name"]]["build"]
+        document["rust_toolchain"] = "1.98.1"
+        document["event"] = "pull_request"
+        document["packages"][0]["gates"] = ["lint", "L1"]
+        cell = {
+            **self.plan_cell("alpha", "ubuntu-latest", "lint"),
+            "compile_coverage_from": "lint",
+            "native_lint": self.NATIVE,
+            **lint,
+        }
+        document["cells"].append(cell)
+        return plan_fixtures.finalize_plan(document)
+
+    def record(self, environment: str = "macos-latest", commit: str | None = None, **execution: object) -> dict:
+        commit = commit or self.head
+        record = json.loads(COMMAND_FIXTURE.read_text())["record"]
+        record["proof"]["execution"].update(execution)
+        members = {
+            name: text.replace("b" * 40, commit).replace("macos-latest", environment)
+            for name, text in record["members"].items()
+        }
+        observation = {name: value for name, value in record["observation"].items() if name != "observation_id"}
+        for name, field in (("status.json", "status"), ("completion.json", "completion")):
+            content = members[name].encode()
+            observation[field].update(sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
+        stated = {"head": commit, "tree": self.git("rev-parse", f"{commit}^{{tree}}")}
+        observation.update(stated, environment=environment)
+        record["proof"]["binding"].update(stated)
+        record["proof"]["binding"]["cell"]["environment"] = environment
+        return {
+            "observation": observation_notes.with_identity(observation),
+            "proof": record["proof"],
+            "members": members,
+        }
+
+    def note(self, *records: dict, observations: tuple[dict, ...] = (), environment: str = "macos-latest") -> dict:
+        collection = self.collection(list(observations), environment)
+        return observation_notes.collection_of(
+            environment, collection["head"], collection["tree"], collection["observations"], records
+        )
+
+    def lint(self, accepted: list[dict]) -> dict | None:
+        return next((entry for entry in accepted if entry["gate"] == "lint"), None)
+
+    def test_a_portable_macos_lint_satisfies_the_linux_cell_beside_the_notes_tests(self) -> None:
+        self.assertEqual([], schema.validate_resolved_plan(self.plan()))
+        record = self.record()
+        self.add_note("macos-latest", self.note(record, observations=(self.observation("alpha"),)))
+        accepted, rejections = self.verify()
+        self.assertEqual([], rejections)
+        self.assertEqual(["alpha/macos-latest/L1", "alpha/ubuntu-latest/lint"], self.keys(accepted))
+        lint = self.lint(accepted)
+        self.assertEqual(("pass", "macos-latest"), (lint["outcome"], lint["supplied_by"]))
+        self.assertEqual(
+            {
+                "ref": "refs/notes/ci-local/macos-latest",
+                "commit": self.head,
+                "observation": record["observation"]["observation_id"],
+            },
+            lint["evidence"],
+        )
+
+    def test_a_refused_environment_is_rejected_with_the_plans_reason(self) -> None:
+        self.add_note("windows-latest", self.note(self.record("windows-latest"), environment="windows-latest"))
+        accepted, rejections = self.verify()
+        self.assertEqual([], accepted)
+        self.assertTrue(any(r.startswith("native-lint-refused:") and "alpha compiles build.rs" in r for r in rejections), rejections)
+
+    def test_a_wsl2_note_supplies_no_lint(self) -> None:
+        self.add_note("wsl2-ubuntu", self.note(self.record("wsl2-ubuntu"), environment="wsl2-ubuntu"))
+        self.assertEqual([], self.verify()[0])
+
+    def test_no_test_result_or_legacy_receipt_stands_for_a_lint(self) -> None:
+        self.add_note("ubuntu-latest", self.collection([self.observation("alpha")], "ubuntu-latest"))
+        self.assertIsNone(self.lint(self.verify()[0]))
+        legacy = {
+            "schema_version": schema.LEGACY_RECEIPT_SCHEMA_VERSION,
+            "environment": "ubuntu-latest",
+            "head": self.head,
+            "tree": self.git("rev-parse", f"{self.head}^{{tree}}"),
+        }
+        self.assertIn("alpha/ubuntu-latest/L1", self.with_note(legacy))
+        self.assertNotIn("alpha/ubuntu-latest/lint", self.with_note(legacy))
+
+    def with_note(self, document: dict) -> list[str]:
+        self.add_note("ubuntu-latest", document)
+        return self.keys(self.verify()[0])
+
+    def test_a_malformed_command_record_costs_only_the_lint(self) -> None:
+        broken = self.record()
+        broken["proof"]["schema_version"] = 7
+        self.add_note("macos-latest", self.note(broken, observations=(self.observation("alpha"),)))
+        accepted, rejections = self.verify()
+        self.assertEqual(["alpha/macos-latest/L1"], self.keys(accepted))
+        self.assertTrue(any("holds no readable command records" in r for r in rejections), rejections)
+
+    def test_a_failed_helper_leaves_the_lint_scheduled(self) -> None:
+        self.add_note("macos-latest", self.note(self.record(), observations=(self.observation("alpha"),)))
+        for body in ("exit 3", "read -r line; echo '{\"cells\": 7, \"rejections\": []}'",
+                     "read -r line; echo '{\"cells\": [{\"package\": \"alpha\"}], \"rejections\": []}'"):
+            with self.subTest(body):
+                local_evidence.close_helpers()
+                stub = self.root / "stub-planner"
+                stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                stub.chmod(0o755)
+                with unittest.mock.patch.dict(os.environ, {"BISCUIT_CI_PLANNER": str(stub)}), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    accepted, rejections = self.verify()
+                self.assertEqual(["alpha/macos-latest/L1"], self.keys(accepted))
+                self.assertTrue(any("no recorded lint could be judged" in r for r in rejections), rejections)
+        local_evidence.close_helpers()
+
+    def test_publication_unions_lint_records_and_keeps_both_kinds(self) -> None:
+        def publish(observations: list[dict], commands: list[dict]) -> dict:
+            observation_notes.publish("macos-latest", self.head, observations, commands=commands, remote=None)
+            text = observation_notes.read_note(observation_notes.ref_for("macos-latest"), self.head)
+            return schema.loads_strict(text)
+
+        record, other = self.record(), self.record(mode="archive")
+        other["observation"] = observation_notes.with_identity({**other["observation"], "gate_input_identity": "0" * 12})
+        self.assertEqual(3, publish([self.observation("alpha")], [])["schema_version"])
+        first = publish([], [record])
+        self.assertEqual((4, 1, 1), (first["schema_version"], len(first["observations"]), len(first["commands"])))
+        self.assertEqual(first, publish([], [record]), "republication changes nothing")
+        both = publish([self.observation("beta")], [other])
+        self.assertEqual((2, 2), (len(both["observations"]), len(both["commands"])))
+        self.assertEqual([], schema.validate_command_collection(both))
+        changed = {**record, "members": {**record["members"], "status.json": "{}"}}
+        with self.assertRaisesRegex(observation_notes.PublicationError, "exists with different content"):
+            publish([], [changed])
+
+    def test_lint_records_too_large_for_a_note_do_not_cost_the_tests(self) -> None:
+        record = self.record()
+        record["members"]["log.txt"] = "x" * schema.COMMAND_COLLECTION_SIZE_LIMIT
+        with self.assertRaises(observation_notes.NoteTooLarge):
+            observation_notes.publish("macos-latest", self.head, [], commands=[record], remote=None)
+        receipt, commands = self.root / "receipt.json", self.root / "commands.json"
+        observation = self.observation("alpha")
+        cell = observation["cell"]
+        receipt.write_text(json.dumps(self.receipt(
+            "macos-latest", [cell], host={"os": "MacOS", "kernel": "Darwin", "report_dir": str(self.retained_dir())}
+        )))
+        script = str(Path(observation_notes.__file__))
+        arguments = [sys.executable, script, "publish-receipt", "--receipt", str(receipt), "--plan", str(self.plan_path),
+                     "--head", self.head, "--environment", "macos-latest", "--commands", str(commands), "--no-push"]
+
+        def run(records: object) -> tuple[int, str, dict]:
+            commands.write_text(json.dumps(records))
+            ended = subprocess.run(arguments, capture_output=True, text=True, check=False)
+            text = observation_notes.read_note(observation_notes.ref_for("macos-latest"), self.head)
+            return ended.returncode, ended.stderr, json.loads(text or "{}")
+
+        status, stderr, _ = run({"not": "a list"})
+        self.assertEqual(3, status, stderr)
+        status, stderr, note = run([record])
+        self.assertEqual((4, 3), (status, note["schema_version"]), stderr)
+        self.assertIn("no lint recorded", stderr)
+        status, stderr, note = run([self.record()])
+        self.assertEqual((4, 4, 1), (status, note["schema_version"], len(note["commands"])), stderr)
+
+
 class ObservationCollectionTests(ObservationFixture):
     def test_a_cell_with_a_maintenance_check_needs_a_result_that_ran_it(self) -> None:
         plan = json.loads(self.plan_path.read_text(encoding="utf-8"))

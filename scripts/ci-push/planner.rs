@@ -15,8 +15,9 @@ use std::process::{Command, Stdio};
 
 use chrono::{Datelike, NaiveDate};
 use ci_planner::error::PlanError;
-use ci_planner::host::{Output, Tools};
+use ci_planner::host::{Output, ProcessTools, Revision, SourceTree, Tools};
 use ci_planner::request::{FsInputs, Request, SelectRequest, Surface, parse_legacy_argv};
+use evidence_client::git_inputs::routes::Refinement;
 use evidence_client::plan_contract::PolicyDate;
 
 use super::process::{ChildCommand, FIXED_VARIABLES, REPOSITORY_PINNING_VARIABLES, Termination};
@@ -112,6 +113,23 @@ impl Tools for HookTools {
     fn run(&self, root: &Path, program: &str, args: &[String]) -> Result<Output, PlanError> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         Self::run_child(program, &args, root)
+    }
+
+    // Both read Git objects in this process, so there is no child to
+    // supervise; without them the hook would plan and submit another
+    // selection than CI calculates.
+    fn refined_inputs(
+        &self,
+        root: &Path,
+        commit: &str,
+        package: &str,
+        input_paths: &[String],
+    ) -> Result<Option<Refinement>, PlanError> {
+        ProcessTools.refined_inputs(root, commit, package, input_paths)
+    }
+
+    fn source_tree(&self, root: &Path, revision: Revision<'_>) -> Result<Option<SourceTree>, PlanError> {
+        ProcessTools.source_tree(root, revision)
     }
 
     fn env(&self, name: &str) -> Option<String> {

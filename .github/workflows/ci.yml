@@ -675,9 +675,12 @@ jobs:
       # On the Git-note path nothing certifies a coverage anchor, so a push
       # plans every environment in full. The pull request already tested
       # Linux, so when its run succeeded on this exact tree and base, the plan
-      # below leaves Linux out. On `r2`, promotion reuses that run cell by
-      # cell instead. Any doubt or error means Linux is planned. The wait is
-      # for the jobs that finish after `ci-gate` lets the merge through.
+      # below leaves Linux out, except for the packages whose Linux work that
+      # run did only in part: their names land in `reduced-packages.json`,
+      # which is absent when there are none. On `r2`, promotion reuses that
+      # run cell by cell instead. Any doubt or error means Linux is planned.
+      # The wait is for the jobs that finish after `ci-gate` lets the merge
+      # through.
       - name: Check the merged pull request's own run
         id: reuse
         if: github.event_name == 'push' && needs.validation.outputs.authority == 'notes'
@@ -685,7 +688,7 @@ jobs:
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10
+        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 10 --reduced-packages-out reduced-packages.json
 
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
@@ -816,12 +819,18 @@ jobs:
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
+          # The pull request's own run as proof for Linux, with the packages
+          # whose Linux work it did only in part, which this plan restores.
           pull_request_proved=0
+          proof_args=()
+          proof_refused=""
           if [[ "$MODE" == "push" && "$anchors_reason" == "policy-uncertified" && "$AUTHORITY" == "notes"
             && "${EVIDENCE_CREDIT:-}" == "true" && "${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$ ]]; then
             pull_request_proved=1
-            event_args+=(--proven-event pull_request)
-            context_args+=(--whole-run-proof "$PULL_REQUEST_PROOF")
+            proof_args=(--proven-event pull_request --whole-run-proof "$PULL_REQUEST_PROOF")
+            if [[ -s reduced-packages.json ]]; then
+              proof_args+=(--reduced-packages-file reduced-packages.json)
+            fi
           fi
           # The planner set up above: main's pinned one, or this checkout's
           # while main has no pin.
@@ -844,7 +853,10 @@ jobs:
           # options included, as a path, so each command puts its own options
           # ahead of these. (A scoped plan's anchors are the whole selection
           # input: it carries no file list.)
-          request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --base "$base" --head "$head" "${event_args[@]}" "${scope_args[@]}")
+          assemble_request() {
+            request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --base "$base" --head "$head" "${event_args[@]}" "${proof_args[@]}" "${scope_args[@]}")
+          }
+          assemble_request
           # Only an anchored plan reads evidence while it plans: its
           # inherited-cell probe reopens a cell whose current evidence
           # failed or conflicts. Every other planner command reads no
@@ -854,8 +866,30 @@ jobs:
 
           # THE PLANNING CONTEXT: everything the selection depends on, and
           # its lookup key when it may be shared (`ci-planner/docs/plan-reuse.md`).
-          context_report="$("${credential_free[@]}" "$planner" context --context-out context.json "${request_args[@]}")"
-          context_key="$(jq -r '.context_sha256 // empty' <<<"$context_report")"
+          read_context() {
+            local context_report
+            context_report="$("${credential_free[@]}" "$planner" context --context-out context.json "${request_args[@]}")" || return
+            context_key="$(jq -r '.context_sha256 // empty' <<<"$context_report")" || return
+          }
+          # A planner that cannot plan with the pull request's proof (an older
+          # pinned one without `--reduced-packages-file`, an unreadable list,
+          # a listed package this head no longer has) plans Linux like every
+          # other environment instead. The context binds the proof, so both
+          # are planned again.
+          drop_proof() {
+            proof_refused="the planner's $1 failed with the pull request's Linux proof, so Linux is planned in full"
+            echo "::warning title=CI scope::${proof_refused}"
+            pull_request_proved=0
+            proof_args=()
+            assemble_request
+          }
+          if ! read_context; then
+            if (( ! pull_request_proved )); then
+              exit 1
+            fi
+            drop_proof context
+            read_context
+          fi
 
           # A SHARED SELECTION. Only a pull request looks one up: a post-merge
           # selection is always recalculated (`post-merge-fresh`), and a full
@@ -885,9 +919,9 @@ jobs:
           # toolchain (R9); a candidate the planner refuses makes it
           # calculate instead, so a failed attempt without the toolchain
           # installs it and resolves once more.
-          resolve_args=(--context context.json "${candidate_args[@]}" --plan-out resolved-plan.json
-            --claim-out selection-claim.json --status-out resolution.json "${request_args[@]}")
           resolve_selection() {
+            local resolve_args=(--context context.json "${candidate_args[@]}" --plan-out resolved-plan.json
+              --claim-out selection-claim.json --status-out resolution.json "${request_args[@]}")
             if [[ -f coverage-anchors.json ]]; then
               BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" "$planner" resolve "${resolve_args[@]}"
             else
@@ -900,10 +934,14 @@ jobs:
             toolchain=1
           fi
           if ! scope_json="$(resolve_selection)"; then
-            if (( toolchain )); then
+            if (( pull_request_proved )); then
+              drop_proof selection
+              read_context
+            elif (( toolchain )); then
               exit 1
+            else
+              rustup show
             fi
-            rustup show
             scope_json="$(resolve_selection)"
           fi
           selection_row="$(jq -r '
@@ -937,6 +975,8 @@ jobs:
             scope_source="CI (post-merge plan, every environment in full: ${anchors_reason})"
             if (( pull_request_proved )); then
               scope_source="CI (post-merge plan in full, less Linux, which the pull request proved on this tree: ${anchors_reason})"
+            elif [[ -n "$proof_refused" ]]; then
+              scope_source="${scope_source}; ${proof_refused}"
             fi
           elif (( scoped )); then
             scope_source="CI (post-merge plan from coverage anchors)"
@@ -1181,6 +1221,12 @@ jobs:
             fi
           fi
 
+          # The Linux work the plan puts back because the pull request's run
+          # did only part of it, and the cells this plan narrowed or left out.
+          restored_packages="$(jq -r '(.restored // []) | join(", ")' resolved-plan.json)"
+          narrowed="$(jq -r '(.reductions // []) | if length == 0 then "none"
+            else "\(length): \(map("\(.package)/\(.environment)/\(.gate) \(.state)") | join(", "))" end' resolved-plan.json)"
+
           advisory_row="published as ci-evidence-advisory"
           if [[ -n "$advisory_unavailable" ]]; then
             advisory_row="unavailable (${advisory_unavailable})"
@@ -1193,6 +1239,10 @@ jobs:
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
             echo "| scope source | ${scope_source//|/\\|} |"
+            if [[ -n "$restored_packages" ]]; then
+              echo "| restored Linux packages | ${restored_packages} |"
+            fi
+            echo "| narrowed cells | ${narrowed} |"
             echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${plan_generation}: ${ACTIVATION_DETAIL//|/\\|} |"
             echo "| evidence advisory | ${advisory_row} |"
             if [[ -n "$evidence_failure" ]]; then
@@ -1216,6 +1266,19 @@ jobs:
             echo "| gating packages | $(jq -r '[.packages[] | select(.gates | length > 0)] | length' resolved-plan.json) |"
             echo "| expanded job estimate | $(jq -r '.job_estimate' <<<"$scope_json") |"
             echo "| toolchain | $(grep '^channel' rust-toolchain.toml | cut -d'"' -f2) |"
+            # Why each package runs what it runs, and what a narrowed one
+            # leaves out. A reason can quote a source line, so it is escaped.
+            if [[ "$(jq -r '.reductions // [] | length' resolved-plan.json)" != "0" ]]; then
+              echo ""
+              echo "### Packages"
+              echo ""
+              jq -r 'def md: gsub("(?<c>[\\\\`*_<>\\[\\]|])"; "\\\(.c)");
+                (.reductions // []) as $reductions
+                | .packages[] | .package as $package
+                | "- **\($package | md)**: \(.selection_reason | md)",
+                  ([$reductions[] | select(.package == $package)] | group_by([.gate, .state, .reasons])[]
+                    | "  - \(.[0].gate) \(.[0].state) on \(map(.environment) | join(", ")): \(.[0].reasons | join("; ") | md)")' resolved-plan.json
+            fi
           } >>"$GITHUB_STEP_SUMMARY"
       # The gate-input identity of every planned cell, for the producers and the
       # publisher: they record it, and neither has a planner to compute it with
@@ -1318,18 +1381,19 @@ jobs:
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
 
       # What the post-merge `reuse` step looks for: the artifact's name is the
-      # tested tree, its base, and the head. It counts only if this whole run
-      # then succeeds.
+      # tested tree, its base, and the head, and its document lists the
+      # packages this plan runs only part of on Linux. It counts only if this
+      # whole run then succeeds.
       - name: Record the tested pull request tree
         id: receipt
         if: github.event_name == 'pull_request'
-        run: python3 scripts/ci/reuse_validation.py record
+        run: python3 scripts/ci/reuse_validation.py record --plan resolved-plan.json
       - name: Upload the tested pull request tree
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.receipt.outputs.receipt }}
-          path: ci-validation.txt
+          path: ci-validation.json
           retention-days: 7
           overwrite: true
           if-no-files-found: error

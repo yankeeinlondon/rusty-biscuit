@@ -833,8 +833,15 @@ fn run_gates(
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
     }
 
-    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes && flow.bucket.activation().writes() {
-        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
+    // A Git note carries lint commands and no other proof; a bucket bundle
+    // cites the listings and companion results too.
+    let staged = match flow.bucket.authority() {
+        Authority::Notes => Some("commands"),
+        _ if flow.bucket.activation().writes() => Some("1"),
+        _ => None,
+    };
+    if let Some(staged) = staged.filter(|_| plan_in.is_some()) {
+        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), staged.into()));
     }
 
     // Only a run of the reviewed plan can earn reuse, so only it is

@@ -2,7 +2,8 @@
 """Publish observations to the `refs/notes/ci-local/<environment>` collections.
 
 A note on a commit holds a version-3 collection of immutable observations
-(`schema.py`). Several producers write to the same commit and environment —
+(`schema.py`), or a version-4 one when a push also recorded lint commands
+(`publish-receipt --commands`). Several producers write to the same commit and environment —
 sequential packages, a retry, a second host — so a note is never overwritten:
 publication unions what is already there with what is new.
 
@@ -50,7 +51,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -67,6 +68,10 @@ MAX_ATTEMPTS = 5
 
 class PublicationError(ValueError):
     """An observation could not be merged into, or written to, a collection."""
+
+
+class NoteTooLarge(PublicationError):
+    """The merged collection is over what a note may carry."""
 
 
 @dataclass
@@ -192,8 +197,14 @@ def hook_features(plan: dict[str, Any]) -> dict[str, str]:
 
 
 def collection_of(
-    environment: str, head: str, tree: str, observations: list[dict[str, Any]]
+    environment: str,
+    head: str,
+    tree: str,
+    observations: list[dict[str, Any]],
+    commands: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
+    """The note document of these observations: version 4 when `commands`
+    (lint command records) holds any, else version 3."""
     document = {
         "schema_version": schema.COLLECTION_SCHEMA_VERSION,
         "environment": environment,
@@ -201,10 +212,49 @@ def collection_of(
         "tree": tree,
         "observations": sorted(observations, key=lambda o: o["observation_id"]),
     }
-    problems = schema.validate_collection(document)
+    if commands:
+        document["schema_version"] = schema.COMMAND_COLLECTION_SCHEMA_VERSION
+        document["commands"] = sorted(commands, key=_command_id)
+        problems = schema.validate_command_collection(document)
+    else:
+        problems = schema.validate_collection(document)
     if problems:
         raise PublicationError(f"the collection would be invalid: {problems[0]}")
     return document
+
+
+def _command_id(record: Any) -> str:
+    # An unreadable record sorts anywhere; validation then names what is wrong.
+    observation = record.get("observation") if isinstance(record, dict) else None
+    return str(observation.get("observation_id")) if isinstance(observation, dict) else ""
+
+
+def merge_commands(
+    existing: Sequence[dict[str, Any]], new: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The union of two lists of command records, by observation ID.
+
+    ## Errors
+
+    Raises [`PublicationError`] when one ID has two contents.
+    """
+    merged = {_command_id(record): record for record in existing}
+    for record in new:
+        identifier = _command_id(record)
+        if merged.setdefault(identifier, record) != record:
+            raise PublicationError(f"command observation {identifier[:12]} exists with different content")
+    return list(merged.values())
+
+
+def _union(ours: dict[str, Any], theirs: dict[str, Any]) -> dict[str, Any]:
+    """`theirs` and then `ours`, two collections of one commit, as one."""
+    return collection_of(
+        ours["environment"],
+        ours["head"],
+        ours["tree"],
+        merge_observations(theirs["observations"], ours["observations"]),
+        merge_commands(theirs.get("commands", ()), ours.get("commands", ())),
+    )
 
 
 def _cell_identity(observation: dict[str, Any]) -> tuple[str, str, tuple[str, str] | None]:
@@ -333,8 +383,9 @@ def _collection_from_note(
     if not isinstance(document, dict):
         raise PublicationError(f"the note on {commit[:9]} is not an object")
     version = document.get("schema_version")
-    if schema.is_version(version, schema.COLLECTION_SCHEMA_VERSION):
-        problems = schema.validate_collection(document)
+    commands = schema.is_version(version, schema.COMMAND_COLLECTION_SCHEMA_VERSION)
+    if commands or schema.is_version(version, schema.COLLECTION_SCHEMA_VERSION):
+        problems = schema.validate_command_collection(document) if commands else schema.validate_collection(document)
         if problems:
             raise PublicationError(f"the collection on {commit[:9]} is invalid: {problems[0]}")
         return document
@@ -344,7 +395,7 @@ def _collection_from_note(
         )
     raise PublicationError(
         f"the note on {commit[:9]} is version {version!r} and cannot be carried "
-        "into a version-3 collection"
+        "into a collection"
     )
 
 
@@ -355,11 +406,17 @@ def read_note(ref: str, commit: str, repo: Path | None = None) -> str | None:
 
 def write_note(ref: str, commit: str, collection: dict[str, Any], repo: Path | None = None) -> None:
     text = schema.canonical(collection)
-    if len(text.encode("utf-8")) > schema.COLLECTION_SIZE_LIMIT:
-        raise PublicationError(
-            f"the collection for {commit[:9]} is {len(text)} bytes, over the "
-            f"{schema.COLLECTION_SIZE_LIMIT} a note may carry"
-        )
+    limits = [(text, schema.COLLECTION_SIZE_LIMIT)]
+    if "commands" in collection:
+        # The version-3 collection inside keeps its own bound.
+        limits = [
+            (text, schema.COMMAND_COLLECTION_SIZE_LIMIT),
+            (schema.canonical(schema.without_commands(collection)), schema.COLLECTION_SIZE_LIMIT),
+        ]
+    for part, limit in limits:
+        size = len(part.encode("utf-8"))
+        if size > limit:
+            raise NoteTooLarge(f"the collection for {commit[:9]} is {size} bytes, over the {limit} a note may carry")
     blob = _git("hash-object", "-w", "--stdin", repo=repo, text_input=text).stdout.strip()
     _git("notes", "--ref", ref, "add", "-f", "-C", blob, commit, repo=repo)
 
@@ -405,9 +462,7 @@ def _rebase_onto(
             try:
                 ours = _collection_from_note(text, environment, other, repo)
                 theirs = _collection_from_note(_blob_text(remote[other], repo), environment, other, repo)
-                union = {**ours, "observations": merge_observations(
-                    theirs["observations"], ours["observations"])}
-                write_note(ref, other, union, repo)
+                write_note(ref, other, _union(ours, theirs), repo)
             except PublicationError:
                 dropped.append(other)
             continue
@@ -423,6 +478,7 @@ def publish(
     commit: str,
     new_observations: list[dict[str, Any]],
     *,
+    commands: Sequence[dict[str, Any]] = (),
     tree: str | None = None,
     remote: str | None = "origin",
     repo: Path | None = None,
@@ -430,7 +486,8 @@ def publish(
     sleep: Callable[[float], None] = time.sleep,
     before_push: Callable[[int], None] | None = None,
 ) -> PublishResult:
-    """Add `new_observations` to the collection on `commit`, locally then remotely.
+    """Add `new_observations`, and the lint records `commands`, to the
+    collection on `commit`, locally then remotely.
 
     `before_push(attempt)` runs immediately before each push; it exists so a
     test can make another publisher win the race deterministically.
@@ -438,8 +495,8 @@ def publish(
     ## Errors
 
     Raises [`PublicationError`] only when the *local* write cannot happen (an
-    invalid observation, an uncarriable existing note, an oversized
-    collection). Remote problems are returned in [`PublishResult.error`].
+    invalid observation, an uncarriable existing note, or, as
+    [`NoteTooLarge`], an oversized collection). Remote problems are returned in [`PublishResult.error`].
     """
     ref = ref_for(environment)
     # One Git process answers the commit, its tree, and whether the notes ref
@@ -460,6 +517,7 @@ def publish(
             current["observations"] if current else [],
             new_observations,
         ),
+        merge_commands(current.get("commands", ()) if current else (), commands),
     )
     # Republishing what the note already holds must not move the notes ref.
     if current is None or schema.canonical(current) != schema.canonical(merged):
@@ -479,10 +537,7 @@ def publish(
                 theirs_text = read_note(scratch, commit, repo)
                 if theirs_text:
                     theirs = _collection_from_note(theirs_text, environment, commit, repo)
-                    unioned = collection_of(
-                        environment, commit, tree,
-                        merge_observations(theirs["observations"], merged["observations"]),
-                    )
+                    unioned = _union(merged, theirs)
                     if schema.canonical(unioned) != schema.canonical(merged):
                         merged = unioned
                         write_note(ref, commit, merged, repo)
@@ -654,6 +709,8 @@ def record_rig_cell(
             run=run_id,
             attempt=1,
             out=completion_file,
+            command_only=False,
+            ran_on="",
             root=Path(root),
         )
         proven = False
@@ -765,6 +822,14 @@ def publish_rig_cell(*, remote: str | None, retry_of: str | None = None, **recor
     return 4
 
 
+def read_commands(path: str) -> list[dict[str, Any]]:
+    """The command records the push hook wrote to `path`."""
+    records = schema.loads_strict(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(records, list):
+        raise PublicationError(f"{path} must hold a JSON list of command records")
+    return records
+
+
 def host_description(label: str = "") -> dict[str, str]:
     host = {"os": platform.system(), "kernel": f"{platform.system()} {platform.release()}"}
     if label:
@@ -781,6 +846,10 @@ def main() -> None:
     )
     receipt.add_argument("--kind", choices=("hook", "rig"), default="hook")
     receipt.add_argument("--receipt", help="file holding the receipt (kind hook)")
+    receipt.add_argument(
+        "--commands",
+        help="file holding a JSON list of the run's lint command records (kind hook)",
+    )
     receipt.add_argument("--head", required=True)
     receipt.add_argument("--environment", required=True, choices=schema.ENVIRONMENTS)
     receipt.add_argument("--remote", default="origin")
@@ -852,15 +921,19 @@ def main() -> None:
         parser.error("--retry-of names one cell's predecessor; a hook receipt retries nothing")
 
     document = schema.loads_strict(Path(args.receipt).read_text(encoding="utf-8"))
+    remote = None if args.no_push else args.remote
     try:
-        result = publish(
-            args.environment,
-            args.head,
-            receipt_observations(
-                document, package_features=hook_features(local_evidence.load_plan(args.plan))
-            ),
-            remote=None if args.no_push else args.remote,
+        observations = receipt_observations(
+            document, package_features=hook_features(local_evidence.load_plan(args.plan))
         )
+        commands = read_commands(args.commands) if args.commands else []
+        try:
+            result = publish(args.environment, args.head, observations, commands=commands, remote=remote)
+        except NoteTooLarge as error:
+            if not commands:
+                raise
+            print(f"publish-receipt: no lint recorded - {error}", file=sys.stderr)
+            result = publish(args.environment, args.head, observations, remote=remote)
     except (PublicationError, ValueError, OSError, KeyError) as error:
         print(f"publish-receipt: no observation recorded - {error}", file=sys.stderr)
         raise SystemExit(3) from error

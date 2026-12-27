@@ -108,7 +108,7 @@ that were never published and commits Git no longer has. It takes `--limit N`, `
 
 The receipt is not stored as-is. `scripts/ci/observation_notes.py` turns each of its cells into an
 immutable **observation** (cited by report digest) and unions them into the **observation
-collection** (schema version 3) on `refs/notes/ci-local/<environment>`, so the next package, a
+collection** (schema version 3, or 4 when it also carries the lints the hook ran) on `refs/notes/ci-local/<environment>`, so the next package, a
 retry, or another host at the same head adds to the note instead of replacing it. The union is
 written locally first, then the remote ref is fetched, merged, and pushed without force, retrying a
 lost race up to five times; a failure leaves the proof on the local ref and the covered cells
@@ -138,7 +138,8 @@ A **complete** run is evidence whether it passed or failed; `strict` and `warn` 
 A gate that staged no report is recorded `partial` and refused for reuse, so a compile failure
 cannot pass for a tested cell. An L2 cell is `partial` unless a backend it required actually drove
 a test — an absent backend makes the suite *skip*, and nextest prints PASS in about 0.02 s.
-`lint` stages no test report and remains CI-origin. A `check` cell can reuse the package's
+`lint` stages no test report, so the hook records it separately; a passing one can satisfy the Linux
+lint cell ([a lint you already ran](../cicd/evidence.md#a-lint-you-already-ran)). A `check` cell can reuse the package's
 verified, unfiltered L1 on the same environment; it links that evidence without claiming test
 counts as a check measurement. A scheduled check that compiles unchanged dependents always
 executes and never reuses a local receipt, and the planner refuses any plan whose cell names an
@@ -533,9 +534,9 @@ test cell's proof cites the public listing of the tests the gates selected,
 which the hook places beside the public reports as
 `<package>-<gate>.expected.json`; an observation left without a proof is
 printed as a `capture: unproved:` line, and earns no reuse under a
-reporting-generation plan (version 13, or its predecessor 11). The hook stages no lint or check
-observation: the public inbox admits a command observation only from the
-hosted `ci.yml` workflow. A withheld or failed
+reporting-generation plan (version 13, or its predecessor 11). The bundle also holds the lints and
+checks the hook ran ([local commands](evidence-client/docs/recording.md#local-commands)).
+A withheld or failed
 publication never blocks the push, and it never changes the gates' exit
 status; CI then plans and runs those cells itself.
 
@@ -677,12 +678,48 @@ post-merge run contains only Windows and WSL2 tests. Linux still compiles the
 programs WSL2 runs. If the pull request was behind `main`, the run contains
 Linux too. A condition that cannot be checked counts as not met.
 
-The pull request's run records what it tested as an artifact named
-`ci-validation-v1-<tree>-<base>-<head>`, kept for seven days. The push looks
-for it with `scripts/ci/reuse_validation.py check`, waiting up to 10 minutes
-for jobs that finish after `ci-gate`, and then plans with
-`--proven-event pull_request`. The run's scope summary says "less Linux" when
-this happened. A re-check and a full run never skip Linux this way.
+A pull request's run may do only part of a package's Linux work. The push then
+puts back the Linux work of exactly those packages, and still leaves out the
+rest.
+
+The pull request's run records what it tested in a **run receipt**: an artifact
+named `ci-validation-v2-<tree>-<base>-<head>`, kept for seven days. The name
+says which files were tested, and the one file inside, `ci-validation.json`,
+says what the run left out:
+
+```json
+{
+  "schema_version": 2,
+  "tree": "<files that were tested>",
+  "base": "<commit the pull request started from>",
+  "head": "<pull request's last commit>",
+  "run_id": 1234567890,
+  "attempt": 1,
+  "reduced_packages": ["biscuit-hash"],
+  "digest": "<SHA-256 of the rest of this document>"
+}
+```
+
+`reduced_packages` lists the packages whose Linux work was only partly done, including each one
+whose Linux lint a Mac's or Windows machine's lint satisfied. An
+empty list means all of it was done. What the push does depends on what it
+finds:
+
+| The push finds | Linux work in the post-merge run |
+|---|---|
+| A matching receipt with an empty list | None |
+| A matching receipt listing `biscuit-hash` | Everything the push would plan for `biscuit-hash`, and nothing for other packages |
+| No receipt, one of version 1, or one that is damaged, edited, or from another run | All of it |
+| A receipt the planner cannot use, for example because a listed package no longer exists | All of it, with a warning on the run |
+
+The push looks for the receipt with `scripts/ci/reuse_validation.py check`,
+waiting up to 10 minutes for jobs that finish after `ci-gate`. The "PR
+validation reuse" section of the run's summary gives the result, including why
+a receipt was refused. The planner then receives the proof as
+`--proven-event pull_request` and the listed packages as
+`--reduced-packages-file`. The "CI scope" table says "less Linux" when Linux
+was left out and names any restored packages. A re-check and a full run never
+skip Linux this way.
 
 #### Request a re-check or a full run
 
@@ -2100,8 +2137,9 @@ reports its own work even when it [leaves Linux out](#when-a-merge-skips-linux).
 
 The successful-scope mode renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded companion counts, the
-Linux-only `ci` lint **command** duration labeled as such, and each cell's literal `ci` /
-`local` / `prior-local` origin. A measurement it does not have renders as `not recorded` with the
+Linux lint **command** duration labeled as such, and each cell's literal `ci` /
+`local` / `prior-local` origin. A lint that another environment's record satisfied reads, for
+example, `lint satisfied by macos-latest (local)`. A measurement it does not have renders as `not recorded` with the
 reason, never as `0`. There is no `cicd` origin.
 
 #### Evidence coverage in the run report

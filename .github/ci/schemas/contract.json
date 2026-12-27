@@ -50,7 +50,8 @@
       "document": [
         "reductions",
         "reduced_packages",
-        "restored"
+        "restored",
+        "lint_suppliers"
       ],
       "package": [
         "input_exclusions",
@@ -59,7 +60,8 @@
       "cell": [
         "filter_kind",
         "selectors",
-        "native_lint"
+        "native_lint",
+        "clippy_evidence"
       ],
       "cell_evidence": [
         "supplied_by"
@@ -122,7 +124,8 @@
     "refined_document": {
       "reductions": true,
       "reduced_packages": true,
-      "restored": false
+      "restored": false,
+      "lint_suppliers": false
     },
     "selector": {
       "binary_id": true,
@@ -262,7 +265,8 @@
       "test_filter": false,
       "filter_kind": false,
       "selectors": false,
-      "native_lint": false
+      "native_lint": false,
+      "clippy_evidence": false
     },
     "build": {
       "key": true,
@@ -577,6 +581,23 @@
         "host-dir",
         "artifact"
       ]
+    },
+    "command_collection": {
+      "schema_version": 4,
+      "size_limit": 1048576,
+      "document": {
+        "schema_version": true,
+        "environment": true,
+        "head": true,
+        "tree": true,
+        "observations": true,
+        "commands": true
+      },
+      "record": {
+        "observation": true,
+        "proof": true,
+        "members": true
+      }
     },
     "counts": [
       "total",

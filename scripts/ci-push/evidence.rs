@@ -17,7 +17,7 @@
 //! developer checkout, must be the outgoing tree before and after the gates.
 //!
 //! The evidence authority decides where a validation receipt goes: the
-//! environment's notes ref (`notes`), a pending bundle that is not uploaded
+//! environment's notes ref (`notes`, with the lints the gates ran), a pending bundle that is not uploaded
 //! (`paused`), or a create-only public Git inbox submission (`r2`). Under
 //! `paused` and `r2` the bundle is staged by `capture::finish`, in the
 //! cell-record generation the push's activation selects; an activation that
@@ -27,8 +27,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use evidence_client::canonical::{Json, load_strict};
 use evidence_client::contracts::{
-    AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
+    AdapterOptions, COLLECTION_SIZE_LIMIT, COMMAND_COLLECTION_SIZE_LIMIT, CommandObservation, CommandRecord, HostReportReader,
+    adapt_receipt_with, parse_receipt,
 };
 use evidence_client::keys::{Scope, branch_digest};
 use evidence_client::qualification::ProofFile;
@@ -296,7 +298,11 @@ pub(super) fn publish_validation(
         return true;
     }
 
-    let publish: Vec<OsString> = vec![
+    let lints = {
+        let run = Run { session, gates, reports: &reports };
+        note_lints(flow, first, &run, staging)
+    };
+    let mut publish: Vec<OsString> = vec![
         scripts.join("observation_notes.py").into(),
         "publish-receipt".into(),
         "--receipt".into(),
@@ -310,6 +316,9 @@ pub(super) fn publish_validation(
         "--remote".into(),
         remote_name.into(),
     ];
+    if let Some(lints) = lints {
+        publish.extend(["--commands".into(), lints.into()]);
+    }
     let published = flow.helper(&checkout, &publish);
     flow.report.outcome.validation = Some(match published {
         Ok(_) => {
@@ -349,6 +358,84 @@ pub(super) fn publish_validation(
     true
 }
 
+/// The file `publish-receipt --commands` reads: a command record of each lint
+/// the gates ran, or `None` when they recorded none. The records are the ones
+/// a bundle would hold, a failed lint's included, and the same proof decides
+/// them. One that cannot be built is reported, and costs only the lints.
+fn note_lints(flow: &mut Flow<'_, '_>, first: &FirstContext, run: &Run<'_>, staging: &Path) -> Option<PathBuf> {
+    let recorded = lint_records(flow, first, run, &staging.join("lints")).and_then(|records| {
+        if records.is_empty() {
+            return Ok(None);
+        }
+        let records = Json::Array(records.iter().map(CommandRecord::to_json).collect());
+        let path = staging.join("lints.json");
+        std::fs::write(&path, evidence_client::canonical::canonical(&records))
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        Ok(Some(path))
+    });
+    recorded.unwrap_or_else(|detail| {
+        flow.say(Diagnostic::Advisory(format!("No lint is recorded, so CI runs them: {detail}")));
+        None
+    })
+}
+
+fn lint_records(flow: &mut Flow<'_, '_>, first: &FirstContext, run: &Run<'_>, scratch: &Path) -> Result<Vec<CommandRecord>, String> {
+    let run_root = scratch.join("members");
+    std::fs::create_dir_all(&run_root).map_err(|error| format!("cannot create {}: {error}", run_root.display()))?;
+    let (mut commands, mut companions) = local_activities(flow, run, &run_root, ProofWrites::AttemptProof);
+    commands.retain(|(gate, _)| gate == "lint");
+    companions.retain(|companion| companion.gate == "lint");
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let commands: Vec<CommandCapture> = commands.into_iter().map(|(_, command)| command).collect();
+    let (tools, build) = capture::build_facts(run.reports, run.session, ProofWrites::AttemptProof)?;
+    let context = bucket::context();
+    let request = FinishRequest {
+        staging: run.session.staging().to_path_buf(),
+        session: run.session.id().to_owned(),
+        scope: Scope::Branch { digest: branch_digest(context.repository_id, &first.branch) },
+        reference: format!("refs/heads/{}", first.branch),
+        context,
+        collection: None,
+        commands: commands.clone(),
+        run_root: run_root.clone(),
+        outcome: attempt_outcome(run.gates),
+        tools,
+        build,
+        archive: None,
+        companions,
+        writes: ProofWrites::AttemptProof,
+        retried: Vec::new(),
+    };
+    // The bundle `finish` stages is discarded with the push's staging
+    // directory: under `notes` nothing submits it.
+    let mut finished = flow.bucket.finish(&mut *flow.session, &request, scratch).map_err(|error| error.to_string())?;
+    commands
+        .iter()
+        .map(|command| {
+            let value = load_strict(&command.observation, COMMAND_COLLECTION_SIZE_LIMIT).map_err(|problem| problem.to_string())?;
+            let observation = CommandObservation::read(&value, "").map_err(|problems| problems_text("a command observation", &problems))?;
+            let proof = finished.proofs.remove(observation.id()).ok_or_else(|| format!("{} got no proof", observation.id()))?;
+            let body = observation.body();
+            let cited = std::iter::once(&body.status.reference)
+                .chain(body.completion.as_ref().map(|completion| &completion.reference))
+                .chain(proof.coverage.references.iter().map(|reference| &reference.name));
+            let members = cited
+                .map(|name| {
+                    std::fs::read_to_string(run_root.join(name)).map(|text| (name.clone(), text)).map_err(|error| format!("{name}: {error}"))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(CommandRecord { observation, proof, members })
+        })
+        .collect()
+}
+
+/// An interrupted run never gets here: it is withheld first.
+fn attempt_outcome(gates: &GateRun) -> AttemptOutcome {
+    if gates.exit_code == Some(0) { AttemptOutcome::Completed } else { AttemptOutcome::Failed }
+}
+
 /// The version-2 receipt of the run staged under `reports`, recorded
 /// in-process by the evidence client's recorder (the one `evidence-client
 /// record-cells` runs) against HEAD's first context: its raw plan and base,
@@ -357,7 +444,6 @@ fn record_receipt(
     flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, environment: &str, report_dir: &Path,
     reports: &Path,
 ) -> Result<Vec<u8>, String> {
-    use evidence_client::canonical::load_strict;
     use evidence_client::git_inputs::ObjectId as Commit;
     use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
     use evidence_client::recording::staged::{ReceiptContext, ReceiptHost, host_description};
@@ -547,13 +633,9 @@ fn finish_request(
         reference: format!("refs/heads/{}", first.branch),
         context,
         collection: Some(adapted.canonical.into_bytes()),
-        commands,
+        commands: commands.into_iter().map(|(_, command)| command).collect(),
         run_root,
-        // An interrupted run never gets here: it is withheld first.
-        outcome: match run.gates.exit_code {
-            Some(0) => AttemptOutcome::Completed,
-            _ => AttemptOutcome::Failed,
-        },
+        outcome: attempt_outcome(run.gates),
         tools,
         build,
         archive: None,
@@ -567,12 +649,13 @@ fn finish_request(
 /// The lint and check commands and the companion suites the gates recorded
 /// for the session's cells (`just ci-local`'s [`COMMANDS_DIRECTORY`] and
 /// [`COMPANIONS_DIRECTORY`]), with every public member they cite written
-/// into `run_root`. A command's observation names the capture session as its
-/// run. One that cannot be recorded is reported and left out, so its cell
-/// stays unproved instead of the whole run going unrecorded.
+/// into `run_root`. Each command comes with its gate, and its observation
+/// names the capture session as its run. One that cannot be recorded is
+/// reported and left out, so its cell stays unproved instead of the whole run
+/// going unrecorded.
 fn local_activities(
     flow: &mut Flow<'_, '_>, run: &Run<'_>, run_root: &Path, writes: ProofWrites,
-) -> (Vec<CommandCapture>, Vec<CompanionOutcome>) {
+) -> (Vec<(String, CommandCapture)>, Vec<CompanionOutcome>) {
     let place = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let path = run_root.join(name);
         path.parent()
@@ -610,7 +693,7 @@ fn local_activities(
                 Ok(local.capture)
             });
         match recorded {
-            Ok(command) => commands.push(command),
+            Ok(command) => commands.push((cell.gate.clone(), command)),
             Err(problem) => problems.push(format!("the {} of {label}: {problem}", cell.gate)),
         }
     }

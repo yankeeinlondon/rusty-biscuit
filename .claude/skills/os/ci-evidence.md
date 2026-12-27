@@ -65,9 +65,14 @@ reused.
   not a later attempt of the same hosted run, neither commit descends from
   the other) make the cell execute. A hosted rerun attempt's result outranks
   the earlier attempt's of the same run and commit.
-- The one cross-environment exception is a narrowed test-input cell: an
+- The first cross-environment exception is a narrowed test-input cell: an
   exact-tree run carrying the same filter satisfies it from any host, though
   the attempt must still meet the contract of the environment it ran on.
+- The second exception is a lint: on a pull request a macOS or native-Windows
+  lint satisfies Linux's for a package `just lint-portability` lists as
+  eligible (10 and 9 of 86 on 2026-12-26; `biscuit-file`'s
+  `cfg!(target_os = "macos")` alone refuses 25). WSL2 never supplies one. The
+  record keeps its own environment, and the merge's push still lints on Linux.
 - The hook records no browser proof, so browser cells always come from CI.
   Its `lint` and `check` commands and the cell's companion suites are
   recorded with the capture; a bound capture's private worktree has no

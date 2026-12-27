@@ -125,10 +125,16 @@
 # Under the hook's proof staging (`BISCUIT_CI_STAGE_PUBLIC_PROOF` with a
 # reports directory and a fed plan), lint runs with CI's `-D warnings`
 # RUSTFLAGS, and each lint and check records `commands/{pkg}-{gate}/`:
-# `status.json`, the `argv.json` it ran, and, for a pass whose planned
-# companions passed, `completion.py`'s record bound to the capture session
-# (`BISCUIT_CI_RUN_ID`, attempt 1). The hook turns those into local command
-# observations (`evidence-client/docs/recording.md#local-commands`).
+# `status.json`, the `argv.json` it ran, and, for a pass, `completion.py`'s
+# record bound to the capture session (`BISCUIT_CI_RUN_ID`, attempt 1). The
+# record of a lint lists only the companion suites that passed here; CI runs
+# the others without Clippy. A lint on macOS or Windows is recorded only when
+# the plan says it checks what Linux's does (the Linux lint cell's
+# `native_lint`), and stays a record of the environment it ran on. The hook
+# turns those into local command observations
+# (`evidence-client/docs/recording.md#local-commands`). `1` stages everything
+# a bucket proof cites; `commands` stages lints alone, which is all a Git note
+# carries.
 # When the hook names a reports directory
 # (`BISCUIT_CI_REPORTS_OUT`), the recipe also writes `build-facts.json` there:
 # the rustc release and host target, the nextest version, the Cargo profile
@@ -692,6 +698,29 @@ ci-local *args="":
                 jq -r '(.evidence_rejections // [])[] | "  ✗ \(.)"' "${plan_view}"
             fi
         fi
+        # Whose recorded lint satisfied a Linux lint, when that is not simply
+        # the cell's own reused result. After either renderer, as below.
+        lint_credits="$(jq -r '.cells[] | select(.gate == "lint")
+            | (.clippy_evidence // (.evidence // {} | select(.supplied_by))) as $credit
+            | "  \(.package): lint satisfied by \($credit.supplied_by // .environment) (\($credit.origin // .origin))"
+              + (if .clippy_evidence then "; still to run: \([.companions[].name] | join(", "))" else "" end)' "${plan_view}")"
+        if [[ -n "${lint_credits}" ]]; then
+            echo
+            echo "Linux lint satisfied by a recorded lint"
+            printf '%s\n' "${lint_credits}"
+        fi
+        # What a test-only change leaves out, after either renderer: neither
+        # has a row for a tier with no cell.
+        if [[ "$(jq -r '(.reductions // []) | length' "${plan_view}")" != "0" ]]; then
+            echo
+            echo "Work narrowed for this change"
+            jq -r '(.reductions // []) as $reductions
+                | .packages[] | .package as $package
+                | [$reductions[] | select(.package == $package)] | select(length > 0)
+                | "  \($package)",
+                  (group_by([.gate, .state, .reasons])[]
+                    | "    \(.[0].gate) \(.[0].state) on \(map(.environment) | join(", ")): \(.[0].reasons | join("; "))")' "${plan_view}"
+        fi
         prohibited="$(jq -r '.prohibited_cells | length' "${plan_view}")"
         if [[ "${prohibited}" != "0" ]]; then
             echo
@@ -891,9 +920,11 @@ ci-local *args="":
     # builds as CI's lint job does, with `-D warnings` in RUSTFLAGS (the
     # evidence client's `LINT_FLAGS`), so the recorded build is the planned one.
     proof_staging=0
+    lint_staging=0
     lint_rustflags="${RUSTFLAGS:-}"
-    if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" == "1" && -n "${BISCUIT_CI_REPORTS_OUT:-}" && -n "${plan_in}" ]]; then
-        proof_staging=1
+    if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" =~ ^(1|commands)$ && -n "${BISCUIT_CI_REPORTS_OUT:-}" && -n "${plan_in}" ]]; then
+        [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF}" == "1" ]] && proof_staging=1
+        lint_staging=1
         lint_rustflags="${RUSTFLAGS:+${RUSTFLAGS} }-D warnings"
     fi
     # The planned companion suites of this host's `<package>/<gate>` cell,
@@ -914,7 +945,7 @@ ci-local *args="":
     run_companions() {
         local gate="$1" package="$2" suites out
         local -a install=()
-        (( proof_staging == 1 )) || return 0
+        (( proof_staging == 1 )) || { (( lint_staging == 1 )) && [[ "${gate}" == "lint" ]]; } || return 0
         [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] && install=(--install-node)
         suites="$(jq -c --arg p "${package}" --arg e "${local_environment}" --arg g "${gate}" '[.cells[]
             | select(.package == $p and .environment == $e and .gate == $g)
@@ -933,12 +964,25 @@ ci-local *args="":
     }
     # The status, completion record, and argv of a lint or check this host
     # ran, for the hook to record as a command observation of its capture
-    # session (`BISCUIT_CI_RUN_ID`). A pass whose companion suites did not
-    # all pass gets no completion record and is not recorded at all: CI's
-    # lint fails such a cell, and a local tool gap must not publish a failure.
+    # session (`BISCUIT_CI_RUN_ID`). A lint is recorded only for an executing
+    # Linux lint cell this environment may stand for. A companion suite that
+    # did not pass here is left out of a lint's completion record, so CI runs
+    # it; a check whose suites did not all pass is not recorded at all, since
+    # a local tool gap must not publish a failure.
     record_command() {
-        local gate="$1" package="$2" result="$3" argv="$4" dir companions
-        (( proof_staging == 1 )) && [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] || return 0
+        local gate="$1" package="$2" result="$3" argv="$4" dir companions cell="$2/${local_environment}/$1"
+        local -a command_only=()
+        [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] || return 0
+        if [[ "${gate}" == "lint" ]]; then
+            (( lint_staging == 1 )) || return 0
+            [[ "$(jq -r --arg p "${package}" --arg e "${local_environment}" 'any(.cells[];
+                .package == $p and .gate == "lint" and .environment == "ubuntu-latest" and .execution == "execute"
+                and .companions_only != true and ($e == "ubuntu-latest" or .native_lint[$e].state? == "eligible"))' "${plan_file}")" == "true" ]] || return 0
+            cell="${package}/ubuntu-latest/lint"
+            command_only=(--command-only --ran-on "${local_environment}")
+        else
+            (( proof_staging == 1 )) || return 0
+        fi
         dir="${reports_dir}/commands/${package}-${gate}"
         companions="${reports_dir}/companions/${package}-${gate}.json"
         mkdir -p "${dir}"
@@ -949,8 +993,8 @@ ci-local *args="":
              + (if $job == "check" then {dependents: ($dependents | sort)} else {} end)' > "${dir}/status.json"
         printf '%s\n' "${argv}" > "${dir}/argv.json"
         [[ "${result}" == "success" ]] || return 0
-        if ! "${python[@]}" scripts/ci/completion.py --plan "${plan_file}" --cell "${package}/${local_environment}/${gate}" \
-            --artifacts "${reports_dir}" --companions "${companions}" --run "${BISCUIT_CI_RUN_ID}" --attempt 1 \
+        if ! "${python[@]}" scripts/ci/completion.py --plan "${plan_file}" --cell "${cell}" \
+            ${command_only[@]+"${command_only[@]}"} --artifacts "${reports_dir}" --companions "${companions}" --run "${BISCUIT_CI_RUN_ID}" --attempt 1 \
             --out "${dir}/completion.json"; then
             echo "ci-local: ${package}/${local_environment}/${gate} is not recorded: its completion was not certified." >&2
             rm -rf "${dir}"
@@ -1228,7 +1272,7 @@ ci-local *args="":
         if (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]] && [[ "${companions_only}" != "true" ]]; then
             lint_argv="$(jq -cn --arg p "${package}" '["just", "_lint", $p]')"
             lint_env=()
-            if (( proof_staging == 1 )); then
+            if (( lint_staging == 1 )); then
                 lint_env=(env "RUSTFLAGS=${lint_rustflags}")
             fi
             if ${lint_env[@]+"${lint_env[@]}"} just _lint "${package}"; then
@@ -1251,10 +1295,9 @@ ci-local *args="":
         # uses, so the recipe it runs is the registry's one canonical string
         # rather than a second spelling that could drift from it.
         #
-        # No receipt machinery is needed to keep this out of CI's evidence: a
-        # lint cell is already `reusable=False` in the plan, so nothing here can
-        # be reused for the ubuntu-latest execution — which is what the message
-        # below states outright on a non-Linux host.
+        # A recorded lint never claims the guard, so CI runs it whatever
+        # happened here, which is what the message below states outright on a
+        # non-Linux host.
         if (( run_lint == 1 )) && [[ "${guard_planned}" == "true" ]]; then
             guard_note=""
             if [[ "${local_environment}" != "ubuntu-latest" ]]; then
@@ -1428,3 +1471,8 @@ test-ci-local-only:
         python3 "scripts/ci/${suite}" || failed=1
     done
     exit "${failed}"
+
+# List which packages lint the same code on macOS or Windows as on Linux, and
+# what stops each other package: the file and condition that differ.
+lint-portability:
+    @bash scripts/ci/ci-planner.sh calc lint-portability

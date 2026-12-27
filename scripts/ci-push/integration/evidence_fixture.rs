@@ -1502,6 +1502,24 @@ impl ci_planner::host::Tools for MetadataTools {
         repo_deps::ci_push::HookTools.run(root, program, args)
     }
 
+    fn refined_inputs(
+        &self,
+        root: &Path,
+        commit: &str,
+        package: &str,
+        input_paths: &[String],
+    ) -> Result<Option<evidence_client::git_inputs::routes::Refinement>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.refined_inputs(root, commit, package, input_paths)
+    }
+
+    fn source_tree(
+        &self,
+        root: &Path,
+        revision: ci_planner::host::Revision<'_>,
+    ) -> Result<Option<ci_planner::host::SourceTree>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.source_tree(root, revision)
+    }
+
     /// The fixture environment `ci-push` runs in: only its home is set.
     fn env(&self, name: &str) -> Option<String> {
         matches!(name, "HOME" | "USERPROFILE").then(|| path_text(&self.home))

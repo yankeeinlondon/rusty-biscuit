@@ -244,19 +244,28 @@ class _NotesHelper:
             self.failure = f"ci-planner notes-helper exited {status}"
 
     def ask(self, request: dict[str, Any]) -> str:
-        line = schema.canonical(request)
-        answer = self.answers.get(line)
-        if answer is None:
-            if not self.failure:
-                answer = self._converse(line)
-            if self.failure:
-                raise IdentityUnproved(self.failure)
-            self.answers[line] = answer
+        """The identity `request` asks for."""
+        answer = self._answer(request, _is_identity_answer)
         if "identity" in answer:
             return answer["identity"]
         raise IdentityUnproved(answer["reason"])
 
-    def _converse(self, line: str) -> dict[str, Any]:
+    def decide(self, request: dict[str, Any]) -> dict[str, Any]:
+        """The `{cells, rejections}` a `command` request asks for."""
+        return self._answer(request, _is_command_answer)
+
+    def _answer(self, request: dict[str, Any], readable: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+        line = schema.canonical(request)
+        answer = self.answers.get(line)
+        if answer is None:
+            if not self.failure:
+                answer = self._converse(line, readable)
+            if self.failure:
+                raise IdentityUnproved(self.failure)
+            self.answers[line] = answer
+        return answer
+
+    def _converse(self, line: str, readable: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
         watchdog = threading.Timer(IDENTITY_TIMEOUT_S, self.process.kill)
         watchdog.start()
         try:
@@ -272,16 +281,50 @@ class _NotesHelper:
             answer = schema.loads_strict(text.decode("utf-8")) if text.endswith(b"\n") else None
         except ValueError:
             answer = None
-        if isinstance(answer, dict):
-            if set(answer) == {"identity"} and _IDENTITY.fullmatch(str(answer["identity"])):
-                return answer
-            if set(answer) == {"unproved", "reason"} and answer["unproved"] is True and isinstance(answer["reason"], str):
-                return answer
+        if isinstance(answer, dict) and readable(answer):
+            return answer
         self.fail("ci-planner notes-helper gave no answer" if not text else "ci-planner notes-helper gave an unreadable answer")
         return {}
 
 
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_identity_answer(answer: dict[str, Any]) -> bool:
+    if set(answer) == {"identity"}:
+        return bool(_IDENTITY.fullmatch(str(answer["identity"])))
+    return set(answer) == {"unproved", "reason"} and answer["unproved"] is True and isinstance(answer["reason"], str)
+
+
+def _is_command_answer(answer: dict[str, Any]) -> bool:
+    def texts(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    def blocking(value: Any) -> bool:
+        return (
+            isinstance(value, dict)
+            and set(value) == {"kind", "reason", "references"}
+            and value["kind"] in ("failure", "conflict")
+            and isinstance(value["reason"], str)
+            and isinstance(value["references"], list)
+        )
+
+    def decided(cell: Any) -> bool:
+        return (
+            isinstance(cell, dict)
+            and set(cell) == {"package", "environment", "gate", "state", "evidence", "blocking", "reasons"}
+            and all(isinstance(cell[name], str) for name in ("package", "environment", "gate", "state"))
+            and (cell["evidence"] is None or isinstance(cell["evidence"], dict))
+            and (cell["blocking"] is None or blocking(cell["blocking"]))
+            and texts(cell["reasons"])
+        )
+
+    return (
+        set(answer) == {"cells", "rejections"}
+        and isinstance(answer["cells"], list)
+        and all(decided(cell) for cell in answer["cells"])
+        and texts(answer["rejections"])
+    )
 
 #: The running helper of each repository this process asked about.
 _HELPERS: dict[str, _NotesHelper] = {}
@@ -296,12 +339,16 @@ def close_helpers() -> None:
 atexit.register(close_helpers)
 
 
-def _ask(request: dict[str, Any]) -> str:
+def _helper() -> _NotesHelper:
     directory = _directory(None)
     helper = _HELPERS.get(directory)
     if helper is None:
         helper = _HELPERS[directory] = _NotesHelper(directory)
-    return helper.ask(request)
+    return helper
+
+
+def _ask(request: dict[str, Any]) -> str:
+    return _helper().ask(request)
 
 
 def path_identity(paths: list[str], commit: str) -> str:
@@ -451,8 +498,9 @@ def _annotated_ancestors(head: str, absent: frozenset[str] = frozenset()) -> lis
     return commits
 
 
-def candidate_notes(environment: str, commits: list[str]) -> list[tuple[str, str]]:
-    """Every note on `commits` for `environment`, in `commits` order.
+def candidate_notes(environment: str, commits: list[str]) -> list[tuple[str, str, str]]:
+    """Every note on `commits` for `environment`, in `commits` order, as
+    `(commit, blob, text)`.
 
     One `git notes list` per ref, then a read per hit: a branch of a hundred
     commits over four refs would otherwise cost four hundred `git notes show`
@@ -473,7 +521,7 @@ def candidate_notes(environment: str, commits: list[str]) -> list[tuple[str, str
             continue
         text = git_optional("cat-file", "-p", blob)
         if text:
-            notes.append((commit, text))
+            notes.append((commit, blob, text))
     return notes
 
 
@@ -541,8 +589,10 @@ def verify_cells(
     Every note on an environment's ref reachable from the head and no older
     than the coverage boundary (`base`'s merge base; the annotated ancestors
     of the head when `base` is all zeros) is a candidate. Version-1 and -2
-    notes are read as one observation per cell, version-3 notes as their
-    observations. All candidates are gathered first and then resolved per
+    notes are read as one observation per cell, version-3 and -4 notes as their
+    observations. A version-4 note also holds lint command records, which
+    `ci-planner notes-helper` decides for this plan's Linux lint cells; an
+    entry whose `outcome` is `command-pass` proves only that cell's Clippy. All candidates are gathered first and then resolved per
     `{package, environment, gate}`, so the outcome never depends on which
     environment or note was read first.
 
@@ -565,7 +615,7 @@ def verify_cells(
     note that never mentions a wanted cell contributes nothing to it and is
     not a refusal, and a cell no candidate covers is reported nowhere: it
     simply stays scheduled. A version-1 note claims every wanted cell of its
-    environment on its exact tree, pass-only.
+    environment on its exact tree, pass-only, except lint cells.
 
     Equivalence recomputes the identity over **both** trees rather than
     trusting the identity the receipt stored. A stored string is an unverified
@@ -583,7 +633,9 @@ def verify_cells(
 
     typed: dict[tuple[str, str, str], dict[str, Any]] = {}
     try:
-        accepted, rejections, _ = _resolve(plan, base, head, report_probe, dispositions=typed)
+        accepted, rejections, _ = _resolve(
+            plan, base, head, report_probe, dispositions=typed, plan_path=plan_path
+        )
     except _Unresolvable:
         return [], ["missing-receipt: the base/head pair does not resolve in this repository"]
     if dispositions is not None:
@@ -680,8 +732,12 @@ def _resolve(
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None,
     *,
     dispositions: dict[tuple[str, str, str], dict[str, Any]] | None = None,
+    plan_path: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[tuple[str, str, str], str]]:
     """`(accepted, rejections, blocked)` for `plan`'s cells; see [`verify_cells`].
+
+    Lint cells are decided only when `plan_path` names the file `plan` was
+    read from, which the planner reads for itself.
 
     `blocked` maps each cell its qualifying evidence keeps scheduled to why.
     `dispositions`, when given, receives each blocked cell's typed
@@ -710,10 +766,13 @@ def _resolve(
     order = {commit: index for index, commit in enumerate(commits)}
 
     candidates: list[_Candidate] = []
+    command_notes: list[dict[str, str]] = []
     for environment in ENVIRONMENTS:
         if environment in absent:
             continue
-        for note_commit, note_text in candidate_notes(environment, commits):
+        for note_commit, note_blob, note_text in candidate_notes(environment, commits):
+            if environment in LINT_ENVIRONMENTS and _holds_commands(note_text):
+                command_notes.append({"environment": environment, "commit": note_commit, "blob": note_blob})
             candidates.extend(
                 _read_note(
                     environment, note_commit, note_text, order[note_commit], head_tree,
@@ -773,7 +832,62 @@ def _resolve(
         candidate, origin, _ = survivors[0]
         accepted.append(_accepted_candidate(candidate, key, origin, bool(candidate.cell.get("test_filter"))))
 
+    if plan_path is not None and command_notes and any(gate == "lint" for _, _, gate in wanted):
+        _resolve_commands(
+            plan_path, head_sha, command_notes, accepted, rejections, blocked, dispositions
+        )
     return accepted, rejections, blocked
+
+
+#: Whose notes may prove a Linux lint: Linux itself, and the native
+#: environments a plan can call eligible. The WSL2 guest lints nothing.
+LINT_ENVIRONMENTS = ("ubuntu-latest", *schema.NATIVE_LINT_ENVIRONMENTS)
+
+
+def _holds_commands(note_text: str) -> bool:
+    try:
+        document = schema.loads_strict(note_text)
+    except ValueError:
+        return False
+    return (
+        isinstance(document, dict)
+        and schema.is_version(document.get("schema_version"), schema.COMMAND_COLLECTION_SCHEMA_VERSION)
+        and document.get("commands") != []
+    )
+
+
+def _resolve_commands(
+    plan_path: str,
+    head: str,
+    notes: list[dict[str, str]],
+    accepted: list[dict[str, Any]],
+    rejections: list[str],
+    blocked: dict[tuple[str, str, str], str],
+    dispositions: dict[tuple[str, str, str], dict[str, Any]] | None,
+) -> None:
+    """Add what the command records of `notes` decide about lint cells.
+
+    `ci-planner notes-helper` reads the notes and decides; no rule about a
+    lint is held here. A helper that fails credits nothing, so the cells stay
+    scheduled.
+    """
+    try:
+        answer = _helper().decide(
+            {"command": "lint", "plan": str(Path(plan_path).resolve()), "head": head, "notes": notes}
+        )
+    except IdentityUnproved as error:
+        rejections.append(f"missing-receipt: no recorded lint could be judged: {error}")
+        return
+    rejections.extend(answer["rejections"])
+    for cell in answer["cells"]:
+        key = (cell["package"], cell["environment"], cell["gate"])
+        rejections.extend(reason for reason in cell["reasons"] if reason not in rejections)
+        if cell["evidence"] is not None:
+            accepted.append(cell["evidence"])
+        if cell["blocking"] is not None:
+            blocked[key] = cell["blocking"]["reason"]
+            if dispositions is not None:
+                dispositions[key] = cell["blocking"]
 
 
 def _read_note(
@@ -805,6 +919,13 @@ def _read_note(
     version = document.get("schema_version")
     if schema.is_version(version, schema.LEGACY_RECEIPT_SCHEMA_VERSION):
         return _read_legacy(document, environment, note_commit, order, head_tree, wanted, rejections)
+    if schema.is_version(version, schema.COMMAND_COLLECTION_SCHEMA_VERSION):
+        problems = schema.validate_command_collection(document)
+        if problems:
+            rejections.append(f"{problems[0]} (note on {note_commit[:9]})")
+            return []
+        document = schema.without_commands(document)
+        version = document["schema_version"]
     if schema.is_version(version, schema.COLLECTION_SCHEMA_VERSION):
         return _read_collection(
             document, environment, note_commit, order, plan, rejections, report_probe
@@ -848,7 +969,8 @@ def _read_legacy(
     breadth the environment-at-a-time verifier granted, so a legacy receipt
     neither gains reach nor is silently upgraded. Its measurements render as
     [`schema.UNRECORDED_MEASUREMENT`] because the document has none. It claims
-    every wanted cell of its environment.
+    every wanted cell of its environment except a lint: it records no lint
+    command, and a run's exit code does not prove one.
     """
     mismatch = _environment_mismatch(document, environment, note_commit)
     if mismatch:
@@ -876,7 +998,7 @@ def _read_legacy(
             legacy=True,
         )
         for package, env, gate in sorted(wanted)
-        if env == environment
+        if env == environment and gate != "lint"
     ]
 
 

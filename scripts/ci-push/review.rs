@@ -979,10 +979,13 @@ fn draft_selection(
             tree,
             branch: first.branch.clone(),
         })),
-        Ok(None) => SelectionDraft::Withheld(format!(
-            "its planning context is unpublishable ({})",
-            prepared.unpublishable().map_or("unknown", |reason| reason.code())
-        )),
+        Ok(None) => SelectionDraft::Withheld(match outcome.withheld {
+            Some(reason) => format!("its selection may differ on another host ({})", reason.code()),
+            None => format!(
+                "its planning context is unpublishable ({})",
+                prepared.unpublishable().map_or("unknown", |reason| reason.code())
+            ),
+        }),
         Err(error) => SelectionDraft::Withheld(format!("its selection claim could not be built: {error}")),
     };
     if target.contexts > 1 && matches!(draft, SelectionDraft::Ready(_)) {

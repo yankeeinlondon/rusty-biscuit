@@ -89,7 +89,10 @@ On the Git-note path (`notes`), a push plans Windows, WSL2, and Linux in full
 because nothing certifies an anchor there. It leaves Linux out when the merged
 pull request's newest run succeeded on the identical tree and base
 (`reuse_validation.py check`) and the previous merge's own run finished; a
-replaced or cancelled one, or any error, keeps Linux in. Re-checks, full
+replaced or cancelled one, or any error, keeps Linux in. The packages whose
+Linux work that run did only in part, listed in its
+[run receipt](../../docs/topics/ci-cd.md#when-a-merge-skips-linux), get their
+Linux work back. Re-checks, full
 dispatches, and the `r2` path never take this shortcut: `promote` already
 reuses the pull request's results cell by cell there. A published selection
 is looked up for ordinary pull requests only.
@@ -181,10 +184,11 @@ even when its pull request's run lets it leave Linux out.
 
 Mode 1 renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded
-companion counts, the Linux-only `ci` lint command duration explicitly labeled
+companion counts, the Linux lint command duration explicitly labeled
 as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
-as `0`. There is no `cicd` origin, and `check` and `lint` remain CI-origin.
+as `0`. There is no `cicd` origin. A lint another environment supplied reads
+`lint satisfied by macos-latest (local)`.
 
 With a reporting-generation plan (version 15, or its predecessors 13 and 11), Mode 1 also renders the scope job's
 `ci-evidence-advisory` artifact through `ci-rollup summarize
@@ -344,8 +348,10 @@ recorded `partial` — published, and refused for reuse — unless a backend it
 required actually drove a test: an absent backend makes a Level 2 suite *skip*,
 and nextest prints PASS in about 0.02 s, which is indistinguishable from
 evidence unless the proof is read. The receipt covers
-L1, L2, and browser only: `lint` and `check` stage no report and are always
-CI-origin, and an environment needed by a companion suite is retained even if
+L1, L2, and browser only: `lint` and `check` stage no report. The hook records
+its lints beside the receipt instead, and a passing one can satisfy the Linux
+lint cell ([a lint you already ran](docs/cicd/evidence.md#a-lint-you-already-ran)).
+An environment needed by a companion suite is retained even if
 that duplicates its Rust L1 run. Manual full-scope runs ignore local receipts.
 
 `local_evidence.py verify --cells` reads **every** note on every environment's

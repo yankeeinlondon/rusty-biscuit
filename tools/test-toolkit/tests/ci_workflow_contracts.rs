@@ -5282,6 +5282,10 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     );
     assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
     assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
+    assert!(
+        reuse.contains("--reduced-packages-out reduced-packages.json"),
+        "the check names the packages whose Linux work the push restores"
+    );
 
     let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
     assert!(plan.contains(
@@ -5291,7 +5295,7 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     assert!(position("reuse") < position("scope"), "the proof is read before planning");
     let plan = executable_lines(plan);
     assert_eq!(1, executable_lines(&ci).matches("--proven-event").count());
-    let narrowed = plan.find("event_args+=(--proven-event pull_request)").expect("the narrowing");
+    let narrowed = plan.find("proof_args=(--proven-event pull_request --whole-run-proof").expect("the narrowing");
     let guard = &plan[plan[..narrowed].rfind("\n          if ").expect("a guard")..narrowed];
     for condition in [
         r#""$MODE" == "push""#,
@@ -5302,10 +5306,18 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
     ] {
         assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
     }
+    // The list travels only with the proof, inside the same guard, so a
+    // package the pull request tested in part is never left out silently.
+    // `test_ci_local.py` runs the step, the planner's refusals included.
+    let handover = plan.find("proof_args+=(--reduced-packages-file reduced-packages.json)").expect("the restored packages");
+    let guard_end = narrowed + plan[narrowed..].find("\n          fi\n").expect("the guard ends");
+    assert!(narrowed < handover && handover < guard_end, "the list is passed only beside the proof");
 
     let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
     assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
+    assert!(receipt.contains("reuse_validation.py record --plan resolved-plan.json"));
     let upload = step_named(&scope_steps, "Upload the tested pull request tree").expect("the receipt upload");
+    assert!(upload.contains("path: ci-validation.json") && upload.contains("overwrite: true"));
     assert_eq!(step_guard(upload).as_deref(), Some("github.event_name == 'pull_request'"));
     assert!(position("plan_published") < position("receipt"), "a run that planned nothing records nothing");
 

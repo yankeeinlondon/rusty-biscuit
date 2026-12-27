@@ -182,9 +182,25 @@ own tests or backend.
 - `reductions[]` and `reduced_packages[]` — **versions 14 and 15 only**, and
   required there: which cells the plan narrowed (`state: "filtered"`) or left
   out (`"omitted"`) because of what changed, each with its `reasons`, and the
-  packages among them on `ubuntu-latest`. The planner writes both empty;
-  entries, the optional `restored[]`, a lint cell's `native_lint`, and an
-  evidence record's `supplied_by` are validated but **planned**.
+  packages among them on `ubuntu-latest`. Both are empty when nothing was.
+  The optional `restored[]` names packages whose Linux work a push plans again
+  because their pull request ran only part of it.
+- `native_lint` on a cell — **versions 14 and 15 only**, optional, and only on
+  a pull request's `ubuntu-latest` lint cell: for `macos-latest` and
+  `windows-latest`, whether a lint there checks the same code as Linux's
+  (`state: "eligible"`, or `"refused"` with a `reason`). An evidence record's
+  `supplied_by` names the eligible environment whose lint satisfied the cell;
+  it is absent when Linux's own did.
+- `clippy_evidence` on a cell — **versions 14 and 15 only**, optional: the
+  passing evidence that satisfied Clippy on an
+  `ubuntu-latest` lint cell that still executes its companions
+  (`companions_only: true`). An object whose `outcome` is `pass` and whose
+  `package`, `environment`, and `gate` are the cell's own; `supplied_by`, when
+  present, names a native lint the cell's `native_lint` calls eligible.
+- `lint_suppliers[]` — **versions 14 and 15 only**, optional, and
+  only on a pull request: the environment records of the native lints
+  (`macos-latest`, `windows-latest`) the plan schedules nothing for. Never
+  empty, sorted by name, and never naming one of the plan's `environments`.
 - `evidence_rejections[]` — one coded reason per receipt cell that was refused,
   so a reviewer can tell a missing receipt from a rejected one. Optional.
 - `cells[]` — one record per `{package, environment, gate}`, carrying
@@ -213,8 +229,7 @@ own tests or backend.
   ([below](#filter-selectors)). `filter_kind` says why the tests were chosen:
   `test-input` (they read a changed file; L1 on `ubuntu-latest` only) or
   `test-code` (they use changed test code; L1, L2, or browser on any
-  environment; accepted by every reader, written by the planner later:
-  **planned**). Only an exact-tree receipt cell carrying the same filter for
+  environment; only in a pull request's plan). Only an exact-tree receipt cell carrying the same filter for
   the same reason satisfies it, from any host for `test-input` and from the
   cell's own environment for `test-code`
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). Optional;
@@ -315,8 +330,8 @@ are refused.
 
 Versions 14 and 15 are versions 12 and 13 plus the change-aware members:
 `filter_kind` and `selectors`, `input_exclusions` and `input_additions`,
-`reductions`, `reduced_packages`, `restored`, `native_lint`, and
-`supplied_by`. An earlier generation that carries one is refused:
+`reductions`, `reduced_packages`, `restored`, `native_lint`, `supplied_by`,
+`clippy_evidence`, and `lint_suppliers`. An earlier generation that carries one is refused:
 
 ```text
 malformed-receipt: resolved plan version 12: package beta carries input_exclusions, which no version before 14 defines
@@ -653,6 +668,33 @@ the covered cells scheduled for everyone else. A collection over 256 KiB is
 refused. Today the hook and `cross-check.sh` publish `hook`-kind observations
 built from their version-2 receipts; the `rig`, `hosted`, and `seed` kinds
 require proof those producers do not yet write.
+
+### Version 4: command records
+
+A version-4 collection is a version-3 one plus a required `commands` list, for
+the lint and check runs recorded at the same commit. It exists only as a Git
+note; everywhere else a collection is version 3. The pre-push hook writes one
+when it recorded a lint; a note without a command record stays version 3. When
+the lints would push a note past its size limit, they are left out and the
+test results are still published.
+
+```json
+{"schema_version": 4, "environment": "macos-latest", "head": "…", "tree": "…",
+ "observations": [],
+ "commands": [{"observation": {"observation_id": "…"}, "proof": {}, "members": {"stdout.log": "…"}}]}
+```
+
+| Field of a command record | Meaning |
+|---|---|
+| `observation` | A [command observation](../../../evidence-client/docs/contracts.md): one lint or check run. Its environment, head, and tree are the note's. |
+| `proof` | The attempt proof of that same run. |
+| `members` | The files those two cite, as name to UTF-8 text. Never empty. |
+
+`commands` may be empty, is sorted by `observation_id`, and never repeats one.
+The whole note is at most 1 MiB. `schema.validate_command_collection` judges the
+shape; `evidence_client::contracts::parse_note_collection` also reads each
+observation and proof and refuses a pair that disagrees. A note with one bad
+record is refused whole.
 
 ## Scope receipt
 

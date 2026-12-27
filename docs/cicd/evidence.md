@@ -232,12 +232,49 @@ commands above rather than inferring it from a green build. See
 [activating the attempt-proof generations](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations)
 and the [rollout order](schema-versions.md#attempt-proof-generations-and-their-rollout).
 
-Current limitations of the attempt-proof path:
+## A lint you already ran
 
-- Lint and check results are proved only by hosted CI. The hook records no
-  lint or check observation, because the public inbox admits a command
-  observation only from the hosted `ci.yml` workflow; a local label would
-  make the whole submission invalid.
+`just _lint` runs Clippy, and so does CI's Linux lint. When you push, the
+pre-push hook records the lints it ran, and CI can use a passing one in place
+of its own. You do nothing extra.
+
+A lint on Linux can always be used. A lint on a Mac or on Windows can be used
+only on a pull request, and only for a package whose code is the same on both
+systems. `just lint-portability` says which packages those are.
+
+`just ci-local --plan` prints what a recorded lint satisfied, and the run
+report on GitHub uses the same words:
+
+```text
+Linux lint satisfied by a recorded lint
+  alpha: lint satisfied by macos-latest (local)
+  beta: lint satisfied by ubuntu-latest (local); still to run: archive-path-guard
+```
+
+```mermaid
+flowchart TD
+    A["just _lint passes on your machine"] --> B{"Which system?"}
+    B -->|Linux| D
+    B -->|macOS or Windows| C{"Pull request, and the<br/>package is portable?"}
+    C -->|no| R["CI runs the Linux lint"]
+    C -->|yes| D{"Same code, compiler,<br/>flags, and features?"}
+    D -->|no| R
+    D -->|yes| E["CI skips Clippy and runs<br/>only the cell's other checks"]
+```
+
+| Situation | What CI does |
+| --- | --- |
+| your lint failed | runs it. A newer failure also cancels an older pass |
+| `beta` has `#[cfg(target_os = "linux")]` code and you lint on a Mac | runs it; the plan names the file and condition |
+| the lint cell also runs the archive-path guard or a script syntax check | runs those checks, without Clippy |
+| the evidence authority is `paused` | runs it |
+| you merge a pull request whose Linux lint came from a Mac | the push to `main` lints that package on Linux |
+
+The record always says where the lint really ran. A Mac's lint never counts as
+Linux's own, for a push, a full run, or a release.
+
+Every test already proved means there is no receipt to publish. While the
+authority is `notes`, such a push records no lint, and CI runs it.
 
 ## Worked examples
 
@@ -436,8 +473,8 @@ runs is recorded as a command observation whose run is the capture session
 for lint `-D warnings`). Each planned companion suite of an executed cell
 runs too, and its outcome is part of the cell's proof. A cell whose
 companion suite did not run or did not pass here stays unproved, and CI
-runs it. A lint that passed whose companions did not pass is not recorded
-at all.
+runs it. A lint is the exception: if Clippy passed and a companion suite did
+not, CI runs only that suite.
 
 Commit, then run `just ci-local` or push (or rerun `just cross-check`) to
 produce evidence CI can reuse.

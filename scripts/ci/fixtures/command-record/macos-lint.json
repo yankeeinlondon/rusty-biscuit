@@ -1,0 +1,262 @@
+{
+  "plan": {
+    "cells": [
+      {
+        "environment": "ubuntu-latest",
+        "execution": "execute",
+        "gate": "lint",
+        "native_lint": {
+          "macos-latest": {
+            "state": "eligible"
+          },
+          "windows-latest": {
+            "reason": "alpha compiles build.rs",
+            "state": "refused"
+          }
+        },
+        "package": "alpha",
+        "reusable": true,
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      }
+    ],
+    "environments": [
+      {
+        "build": {
+          "archive_format": "tar.zst",
+          "cargo_config": [],
+          "executes": [
+            "ubuntu-latest"
+          ],
+          "host": "x86_64-unknown-linux-gnu",
+          "linker": "cc",
+          "nextest": "latest",
+          "profile": "test",
+          "runtime": {
+            "arch": "x86_64"
+          },
+          "rustflags": "",
+          "target": "x86_64-unknown-linux-gnu"
+        },
+        "capabilities": {
+          "archive_only": false
+        },
+        "events": [
+          "push"
+        ],
+        "name": "ubuntu-latest",
+        "native_key": "ubuntu-latest",
+        "runner": "ubuntu-latest"
+      },
+      {
+        "build": {
+          "archive_format": "tar.zst",
+          "cargo_config": [],
+          "executes": [
+            "windows-latest"
+          ],
+          "host": "x86_64-pc-windows-msvc",
+          "linker": "link.exe",
+          "nextest": "latest",
+          "profile": "test",
+          "runtime": {
+            "arch": "x86_64"
+          },
+          "rustflags": "",
+          "target": "x86_64-pc-windows-msvc"
+        },
+        "capabilities": {
+          "archive_only": false
+        },
+        "events": [
+          "push"
+        ],
+        "name": "windows-latest",
+        "native_key": "windows-latest",
+        "runner": "windows-latest"
+      },
+      {
+        "build": {
+          "archive_format": "tar.zst",
+          "cargo_config": [],
+          "executes": [
+            "macos-latest"
+          ],
+          "host": "aarch64-apple-darwin",
+          "linker": "cc",
+          "nextest": "latest",
+          "profile": "test",
+          "runtime": {
+            "arch": "aarch64"
+          },
+          "rustflags": "",
+          "target": "aarch64-apple-darwin"
+        },
+        "capabilities": {
+          "archive_only": false
+        },
+        "events": [
+          "push"
+        ],
+        "name": "macos-latest",
+        "native_key": "macos-latest",
+        "runner": "macos-latest"
+      },
+      {
+        "build": {
+          "nextest": "latest",
+          "runtime": {
+            "arch": "x86_64"
+          }
+        },
+        "capabilities": {
+          "archive_only": true
+        },
+        "events": [
+          "push"
+        ],
+        "name": "wsl2-ubuntu",
+        "native_key": "ubuntu-latest",
+        "runner": "wsl2-ubuntu"
+      }
+    ],
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "packages": [
+      {
+        "check_args": "-p alpha",
+        "package": "alpha"
+      }
+    ],
+    "rust_toolchain": "1.98.1",
+    "schema_version": 14
+  },
+  "record": {
+    "members": {
+      "completion.json": "{\"attempt\":1,\"complete\":true,\"environment\":\"macos-latest\",\"gate\":\"lint\",\"head\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"package\":\"alpha\",\"reports\":[],\"run\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"schema_version\":1}",
+      "status.json": "{\"environment\":\"macos-latest\",\"job\":\"lint\",\"package\":\"alpha\",\"result\":\"success\"}"
+    },
+    "observation": {
+      "completion": {
+        "bytes": 245,
+        "reference": "completion.json",
+        "sha256": "b488a050a082e3d9ffc8f123704e4de7fac3ecbde5b8e52745b5be3a2a7689a1"
+      },
+      "environment": "macos-latest",
+      "gate": "lint",
+      "gate_input_identity": "deadbeefcafe",
+      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "invocation": {
+        "command": "lint",
+        "companions": [],
+        "dependents": [],
+        "target_kinds": [
+          "lib",
+          "test"
+        ]
+      },
+      "kind": "command_observation",
+      "observation_id": "a4bab6cbf000e43036ba9a720f4326d03f31ef3fb88fbe8d08951c3bf969e763",
+      "outcome": "pass",
+      "package": "alpha",
+      "repository_id": 1131837348,
+      "run": {
+        "attempt": 1,
+        "run_id": "1111111111111111111111111111111111111111111111111111111111111111",
+        "workflow": "local:capture"
+      },
+      "schema_version": 1,
+      "status": {
+        "bytes": 80,
+        "reference": "status.json",
+        "sha256": "3a8f8d9259e062ec915d22eddbc40b7553c8330754eff88ae8dac7bf9733c332"
+      },
+      "tree": "cccccccccccccccccccccccccccccccccccccccc"
+    },
+    "proof": {
+      "binding": {
+        "cell": {
+          "environment": "macos-latest",
+          "gate": "lint",
+          "package": "alpha"
+        },
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "original": {
+          "run": {
+            "attempt": 1,
+            "run_id": "1111111111111111111111111111111111111111111111111111111111111111",
+            "workflow": "local:capture"
+          }
+        },
+        "tree": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "checkout": {
+        "after": {
+          "head": "pass",
+          "ignored": "pass",
+          "index": "pass",
+          "tracked": "pass",
+          "tree": "pass",
+          "untracked": "pass"
+        },
+        "before": {
+          "head": "pass",
+          "ignored": "pass",
+          "index": "pass",
+          "tracked": "pass",
+          "tree": "pass",
+          "untracked": "pass"
+        },
+        "isolation": "private-snapshot"
+      },
+      "coverage": {
+        "backends": [],
+        "companions": [],
+        "references": [],
+        "selection": {
+          "argv": [
+            "just",
+            "_lint",
+            "alpha"
+          ],
+          "kind": "command",
+          "target_kinds": [
+            "lib",
+            "test"
+          ]
+        }
+      },
+      "execution": {
+        "build": {
+          "config_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "features": [],
+          "flags": [
+            "-D",
+            "warnings"
+          ],
+          "linker": "cc",
+          "profile": "dev"
+        },
+        "mode": "native",
+        "platform": {
+          "architecture": "aarch64",
+          "os": "macos",
+          "target": "aarch64-apple-darwin",
+          "wsl2": false
+        },
+        "tools": {
+          "others": [
+            {
+              "name": "just",
+              "version": "1.40.0"
+            }
+          ],
+          "rust": "1.98.1"
+        }
+      },
+      "kind": "attempt_proof",
+      "schema_version": 1
+    }
+  }
+}
