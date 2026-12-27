@@ -1,0 +1,185 @@
+set dotenv-load
+set positional-arguments
+# set allow-duplicate-recipes
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+import "../just/skills.just"
+
+BOLD := '\033[1m'
+DIM := '\033[2m'
+ITALIC := '\033[3m'
+RESET := '\033[0m'
+RED := '\033[31m'
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo "MQTT Library, CLI, Daemon & MCP Server"
+    echo "======================================"
+    echo
+    just --list | grep -v 'default'
+
+# build the library and all three binaries
+build *args="":
+    @just _build observed-mqtt "MQTT Library" --features engine {{args}}
+    @just _build observed-mqtt-cli "MQTT CLI" {{args}}
+    @just _build observed-mqtt-daemon "MQTT Daemon" {{args}}
+    @just _build observed-mqtt-mcp "MQTT MCP Server" {{args}}
+
+# --- Canonical lifecycle recipe set ----------------------------------------
+
+# `--features engine` on the library throughout: collection and persistence sit
+# behind it, and the `l1-engine` test binary is not built without it.
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "observed-mqtt --features engine; observed-mqtt-cli; observed-mqtt-daemon; observed-mqtt-mcp"
+
+# test the library and all three binaries
+test *args="":
+    @just _test_all "observed-mqtt --features engine; observed-mqtt-cli; observed-mqtt-daemon; observed-mqtt-mcp" {{args}}
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{args}}
+
+# Run `mqtt` in real terminals (tmux) and check what is on the screen
+test-l2 *args="":
+    @just _test_l2 observed-mqtt-cli --features terminal-tests {{args}}
+
+# not applicable: observed-mqtt has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for observed-mqtt"
+
+# not applicable: observed-mqtt has no browser tests
+test-browser:
+    @echo "test-browser: not applicable for observed-mqtt"
+
+# `MQTT_CONTAINER_ENGINE` selects the engine; `docs/testing.md` has the rest.
+
+# Test the container image with real brokers (skips without a container engine)
+test-real *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    engine="${MQTT_CONTAINER_ENGINE:-docker}"
+    if "${engine}" version >/dev/null 2>&1; then
+        just image runtime mqtt-history:test
+        just image load mqtt-load:test
+    else
+        echo "test-real: '${engine}' is not running, so the container tests skip"
+    fi
+    just _test_real observed-mqtt-daemon "$@"
+
+# Build a stage of the container image from this checkout
+image target="runtime" tag="mqtt-history:local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd ..
+    read -r -a options <<< "${MQTT_CONTAINER_BUILD_ARGS:-}"
+    "${MQTT_CONTAINER_ENGINE:-docker}" build ${options[@]+"${options[@]}"} \
+        -f observed-mqtt/deploy/Dockerfile --target "{{ target }}" -t "{{ tag }}" .
+
+# The load that a release must sustain: 100 messages/s for 10 minutes
+release-check:
+    MQTT_CONTAINERS_REQUIRED=1 MQTT_LOAD_MESSAGES=60000 just test-real --no-capture \
+        real_a_steady_load_is_complete_and_quickly_visible
+
+# Collect for `minutes` with nothing else connected and a broker outage
+soak minutes="480":
+    MQTT_CONTAINERS_REQUIRED=1 MQTT_SOAK_RATE=10 MQTT_SOAK_OUTAGE_SECONDS=60 \
+        MQTT_SOAK_MESSAGES=$(( {{ minutes }} * 600 )) just test-real --no-capture \
+        real_an_outage_of_the_broker_is_accounted_for_message_by_message
+
+# Lint all four packages, then check what the client-only build links
+lint:
+    @just _lint observed-mqtt
+    @just _lint_engine
+    @just _lint observed-mqtt-cli
+    @just _lint_terminal_tests
+    @just _lint observed-mqtt-daemon
+    @just _lint observed-mqtt-mcp
+    @just deps-check
+
+# `_lint` takes no features, so the engine half of the library needs its own pass.
+_lint_engine:
+    @cargo clippy -p observed-mqtt --features engine --all-targets -- -D warnings
+
+# The same for the CLI's terminal tests.
+_lint_terminal_tests:
+    @cargo clippy -p observed-mqtt-cli --features terminal-tests --all-targets -- -D warnings
+
+# Fail when a front end links the engine, or the daemon links a user interface.
+deps-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    status=0
+    check() {
+        local package="$1" forbidden="$2" crates offenders
+        crates=$(cargo tree -p "$package" -e normal,build --prefix none --format '{p}' | awk '{print $1}' | sort -u)
+        offenders=$(grep -E "$forbidden" <<< "$crates" || true)
+        if [ -n "$offenders" ]; then
+            echo -e "{{RED}}deps-check: forbidden crates in the $package graph:{{RESET}}"
+            printf '  %s\n' $offenders
+            status=1
+        else
+            echo "deps-check: $package links nothing forbidden"
+        fi
+    }
+    engine='^(sqlx|sqlx-.*|rusqlite|libsqlite3-sys|rumqttc-.*)$'
+    ui='^(biscuit-terminal|renderable|ratatui|crossterm|winit|wry|tao|gtk|rmcp)$'
+    check observed-mqtt "$engine|$ui"
+    check observed-mqtt-cli "$engine"
+    check observed-mqtt-mcp "$engine|^(biscuit-terminal|renderable)$"
+    check observed-mqtt-daemon "$ui"
+    exit $status
+
+# Criterion benches for topic matching and storage.
+bench *args="":
+    @just _bench observed-mqtt --features engine {{args}}
+
+# Per-package LCOV coverage.
+coverage *args="":
+    @just _coverage observed-mqtt --features engine {{args}}
+    @just _coverage observed-mqtt-cli {{args}}
+    @just _coverage observed-mqtt-daemon {{args}}
+    @just _coverage observed-mqtt-mcp {{args}}
+
+# Doctests for the two packages that have a lib target.
+doctest *args="":
+    @just _doctest observed-mqtt --features engine {{args}}
+    @just _doctest observed-mqtt-daemon {{args}}
+
+# not applicable: observed-mqtt has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for observed-mqtt"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# Publish the caller skill `use-mqtt` into `~/.claude/skills`, or into `dest`
+publish-skills dest="":
+    @just _publish_use_skills "{{ dest }}"
+
+# install the mqtt, mqttd, and mqtt-mcp executables
+install *args="":
+    @just _install cli "MQTT CLI" mqtt {{args}}
+    @just _install daemon "MQTT Daemon" mqttd {{args}}
+    @just _install mcp "MQTT MCP Server" mqtt-mcp {{args}}

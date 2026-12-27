@@ -762,9 +762,9 @@ packages:
             install: false,
             snap: false,
         }
-    mqtt:
+    observed-mqtt:
         {
-            crate: mqtt,
+            crate: observed-mqtt,
             approved: false,
             brew: false,
             uv: false,
@@ -780,9 +780,9 @@ packages:
             install: false,
             snap: false,
         }
-    mqtt-cli:
+    observed-mqtt-cli:
         {
-            crate: mqtt-cli,
+            crate: observed-mqtt-cli,
             approved: false,
             brew: false,
             uv: false,
@@ -798,9 +798,9 @@ packages:
             install: false,
             snap: false,
         }
-    mqtt-daemon:
+    observed-mqtt-daemon:
         {
-            crate: mqtt-daemon,
+            crate: observed-mqtt-daemon,
             approved: false,
             brew: false,
             uv: false,
@@ -816,9 +816,9 @@ packages:
             install: false,
             snap: false,
         }
-    mqtt-mcp:
+    observed-mqtt-mcp:
         {
-            crate: mqtt-mcp,
+            crate: observed-mqtt-mcp,
             approved: false,
             brew: false,
             uv: false,

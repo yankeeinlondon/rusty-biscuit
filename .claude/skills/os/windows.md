@@ -461,7 +461,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   completion it starts a new read that keeps the instance open. The client
   waits forever and the name answers `ERROR_PIPE_BUSY` until the process ends.
   Call `disconnect()` on the waiting instance before dropping it
-  (`impl Drop for Listener` in `mqtt/lib/src/ipc/windows.rs`).
+  (`impl Drop for Listener` in `observed-mqtt/lib/src/ipc/windows.rs`).
 - **A pipe's name lives until its last open instance closes**, so after the
   listener is gone a new client gets `ERROR_PIPE_BUSY`, not `NotFound`, while
   any accepted client is still being served. A Unix socket's name goes with
@@ -1084,7 +1084,7 @@ yourself and ask the kernel who holds it.
   ignoring the tests: `aws-lc` then never runs, in the tests or in the shipped
   program. Turn off the dependency's default TLS feature, pass `ring`
   explicitly to `builder_with_provider`, and use `ring` for `rcgen` and the
-  test server too. `mqtt/lib` does this. `ring` lacks P-521.
+  test server too. `observed-mqtt/lib` does this. `ring` lacks P-521.
 - Ordinary parallel test runs on a 12-thread host are enough load to
   reproduce this. Burner threads are not needed. Match only `Security check
   failure` in cdb logs: `c0000409` also appears in the echoed `sxe` line.

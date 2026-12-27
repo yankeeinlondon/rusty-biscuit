@@ -1,0 +1,149 @@
+---
+source: observed-mqtt/mcp/tests/l1/control.rs
+expression: "serde_json::to_string_pretty(&sorted(tools)).unwrap()"
+---
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Connect a profile that was disconnected, or that waits to try again. Check mqtt_connections to see when it is ready.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "description": "The ID of a configured broker.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile"
+      ],
+      "type": "object"
+    },
+    "name": "mqtt_connect"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Disconnect a profile until mqtt_connect or a restart of the service. Until then nothing is collected from this broker, for anyone.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "description": "The ID of a configured broker.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile"
+      ],
+      "type": "object"
+    },
+    "name": "mqtt_disconnect"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Send one message to a broker, which can make real devices act. Give exactly one of `payload` and `payload_b64`. A retained message needs `confirm_topic`. The result shows what the broker did, not what a device did.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm_topic": {
+          "description": "One exact topic, without wildcards. Required for a retained publish; must equal `topic`.",
+          "minLength": 1,
+          "pattern": "^[^+#]*$",
+          "type": "string"
+        },
+        "payload": {
+          "description": "The payload as text, at most 65536 bytes.",
+          "type": "string"
+        },
+        "payload_b64": {
+          "description": "The payload as base64, at most 65536 bytes once decoded.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "The ID of a configured broker.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "type": "string"
+        },
+        "qos": {
+          "description": "0 unless given: sent once, with no answer from the broker. With 1 the broker acknowledges it. 2 is not allowed.",
+          "enum": [
+            0,
+            1
+          ],
+          "type": "integer"
+        },
+        "retain": {
+          "description": "Have the broker keep the message for later subscribers: false unless given.",
+          "type": "boolean"
+        },
+        "topic": {
+          "description": "One exact topic, without wildcards.",
+          "minLength": 1,
+          "pattern": "^[^+#]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "topic"
+      ],
+      "type": "object"
+    },
+    "name": "mqtt_publish"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Delete the message that a broker keeps for one exact topic. New subscribers no longer receive it. The stored history stays.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "confirm_topic": {
+          "description": "One exact topic, without wildcards. Must equal `topic`.",
+          "minLength": 1,
+          "pattern": "^[^+#]*$",
+          "type": "string"
+        },
+        "profile": {
+          "description": "The ID of a configured broker.",
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "type": "string"
+        },
+        "topic": {
+          "description": "One exact topic, without wildcards.",
+          "minLength": 1,
+          "pattern": "^[^+#]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile",
+        "topic",
+        "confirm_topic"
+      ],
+      "type": "object"
+    },
+    "name": "mqtt_clear_retained"
+  }
+]

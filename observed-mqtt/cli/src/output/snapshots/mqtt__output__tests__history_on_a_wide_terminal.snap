@@ -1,0 +1,24 @@
+---
+source: observed-mqtt/cli/src/output/tests.rs
+expression: history (& columns(120))
+---
+┌────┬─────────────────────────────┬─────────────────────┬─────────────────┬──────┬────────────────────────────────────┐
+│ ID │ Received                    │ Topic               │ Flags           │ Size │ Payload                            │
+├────┼─────────────────────────────┼─────────────────────┼─────────────────┼──────┼────────────────────────────────────┤
+│  5 │ 2026-12-24T02:15:03.100000Z │ zigbee2mqtt/kitchen │ qos 1           │ 80 B │ {"temperature":21.5,"humidity":4 … │
+│  2 │ 2026-12-24T02:15:03.100000Z │ zigbee2mqtt/kitchen │ qos 1, retained │  0 B │ (empty)                            │
+└────┴─────────────────────────────┴─────────────────────┴─────────────────┴──────┴────────────────────────────────────┘
+
+… marks a payload that is only partly shown. To see more, run `mqtt message --profile venice 5`.
+
+Coverage: partial. mqttd was not subscribed to all of this the whole time, so messages may be missing.
+
+Older messages have expired and are not included.
+
+To see when messages may have been missed, run `mqtt gaps --profile venice`.
+
+There is more. Repeat the command with the same options and add:
+
+```text
+--cursor v1.0123456789abcdef
+```

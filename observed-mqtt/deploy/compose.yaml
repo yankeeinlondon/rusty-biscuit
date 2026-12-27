@@ -1,0 +1,45 @@
+# One collector. Before starting it, prepare `config.toml` and `secrets/` beside
+# this file as observed-mqtt/docs/deployment.md describes.
+name: mqtt-history
+
+services:
+  mqtt-history:
+    container_name: mqtt-history
+    image: mqtt-history:local
+    build:
+      context: ../..
+      dockerfile: observed-mqtt/deploy/Dockerfile
+      target: runtime
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 256
+    restart: unless-stopped
+    # Longer than mqttd's own --stop-timeout (20s), or a stop becomes a kill.
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ./config.toml
+        target: /etc/mqtt/config.toml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./secrets
+        target: /run/secrets
+        read_only: true
+        bind: { create_host_path: false }
+      - type: volume
+        source: history
+        target: /data
+      - type: bind
+        source: ./exports
+        target: /exports
+        bind: { create_host_path: false }
+    tmpfs:
+      - /run/mqtt:uid=10001,gid=10001,mode=0700,size=1m
+      - /tmp:uid=10001,gid=10001,mode=0700,size=64m
+
+volumes:
+  history:

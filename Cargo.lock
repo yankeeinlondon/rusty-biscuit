@@ -8985,121 +8985,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mqtt"
-version = "0.1.0"
-dependencies = [
- "async-tungstenite 0.35.0",
- "base64 0.22.1",
- "biscuit-hash",
- "biscuit-test-harness",
- "chrono",
- "criterion",
- "dirs",
- "fs4",
- "futures-util",
- "rcgen",
- "rumqttc-next",
- "rumqttc-v4-next",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sniff",
- "sqlx",
- "subtle",
- "tempfile",
- "test-toolkit",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "toml 1.1.2+spec-1.1.0",
- "tracing",
- "uuid",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "mqtt-cli"
-version = "0.1.0"
-dependencies = [
- "async-tungstenite 0.35.0",
- "base64 0.22.1",
- "biscuit-file",
- "biscuit-terminal",
- "biscuit-test-harness",
- "clap 4.6.1",
- "clap_complete",
- "csv",
- "futures-util",
- "insta",
- "libc",
- "mqtt",
- "mqtt-daemon",
- "rcgen",
- "renderable",
- "serde",
- "serde_json",
- "simplified-schema",
- "tempfile",
- "test-toolkit",
- "tokio",
- "tokio-rustls",
- "unicode-width 0.2.2",
- "uuid",
-]
-
-[[package]]
-name = "mqtt-daemon"
-version = "0.1.0"
-dependencies = [
- "async-tungstenite 0.35.0",
- "biscuit-test-harness",
- "clap 4.6.1",
- "futures-util",
- "mqtt",
- "rcgen",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sqlx",
- "tempfile",
- "test-toolkit",
- "tokio",
- "tokio-rustls",
- "toml 1.1.2+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "mqtt-mcp"
-version = "0.1.0"
-dependencies = [
- "async-tungstenite 0.35.0",
- "base64 0.22.1",
- "biscuit-test-harness",
- "clap 4.6.1",
- "futures-util",
- "insta",
- "jsonschema",
- "mqtt",
- "mqtt-daemon",
- "rcgen",
- "rmcp 3.17.0",
- "serde",
- "serde_json",
- "tempfile",
- "test-toolkit",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
 name = "mqttbytes-core-next"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9859,6 +9744,121 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "observed-mqtt"
+version = "0.1.0"
+dependencies = [
+ "async-tungstenite 0.35.0",
+ "base64 0.22.1",
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "chrono",
+ "criterion",
+ "dirs",
+ "fs4",
+ "futures-util",
+ "rcgen",
+ "rumqttc-next",
+ "rumqttc-v4-next",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sniff",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "test-toolkit",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "toml 1.1.2+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "observed-mqtt-cli"
+version = "0.1.0"
+dependencies = [
+ "async-tungstenite 0.35.0",
+ "base64 0.22.1",
+ "biscuit-file",
+ "biscuit-terminal",
+ "biscuit-test-harness",
+ "clap 4.6.1",
+ "clap_complete",
+ "csv",
+ "futures-util",
+ "insta",
+ "libc",
+ "observed-mqtt",
+ "observed-mqtt-daemon",
+ "rcgen",
+ "renderable",
+ "serde",
+ "serde_json",
+ "simplified-schema",
+ "tempfile",
+ "test-toolkit",
+ "tokio",
+ "tokio-rustls",
+ "unicode-width 0.2.2",
+ "uuid",
+]
+
+[[package]]
+name = "observed-mqtt-daemon"
+version = "0.1.0"
+dependencies = [
+ "async-tungstenite 0.35.0",
+ "biscuit-test-harness",
+ "clap 4.6.1",
+ "futures-util",
+ "observed-mqtt",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sqlx",
+ "tempfile",
+ "test-toolkit",
+ "tokio",
+ "tokio-rustls",
+ "toml 1.1.2+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "observed-mqtt-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-tungstenite 0.35.0",
+ "base64 0.22.1",
+ "biscuit-test-harness",
+ "clap 4.6.1",
+ "futures-util",
+ "insta",
+ "jsonschema",
+ "observed-mqtt",
+ "observed-mqtt-daemon",
+ "rcgen",
+ "rmcp 3.17.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-toolkit",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
