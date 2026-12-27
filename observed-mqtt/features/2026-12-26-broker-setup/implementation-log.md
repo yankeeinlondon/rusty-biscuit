@@ -986,7 +986,9 @@ later run, where the same tests took under 1 s.
 
 - No `schtasks.exe`, and so no `CREATE_NO_WINDOW` on it: see the decisions.
 - The subcommands are in `daemon/src/command.rs`, not in `main.rs`.
-- The outcome of an unknown broker name has no test: see the defects above.
+- Unknown broker names are tested: engine control rejects an unknown profile without consuming its request ID, and setup rejects editing or removing an unknown broker.
+
+  **Correction, 2026-12-27 (review 2):** The earlier statement that this outcome had no test is stale. Verified by reading `a_change_to_an_unknown_profile_is_refused_and_uses_no_id_up` in `lib/tests/l1-engine/control.rs` and `a_broker_is_removed_and_an_unknown_one_is_an_error` in `cli/tests/l1/setup.rs`, then running the current `just test --no-fail-fast` in `observed-mqtt` (642 passed). This correction describes the current implementation; it does not change the specification.
 
 ### Verification
 

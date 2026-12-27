@@ -6,13 +6,13 @@ created: 2026-12-26
 status: finalized-spec
 depends-on: 2026-12-24-mqtt-package-area
 reviewed: true
-reviewed-by: "codex/gpt-6.3-astra"
-reviewed-on: "2026-12-26"
-review-iterations: 0
+reviewed-by: codex/gpt-6.3-astra
+reviewed-on: 2026-12-26
+review-iterations: 2
 clarified: false
 implemented: true
-implemented-by: "claude/opus"
-ready: false
+implemented-by: claude/opus
+ready: true
 needs-rulings: false
 $schema:
     status: |-
@@ -34,6 +34,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+human-review: false
 ---
 
 # Set up brokers once
