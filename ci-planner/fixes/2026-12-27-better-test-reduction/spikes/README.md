@@ -1,4 +1,4 @@
-# What the three spikes mean for test reduction
+# What the five spikes mean for test reduction
 
 **Proceed with formatting detection and per-package impact reporting.
 Keep production test selection advisory.** The experiments found room for
@@ -57,6 +57,45 @@ and the eventual test selection. Track failures outside the proposal,
 unobserved tests, and elapsed time independently. Include full package
 builds and downstream integration tests before proposing enforcement.
 These local experiments did not exercise that boundary.
+
+## Follow-up decisions
+
+### Spike 4 — Reuse normalized syntax across pushes
+
+The [identity experiment](identity-performance.md) supports persistent
+reuse for repeated local pushes. With 2,125 Rust paths, starting empty
+took 5.38 seconds. A fresh process primed only with the oldest revision
+processed the unseen head in 0.34 seconds. Only 49 paths missed the cache.
+An independent repeat took 7.03 seconds cold and 0.62 seconds with the
+oldest revision cached. It also parsed just 49 files. Both runs produced
+identical results across cache modes within each run. These measurements
+cover the isolated prototype. A fresh runner still pays the initial cost.
+
+Share a per-process map first. Test persistent reuse against the
+[current L1 baseline](baseline-v2.md) before choosing storage. Cache
+only the file-local digest by Git blob and normalization version. Decide
+whether each consumer requires raw bytes on each evaluation. Missing,
+incompatible or damaged entries must lead to recomputation. Verify that
+disabling caching yields identical decisions.
+
+### Spike 5 — Require stronger evidence for trait implementations
+
+The [downstream fixture](cross-package-resolution.md) found six observed
+relationships that the search missed **without reporting a gap**, even
+though it found other valid calls to the same methods. This differs from
+the four isolated modules in spike 3. Increasing depth from three to eight
+recovered a deeper call chain and left all six silent misses in place.
+
+For the advisory proposal, widen affected consumers of a changed trait
+implementation until the analyzer can account for implicit operators,
+generic calls and dynamic dispatch. Keep explicit matches for explanation.
+Test the case where a qualified call is found alongside unresolved calls.
+In the fixture, this additional fallback retained every observed relationship.
+It remains unproven across arbitrary packages.
+
+The [two extracted consumer checks](downstream-examples.md) also failed
+after a body-only edit compiled successfully. Trace behavioral consumers
+even when an exported signature stays the same.
 
 ## Reproduction
 

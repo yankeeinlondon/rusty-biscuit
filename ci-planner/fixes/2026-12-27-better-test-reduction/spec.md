@@ -84,7 +84,7 @@ as a historical baseline. Extend the existing analysis paths below.
 
 ## What the local spikes established
 
-The [three experiments](spikes/README.md) guide the design. None measured
+The [five experiments](spikes/README.md) guide the design. None measured
 end-to-end CI savings.
 
 | Experiment | Observation | Design decision |
@@ -519,26 +519,43 @@ Verify locally with paired snapshots and existing replay tools.
 - `docs/dependencies.md` and `evidence-client/docs/dependencies.md`: the new
   dependency on `tree-hugger`.
 
-## Recommended follow-up spikes
+## Follow-up findings and planning decisions
 
-These experiments inform implementation choices. They add no hosted CI
-jobs and do not block starting Phase 1.
+### Phase 1 — Cache normalized Rust inputs
 
-1. **Identity cost and correctness.** Before choosing persistent storage,
-   compare the current identity with in-process reuse across one commit
-   and a sequence of related commits. Include a blob that changes consumers
-   without changing bytes. Verify identical decisions with and without
-   caching. Consider persistent caching only if repeated parsing still
-   accounts for substantial elapsed time.
-2. **Cross-package resolution.** Before choosing how to extend the search,
-   exercise public reexports, private helpers, comparison operators and
-   generic trait calls in real library and consumer pairs. Compare predicted
-   tests against observed downstream execution at depths three and eight.
-   Record silent misses, flagged misses and work retained after fallback.
-   Use the results to choose between deeper traversal and better resolution
-   of specific kinds of calls.
-3. **Historical failures.** Before proposing enforcement, replay failures
-   attributable to code changes against the candidate report. Count missed
-   failing tests by environment and record unavailable evidence separately.
-   If the available runs cannot answer this question, use controlled local
-   changes that cause known tests to fail and label those results separately.
+In the [identity experiment](spikes/identity-performance.md), sharing a map
+across five revisions reduced 10,626 parses to 2,168. With only the oldest
+revision cached on disk, a fresh process parsed 49 of 2,125 paths at the
+new head in 0.34 seconds, down from 5.38 seconds cold. Changing whether a
+consumer read an unchanged blob as text still changed its identity.
+
+Plan for persistent local reuse alongside in-process caching. Key normalized
+digests by blob and normalization version. Recompute on missing, damaged or
+incompatible entries. Benchmark the integrated gate calculation, including
+reader discovery, against the [current L1 baseline](spikes/baseline-v2.md)
+before settling on storage. The prototype measured explicit paths only.
+
+### Phases 2 and 3 — Guard against incomplete trait resolution
+
+The [two-crate experiment](spikes/cross-package-resolution.md) found six
+downstream calls that both depths missed without warning. Adding two
+qualified calls produced valid matches and defeated the empty-result
+fallback. Preserve both versions as a regression case. Widen the advisory
+selection for affected consumers of trait implementation changes until
+the analysis accounts for implicit operators, generic and dynamic dispatch.
+Keep depth three as the default. Increasing depth recovered only a longer
+call chain.
+
+The [extracted consumer checks](spikes/downstream-examples.md) both failed
+after a body edit that still compiled. Trace downstream behavior even when
+the public signature is unchanged. Validate the proposed fallback against
+full packages during Phase 3.
+
+### Before enforcement — Replay historical failures
+
+Before proposing enforcement, replay failures attributable to code changes
+against the candidate report. Count missed failing tests by environment and
+record unavailable evidence separately. If the available runs cannot answer
+this question, use controlled local changes that cause known tests to fail
+and label those results separately. This evaluation needs the improved
+candidate report and does not block planning.
