@@ -1,8 +1,9 @@
-//! Rust tokens, only as fine as route discovery needs.
+//! Rust tokens, only as fine as following routes and finding item macros
+//! needs.
 
 /// A token's place in the source is kept as a byte range and a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub enum Kind {
     /// An identifier or keyword; a raw identifier keeps its `r#`.
     Ident,
     /// A string literal with its prefix and quotes.
@@ -15,7 +16,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Token<'s> {
+pub struct Token<'s> {
     pub kind: Kind,
     pub text: &'s str,
     pub line: usize,
@@ -31,7 +32,7 @@ impl Token<'_> {
 
 /// Tokenize `source` and pair its delimiters. `Err` holds the line of an
 /// unterminated literal or comment, or of an unbalanced delimiter.
-pub(super) fn tokenize(source: &str) -> Result<Vec<Token<'_>>, usize> {
+pub fn tokenize(source: &str) -> Result<Vec<Token<'_>>, usize> {
     let bytes = source.as_bytes();
     let mut tokens: Vec<Token<'_>> = Vec::new();
     let mut open: Vec<usize> = Vec::new();

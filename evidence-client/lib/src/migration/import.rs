@@ -595,7 +595,7 @@ impl Planner<'_> {
 
         for (position, doc) in docs.iter().enumerate() {
             if doc.parsed.observations().is_empty() {
-                records.push(whole(&doc.source, doc.generation, "rejected", "empty: the note holds no observation".to_owned()));
+                records.push(whole(&doc.source, doc.generation, "rejected", "empty: the note holds no test observation".to_owned()));
                 continue;
             }
             for observation in doc.parsed.observations() {

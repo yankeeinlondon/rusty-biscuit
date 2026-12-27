@@ -365,6 +365,21 @@ fn an_incomplete_target_reaches_only_what_it_could_compile() {
     assert_eq!(index.classify("p", "p-other/README.md"), Classification::NotCompiled);
 }
 
+/// Such a cause matters only if the macro is called, which a caller decides.
+#[test]
+fn an_obstacle_written_in_a_macro_says_so() {
+    for (source, expected) in [
+        ("include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));", false),
+        ("mod gone;", false),
+        ("macro_rules! load { ($name:ident) => { mod $name; }; }", true),
+        ("fn write() { quote! { mod gone; }; }", true),
+    ] {
+        let index = index(&package(&[("src/lib.rs", source)]));
+        let incomplete = &index.targets()[0].incomplete;
+        assert!(!incomplete.is_empty() && incomplete.iter().all(|cause| cause.in_macro == expected), "{source}: {incomplete:?}");
+    }
+}
+
 #[test]
 fn an_obstacle_only_tests_compile_says_so() {
     let files = |source: &str| {
@@ -531,6 +546,43 @@ fn an_unresolved_route_in_shipped_code_leaves_its_package_in_doubt() {
     assert_eq!(used(&index, "p/tests/a.rs"), "Unknown");
     assert_eq!(used(&index, "p/src/shipped.rs"), "Shipped", "one known route decides");
     assert_eq!(used(&index, "p/tests/nowhere.rs"), "Unknown", "the file could be what it includes");
+}
+
+/// A document or a fixture is charged only to an include whose written path
+/// names it, or files that end like it; the same doubt covers a Rust file.
+#[test]
+fn a_file_that_is_not_rust_concerns_only_includes_that_could_name_it() {
+    let embedders = |lib: &str, path: &str| -> String {
+        let index = index(&package(&[
+            ("src/lib.rs", lib),
+            ("tests/a.rs", "const A: &str = include_str!(\"../data/a.txt\");\n"),
+            ("data/a.txt", ""),
+            ("data/table.txt", ""),
+            ("README.md", ""),
+        ]));
+        match index.embedders(path).get("p") {
+            None => "none".to_owned(),
+            Some(FileUse::Shipped) => "shipped".to_owned(),
+            Some(FileUse::Unknown(_)) => "maybe shipped".to_owned(),
+            Some(found) => format!("{found:?}").split('(').next().unwrap().to_owned(),
+        }
+    };
+    let ending = "const T: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/table.txt\"));\n";
+    let anything = "const T: &str = include_str!(env!(\"TABLE\"));\n";
+    let source = "include!(concat!(env!(\"OUT_DIR\"), \"/table.rs\"));\n";
+    let known = "const T: &str = include_str!(\"../data/a.txt\");\n";
+    for (lib, path, wanted) in [
+        (ending, "p/data/table.txt", "maybe shipped"),
+        (ending, "p/README.md", "none"),
+        (ending, "p/data/a.txt", "Tests"),
+        (ending, "q/data/table.txt", "none"),
+        (anything, "p/README.md", "none"),
+        (source, "p/README.md", "none"),
+        (source, "p/data/a.txt", "Tests"),
+        (known, "p/data/a.txt", "shipped"),
+    ] {
+        assert_eq!(embedders(lib, path), wanted, "{lib}{path}");
+    }
 }
 
 #[test]

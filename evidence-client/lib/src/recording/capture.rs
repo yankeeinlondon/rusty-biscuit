@@ -135,6 +135,12 @@ fn disk(path: &Path, error: std::io::Error) -> EvidenceError {
     EvidenceError::Unavailable(format!("{}: {error}", path.display()))
 }
 
+/// `<parent>/<name>`, or the first unused `<name>-<n>` beside it.
+fn fresh_directory(parent: &Path, name: &str) -> PathBuf {
+    let numbered = (2..).map(|count: u32| parent.join(format!("{name}-{count}")));
+    std::iter::once(parent.join(name)).chain(numbered).find(|path| path.symlink_metadata().is_err()).expect("an unused name")
+}
+
 /// Writes a new owner-only file.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), EvidenceError> {
     let mut options = std::fs::OpenOptions::new();
@@ -902,6 +908,10 @@ fn sorted_unique(mut references: Vec<SupplementalRef>) -> Vec<SupplementalRef> {
 /// observation ID. Failed, cancelled, and incomplete attempts are recorded
 /// too; none of them can prove a pass.
 ///
+/// A session may be finished again, for example with its commands alone
+/// after its tests were refused: each call copies the bytes it reads into a
+/// directory of its own.
+///
 /// # Errors
 ///
 /// `InvalidInput` for a session that changed or does not exist; an
@@ -1109,7 +1119,7 @@ pub async fn finish(
         references.extend(companion.reports.iter().cloned());
     }
 
-    let members = request.staging.join(MEMBERS_DIR);
+    let members = fresh_directory(&request.staging, MEMBERS_DIR);
     let copies = copy_members(&references, &request.run_root, &members, local).await?;
     let evidence: Vec<CommandEvidence> = commands
         .iter()

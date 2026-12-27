@@ -25,12 +25,21 @@ pub struct Incomplete {
     /// whose path, after a leading `/`, ends with this. `None` when it may
     /// hide source.
     pub embeds: Option<String>,
+    /// The reason is written in a macro's arguments or body, so the target
+    /// has it only if that macro is called and compiles it.
+    pub in_macro: bool,
 }
 
 impl Incomplete {
     /// Whether the file at `path` may be what the reason hides.
     fn may_hide(&self, path: &str) -> bool {
         self.embeds.as_ref().is_none_or(|ending| format!("/{path}").ends_with(ending.as_str()))
+    }
+
+    /// Whether the written path singles out files like the one at `path`,
+    /// rather than leaving every file possible.
+    fn names(&self, path: &str) -> bool {
+        self.embeds.as_ref().is_some_and(|ending| !ending.is_empty()) && self.may_hide(path)
     }
 }
 
@@ -231,7 +240,7 @@ impl RouteIndex {
                         None if tree.crosses_symlink(&visit.path) => "a symlink",
                         None => "no such file at this commit",
                     };
-                    index.incomplete(&visit, 0, None, reason, None);
+                    index.incomplete(&visit, 0, None, reason, None, false);
                     continue;
                 };
                 if visit.requires_test.is_none() {
@@ -241,13 +250,13 @@ impl RouteIndex {
                 index.sources.insert(visit.path.clone());
                 let step = Arc::new(Step { path: visit.path.clone(), from });
                 for obstacle in &facts.obstacles {
-                    index.incomplete(&visit, obstacle.line, obstacle.test.as_ref(), &obstacle.reason, obstacle.embeds.clone());
+                    index.incomplete(&visit, obstacle.line, obstacle.test.as_ref(), &obstacle.reason, obstacle.embeds.clone(), obstacle.in_macro);
                 }
                 for declaration in &facts.declarations {
                     let found = match follow(tree, &directories[visit.target], &visit, declaration) {
                         Ok(found) => found,
                         Err(reason) => {
-                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), &reason, None);
+                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), &reason, None, declaration.in_macro);
                             continue;
                         }
                     };
@@ -258,7 +267,7 @@ impl RouteIndex {
                         }
                         Found::Source(child) if passes_through(&step, &child.path) => {
                             let reason = "a file that includes itself";
-                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), reason, None);
+                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), reason, None, declaration.in_macro);
                         }
                         Found::Source(child) => {
                             if seen.insert(child.clone()) {
@@ -319,7 +328,15 @@ impl RouteIndex {
         Ok(found)
     }
 
-    fn incomplete(&mut self, visit: &Visit, line: usize, test: Option<&String>, reason: &str, embeds: Option<String>) {
+    fn incomplete(
+        &mut self,
+        visit: &Visit,
+        line: usize,
+        test: Option<&String>,
+        reason: &str,
+        embeds: Option<String>,
+        in_macro: bool,
+    ) {
         let target = &mut self.targets[visit.target];
         let test_only = target.kind == TargetKind::Test || visit.requires_test.is_some() || test.is_some();
         target.incomplete.push(Incomplete {
@@ -328,6 +345,7 @@ impl RouteIndex {
             reason: reason.to_owned(),
             test_only,
             embeds,
+            in_macro,
         });
     }
 
@@ -413,6 +431,38 @@ impl RouteIndex {
     /// for a file it could name: one that hides a test build's input leaves
     /// that target's whole test binary as the answer, not the package.
     pub fn file_use(&self, package: &str, path: &str) -> FileUse {
+        let member = self.packages.get(package);
+        let problem = self.workspace_problem.clone().or_else(|| member?.problem.clone());
+        match (self.used(package, path, Incomplete::may_hide), problem) {
+            (used, None) => used,
+            // A known route in a shipped build decides, whatever else is not.
+            (FileUse::Shipped, Some(_)) => FileUse::Shipped,
+            (_, Some(problem)) => FileUse::Unknown(problem),
+        }
+    }
+
+    /// What each package that uses the file at `path` uses it for, when the
+    /// file is not Rust source: an unresolved route counts only when its
+    /// written path names files with this one's ending. One that could name
+    /// anything says nothing about a document or a fixture, and counting it
+    /// would affect its package by every edit in its directory.
+    pub fn embedders(&self, path: &str) -> BTreeMap<&str, FileUse> {
+        let routed = !self.routes(path).is_empty();
+        let doubtful = self.targets.iter().filter(|target| target.incomplete.iter().any(|incomplete| incomplete.names(path)));
+        let doubtful = doubtful.map(|target| target.package.as_str()).filter(|package| routed || self.houses(package, path));
+        let packages: BTreeSet<&str> = self.consumers(path).into_iter().chain(doubtful).collect();
+        packages.into_iter().map(|package| (package, self.used(package, path, Incomplete::names))).collect()
+    }
+
+    /// Whether `path` is in the package's directory, or the package is not a
+    /// member whose directory is known.
+    fn houses(&self, package: &str, path: &str) -> bool {
+        self.packages.get(package).is_none_or(|member| is_under(path, &member.directory))
+    }
+
+    /// What `package` uses `path` for by its known routes and by the
+    /// unresolved ones `counts` admits.
+    fn used(&self, package: &str, path: &str, counts: fn(&Incomplete, &str) -> bool) -> FileUse {
         let mut tests: BTreeMap<usize, Option<String>> = BTreeMap::new();
         for route in self.routes(path).iter().filter(|route| self.targets[route.target].package == package) {
             if !self.is_test_route(route) {
@@ -420,15 +470,10 @@ impl RouteIndex {
             }
             tests.insert(route.target, None);
         }
-        let member = self.packages.get(package);
-        let problem = self.workspace_problem.clone().or_else(|| member?.problem.clone());
-        if let Some(problem) = problem {
-            return FileUse::Unknown(problem);
-        }
-        let reachable = !self.routes(path).is_empty() || member.is_none_or(|member| is_under(path, &member.directory));
+        let reachable = !self.routes(path).is_empty() || self.houses(package, path);
         let own = self.targets.iter().enumerate().filter(|(_, target)| target.package == package);
         for (at, target) in own.filter(|_| reachable) {
-            for incomplete in target.incomplete.iter().filter(|incomplete| incomplete.may_hide(path)) {
+            for incomplete in target.incomplete.iter().filter(|incomplete| counts(incomplete, path)) {
                 if !incomplete.test_only {
                     return FileUse::Unknown(incomplete.to_string());
                 }

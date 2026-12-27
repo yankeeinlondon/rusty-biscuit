@@ -310,12 +310,26 @@ only the ones that passed here, and CI then runs just the others.
 
 | Authority | What the pre-push hook records | Where |
 | --- | --- | --- |
-| `notes` | lints | the commit's Git note, beside its test results |
+| `notes` | lints | the commit's Git note, beside any test results |
 | `r2`, proofs enabled | lints and checks | the bundle it submits |
-| `paused` | nothing | |
+| `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is submitted, and it credits no cell |
 
-Under `notes`, a push whose every test was already proved publishes no receipt,
-and so records no lint either.
+**A lint without a test.** A command observation needs no test receipt. The
+hook records what the run staged:
+
+| The run staged | What is recorded |
+| --- | --- |
+| tests and a lint | both together |
+| a lint alone, because prior evidence covers every test | the lint: a version-4 note with an empty `observations` list, or a bundle with an empty collection |
+| tests the recorder refuses, and a lint | the lint, as above; the hook reports that the tests are not recorded |
+| tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is submitted |
+| the results of a lint cell's maintenance check, and no lint | nothing |
+
+No row invents a test result. A receipt without a cell is invalid, so a run
+without tests writes no receipt at all. A host without `cargo-nextest` can
+record a lint, but not a nextest result, whose proof names the version. To
+record the lint of a run again without its tests, call `capture::finish` a
+second time on the same session with `collection: None`.
 
 `capture::local_companions` turns the companion results a run wrote
 (`companion_suites.py --out`) into one `CompanionOutcome` per planned suite

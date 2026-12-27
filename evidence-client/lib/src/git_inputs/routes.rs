@@ -20,4 +20,5 @@ pub use index::{Classification, FileUse, Incomplete, IndexedTarget, Route, Route
 pub use manifest::{CiFeatures, Dependency, DependencyKind, Package, Target, TargetKind, Workspace};
 pub use predicate::{CfgUse, Predicate, Resolved, TargetFacts, cfg_uses};
 pub use refine::Refinement;
+pub use tokens::{Kind as TokenKind, Token, tokenize};
 pub use tree::{FileKind, GitTreeView, TreeFile, TreeRead, join, parent};

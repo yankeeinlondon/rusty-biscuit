@@ -16,8 +16,8 @@ current one, on any operating system.
 
 The [gate-input identity](input-identity.md) uses both to decide whether two
 commits tested the same thing, and the CI planner writes what the identity
-leaves out into its plan. **Planned:** the planner will also use routes to
-decide what a pull request must run.
+leaves out into its plan. The planner also uses routes to find
+[every package that compiles a changed file](docs/cicd/test-inputs.md#a-file-that-a-package-compiles).
 
 ## Which targets compile a file
 
@@ -109,7 +109,9 @@ includes generated code, none of its test files is reported as `TestOnly`.
 
 To make such a package precise again, write the path as a plain string, or
 declare the module outside the macro. `Incomplete::test_only` tells you
-whether only tests are affected.
+whether only tests are affected, and `Incomplete::in_macro` whether the cause
+is written in a macro, so that it matters only if that macro is called and
+compiles it.
 
 ### What a change to a file affects
 
@@ -130,6 +132,24 @@ For example, a test macro contains
 test file of the package `Unknown`. `file_use` does not, because no Rust file's
 path ends in `.yaml`. Without the final `".yaml"` it would report that test
 binary as `unresolved`.
+
+For a file that is not Rust, such as a document or an image, ask
+`embedders(file)` instead. It answers for every package at once, with only
+those that embed the file or may:
+
+```rust,ignore
+index.embedders("docs/guide.md");
+// {"beta": Shipped}
+```
+
+It is stricter about doubt than `file_use`. An include that cannot be followed
+counts only when its written path ends like the file:
+
+| Include that cannot be followed | `embedders("alpha/data/table.txt")` |
+| --- | --- |
+| `include_str!(concat!(env!("OUT_DIR"), "/table.txt"))` | `alpha` is `Unknown` |
+| `include_str!(env!("TABLE"))` | not listed: it could name any file, so every document would count |
+| `include!(concat!(env!("OUT_DIR"), "/table.rs"))` | not listed: it names a Rust file |
 
 A package's manifest can also show that CI never compiles a target: its
 `required-features` are not all enabled by `[package.metadata.ci.tests]`. Such

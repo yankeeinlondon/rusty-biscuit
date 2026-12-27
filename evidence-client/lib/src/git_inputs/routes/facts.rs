@@ -29,6 +29,8 @@ pub(super) struct Obstacle {
     /// proves that `/` and the file's path end with this (`""` when it proves
     /// nothing). `None` when it may hide source.
     pub embeds: Option<String>,
+    /// Written in a macro's arguments or body.
+    pub in_macro: bool,
 }
 
 /// An inline `mod name { … }` around a declaration.
@@ -67,6 +69,8 @@ pub(super) struct Declaration {
     /// an include beside the file of the outermost call, so the path is only
     /// right while the file itself is not included into another.
     pub from_macro: bool,
+    /// Written in a macro's arguments or body.
+    pub in_macro: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,7 +86,7 @@ pub(super) struct FileFacts {
 pub(super) fn read(bytes: &[u8]) -> FileFacts {
     let mut facts = FileFacts::default();
     let Ok(source) = std::str::from_utf8(bytes) else {
-        facts.obstacles.push(Obstacle { line: 1, reason: "not UTF-8".to_owned(), test: None, embeds: None });
+        facts.obstacles.push(Obstacle { line: 1, reason: "not UTF-8".to_owned(), test: None, embeds: None, in_macro: false });
         return facts;
     };
     match tokenize(source) {
@@ -96,6 +100,7 @@ pub(super) fn read(bytes: &[u8]) -> FileFacts {
                 reason: "unbalanced or unterminated source".to_owned(),
                 test: None,
                 embeds: None,
+                in_macro: false,
             });
         }
     }
@@ -141,7 +146,7 @@ impl<'t, 's> Reader<'t, 's, '_> {
 
     fn hidden(&mut self, at: usize, context: &Context, reason: String, embeds: Option<String>) {
         let line = self.tokens.get(at).map_or(1, |token| token.line);
-        self.facts.obstacles.push(Obstacle { line, reason, test: context.test.clone(), embeds });
+        self.facts.obstacles.push(Obstacle { line, reason, test: context.test.clone(), embeds, in_macro: context.place != Site::Code });
     }
 
     fn is(&self, at: usize, text: &str) -> bool {
@@ -339,6 +344,7 @@ impl<'t, 's> Reader<'t, 's, '_> {
             inside: self.inside.clone(),
             test: context.test.clone(),
             from_macro: context.place == Site::Definition,
+            in_macro: context.place != Site::Code,
         });
     }
 

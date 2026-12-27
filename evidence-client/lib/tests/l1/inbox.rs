@@ -2757,6 +2757,97 @@ mod maintenance {
         ingested_qualifies(&fixture, submission, Shape::CompanionOnly, writes);
     }
 
+    /// A hook run whose only work was a lint: the bundle holds an empty
+    /// collection and one command, the inbox admits it as retry reads it back
+    /// from disk, and ingestion stores a record that satisfies the lint.
+    #[test]
+    fn a_bundle_of_a_lint_alone_is_submitted_ingested_and_qualifies() {
+        use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
+        use evidence_client::inbox::prepare_with_listings;
+        use evidence_client::keys::branch_digest;
+        use evidence_client::pending::PendingStore;
+        use evidence_client::qualification::{Plan, evaluate_sources, persist_inbox};
+        use evidence_client::recording::NativeFiles;
+        use evidence_client::recording::capture::{self, ActualBuild, AttemptOutcome, BeginRequest, FinishRequest, ProofWrites};
+        use evidence_client::recording::public_staging::{PublicListings, load_listings};
+
+        let fixture = fixture();
+        let (head, tree) = (fixture.manifest.source.head.clone(), fixture.manifest.source.tree.clone());
+        let context = RepositoryContext::rusty_biscuit();
+        let cell = CellKey { gate: "lint".to_owned(), ..fixture.manifest.cells[0].cell.clone() };
+        let mut plan = hook_plan(UBUNTU, &head, Shape::Cargo, Writes::Active);
+        for pointer in ["/cells/0", "/reporting_requirements/0"] {
+            plan.pointer_mut(pointer).unwrap()["gate"] = json!("lint");
+        }
+        plan["cells"][0].as_object_mut().unwrap().remove("profile");
+        let coverage = &mut plan["reporting_requirements"][0]["coverage"];
+        coverage["mode"] = json!("native");
+        coverage.as_object_mut().unwrap().remove("profile");
+        let plan_bytes = serde_json::to_vec(&plan).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = Clean(head.clone(), tree);
+        let begin = BeginRequest {
+            plan: plan_bytes.clone(), native_environment: None, cells: vec![cell.clone()], mode: ExecutionMode::Native,
+            checkout: temp.path().join("checkout"), isolation: Isolation::DisposableCheckout, predecessors: Vec::new(),
+            filters: BTreeMap::new(), features: None, outputs: vec!["target".into()], staging: temp.path().join("staging"),
+        };
+        std::fs::create_dir_all(&begin.checkout).unwrap();
+        let session = capture::begin(&begin, &checkout, &Linux).unwrap();
+        let status = json!({"package": "queue", "job": "lint", "environment": UBUNTU, "result": "success"}).to_string();
+        let completion = json!({
+            "schema_version": 1, "package": "queue", "environment": UBUNTU, "gate": "lint", "complete": true,
+            "head": head.0, "run": session.id(), "attempt": 1, "reports": [],
+        }).to_string();
+        let build = ActualBuild {
+            target: "x86_64-unknown-linux-gnu".into(), profile: "dev".into(), flags: vec!["-D".into(), "warnings".into()],
+            config_sha256: capture::cargo_config_identity(&evidence_client::canonical::Json::Array(Vec::new())).unwrap(),
+            linker: "cc".into(),
+        };
+        let local = ready(capture::local_command(
+            &session, &context, &fixture.git, &cell, status.as_bytes(), Some(completion.as_bytes()),
+            crate::execution::planned_argv(&cell), Some(build.clone()),
+        )).unwrap();
+        let run_root = temp.path().join("public");
+        for (name, bytes) in &local.members {
+            let path = run_root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let request = FinishRequest {
+            staging: session.staging().to_path_buf(), session: session.id().to_owned(), context: context.clone(),
+            scope: evidence_client::Scope::Branch { digest: branch_digest(fixture.manifest.source.repository_id, "unpushed") },
+            reference: "refs/heads/unpushed".to_owned(), collection: None, commands: vec![local.capture], run_root,
+            outcome: AttemptOutcome::Completed,
+            // The host has no nextest.
+            tools: Tools { rust: Some(crate::execution::TOOLCHAIN.to_owned()), nextest: None, others: Vec::new() },
+            build, archive: None, companions: Vec::new(), retried: Vec::new(), writes: ProofWrites::AttemptProof,
+        };
+        let pending = PendingStore::open(&temp.path().join("evidence"), &context).unwrap();
+        let finish = || ready(capture::finish(&request, &checkout, &fixture.git, &NativeFiles, &pending)).unwrap();
+        let finished = finish();
+        assert!(finished.reusable, "{:?}", finished.unproved);
+        assert_eq!(finish().bundle.id(), finished.bundle.id(), "a session may be finished again");
+
+        let [bundle] = pending.bundles().unwrap().try_into().expect("one bundle, as `inbox submit` finds it");
+        let listings = load_listings(&bundle).unwrap();
+        assert_eq!(listings, PublicListings::default());
+        let submission = ready(prepare_with_listings(&fixture.git, &bundle, &listings)).expect("the inbox admits a lint alone");
+        assert!(submission.manifest().cells.iter().all(|bound| bound.cell == cell), "{:?}", submission.manifest().cells);
+
+        let legacy = decision_request(head.clone(), None);
+        let store = crate::common::memory::MemoryStore::new();
+        ready(persist_inbox(legacy.context(), &store, legacy.scope(), &crate::provenance::verify_fixture_inbox(submission)))
+            .expect("ingestion stores the command");
+        let request = evidence_client::VerificationRequest::every_cell(
+            legacy.context().clone(), legacy.scope().clone(), head.clone(), Plan::from_bytes(&plan_bytes, "plan").unwrap(),
+        ).unwrap();
+        let result = ready(evaluate_sources(
+            request.context(), &fixture.git, &SourceForge::at(Some(head)), Some(&store as &dyn evidence_client::ObjectStore), &request, None,
+        )).unwrap();
+        let accepted: Vec<_> = result.accepted().map(|decision| decision.cell.clone()).collect();
+        assert_eq!(accepted, [cell], "{result:#?}");
+    }
+
     /// The submission's only observation.
     fn hook_observation(submission: &evidence_client::inbox::ValidatedSubmission) -> Value {
         let manifest = submission.manifest();
