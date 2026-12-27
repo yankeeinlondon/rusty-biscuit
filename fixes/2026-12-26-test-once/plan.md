@@ -1,0 +1,154 @@
+---
+kind: plan
+total-phases: 6
+created: 2026-12-27
+status: planned
+spec: 2026-12-26-test-once/spec.md
+---
+
+# Plan: test once
+
+Each phase leaves the branch passing, and is built and tested locally. Nothing
+reaches `main` until Phase 6, because a merge before then still tests nearly
+every package on Windows and WSL2.
+
+## The design in four rules
+
+1. **One list per commit.** The pushing machine writes the list for a commit to
+   Cloudflare under that commit's ID. Everyone else reads it by commit.
+2. **An entry is `{package, test type, tests}`, required on each system.** A
+   system's own column says only what it can host: run, known gap, or, for
+   WSL2's lint and compile checks, answered by Linux.
+3. **An entry is closed on a system by a qualifying pass** for its inputs as
+   they landed on `main`, or at any later commit of `main`. A later pull
+   request that edits one test therefore does not reopen the whole suites
+   earlier pull requests passed. An entry reopens only when its landed inputs
+   differ from the tested ones, which needs another pull request to have
+   merged first.
+4. **Open work is derived, never recorded.** It is every entry of every list
+   that landed since a system was last complete, less the closed ones. A
+   failure, a canceled job, or a superseded run leaves an entry open with no
+   bookkeeping. This reuses the stored per-system "last complete" commit
+   (coverage anchors), without their fallback to every package.
+
+## Phase 1: the same list for every system
+
+*Owner: `ci-planner`.*
+
+- Plan all four systems on every pull request comparison, whatever the event.
+  The event decides only which open entries a run starts.
+- Replace the Linux-only constants in `ci-planner/lib/src/tables.rs`
+  (`LINT_ENVIRONMENT`, `CHECK_ENVIRONMENT`, `DEPENDENTS_ENVIRONMENT`,
+  `TEST_INPUT_ENVIRONMENT`) with the systems that can host each check, read
+  from `.github/ci/environments.json` (`cargo_toolchain`, `archive_only`).
+- Give WSL2's lint and compile checks the state "answered by Linux".
+- Apply the same test selection to all four systems. Remove what restores whole
+  suites after a merge: `reduced_packages`, `lint_packages`, `--proven-event`,
+  `--whole-run-proof`, and the unnarrowed deferred cells.
+- Keep repository-wide script checks (the archive-path guard, `sync-recipe`)
+  once, on Linux. They test the repository, not a package on a system.
+- Remove the credit of one system's lint for another (`native_lint`,
+  `supplied_by`): each system now has its own.
+- New plan version, its validators in Rust and Python, and the frozen contract.
+
+**Proof:** #170 replayed gives 22 packages on each system. The worked example
+gives `claudine-gen` the same one test on all four.
+
+## Phase 2: Cloudflare accepts and answers quickly
+
+*Owner: `evidence-client`.*
+
+- Record a normal Mac push: store results that are not on the list, and never
+  let them close an entry. Test with a captured real push.
+- Look up results by listing once, then fetching only matches in parallel.
+- Write directly from any machine that holds the writer key. Without the key,
+  say which one is missing and how to add it.
+- Store and read a list by commit. Two different lists for one commit are an
+  error that names both.
+- Let a pass of selected tests qualify on another commit when its inputs are
+  unchanged, as whole suites already do. Today it needs the exact same files.
+- Correct the Cloudflare token named in `evidence-client/docs/operations.md`.
+
+**Proof:** a live test against the bucket under a test prefix: a real push
+stored, then read back in under 5 seconds.
+
+## Phase 3: the push computes, runs, and stores the list
+
+*Owner: `scripts/ci-push`, `just/ci-local.just`.*
+
+- The hook computes the list once, stores it, runs this system's open entries
+  (now with lint and compile checks), and stores each result.
+- A push whose list or results cannot be stored fails with the reason. It does
+  not go out without a list.
+- `just test-evidence` reads the stored list, or computes one for uncommitted
+  work and says so. Remove its correction for narrowed Windows and WSL2 suites:
+  the lists no longer differ.
+- Keep "run a stored list's open entries here" callable by commit. Chained
+  evidence needs only that plus a command, which follows this fix.
+
+**Proof:** on a temporary repository, one push computes one list, and a second
+push of the same commit runs nothing.
+
+## Phase 4: GitHub reads the list and computes nothing
+
+*Owner: `.github/workflows/ci.yml` and its helpers.*
+
+- A pull request reads the list for its head commit and starts the open Linux
+  and macOS entries. No list fails at once, naming the command that makes one.
+- A push to `main` finds each pull request that landed (the merge verification
+  in `evidence-client promote` already does this), reads their lists, and
+  starts the open Windows and WSL2 entries, plus any entry left open by an
+  earlier run.
+- Build only what the started entries need.
+- Build `evidence-client` from the checkout until a release is pinned, as
+  `ci-planner` already is.
+- Remove planning from the `scope` and `promote` jobs. `mode: full` remains the
+  only way to test everything.
+
+**Proof:** workflow contract tests, plus the script behind each job run locally
+against stored lists for every row of the spec's "Done when".
+
+## Phase 5: remove what this replaces
+
+- The whole-run receipt (`scripts/ci/reuse_validation.py`), evidence in Git
+  notes, and the full-recovery path that plans every package.
+- `just ci-seed` becomes "run the open entries of `main` on this machine".
+- Update `docs/topics/ci-cd.md`, `docs/cicd/`, both packages' docs, the
+  `rust-devops` and `os` skills, and `CLAUDE.md`.
+
+**Proof:** the full local suites of every changed package on all four systems.
+
+## Phase 6: switch on (each step needs the author's OK)
+
+1. Add the bucket's read key to GitHub, and complete the writer settings in the
+   `evidence-operator` environment.
+2. Store #170's 22 packages as `main`'s first open list, for Windows and WSL2.
+3. Open the pull request that carries this fix and changes the authority from
+   `notes` to `r2`. The authority is read from `main`, so the first pull
+   request still runs under the old rules; the merge is the first run under
+   the new ones.
+4. Watch that merge. It must start only #170's list and this fix's own.
+
+## What #170 would have cost
+
+Counted from its real plan: 22 packages, 8 with a compile check, 5 with
+terminal tests, 1 with browser tests.
+
+| | What ran | Under this plan |
+| --- | --- | --- |
+| Windows after the merge | 76 packages | 22 packages: 22 unit suites, 22 lints, 8 compile checks |
+| WSL2 after the merge | 73 packages built | 22 unit suites |
+| Linux after the merge | builds for WSL2 only | the same, for 22 packages |
+
+## Risks
+
+- **Linux build disk and time.** WSL2's tests are still built on Linux. 22
+  packages should fit where 73 did not; Phase 6 measures it.
+- **Windows lint has never run in CI.** The first runs will report warnings
+  nobody has seen. Run it on the Windows machine during Phase 1 and fix them
+  before Phase 6.
+- **The pushing machine does more**: lint and compile checks for every listed
+  package, on top of its tests.
+- **A missed test stays missed.** With no full rerun after a merge, a
+  test-only change that breaks a test the search did not find is caught only
+  when that package next changes.
