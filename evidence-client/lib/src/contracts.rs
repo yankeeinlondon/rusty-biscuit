@@ -25,6 +25,7 @@ mod attachment;
 mod attempt_proof;
 mod cell_record;
 mod command;
+mod command_record;
 mod cutover_state;
 mod document;
 mod maintenance;
@@ -64,6 +65,9 @@ pub use command::{
     ArtifactRef, COMMAND_GATES, CommandGroup, CommandObservation, CommandObservationBody,
     CommandRun, Companion, Invocation, command_artifact_problems,
 };
+pub use command_record::{
+    COMMAND_COLLECTION_SCHEMA_VERSION, COMMAND_COLLECTION_SIZE_LIMIT, CommandRecord, parse_note_collection,
+};
 pub use document::{
     CONTROL_DOCUMENT_LIMIT, Document, DocumentError, Fields, RECORD_SIZE_LIMIT, array, count,
     git_object, hex_identity, nested, one_of, positive, sha256, sorted_strings, string,
@@ -100,7 +104,8 @@ pub struct Generation {
 /// 13 plus the change-aware members: `filter_kind` and `selectors` beside a
 /// `test_filter`, `input_exclusions` and `input_additions` beside
 /// `input_paths`, `reductions`, `reduced_packages`, `restored`,
-/// `native_lint`, and an evidence record's `supplied_by`.
+/// `lint_suppliers`, a lint cell's `native_lint` and `clippy_evidence`, and
+/// an evidence record's `supplied_by`.
 pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 14;
 
 /// The plan generation that carries the reporting facts

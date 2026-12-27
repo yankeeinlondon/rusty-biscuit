@@ -160,7 +160,7 @@ full history.
 | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
-| `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
+| `environments`, `reporting_environments`, `lint_suppliers` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
 | `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 11) |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
@@ -413,7 +413,8 @@ A recorded pass may carry an *attempt proof*: the checkout isolation, the
 execution mode, platform, tools, and build settings, and the coverage the
 attempt ran. The proof is compared with the plan, never with the producer's
 name. The environment's contract comes from the plan's `environments` and
-`reporting_environments` records (`environments.json` version 3): whether
+`reporting_environments` records, then its `lint_suppliers` records
+(`environments.json` version 3; the first record of a name wins): whether
 it runs only archives (`capabilities.archive_only`), and the build target,
 profile, `rustflags`, `cargo_config`, linker, nextest version, and
 architecture of the record named by its `native_key`. A proof records the
@@ -604,15 +605,17 @@ the planner prefers a reusable whole-tier result before it narrows a cell.
 | a narrowed cell | accepted only through exact-tree evidence of the same filter and kind; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
 
-A version-11 plan's lint and check cells are decided here in full, whatever
-their `reusable` flag says:
+A reporting plan's lint and check cells (version 11, 13, or 15), and a
+version-14 plan's lint cells, are decided here in full, whatever their
+`reusable` flag says:
 
 | Cell | Decision |
 | --- | --- |
-| a lint running `archive-path-guard` (even as its only companion) | `Missing` with `not-reusable`: the scan always runs |
+| a lint that runs only companion suites, such as a lone `archive-path-guard` scan | `Missing` with `not-reusable`: those suites always run |
 | a check that compiles dependents | `Missing` with `not-reusable` |
 | a lint or check with a qualifying command failure, or a pass and failure nothing orders | `Rejected`; no L1 substitutes for it |
 | a lint or check with a passing command observation that qualifies for scheduling | `Accepted`; the entry says `covered_by: command` and carries no test counts |
+| a lint whose Clippy is proved and one of whose companion suites is not | `Missing`, with an entry whose `outcome` is `command-pass` and whose `remaining_companions` names those suites; the planner keeps the cell for them alone. `archive-path-guard` and maintenance checks are always among them |
 | any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1's attempt proof says it compiled natively; an L1 that ran from an archive compiled nothing, and one without a proof proves no compilation (`check-not-covered`) |
 | any other lint | `Missing` with `missing-receipt` |
 
@@ -719,7 +722,7 @@ working.
 | `malformed-record` | an index or record in the bucket exists and does not validate |
 | `not-reusable` | the plan says evidence never stands in for this cell |
 | `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
-| `missing-receipt` | (a version-11 lint) no qualifying passing command evidence |
+| `missing-receipt` | (a lint) no qualifying passing command evidence |
 | `command-invocation-mismatch` | a command observation ran another invocation than the plan cell's |
 | `command-proof-missing` | a passing command observation lacks its original status or completion record, or they do not match it |
 | `narrowed-mismatch` | the accepted evidence is of another selection: another filter, the same filter of another kind, or narrowed evidence for a full tier |
@@ -815,7 +818,7 @@ command was proven at a head, under one of two policies:
 | Policy | Used by | A pass must also |
 | --- | --- | --- |
 | `CommandPolicy::Release` | release readiness | nothing more; a check that compiles dependents proves only the exact head and its exact dependent list |
-| `CommandPolicy::Scheduling` | version-11 reuse | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
+| `CommandPolicy::Scheduling` | deciding what CI skips | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
 
 A command observation qualifies for a plan cell when all of these hold:
 
@@ -831,6 +834,15 @@ A command observation qualifies for a plan cell when all of these hold:
   both match the observation's digests and name its cell and run
   (`command-proof-missing` otherwise).
 
+For scheduling, the attempt proof is then compared with the plan setting by
+setting. A lint of the right package run with one other flag, feature, target
+kind, profile, compiler, or build wrapper setting is refused, and the reason
+names the setting. For a lint run without `-D warnings`:
+
+```text
+execution-build: … built with flags [], and a planned lint on ubuntu-latest builds with ["-D", "warnings"]
+```
+
 A failure needs no artifacts and stays visible as `failed-cell`. Attempts
 are ordered as test observations are: a retry link within one run, a later
 attempt of the same hosted workflow run, or Git ancestry. The decision is `Accepted` only when every surviving observation
@@ -840,6 +852,35 @@ is a fully proven pass.
 let decision =
     resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git, CommandPolicy::Release).await?;
 ```
+
+### Lints from another environment
+
+CI lints on Linux only. On a pull request, a lint from macOS or Windows can
+stand for it when both systems compile the same code. Three things must hold:
+
+1. the plan is a pull request's, of version 14 or 15;
+2. the Linux lint cell's `native_lint` calls that environment `eligible`
+   ([how the planner decides](ci-planner/docs/overview.md#which-packages-lint-the-same-everywhere));
+3. the record qualifies by every rule above *for the environment it ran on*:
+   a macOS lint must have macOS's target, build settings, and compiler.
+
+The accepted entry is for the Linux cell and says who supplied it:
+
+```json
+{"package": "alpha", "environment": "ubuntu-latest", "gate": "lint",
+ "outcome": "pass", "covered_by": "command", "supplied_by": "macos-latest"}
+```
+
+| Recorded | Decision for the Linux lint |
+| --- | --- |
+| a macOS pass, `eligible` | satisfied, `supplied_by: macos-latest` |
+| a macOS pass, `refused` | runs; the rejection repeats the plan's reason |
+| a macOS pass, then a macOS or Linux failure at a later commit | runs; the failure is newer |
+| a WSL2 pass | runs; WSL2 never supplies a lint |
+| any macOS or Windows pass, on a push, a full run, or a release | runs |
+
+A companion suite's result never crosses environments, so every suite of the
+Linux cell still runs there.
 
 ## How this is tested
 
@@ -884,9 +925,9 @@ sources, refused submissions, and unavailable capability. Reuse results
 identify the inbox ref and exact synthetic commit, or the durable index
 and its exact revision.
 
-For a version-11 plan, the command observations a submission carries are
-candidates for its lint and check cells too. No producer submits one today:
-the pre-push hook records no lint or check observation, and a public
-submission admits a command observation only when its run names the
-`.github/workflows/ci.yml` workflow. In practice a lint or check is proved
-only by a hosted CI run, through its durable record.
+For a reporting plan, the command observations a submission carries are
+candidates for its lint and check cells too. The pre-push hook submits the
+lints and checks it ran. A public submission admits a command observation only
+when its run is the submitter's own capture session (`local:capture`), so
+nobody can submit one that claims to be a hosted run's
+([local commands](recording.md#local-commands)).

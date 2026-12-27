@@ -27,8 +27,8 @@ pub use gix_backend::GixObjects;
 #[cfg(feature = "test-fixtures")]
 pub use identity::v1 as identity_v1;
 pub use identity::{
-    CellInputs, InputIdentity, PackageClosure, Unproved, cell_inputs, gate_input_identity, path_identity,
-    refined_inputs,
+    CellInputs, InputIdentity, PackageClosure, Unproved, cell_inputs, committed_routes, gate_input_identity,
+    path_identity, refined_inputs,
 };
 pub use ls_tree::{Listing, ls_tree, quote_path};
 pub use objects::{CommitFields, LooseObject, ObjectKind, parse_commit, parse_loose, parse_tree};

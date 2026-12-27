@@ -36,7 +36,7 @@
 //! `packages[].reporting_only`, is refused. Such a generation's reporting
 //! facts are [`ReportingFacts::Unknown`], never an empty selection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{
     Json, Object, Problem, canonical, child_pointer, identity, index_pointer,
@@ -105,6 +105,17 @@ pub struct PlannedCell {
     /// Carried only as a reporting requirement: evaluated for the
     /// advisory, never dispatched or accepted for dispatch.
     pub reporting_only: bool,
+    /// Whether a local lint on each named environment may stand for this
+    /// Linux lint, and why not when it may not. Only a pull request's plan
+    /// states any.
+    pub native_lint: BTreeMap<String, NativeLint>,
+}
+
+/// The planner's verdict on one environment's lint standing for Linux lint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeLint {
+    Eligible,
+    Refused(String),
 }
 
 /// One build record: its key and the feature arguments it was keyed on.
@@ -153,6 +164,33 @@ impl PlannedCell {
         self.test_filter.as_ref().is_some_and(|filter| filter.kind == FilterKind::TestInput) && !self.maintenance_bearing()
     }
 
+    /// Whether a run on `environment` can prove the cell: its own always
+    /// can, another only for a `test-input` filter or a lint whose
+    /// [`Self::native_lint`] verdict there is eligible.
+    pub fn admits_run_on(&self, environment: &str) -> bool {
+        self.cell.environment == environment || self.crosses_environments() || self.lint_supplied_by(environment)
+    }
+
+    /// The environments whose records can concern the cell: its own, every one
+    /// for a `test-input` filter, and each with a lint verdict, eligible or
+    /// not.
+    pub fn evidence_environments(&self) -> Vec<&str> {
+        if self.crosses_environments() {
+            return ENVIRONMENTS.to_vec();
+        }
+        let mut environments = vec![self.cell.environment.as_str()];
+        if self.cell.gate == "lint" && !self.companions_only {
+            environments.extend(self.native_lint.keys().map(String::as_str).filter(|name| *name != self.cell.environment));
+        }
+        environments
+    }
+
+    /// Whether `environment`'s lint can stand for this cell's Clippy. A cell
+    /// that runs only its companions has none left to supply.
+    pub fn lint_supplied_by(&self, environment: &str) -> bool {
+        self.cell.gate == "lint" && !self.companions_only && self.native_lint.get(environment) == Some(&NativeLint::Eligible)
+    }
+
     /// Whether any companion is a maintenance attachment, whose result binds
     /// the cell to [`super::maintenance_gate_identity`].
     pub fn maintenance_bearing(&self) -> bool {
@@ -188,6 +226,12 @@ impl PlanGeneration {
         matches!(self, Self::V9 | Self::V11 | Self::V13 | Self::V15)
     }
 
+    /// Whether a plan of the generation takes a lint cell's own command
+    /// evidence. An earlier plan without reporting arrays always executes lint.
+    pub fn credits_lint(self) -> bool {
+        self.reports() || self == Self::V14
+    }
+
     fn of(number: u64) -> Option<Self> {
         [
             Self::V7,
@@ -215,6 +259,13 @@ pub enum ReportingFacts<'a> {
     Known(&'a Reporting),
 }
 
+/// What a package record states about its lint and check commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PackageCommands {
+    check_args: Option<String>,
+    runner_tools: Vec<String>,
+}
+
 /// The validated facts of a resolved plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -224,8 +275,9 @@ pub struct Plan {
     cells: Vec<PlannedCell>,
     builds: Vec<PlannedBuild>,
     reporting: Option<Reporting>,
-    contracts: std::collections::BTreeMap<String, Result<ExecutionContract, String>>,
+    contracts: BTreeMap<String, Result<ExecutionContract, String>>,
     rust_toolchain: Option<String>,
+    commands: BTreeMap<String, PackageCommands>,
 }
 
 impl Plan {
@@ -265,6 +317,26 @@ impl Plan {
         self.rust_toolchain.as_deref()
     }
 
+    /// The exact command a `lint` or `check` cell runs, as every producer
+    /// records it: the shared lint recipe, or `cargo check` with the package's
+    /// planned arguments. `None` when the plan states no arguments for a
+    /// check's package, or `cell` runs no command.
+    pub fn planned_command(&self, cell: &CellKey) -> Option<Vec<String>> {
+        match cell.gate.as_str() {
+            "lint" => Some(["just", "_lint", &cell.package].map(str::to_owned).to_vec()),
+            "check" => {
+                let arguments = self.commands.get(&cell.package)?.check_args.as_deref()?;
+                Some(["cargo", "check"].into_iter().chain(arguments.split_whitespace()).map(str::to_owned).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// The `runner_tools` the record of `package` names.
+    pub(crate) fn runner_tools(&self, package: &str) -> &[String] {
+        self.commands.get(package).map_or(&[], |commands| &commands.runner_tools)
+    }
+
     /// The pre-reuse requirements and guard selection, separate from the
     /// dispatch [`cells`](Self::cells).
     pub fn reporting(&self) -> ReportingFacts<'_> {
@@ -294,14 +366,14 @@ impl Plan {
 
     /// The planned cell a run of `key`'s package and gate on `key`'s
     /// environment can satisfy: that cell itself, or, when the plan has none
-    /// there, the `test-input` cell of another environment, which any
-    /// environment's exact-tree run can prove.
+    /// there, another environment's cell that admits the run
+    /// ([`PlannedCell::admits_run_on`]).
     pub fn satisfied_by(&self, key: &CellKey) -> Option<&PlannedCell> {
         self.cell(key).or_else(|| {
             self.cells.iter().find(|planned| {
                 planned.cell.package == key.package
                     && planned.cell.gate == key.gate
-                    && planned.crosses_environments()
+                    && planned.admits_run_on(&key.environment)
             })
         })
     }
@@ -387,6 +459,7 @@ impl Plan {
                 executes: false,
                 requirement_features: Some(coverage.features.clone()),
                 reporting_only: true,
+                native_lint: BTreeMap::new(),
             });
         }
         plan
@@ -471,7 +544,26 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
         reporting,
         contracts: environment::read(root),
         rust_toolchain,
+        commands: read_commands(root),
     })
+}
+
+/// A package without a string `check_args` states none, so no check of it is
+/// ever compared as equal.
+fn read_commands(root: &Object) -> BTreeMap<String, PackageCommands> {
+    let packages = root.get("packages").and_then(Json::as_array).unwrap_or_default();
+    packages
+        .iter()
+        .filter_map(|package| {
+            let package = package.as_object()?;
+            let tools = package.get("runner_tools").and_then(Json::as_array).unwrap_or_default();
+            let commands = PackageCommands {
+                check_args: package.get("check_args").and_then(Json::as_str).map(str::to_owned),
+                runner_tools: tools.iter().filter_map(Json::as_str).map(str::to_owned).collect(),
+            };
+            Some((package.get("package")?.as_str()?.to_owned(), commands))
+        })
+        .collect()
 }
 
 fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
@@ -685,6 +777,7 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         }
     };
     let execution = optional_string(object, pointer, "execution", problems);
+    let native_lint = read_native_lint(object, pointer, problems);
     Some(PlannedCell {
         cell: CellKey {
             package: package?,
@@ -702,7 +795,37 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         executes: execution.ok()?.is_none_or(|execution| execution == "execute"),
         requirement_features: None,
         reporting_only: false,
+        native_lint: native_lint?,
     })
+}
+
+/// A cell's `native_lint` verdicts; absent is none.
+fn read_native_lint(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<BTreeMap<String, NativeLint>> {
+    let Some(value) = object.get("native_lint") else { return Some(BTreeMap::new()) };
+    let at = child_pointer(pointer, "native_lint");
+    let Some(suppliers) = value.as_object() else {
+        problem(problems, &at, "must be an object when present");
+        return None;
+    };
+    let mut verdicts = Some(BTreeMap::new());
+    for (name, verdict) in suppliers.sorted() {
+        let name = name.to_string_lossy();
+        let at = child_pointer(&at, &name);
+        let member = |field: &str| verdict.as_object().and_then(|verdict| verdict.get(field)).and_then(Json::as_str);
+        let read = match (member("state"), member("reason")) {
+            (Some("eligible"), None) => NativeLint::Eligible,
+            (Some("refused"), Some(reason)) => NativeLint::Refused(reason.to_owned()),
+            _ => {
+                problem(problems, &at, "must be eligible, or refused with a reason");
+                verdicts = None;
+                continue;
+            }
+        };
+        if let Some(verdicts) = verdicts.as_mut() {
+            verdicts.insert(name, read);
+        }
+    }
+    verdicts
 }
 
 /// A cell's or coverage row's `test_filter` and `filter_kind`. The outer

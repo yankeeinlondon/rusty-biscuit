@@ -1155,7 +1155,7 @@ fn command_body(outcome: &str) -> CommandObservationBody {
 
 fn command_plan(edit: impl FnOnce(&mut Value)) -> Plan {
     let mut plan = serde_json::json!({
-        "packages": [{"package": "alpha"}],
+        "packages": [{"package": "alpha", "check_args": "-p alpha"}],
         "cells": [
             {"package": "alpha", "environment": "ubuntu-latest", "gate": "check", "reusable": false,
              "target_kinds": ["test", "lib"], "dependents": ["beta"]},
@@ -1391,7 +1391,7 @@ fn scheduling_needs_a_qualifying_native_proof_and_release_keeps_exact_head_depen
     assert_eq!(reason_codes(&decided.reasons), ["execution-mode"], "{decided:?}");
     let mut narrower = proof.clone();
     narrower.coverage.selection = evidence_client::contracts::Selection::Command {
-        argv: vec!["just".to_owned(), "check".to_owned()],
+        argv: crate::execution::planned_argv(&target),
         target_kinds: vec!["lib".to_owned()],
     };
     let decided = scheduled(&independent, body(), Some(narrower), CommandPolicy::Scheduling);

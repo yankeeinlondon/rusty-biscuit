@@ -107,13 +107,16 @@ pub fn runner_tool(name: &str) -> Option<&'static RunnerTool> {
 /// environment, and [`BROWSER`] for a browser cell. A declared name this
 /// client does not know is kept, so the verifier refuses it by name.
 ///
-/// Only a reporting plan states runner tools (its requirement rows); an
-/// older plan's attempt is asked for the browser alone.
+/// A reporting plan states them in its requirement rows. For a lint, the
+/// other generation that credits one ([`crate::qualification::PlanGeneration::credits_lint`])
+/// states them on the package; any other attempt is asked for the browser
+/// alone.
 pub fn required_tools(plan: &Plan, cell: &CellKey, environment: &str) -> Vec<String> {
     let node_pnpm = plan.execution_contract(environment).is_ok_and(|contract| contract.node_pnpm);
     let mut names: BTreeSet<String> = plan
         .requirement(plan.satisfied_by(cell).map_or(cell, |planned| &planned.cell))
         .map(|row| row.coverage.runner_tools.as_slice())
+        .or_else(|| (cell.gate == "lint" && plan.generation().credits_lint()).then(|| plan.runner_tools(&cell.package)))
         .unwrap_or_default()
         .iter()
         .filter(|name| {

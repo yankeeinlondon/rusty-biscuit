@@ -206,6 +206,20 @@ Controls: `tests/fixtures/parity/v-control-hosted.json` (collection),
 | `/observations` | list | **empty is valid: no proof** | parity `v-collection-observations-null`, `-object`, `-all-invalid`, `collection-empty`; `robustness_original_collection_fields` [observations-mixed] [observations-empty] |
 | `/observations/{i}` | observation | | parity `v-collection-observation-null`, `-scalar`, `-empty-object`, `v-graph-*` |
 
+#### Version-4 note collection (`parse_note_collection`)
+
+The members it shares with version 3 follow the table above. All tests are in
+`tests/l1/command_records.rs`.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the note | `load_strict`, a 1 MiB bound (`COMMAND_COLLECTION_SIZE_LIMIT`), then `is_version` (integer 4) before the field set | version 3 is refused here and version 4 by `parse_collection` | `a_note_is_loaded_strictly_and_within_its_limit`, `neither_generation_reads_the_other`, `the_collection_around_the_records_is_held_to_version_3` |
+| `/commands` | required list | **empty is valid: no command evidence** | `commands_that_are_not_a_list_are_refused`, `a_note_may_hold_no_command` |
+| `/commands/{i}` | closed object of `observation`, `proof`, `members` | | `a_bad_record_is_refused_at_its_own_location` |
+| `/commands/{i}/observation`, `/proof` | `CommandObservation::read`, `AttemptProof::read`; the note's environment, head, and tree; a proof of the same run | | `a_problem_inside_a_document_of_a_record_is_located_through_it`, `a_record_belongs_to_its_note_and_its_proof_to_its_observation` |
+| `/commands/{i}/members` | non-empty object of non-empty UTF-8 names to UTF-8 text | whether each cited digest has its member is not checked | `a_bad_record_is_refused_at_its_own_location` |
+| record order | sorted by `observation_id`, unique | | `records_are_in_id_order_and_unique` |
+
 #### Observation (`validate_observation`)
 
 | Field | Validator | Exception | Tests |

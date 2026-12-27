@@ -119,6 +119,25 @@ reads as `TestInput`:
 {"package": "sniff", "gate": "L2", "test_filter": "test(=level2_help)", "filter_kind": "test-code", "...": "..."}
 ```
 
+A Git note may also be a **version-4** collection: a version-3 one plus the
+lint and check runs recorded at the same commit. The pre-push hook publishes
+one when it recorded a lint. `contracts::parse_note_collection(bytes, max_bytes)` returns both
+halves, and refuses the whole note when either is bad:
+
+```rust
+use evidence_client::contracts::{COMMAND_COLLECTION_SIZE_LIMIT, parse_note_collection};
+
+let (collection, commands) = parse_note_collection(note_bytes, COMMAND_COLLECTION_SIZE_LIMIT)?;
+for record in &commands {
+    println!("{} cites {} files", record.observation.id(), record.members.len());
+}
+```
+
+`collection` is byte for byte what a version-3 note of the same observations
+holds. A `CommandRecord` is a command observation, the attempt proof bound to
+it, and the `members` text they cite; whether every cited digest has its member
+is not checked here. `parse_collection` still reads only version 3.
+
 The port keeps the Python's accidents, because the corpus records them:
 
 - **Identity coercion.** An identity is checked as `str(value)`, so the
@@ -215,7 +234,7 @@ otherwise).
 |---|---|---|
 | `cell_record` | 262,144 bytes | everything stored for one cell under one scope and input key (versions 1 and 2) |
 | `attempt_proof` | inside its record | what one attempt established beyond its original observation |
-| `command_observation` | inside its record | one hosted `lint` or `check` command run |
+| `command_observation` | inside its record | one `lint` or `check` command run, hosted or on a developer's machine |
 | `cell_index` | 1 MiB | the current revision of a cell record |
 | `main_pointer` | 1 MiB | the revision that proves a cell for one `main` commit |
 | `attachment_manifest` | 1 MiB | a standalone list of attachments |

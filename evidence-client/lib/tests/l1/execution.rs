@@ -682,6 +682,15 @@ fn a_pinned_nextest_and_runner_tools_are_compared_exactly() {
     assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "{result:?}");
 }
 
+/// The command a plan whose package records `check_args` `-p <package>` runs
+/// for `target`.
+pub(crate) fn planned_argv(target: &CellKey) -> Vec<String> {
+    match target.gate.as_str() {
+        "lint" => ["just", "_lint", &target.package].map(str::to_owned).to_vec(),
+        _ => ["cargo", "check", "-p", &target.package].map(str::to_owned).to_vec(),
+    }
+}
+
 /// A command proof that qualifies under [`environments`] for `target`'s
 /// lint or check, natively, with default features and no companions.
 pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptProof {
@@ -697,7 +706,7 @@ pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptP
         proof.execution.build.as_mut().unwrap().flags = observe::LINT_FLAGS.iter().map(|flag| (*flag).to_owned()).collect();
     }
     proof.coverage.selection = Selection::Command {
-        argv: vec!["just".to_owned(), target.gate.clone()],
+        argv: planned_argv(target),
         target_kinds: target_kinds.iter().map(|kind| (*kind).to_owned()).collect(),
     };
     proof.coverage.references = Vec::new();
@@ -927,6 +936,36 @@ fn the_compiler_is_compared_with_the_committed_toolchain() {
         reasons(&result, &cell("ubuntu-latest", "L1")).iter().any(|reason| reason.starts_with("execution-toolchain: ")),
         "{result:?}"
     );
+}
+
+#[test]
+fn a_lint_supplier_the_plan_does_not_schedule_still_states_its_contract() {
+    let records = environments();
+    let record = |name: &str| records.as_array().unwrap().iter().find(|record| record["name"] == name).expect("known").clone();
+    let plan = |suppliers: Option<Value>| {
+        v11_plan_with(|plan| {
+            plan["schema_version"] = json!(10);
+            for name in ["reporting_environments", "reporting_requirements", "fresh_output_guards"] {
+                plan.as_object_mut().expect("object").remove(name);
+            }
+            for package in plan["packages"].as_array_mut().expect("packages") {
+                package.as_object_mut().expect("object").remove("reporting_only");
+            }
+            plan["environments"] = json!([record("ubuntu-latest")]);
+            if let Some(suppliers) = suppliers {
+                plan["schema_version"] = json!(14);
+                plan["lint_suppliers"] = suppliers;
+            }
+        })
+    };
+    assert!(plan(None).execution_contract("macos-latest").is_err(), "nothing describes macOS");
+    let mut shadowed = record("ubuntu-latest");
+    shadowed["build"]["linker"] = json!("another");
+    let supplied = plan(Some(json!([record("macos-latest"), shadowed])));
+    let contract = supplied.execution_contract("macos-latest").expect("the supplier's record");
+    assert_eq!((contract.os.as_str(), contract.architecture.as_str()), ("macos", "aarch64"));
+    let linux = supplied.execution_contract("ubuntu-latest").expect("scheduled");
+    assert_eq!(linux.linker, "cc", "the scheduled record wins");
 }
 
 /// The version-11 fixture with `alpha`'s ubuntu L1 requirement declaring

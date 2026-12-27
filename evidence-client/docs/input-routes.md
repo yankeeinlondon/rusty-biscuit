@@ -2,8 +2,8 @@
 
 This page explains two libraries that answer questions about one commit:
 
-- **Routes**: which Cargo targets compile a given file, and is it compiled
-  only for tests?
+- **Routes**: which Cargo targets compile a given file, is it compiled only
+  for tests, and which conditions is it compiled under?
 - **Recipes**: what does a set of `just` recipes run?
 
 Read it before you change `evidence_client::git_inputs::routes` or
@@ -111,6 +111,26 @@ To make such a package precise again, write the path as a plain string, or
 declare the module outside the macro. `Incomplete::test_only` tells you
 whether only tests are affected.
 
+### What a change to a file affects
+
+`classify` is for deciding which inputs to leave out, so any doubt covers the
+whole package. To decide what a change to a file must run, use
+`file_use(package, file)`. It charges a doubt only to the target that has it,
+and only when that target could mean this file:
+
+| Answer | Meaning |
+| --- | --- |
+| `Shipped` | a build other than a test build compiles it |
+| `Unknown(reason)` | a build other than a test build may compile it |
+| `Tests(targets)` | only these targets' tests use it; one with `unresolved` set may also use it in a way the index cannot see, so only its whole test binary covers a change |
+| `NotCompiled` | no target uses it |
+
+For example, a test macro contains
+`include_str!(concat!("samples/", $name, ".yaml"))`. `classify` calls every
+test file of the package `Unknown`. `file_use` does not, because no Rust file's
+path ends in `.yaml`. Without the final `".yaml"` it would report that test
+binary as `unresolved`.
+
 A package's manifest can also show that CI never compiles a target: its
 `required-features` are not all enabled by `[package.metadata.ci.tests]`. Such
 a target has `disabled_in_ci` set.
@@ -143,6 +163,28 @@ A dependency whose *own tests* cannot be followed can still be refined,
 because no other package builds those tests. One whose shipped code cannot be
 followed is never refined. [The package's
 code](input-identity.md#the-packages-code) lists the exact conditions.
+
+## What a condition is on a target
+
+`cfg_uses(source)` lists every `cfg`, `cfg_attr`, and `cfg!` condition in a
+Rust file with its line, including those in macro bodies.
+`Predicate::on(target)` says what one comes to, without running rustc:
+
+```rust,ignore
+let linux = TargetFacts::of("x86_64-unknown-linux-gnu")?;
+
+Predicate::parse("unix")?.on(linux);                         // Ok(Always(true))
+Predicate::parse("all(unix, feature = \"x\")")?.on(linux);   // Ok(Depends("feature = \"x\""))
+Predicate::parse("any(unix, tokio_unstable)")?.on(linux);    // Err("tokio_unstable")
+```
+
+`Depends` holds what the build, not the target, decides. Two targets that give
+an equal result compile the guarded code alike in every build. A custom
+option is always an error, even beside one that would decide the result, and a
+condition that cannot be read is listed with no predicate.
+`TargetFacts::applies` answers the same for a manifest's `[target.…]` key.
+The planner uses these to find [the packages that lint the same
+everywhere](ci-planner/docs/overview.md#which-packages-lint-the-same-everywhere).
 
 ## What a recipe runs
 

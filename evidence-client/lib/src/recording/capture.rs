@@ -190,8 +190,8 @@ fn ran_as(plan: &Plan, cell: &CellKey, native: Option<&str>) -> Result<CellKey, 
     if plan.cell(&ran).is_some() {
         return Err(invalid(format!("the plan has {} itself, so a run on {native} is of that cell and not {label}", spell_cell(&ran))));
     }
-    if !planned.crosses_environments() {
-        return Err(invalid(format!("{label} is not a cell another environment can satisfy, so a run on {native} is no evidence of it; only a test-input cell without maintenance checks is")));
+    if !planned.admits_run_on(native) {
+        return Err(invalid(format!("{label} is not a cell a run on {native} can satisfy, so that run is no evidence of it; only a test-input cell without maintenance checks and a lint the plan marks eligible there are")));
     }
     Ok(ran)
 }
@@ -614,6 +614,10 @@ pub struct LocalCommand {
 /// (`completion.py`'s record, written with that run ID and attempt). It is
 /// the form the public inbox admits, so its ID is final.
 ///
+/// The invocation names the companion suites `completion` lists, so a run
+/// that skipped one does not claim it. A lint standing for another
+/// environment's cell keeps the environment it ran on and names none.
+///
 /// # Errors
 ///
 /// `InvalidInput` for a cell the session did not bind or that is not a
@@ -638,7 +642,17 @@ pub async fn local_command(
     if !COMMAND_GATES.contains(&cell.gate.as_str()) || !document.cells.contains(cell) {
         return Err(invalid(format!("{} is not a lint or check cell this capture bound", spell_cell(cell))));
     }
-    let planned = session.plan.cell(cell).ok_or_else(|| invalid(format!("{} is not a cell of the plan", spell_cell(cell))))?;
+    let satisfied =
+        session.plan.satisfied_by(cell).ok_or_else(|| invalid(format!("{} is not a cell of the plan", spell_cell(cell))))?;
+    let mut planned = satisfied.clone();
+    if satisfied.cell != *cell {
+        planned.companions.clear();
+        planned.cell = cell.clone();
+    }
+    if let Some(completion) = completion {
+        let ran = completed_companions(completion).map_err(|problem| invalid(format!("the completion of {}: {problem}", spell_cell(cell))))?;
+        planned.companions.retain(|companion| ran.contains(&companion.name));
+    }
     let result = load_strict(status, MEMBER_LIMIT)
         .map_err(|problem| invalid(format!("the status of {}: {problem}", spell_cell(cell))))?
         .as_object()
@@ -660,7 +674,7 @@ pub async fn local_command(
         git,
         context,
         &session.plan,
-        planned,
+        &planned,
         &document.head,
         &document.tree,
         run,
@@ -680,6 +694,16 @@ pub async fn local_command(
         capture: CommandCapture { observation: public.observation.canonical().into_bytes(), argv, build },
         members,
     })
+}
+
+/// The companion suites a completion record lists; absent is none.
+fn completed_companions(completion: &[u8]) -> Result<BTreeSet<String>, String> {
+    let record = load_strict(completion, MEMBER_LIMIT).map_err(|problem| problem.to_string())?;
+    let Some(listed) = record.as_object().ok_or("must be an object")?.get("companions") else {
+        return Ok(BTreeSet::new());
+    };
+    let names = listed.as_array().and_then(|names| names.iter().map(|name| name.as_str().map(str::to_owned)).collect());
+    names.ok_or_else(|| "/companions: must be a list of strings".to_owned())
 }
 
 /// The companion activities of `cell` that `results` (the document
@@ -1211,8 +1235,16 @@ pub async fn finish(
     // suites, or whose suite failed, proves less than the cell requires;
     // say so, so the attempt is never reported reusable. The verifier
     // refuses such a pass either way.
+    //
+    // A lint run for another environment's cell owes none of its companions:
+    // they execute there whatever this host did.
     for proof in proofs.values() {
-        let planned = session.plan.satisfied_by(&proof.binding.cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
+        let planned = session
+            .plan
+            .satisfied_by(&proof.binding.cell)
+            .filter(|planned| !(planned.cell.gate == "lint" && planned.cell != proof.binding.cell))
+            .map(|planned| planned.companions.as_slice())
+            .unwrap_or_default();
         for companion in planned {
             let recorded = proof.coverage.companions.iter().find(|activity| activity.name == companion.name);
             let why = match recorded {

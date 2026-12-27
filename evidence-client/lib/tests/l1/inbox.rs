@@ -1309,7 +1309,7 @@ fn a_version_11_plan_gets_one_typed_outcome_per_requirement_while_its_sources_ch
     let gap = result.outcomes.iter().find(|outcome| outcome.cell.package == "gamma" && outcome.cell.environment == "macos-latest").unwrap();
     assert_eq!((gap.outcome, gap.reason.as_deref()), (Outcome::AcceptedGap, Some("accepted-gap")));
     let lint = result.outcomes.iter().find(|outcome| outcome.cell.gate == "lint").unwrap();
-    assert_eq!((lint.outcome, lint.reason.as_deref()), (Outcome::Unproved, Some("not-reusable")), "an archive-path scan always runs");
+    assert_eq!((lint.outcome, lint.reason.as_deref()), (Outcome::Unproved, Some("missing-receipt")), "no lint was recorded, so even its Clippy is unproved");
     assert!(result.accepted_evidence.is_empty());
     assert!(
         result.decisions.iter().all(|decision| plan.cell(&decision.cell).is_some()),

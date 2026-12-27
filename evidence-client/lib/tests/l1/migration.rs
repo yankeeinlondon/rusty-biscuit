@@ -352,6 +352,65 @@ fn import_keeps_collection_ids_and_bytes_and_leaves_every_note_ref_unchanged() {
     assert!(!store.keys().iter().any(|key| key.starts_with("rb/legacy/")));
 }
 
+/// `collection`, a version-3 note's bytes, as the version-4 note a host
+/// publishes when it also holds a lint record of the same head.
+fn with_command(collection: &[u8]) -> Vec<u8> {
+    let mut note: Value = serde_json::from_slice(collection).expect("JSON");
+    let text = |name: &str| note[name].as_str().expect("text").to_owned();
+    let (environment, head, tree) = (text("environment"), text("head"), text("tree"));
+    let record = crate::command_records::record_with(|body| {
+        body.environment = environment;
+        body.head = head;
+        body.tree = tree;
+    });
+    note["schema_version"] = json!(4);
+    note["commands"] = json!([serde_json::from_str::<Value>(&canonical(&record.to_json())).expect("JSON")]);
+    canonical(&lossless(&note)).into_bytes()
+}
+
+#[test]
+fn import_reads_a_version_4_note_as_the_version_3_collection_inside_it() {
+    let fixture = Fixture::new();
+    let head = fixture.commit(None, "a");
+    let tree = fixture.tree(&head);
+    let bytes = report("alpha");
+    let dir = fixture.reports("a", &[("alpha-L1.xml", &bytes)]);
+    let passed = observation(&Obs::new("alpha", "pass", &dir, &bytes));
+    let plain = collection(LINUX, &head, &tree, std::slice::from_ref(&passed));
+    fixture.note(&local(LINUX), &head, &with_command(&plain));
+
+    let store = MemoryStore::new();
+    let outcome = import(&fixture, &head, &store);
+
+    assert_eq!(disposition(&outcome, &id(&passed), &local(LINUX)), "imported");
+    assert_eq!(outcome.journal.records.len(), 1, "the lint record is not journaled: {:#?}", outcome.journal.records);
+    assert_eq!(outcome.journal.records[0].generation, "collection");
+    let record = record_at(&store, "alpha", LINUX, &tree);
+    assert!(record.command_groups().is_empty());
+    let stored: Value = serde_json::from_str(&record.to_canonical().expect("canonical")).expect("json");
+    assert_eq!(stored["groups"][0]["collection_sha256"], json!(biscuit_hash::sha256_hash_bytes(&plain)));
+}
+
+#[test]
+fn import_rejects_a_malformed_version_4_note() {
+    let fixture = Fixture::new();
+    let head = fixture.commit(None, "a");
+    let bytes = report("alpha");
+    let dir = fixture.reports("a", &[("alpha-L1.xml", &bytes)]);
+    let passed = observation(&Obs::new("alpha", "pass", &dir, &bytes));
+    let plain = collection(LINUX, &head, &fixture.tree(&head), &[passed]);
+    let mut note: Value = serde_json::from_slice(&with_command(&plain)).expect("JSON");
+    note["commands"][0]["members"] = json!({});
+    fixture.note(&local(LINUX), &head, note.to_string().as_bytes());
+
+    let store = MemoryStore::new();
+    let outcome = import(&fixture, &head, &store);
+
+    let [record] = outcome.journal.records.as_slice() else { panic!("{:#?}", outcome.journal.records) };
+    assert_eq!((record.generation.as_str(), record.disposition.as_str()), ("collection", "rejected"));
+    assert!(record.justification.starts_with("/commands/0/members: "), "{}", record.justification);
+}
+
 /// A Git-note pass recorded under the version 1 rules proves only the tree it
 /// ran on; one recorded under today's rules is also reusable by its inputs.
 #[test]
@@ -1304,6 +1363,15 @@ fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository()
     assert_eq!(ids, [id(&failure).as_str()], "only the post-cutover failure, in note form");
     assert_eq!(written["observations"][0]["cell"]["outcome"], "fail");
     assert_eq!(fixture.refs(), source_refs, "the source repository's notes are untouched");
+
+    // A host's version-4 note there keeps its command records: the export
+    // leaves it alone and says so.
+    let held = with_command(&collection(LINUX, &b, &tree, &[]));
+    let blob = git_in(&target, &["hash-object", "-w", "--stdin"], Some(&held));
+    git_in(&target, &["notes", "--ref", &local(LINUX), "add", "-f", "-C", &blob, &b], None);
+    let exported = ready(export_notes(&context, &*store, &notes)).expect("exports");
+    assert!(matches!(&exported[0].action, ExportAction::Skipped(why) if why.contains("not a version-3 collection")), "{exported:?}");
+    assert_eq!(git_in(&target, &["notes", "--ref", &local(LINUX), "list", &b], None), blob);
 }
 
 #[test]

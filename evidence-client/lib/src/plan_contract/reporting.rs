@@ -142,7 +142,7 @@ fn repr_key(key: &[&JsonString]) -> String {
 }
 
 /// `schema._sorted_unique`.
-fn sorted_unique(where_: &str, keys: &[Vec<&JsonString>], what: &str) -> Vec<String> {
+pub(super) fn sorted_unique(where_: &str, keys: &[Vec<&JsonString>], what: &str) -> Vec<String> {
     let mut problems = Vec::new();
     let mut seen: HashSet<&Vec<&JsonString>> = HashSet::new();
     for key in keys {
@@ -157,6 +157,19 @@ fn sorted_unique(where_: &str, keys: &[Vec<&JsonString>], what: &str) -> Vec<Str
         problems.push(format!("malformed-receipt: resolved plan {where_} must be sorted by {what}"));
     }
     problems
+}
+
+/// One record of an environment list, with its problems; the record is `None`
+/// when it has no name (`schema._environment_record`).
+pub(super) fn environment_record<'a>(
+    where_: &str,
+    entry: &'a Json,
+    allowed: &[&str],
+) -> (Vec<String>, Option<(&'a Object, &'a JsonString)>) {
+    let Some((record, name)) = entry.as_object().and_then(|record| Some((record, text(record.get("name"))?))) else {
+        return (vec![format!("malformed-receipt: {where_} must be a named environment record")], None);
+    };
+    (member(&format!("{where_} name"), record.get("name"), allowed, "unknown-environment"), Some((record, name)))
 }
 
 /// `schema._sorted_strings`.
@@ -196,11 +209,9 @@ pub(super) fn reporting(document: &Object, packages: &PyDict<'_>) -> Vec<String>
     let mut names: Vec<Vec<&JsonString>> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let where_ = format!("resolved plan reporting_environments[{index}]");
-        let Some((record, name)) = entry.as_object().and_then(|record| Some((record, text(record.get("name"))?))) else {
-            problems.push(format!("malformed-receipt: {where_} must be a named environment record"));
-            continue;
-        };
-        problems.extend(member(&format!("{where_} name"), record.get("name"), ENVIRONMENTS, "unknown-environment"));
+        let (found, record) = environment_record(&where_, entry, ENVIRONMENTS);
+        problems.extend(found);
+        let Some((record, name)) = record else { continue };
         names.push(vec![name]);
         if view.get(name).is_none() {
             view.insert(name, record);
@@ -538,7 +549,10 @@ fn reporting_coverage(label: &str, entry: &Object, package: Option<&Object>, rec
     problems
 }
 
-/// `schema._cell_against_requirement`.
+/// `schema._cell_against_requirement`. A row states what its cell requires
+/// before reuse, so a cell whose `clippy_evidence` satisfied Clippy has shed
+/// its target kinds and any companion evidence covered, and is
+/// companion-only where the row is not.
 fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>) -> Vec<String> {
     let Some(coverage) = object(coverage) else {
         return Vec::new();
@@ -554,7 +568,10 @@ fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>)
             ));
         }
     };
-    differs("target_kinds", cell.get("target_kinds"), coverage.get("target_kinds"));
+    let clippy_satisfied = cell.contains("clippy_evidence");
+    if !clippy_satisfied {
+        differs("target_kinds", cell.get("target_kinds"), coverage.get("target_kinds"));
+    }
     let empty = Json::Array(Vec::new());
     let companions = cell.get("companions").unwrap_or(&empty);
     let names = companions.as_array().map(|companions| {
@@ -563,8 +580,10 @@ fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>)
         names.sort();
         Json::Array(names.into_iter().map(|name| Json::String(name.clone())).collect())
     });
-    differs("companions", names.as_ref(), coverage.get("companions"));
-    differs("companions_only", cell.get("companions_only"), coverage.get("companions_only"));
+    if !clippy_satisfied {
+        differs("companions", names.as_ref(), coverage.get("companions"));
+        differs("companions_only", cell.get("companions_only"), coverage.get("companions_only"));
+    }
     differs("cargo_gap", cell.get("cargo_gap"), coverage.get("cargo_gap"));
     differs("gap", cell.get("gap"), coverage.get("gap"));
     if is(cell.get("gate"), "check") {
@@ -573,6 +592,19 @@ fn cell_against_requirement(label: &str, cell: &Object, coverage: Option<&Json>)
     for name in ["profile", "backends", "test_filter", "filter_kind", "selectors"] {
         if cell.contains(name) || (executing && coverage.contains(name)) {
             differs(name, cell.get(name), coverage.get(name));
+        }
+    }
+    if clippy_satisfied {
+        let required = array(coverage.get("companions"));
+        let within = names.as_ref().and_then(Json::as_array).is_some_and(|names| {
+            required.is_some_and(|required| names.iter().all(|name| contains(required, Some(name))))
+        });
+        if !within {
+            problems.push(format!(
+                "malformed-receipt: {label}: the dispatch cell's companions {} are not among the requirement's {}",
+                r(names.as_ref()),
+                r(coverage.get("companions"))
+            ));
         }
     }
     problems

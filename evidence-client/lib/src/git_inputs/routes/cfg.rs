@@ -21,7 +21,7 @@ pub(super) fn requires_test(predicate: &[Token<'_>]) -> bool {
 }
 
 /// Whether the delimiter that starts `tokens` is closed by its last token.
-fn closes_last(tokens: &[Token<'_>]) -> bool {
+pub(super) fn closes_last(tokens: &[Token<'_>]) -> bool {
     let mut depth = 0_usize;
     tokens.iter().enumerate().find_map(|(index, token)| {
         match token.kind {
@@ -34,7 +34,7 @@ fn closes_last(tokens: &[Token<'_>]) -> bool {
 }
 
 /// The comma-separated members at the top level of `tokens`.
-fn split<'t, 's>(tokens: &'t [Token<'s>]) -> impl Iterator<Item = &'t [Token<'s>]> {
+pub(super) fn split<'t, 's>(tokens: &'t [Token<'s>]) -> impl Iterator<Item = &'t [Token<'s>]> {
     let mut depth = 0_usize;
     tokens
         .split(move |token| {

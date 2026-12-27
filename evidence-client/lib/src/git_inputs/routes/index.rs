@@ -21,6 +21,17 @@ pub struct Incomplete {
     /// Only a test build compiles what the reason hides, so no shipped route
     /// is missing because of it.
     pub test_only: bool,
+    /// What the reason hides is only text the target embeds, from a file
+    /// whose path, after a leading `/`, ends with this. `None` when it may
+    /// hide source.
+    pub embeds: Option<String>,
+}
+
+impl Incomplete {
+    /// Whether the file at `path` may be what the reason hides.
+    fn may_hide(&self, path: &str) -> bool {
+        self.embeds.as_ref().is_none_or(|ending| format!("/{path}").ends_with(ending.as_str()))
+    }
 }
 
 impl fmt::Display for Incomplete {
@@ -70,12 +81,37 @@ pub enum Classification {
     Unknown(String),
 }
 
+/// What builds of one package use a file for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileUse {
+    /// A build other than a test build compiles it.
+    Shipped,
+    /// A build other than a test build may compile it, for this reason.
+    Unknown(String),
+    /// Only test builds compile it, in these targets.
+    Tests(Vec<TestUse>),
+    /// No target of the package compiles it.
+    NotCompiled,
+}
+
+/// One target whose test build compiles a file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TestUse {
+    /// An index into [`RouteIndex::targets`].
+    pub target: usize,
+    /// Set when the target may also use the file in a way the index does not
+    /// know, so that only every test of the target covers a change to it.
+    pub unresolved: Option<String>,
+}
+
 /// Which workspace targets compile which files at one commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouteIndex {
     targets: Vec<IndexedTarget>,
     /// Sorted routes by file.
     routes: BTreeMap<String, Vec<Route>>,
+    /// Files some target compiles as Rust source.
+    sources: BTreeSet<String>,
     /// Files some target embeds without following them as source.
     pub(super) embedded: BTreeSet<String>,
     /// Files a route names that the commit does not have.
@@ -195,22 +231,23 @@ impl RouteIndex {
                         None if tree.crosses_symlink(&visit.path) => "a symlink",
                         None => "no such file at this commit",
                     };
-                    index.incomplete(&visit, 0, None, reason);
+                    index.incomplete(&visit, 0, None, reason, None);
                     continue;
                 };
                 if visit.requires_test.is_none() {
                     visit.requires_test.clone_from(&facts.test);
                 }
                 routes.entry(visit.path.clone()).or_default().insert(visit.route());
+                index.sources.insert(visit.path.clone());
                 let step = Arc::new(Step { path: visit.path.clone(), from });
                 for obstacle in &facts.obstacles {
-                    index.incomplete(&visit, obstacle.line, obstacle.test.as_ref(), &obstacle.reason);
+                    index.incomplete(&visit, obstacle.line, obstacle.test.as_ref(), &obstacle.reason, obstacle.embeds.clone());
                 }
                 for declaration in &facts.declarations {
                     let found = match follow(tree, &directories[visit.target], &visit, declaration) {
                         Ok(found) => found,
                         Err(reason) => {
-                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), &reason);
+                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), &reason, None);
                             continue;
                         }
                     };
@@ -221,7 +258,7 @@ impl RouteIndex {
                         }
                         Found::Source(child) if passes_through(&step, &child.path) => {
                             let reason = "a file that includes itself";
-                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), reason);
+                            index.incomplete(&visit, declaration.line, declaration.test.as_ref(), reason, None);
                         }
                         Found::Source(child) => {
                             if seen.insert(child.clone()) {
@@ -282,7 +319,7 @@ impl RouteIndex {
         Ok(found)
     }
 
-    fn incomplete(&mut self, visit: &Visit, line: usize, test: Option<&String>, reason: &str) {
+    fn incomplete(&mut self, visit: &Visit, line: usize, test: Option<&String>, reason: &str, embeds: Option<String>) {
         let target = &mut self.targets[visit.target];
         let test_only = target.kind == TargetKind::Test || visit.requires_test.is_some() || test.is_some();
         target.incomplete.push(Incomplete {
@@ -290,6 +327,7 @@ impl RouteIndex {
             line,
             reason: reason.to_owned(),
             test_only,
+            embeds,
         });
     }
 
@@ -305,6 +343,12 @@ impl RouteIndex {
     /// Every file some target compiles or embeds, sorted.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.routes.keys().map(String::as_str)
+    }
+
+    /// Whether some target compiles `path` as Rust source, whatever its name,
+    /// rather than only embedding its text.
+    pub fn is_source(&self, path: &str) -> bool {
+        self.sources.contains(path)
     }
 
     /// The packages with a route to `path`.
@@ -360,6 +404,46 @@ impl RouteIndex {
             }
         }
         if own.is_empty() { Classification::NotCompiled } else { Classification::TestOnly }
+    }
+}
+
+impl RouteIndex {
+    /// What `package` uses the file at `path` for. Unlike [`Self::classify`],
+    /// an unresolved route is charged only to the target it is in, and only
+    /// for a file it could name: one that hides a test build's input leaves
+    /// that target's whole test binary as the answer, not the package.
+    pub fn file_use(&self, package: &str, path: &str) -> FileUse {
+        let mut tests: BTreeMap<usize, Option<String>> = BTreeMap::new();
+        for route in self.routes(path).iter().filter(|route| self.targets[route.target].package == package) {
+            if !self.is_test_route(route) {
+                return FileUse::Shipped;
+            }
+            tests.insert(route.target, None);
+        }
+        let member = self.packages.get(package);
+        let problem = self.workspace_problem.clone().or_else(|| member?.problem.clone());
+        if let Some(problem) = problem {
+            return FileUse::Unknown(problem);
+        }
+        let reachable = !self.routes(path).is_empty() || member.is_none_or(|member| is_under(path, &member.directory));
+        let own = self.targets.iter().enumerate().filter(|(_, target)| target.package == package);
+        for (at, target) in own.filter(|_| reachable) {
+            for incomplete in target.incomplete.iter().filter(|incomplete| incomplete.may_hide(path)) {
+                if !incomplete.test_only {
+                    return FileUse::Unknown(incomplete.to_string());
+                }
+                tests.entry(at).or_default().get_or_insert_with(|| incomplete.to_string());
+            }
+        }
+        if tests.is_empty() {
+            return FileUse::NotCompiled;
+        }
+        FileUse::Tests(tests.into_iter().map(|(target, unresolved)| TestUse { target, unresolved }).collect())
+    }
+
+    /// The member packages' names and manifest directories, by name.
+    pub fn packages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.packages.iter().map(|(name, member)| (name.as_str(), member.directory.as_str()))
     }
 }
 

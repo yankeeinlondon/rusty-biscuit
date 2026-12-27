@@ -12,7 +12,7 @@
 //!
 //! See `evidence-client/docs/qualification.md`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Number, Object, canonical, identity, load_strict};
 use crate::contracts::MEMBER_LIMIT;
@@ -417,6 +417,7 @@ impl CaseListing {
             executes: true,
             requirement_features: None,
             reporting_only: false,
+            native_lint: BTreeMap::new(),
         };
         let results = read_case_results(bytes, &planned, source)?;
         let document = load_strict(bytes, MEMBER_LIMIT).expect("read_case_results read it");

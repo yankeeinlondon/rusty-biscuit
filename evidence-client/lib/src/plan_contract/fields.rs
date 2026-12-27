@@ -32,9 +32,9 @@ pub const MAINTENANCE_PLAN_SHAPES: &[(&str, &[&str])] = &[
 /// The members only the change-aware generations (14 and 15) define, by the
 /// record that carries them (`schema.REFINED_PLAN_SHAPES`).
 pub const REFINED_PLAN_SHAPES: &[(&str, &[&str])] = &[
-    ("document", &["reductions", "reduced_packages", "restored"]),
+    ("document", &["reductions", "reduced_packages", "restored", "lint_suppliers"]),
     ("package", &["input_exclusions", "input_additions"]),
-    ("cell", &["filter_kind", "selectors", "native_lint"]),
+    ("cell", &["filter_kind", "selectors", "native_lint", "clippy_evidence"]),
     ("cell_evidence", &["supplied_by"]),
     ("reporting_coverage", &["filter_kind", "selectors"]),
 ];
@@ -148,7 +148,8 @@ pub const REPORTING_PLAN_FIELDS: Fields = &[
 ];
 
 /// The document fields the change-aware generations add.
-pub const REFINED_PLAN_FIELDS: Fields = &[("reductions", true), ("reduced_packages", true), ("restored", false)];
+pub const REFINED_PLAN_FIELDS: Fields =
+    &[("reductions", true), ("reduced_packages", true), ("restored", false), ("lint_suppliers", false)];
 
 pub const SELECTOR_FIELDS: Fields = &[("binary_id", true), ("match", true), ("test", false)];
 
@@ -337,6 +338,7 @@ pub const CELL_FIELDS: Fields = &[
     ("filter_kind", false),
     ("selectors", false),
     ("native_lint", false),
+    ("clippy_evidence", false),
 ];
 
 pub const REPORTING_REQUIREMENT_FIELDS: Fields = &[

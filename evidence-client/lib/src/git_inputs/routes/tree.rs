@@ -34,8 +34,27 @@ pub enum TreeRead {
 /// contents are read on demand, and each blob once per process however many
 /// commits share it.
 pub struct GitTreeView<'g> {
-    git: &'g dyn GitObjects,
+    git: Objects<'g>,
     files: BTreeMap<String, TreeFile>,
+    /// Contents [`Self::overlay`] supplied, which the repository may lack.
+    supplied: HashMap<ObjectId, Vec<u8>>,
+}
+
+enum Objects<'g> {
+    Borrowed(&'g dyn GitObjects),
+    Owned(Box<dyn GitObjects>),
+    /// Everything is supplied.
+    None,
+}
+
+impl Objects<'_> {
+    async fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+        match self {
+            Self::Borrowed(git) => git.blob(id).await,
+            Self::Owned(git) => git.blob(id).await,
+            Self::None => Ok(None),
+        }
+    }
 }
 
 type BlobCache = Mutex<HashMap<ObjectId, Arc<Vec<u8>>>>;
@@ -43,6 +62,31 @@ type BlobCache = Mutex<HashMap<ObjectId, Arc<Vec<u8>>>>;
 fn blob_cache() -> &'static BlobCache {
     static CACHE: OnceLock<BlobCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+impl GitTreeView<'static> {
+    /// As [`GitTreeView::open`], for a view that outlives its caller.
+    ///
+    /// # Errors
+    ///
+    /// Only when `git` itself cannot answer.
+    pub async fn open_owned(
+        git: Box<dyn GitObjects>,
+        commit: &ObjectId,
+    ) -> Result<Result<Self, ObjectId>, EvidenceError> {
+        let files = match GitTreeView::open(git.as_ref(), commit).await? {
+            Ok(view) => view.files,
+            Err(id) => return Ok(Err(id)),
+        };
+        Ok(Ok(Self { git: Objects::Owned(git), files, supplied: HashMap::new() }))
+    }
+
+    /// A view of exactly `files`, with no repository behind it.
+    pub fn of_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
+        let mut view = Self { git: Objects::None, files: BTreeMap::new(), supplied: HashMap::new() };
+        view.overlay(files.into_iter().map(|(path, content)| (path, Some(content))));
+        view
+    }
 }
 
 impl<'g> GitTreeView<'g> {
@@ -77,7 +121,30 @@ impl<'g> GitTreeView<'g> {
                 files.insert(path, TreeFile { id: entry.id, kind });
             }
         }
-        Ok(Ok(Self { git, files }))
+        Ok(Ok(Self { git: Objects::Borrowed(git), files, supplied: HashMap::new() }))
+    }
+
+    /// Replace the files of `changes` (`None` removes one), as a commit of
+    /// exactly those contents would. IDs are the ones Git would give them.
+    pub fn overlay(&mut self, changes: impl IntoIterator<Item = (String, Option<Vec<u8>>)>) {
+        for (path, content) in changes {
+            let Some(content) = content else {
+                self.files.remove(&path);
+                continue;
+            };
+            let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, &content)
+                .expect("SHA-1 of bytes in memory cannot collide with itself");
+            let id = ObjectId(id.to_hex().to_string());
+            self.supplied.insert(id.clone(), content);
+            self.files.insert(path, TreeFile { id, kind: FileKind::File });
+        }
+    }
+
+    async fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+        match self.supplied.get(id) {
+            Some(content) => Ok(Some(content.clone())),
+            None => self.git.blob(id).await,
+        }
     }
 
     /// Every file, symlink, and submodule, sorted by path.
@@ -125,7 +192,7 @@ impl<'g> GitTreeView<'g> {
         if let Some(bytes) = cached {
             return Ok(TreeRead::Found(bytes));
         }
-        let Some(bytes) = self.git.blob(&file.id).await? else {
+        let Some(bytes) = self.blob(&file.id).await? else {
             return Ok(TreeRead::MissingObject(file.id.clone()));
         };
         let bytes = Arc::new(bytes);
@@ -146,7 +213,7 @@ impl<'g> GitTreeView<'g> {
     ) -> Result<Vec<(ObjectId, Option<Vec<u8>>)>, EvidenceError> {
         let mut blobs = Vec::with_capacity(ids.len());
         for id in ids {
-            blobs.push((id.clone(), self.git.blob(id).await?));
+            blobs.push((id.clone(), self.blob(id).await?));
         }
         Ok(blobs)
     }

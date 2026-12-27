@@ -257,7 +257,7 @@ pub(crate) async fn record_carrying(
         by_command_cell.entry(cell).or_default().push(evidence);
     }
     for (cell, evidence) in &by_command_cell {
-        let Some(planned) = request.plan.cell(cell) else {
+        let Some(planned) = request.plan.satisfied_by(cell) else {
             return Err(EvidenceError::InvalidInput(format!(
                 "a command observation is of {}/{}/{}, which is not a cell of the plan",
                 cell.package, cell.environment, cell.gate

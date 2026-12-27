@@ -447,6 +447,12 @@ matches: the merged tree was not tested. The receipt stays a workflow
 artifact rather than an R2 object, because its name is the whole proof and
 it describes a run, not a cell.
 
+These two commands know only version 1 of that artifact. Hosted CI writes and
+reads version 2 with `scripts/ci/reuse_validation.py`, whose receipt also says
+which packages the run tested only in part
+([When a merge skips Linux](../../docs/topics/ci-cd.md#when-a-merge-skips-linux)).
+No workflow calls the commands here, and on a current run they find no receipt.
+
 ```rust,ignore
 use evidence_client::reuse::{BoundedWait, check_validation};
 

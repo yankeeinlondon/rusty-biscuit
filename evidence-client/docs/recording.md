@@ -257,9 +257,10 @@ hook are the producers that use this today (see [hosted.md](hosted.md) and
 
 ### Local commands
 
-A host that runs a lint or check inside a capture session records it with
-`capture::local_command`. The observation's run is the capture session
-itself, never a CI workflow run:
+A developer's machine can prove a lint, so CI need not run Clippy again. A host
+that runs a lint or check inside a capture session records it with
+`capture::local_command`. The observation's run is the capture session itself,
+never a CI workflow run:
 
 ```text
 run = { workflow: "local:capture", run_id: <session ID>, attempt: 1 }
@@ -284,12 +285,37 @@ let request = FinishRequest { commands: vec![local.capture], /* ... */ };
 ```
 
 The status must record `success` or `failure`; a pass needs the completion
-record. The observation cites the public projections of both under the
+record. Record a failed lint too: it stops an older pass from being used. The observation cites the public projections of both under the
 hosted artifact names (`status-{package}-{gate}-{environment}/status.json`,
 `completion-{package}-{gate}-{environment}/completion.json`), so several
 commands of one capture never collide in the run root. A `CommandCapture`
 whose `build` is set is proved with that build instead of the run's test
 build, which is how one capture holds both its test and its lint proofs.
+
+**A lint on macOS or Windows.** A pull request's plan has a lint cell for Linux
+only. Bind that cell in the session when its `native_lint` calls this host's
+environment `eligible`, and pass `local_command` the cell with this host's
+environment. The observation, its status, and its proof then say
+`macos-latest`: a record is never rewritten as Linux's. Qualification decides
+later whether it can stand for Linux
+([lints from another environment](qualification.md#lints-from-another-environment)).
+`completion.py --command-only --ran-on macos-latest` writes the matching
+completion record and refuses an environment the plan does not accept.
+
+**A lint whose checks did not all pass.** A lint cell can carry *companion
+suites*, such as a frontend's own linter. `completion.py --command-only` lists
+only the ones that passed here, and CI then runs just the others.
+
+**Where the hook puts them.** The [evidence authority](cutover.md) decides:
+
+| Authority | What the pre-push hook records | Where |
+| --- | --- | --- |
+| `notes` | lints | the commit's Git note, beside its test results |
+| `r2`, proofs enabled | lints and checks | the bundle it submits |
+| `paused` | nothing | |
+
+Under `notes`, a push whose every test was already proved publishes no receipt,
+and so records no lint either.
 
 `capture::local_companions` turns the companion results a run wrote
 (`companion_suites.py --out`) into one `CompanionOutcome` per planned suite

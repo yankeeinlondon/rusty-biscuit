@@ -1440,7 +1440,7 @@ fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
 /// A hook lint cell run inside the capture: its local command observation,
 /// built by `local_command` from `ci-local`'s status and `completion.py`'s
 /// record, qualifies through the command decision with its companion, and
-/// is refused without it.
+/// leaves the companion to execute without it.
 #[test]
 fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions() {
     use evidence_client::qualification::{CommandArtifacts, CommandPolicy, Plan, resolve_command_proofs};
@@ -1458,6 +1458,7 @@ fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions()
         let completion = json!({
             "schema_version": 1, "package": "alpha", "environment": ENVIRONMENT, "gate": "lint", "complete": true,
             "head": HEAD, "run": session.id(), "attempt": 1, "reports": [],
+            "companions": if companions { json!(["frontend"]) } else { json!([]) },
         })
         .to_string();
         let lint_build = ActualBuild { profile: "dev".into(), flags: vec!["-D".into(), "warnings".into()], ..build() };
@@ -1468,7 +1469,7 @@ fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions()
             &target,
             status.as_bytes(),
             Some(completion.as_bytes()),
-            vec!["just".into(), "lint".into()],
+            crate::execution::planned_argv(&target),
             Some(lint_build),
         ))
         .expect("a local command");
@@ -1520,11 +1521,12 @@ fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions()
     let (finished, decided) = run(true);
     assert!(finished.unproved.is_empty(), "{:?}", finished.unproved);
     assert_eq!(decided.state, CellState::Accepted, "{:?}", decided.reasons);
+    assert!(decided.remaining_companions.is_empty(), "{decided:?}");
 
     let (finished, decided) = run(false);
     assert!(finished.unproved.iter().any(|line| line.contains("requires companion suite frontend")), "{:?}", finished.unproved);
-    assert_ne!(decided.state, CellState::Accepted);
-    assert!(decided.reasons.iter().any(|reason| reason.starts_with("execution-companions: ")), "{:?}", decided.reasons);
+    assert_eq!(decided.state, CellState::Accepted, "Clippy is proved on its own: {:?}", decided.reasons);
+    assert_eq!(decided.remaining_companions, ["frontend"]);
 }
 
 // --- deliberate retries across runs ------------------------------------------
@@ -1735,7 +1737,7 @@ fn a_command_retry_within_its_run_is_recorded_and_clears_its_failure() {
             &target,
             status.as_bytes(),
             completion.map(str::as_bytes),
-            vec!["just".into(), "lint".into()],
+            crate::execution::planned_argv(&target),
             Some(lint_build.clone()),
         ))
         .expect("a local command")

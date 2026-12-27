@@ -188,6 +188,19 @@ pub async fn refined_inputs(
     Ok(revision(git, commit).await?.map(|revision| revision.refinement(package, paths)))
 }
 
+/// Which targets compile which files at `commit`, shared with the identities
+/// computed there. The inner `Err` is an object the repository does not have.
+///
+/// # Errors
+///
+/// Only when `git` itself cannot answer.
+pub async fn committed_routes(
+    git: &dyn GitObjects,
+    commit: &ObjectId,
+) -> Result<Result<Arc<RouteIndex>, ObjectId>, EvidenceError> {
+    Ok(revision(git, commit).await?.map(|revision| Arc::clone(&revision.index)))
+}
+
 fn digest(lines: BTreeSet<String>, recipes: &[String]) -> String {
     let mut text = vec![DOMAIN.to_owned()];
     text.extend(lines);
@@ -229,7 +242,7 @@ type Closed = (String, Vec<String>);
 
 /// What identities read from one root tree, whatever cell they are for.
 struct Revision {
-    index: RouteIndex,
+    index: Arc<RouteIndex>,
     just: JustGraph,
     refinements: Mutex<HashMap<Closed, Option<Refinement>>>,
     recipes: Mutex<BTreeMap<String, Vec<String>>>,
@@ -302,7 +315,7 @@ async fn revision(git: &dyn GitObjects, commit: &ObjectId) -> Result<Result<Arc<
         Ok(just) => just,
         Err(id) => return Ok(Err(id)),
     };
-    let revision = Arc::new(Revision { index, just, refinements: Mutex::default(), recipes: Mutex::default() });
+    let revision = Arc::new(Revision { index: Arc::new(index), just, refinements: Mutex::default(), recipes: Mutex::default() });
     let mut cache = revision_cache().lock().expect("the revision cache is never poisoned");
     if cache.len() >= REVISION_CACHE_LIMIT {
         cache.clear();

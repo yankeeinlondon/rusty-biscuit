@@ -25,6 +25,10 @@ pub(super) struct Obstacle {
     pub reason: String,
     /// The predicate that limits what it hides to test builds.
     pub test: Option<String>,
+    /// What it hides is only a file embedded as text, and the written path
+    /// proves that `/` and the file's path end with this (`""` when it proves
+    /// nothing). `None` when it may hide source.
+    pub embeds: Option<String>,
 }
 
 /// An inline `mod name { … }` around a declaration.
@@ -78,7 +82,7 @@ pub(super) struct FileFacts {
 pub(super) fn read(bytes: &[u8]) -> FileFacts {
     let mut facts = FileFacts::default();
     let Ok(source) = std::str::from_utf8(bytes) else {
-        facts.obstacles.push(Obstacle { line: 1, reason: "not UTF-8".to_owned(), test: None });
+        facts.obstacles.push(Obstacle { line: 1, reason: "not UTF-8".to_owned(), test: None, embeds: None });
         return facts;
     };
     match tokenize(source) {
@@ -91,6 +95,7 @@ pub(super) fn read(bytes: &[u8]) -> FileFacts {
                 line,
                 reason: "unbalanced or unterminated source".to_owned(),
                 test: None,
+                embeds: None,
             });
         }
     }
@@ -131,8 +136,12 @@ struct Reader<'t, 's, 'f> {
 
 impl<'t, 's> Reader<'t, 's, '_> {
     fn obstacle(&mut self, at: usize, context: &Context, reason: impl Into<String>) {
+        self.hidden(at, context, reason.into(), None);
+    }
+
+    fn hidden(&mut self, at: usize, context: &Context, reason: String, embeds: Option<String>) {
         let line = self.tokens.get(at).map_or(1, |token| token.line);
-        self.facts.obstacles.push(Obstacle { line, reason: reason.into(), test: context.test.clone() });
+        self.facts.obstacles.push(Obstacle { line, reason, test: context.test.clone(), embeds });
     }
 
     fn is(&self, at: usize, text: &str) -> bool {
@@ -310,12 +319,13 @@ impl<'t, 's> Reader<'t, 's, '_> {
 
     fn include(&mut self, at: usize, open: usize, close: usize, context: &Context) {
         let name = self.tokens[at].text;
+        let embeds = (name != "include").then(|| self.path_ending(open + 1, close));
         let Some(place) = self.included_path(open + 1, close) else {
-            self.obstacle(at, context, format!("`{name}!` has a computed path"));
+            self.hidden(at, context, format!("`{name}!` has a computed path"), embeds);
             return;
         };
         if context.place == Site::Definition && !self.macros_stay_here(at) {
-            self.obstacle(at, context, format!("`{name}!` in a macro resolves where the macro is called"));
+            self.hidden(at, context, format!("`{name}!` in a macro resolves where the macro is called"), embeds);
             return;
         }
         let what = if name == "include" { What::Source(place) } else { What::Data(place) };
@@ -357,6 +367,35 @@ impl<'t, 's> Reader<'t, 's, '_> {
             "mod" => index > at && self.is(index + 2, ";"),
             name => importing && names.contains(name),
         })
+    }
+
+    /// The text `/` and any path the include's argument spells must end with:
+    /// the last component when a string literal ends the argument with one,
+    /// else that literal itself. `""` when the argument ends in anything but
+    /// a string, whose value nothing here knows.
+    fn path_ending(&self, start: usize, end: usize) -> String {
+        let tokens = without_comma(&self.tokens[start..end]);
+        let (literal, whole) = match tokens {
+            [literal] => (Some(literal), true),
+            [concat, bang, open, parts @ .., _]
+                if concat.is("concat") && bang.is("!") && open.partner == start + tokens.len() - 1 =>
+            {
+                let parts = without_comma(parts);
+                let last = parts.split(|token| token.is(",")).next_back();
+                (last.and_then(|part| if let [literal] = part { Some(literal) } else { None }), false)
+            }
+            _ => (None, false),
+        };
+        let Some(text) = literal.filter(|token| token.kind == Kind::Str).and_then(|token| string_value(token.text)) else {
+            return String::new();
+        };
+        let ending = match text.rsplit_once('/') {
+            Some((_, name)) => format!("/{name}"),
+            None if whole => format!("/{text}"),
+            None => text,
+        };
+        // A final `.` or `..` names a directory above, not a file.
+        if matches!(ending.as_str(), "/" | "/." | "/..") { String::new() } else { ending }
     }
 
     /// `"…"`, or `concat!(…)` of strings, the first of which may be

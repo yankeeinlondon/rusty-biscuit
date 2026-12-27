@@ -14,9 +14,9 @@ use bytes::Bytes;
 
 use crate::canonical::{Json, load_strict};
 use crate::contracts::{
-    Attachment, CellIndex, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
+    Attachment, CellIndex, COMMAND_COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
     JournalWrite, MEMBER_LIMIT, MigrationJournal, NoteRef, Observation, ParsedCollection, PendingEntry,
-    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_receipt, TestFilter,
+    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_note_collection, parse_receipt, TestFilter,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
@@ -685,7 +685,7 @@ impl Planner<'_> {
         Ok(match version {
             Some(1) => "legacy-receipt",
             Some(2) => "receipt",
-            Some(3) => "collection",
+            Some(3 | 4) => "collection",
             _ => "unreadable",
         })
     }
@@ -739,7 +739,7 @@ impl Planner<'_> {
         let version = object.get("schema_version").and_then(Json::as_u64);
         let generation = match version {
             Some(1) => "legacy-receipt",
-            Some(3) => "collection",
+            Some(3 | 4) => "collection",
             _ => "receipt",
         };
         let mismatch = |environment: Option<String>, head: Option<String>| {
@@ -771,6 +771,19 @@ impl Planner<'_> {
                 Ok(parsed) => Read::Collection(Doc { source, generation, collection: bytes, parsed }),
                 Err(problems) => Read::Settled(whole(&source, generation, "rejected", joined(&problems))),
             }),
+            // The note's command records are Git-note scheduling evidence and
+            // are left out: the import journals test observations, and a
+            // journaled bundle holds the collection a version-3 note would.
+            Some(4) => {
+                let parsed = parse_note_collection(&bytes, COMMAND_COLLECTION_SIZE_LIMIT).and_then(|(note, _commands)| {
+                    let collection = note.canonical().as_bytes().to_vec();
+                    parse_collection(&collection, COLLECTION_SIZE_LIMIT).map(|parsed| (collection, parsed))
+                });
+                Ok(match parsed {
+                    Ok((collection, parsed)) => Read::Collection(Doc { source, generation, collection, parsed }),
+                    Err(problems) => Read::Settled(whole(&source, generation, "rejected", joined(&problems))),
+                })
+            }
             _ => {
                 let receipt = match parse_receipt(&bytes, MEMBER_LIMIT) {
                     Ok(receipt) => receipt,

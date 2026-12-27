@@ -83,7 +83,7 @@ impl RouteIndex {
     }
 
     /// The package whose directory most closely contains `path`.
-    fn owner(&self, path: &str) -> Option<&str> {
+    pub fn owner(&self, path: &str) -> Option<&str> {
         self.packages
             .iter()
             .filter(|(_, member)| is_under(path, &member.directory))

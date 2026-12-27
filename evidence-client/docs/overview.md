@@ -82,8 +82,9 @@ a verified archive as the environment admits. The plan's policy then
 applies: a check that compiles unchanged dependents always runs; in a
 reporting plan (version 11, 13, or 15) a lint or check is skipped through its own proven
 command run, and any other check also through its package's native L1; in a
-plan of version 10, 12, or 14 lint and a cell running an ordinary companion suite
-always run, and a check is skipped only through its passing L1. Finally every version read is checked
+plan of version 10 or 12 lint and a cell running an ordinary companion suite
+always run, and a check is skipped only through its passing L1; version 14 is
+the same except that a recorded lint can satisfy its lint cells. Finally every version read is checked
 again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid

@@ -1,5 +1,5 @@
 //! The execution contract of each environment a plan names, read from its
-//! `environments` and `reporting_environments` records
+//! `environments`, `reporting_environments`, and `lint_suppliers` records
 //! (`environments.json` version 3).
 //!
 //! An environment's record says whether it runs only archives
@@ -43,10 +43,12 @@ pub struct ExecutionContract {
     pub node_pnpm: bool,
 }
 
-/// Every named record's contract, or why it has none.
+/// Every named record's contract, or why it has none. The first record of a
+/// name wins, so an environment the plan schedules or reports on is never
+/// described by its `lint_suppliers` record.
 pub(super) fn read(root: &Object) -> BTreeMap<String, Result<ExecutionContract, String>> {
     let mut records: BTreeMap<String, &Object> = BTreeMap::new();
-    for name in ["environments", "reporting_environments"] {
+    for name in ["environments", "reporting_environments", "lint_suppliers"] {
         for item in root.get(name).and_then(Json::as_array).unwrap_or(&[]) {
             if let Some(record) = item.as_object()
                 && let Some(name) = record.get("name").and_then(Json::as_str)

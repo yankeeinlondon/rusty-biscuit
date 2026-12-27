@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use evidence_client::git_inputs::GixObjects;
-use evidence_client::git_inputs::routes::{Classification, GitTreeView, RouteIndex, TargetKind, join};
+use evidence_client::git_inputs::routes::{Classification, FileUse, GitTreeView, RouteIndex, TargetKind, TreeRead, join};
 
 use crate::common::files::Files;
 use crate::common::ready;
@@ -468,4 +468,93 @@ fn route_index_report() {
         println!("  indexed in {:.2} s", elapsed.as_secs_f64());
     }
     println!("total {:.2} s", whole.elapsed().as_secs_f64());
+}
+
+// ---------------------------------------------------------------------------
+// What a change to a file can affect
+// ---------------------------------------------------------------------------
+
+/// `Shipped`, `Unknown`, `NotCompiled`, or each test target that uses the
+/// file, with `?` where it may do so in a way the index does not know.
+fn used(index: &RouteIndex, path: &str) -> String {
+    match index.file_use("p", path) {
+        FileUse::Shipped => "Shipped".to_owned(),
+        FileUse::Unknown(_) => "Unknown".to_owned(),
+        FileUse::NotCompiled => "NotCompiled".to_owned(),
+        FileUse::Tests(uses) => uses
+            .iter()
+            .map(|used| {
+                let doubt = if used.unresolved.is_some() { "?" } else { "" };
+                format!("{}{doubt}", index.targets()[used.target].name)
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+#[test]
+fn an_unresolved_embed_concerns_only_files_its_path_could_name() {
+    let tree = |include: &str| {
+        index(&package(&[
+            ("src/lib.rs", "#[cfg(test)]\nmod unit;\n"),
+            ("src/unit.rs", ""),
+            ("tests/a.rs", &format!("macro_rules! text {{ ($name:literal) => {{ {include} }}; }}\n")),
+            ("tests/b.rs", ""),
+        ]))
+    };
+    for (include, in_a, in_b, in_unit) in [
+        // The path ends in something no Rust file does.
+        (r#"include_str!(concat!("x/", $name, ".yaml"))"#, "a", "b", "p"),
+        (r#"include_str!(concat!("x/", $name, "/b.rs"))"#, "a", "a? b", "p"),
+        (r#"include_bytes!(concat!("x/", $name, "b.rs"))"#, "a", "a? b", "p"),
+        (r#"include_str!(concat!("x/", $name))"#, "a?", "a? b", "p a?"),
+        (r#"include_str!($name)"#, "a?", "a? b", "p a?"),
+        (r#"include_str!(concat!("x/", $name, "/.."))"#, "a?", "a? b", "p a?"),
+        // Source, not text: no path rules it out.
+        (r#"include!(concat!("x/", $name, ".yaml"))"#, "a?", "a? b", "p a?"),
+    ] {
+        let index = tree(include);
+        assert_eq!(used(&index, "p/tests/a.rs"), in_a, "{include}");
+        assert_eq!(used(&index, "p/tests/b.rs"), in_b, "{include}");
+        assert_eq!(used(&index, "p/src/unit.rs"), in_unit, "{include}");
+        assert!(matches!(index.classify("p", "p/tests/b.rs"), Classification::Unknown(_)), "identities stay as cautious: {include}");
+    }
+}
+
+#[test]
+fn an_unresolved_route_in_shipped_code_leaves_its_package_in_doubt() {
+    let index = index(&package(&[
+        ("src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/table.rs\"));\npub mod shipped;\n"),
+        ("src/shipped.rs", ""),
+        ("tests/a.rs", ""),
+    ]));
+    assert_eq!(used(&index, "p/tests/a.rs"), "Unknown");
+    assert_eq!(used(&index, "p/src/shipped.rs"), "Shipped", "one known route decides");
+    assert_eq!(used(&index, "p/tests/nowhere.rs"), "Unknown", "the file could be what it includes");
+}
+
+#[test]
+fn a_file_no_target_compiles_is_used_by_none() {
+    let index = index(&package(&[("src/lib.rs", ""), ("tests/a.rs", ""), ("tests/fixtures/sample.rs", "")]));
+    assert_eq!(used(&index, "p/tests/fixtures/sample.rs"), "NotCompiled");
+}
+
+#[test]
+fn an_overlay_reads_as_a_commit_of_the_same_files() {
+    let before = package(&[("src/lib.rs", "mod gone;\n"), ("src/gone.rs", "// gone\n"), ("tests/a.rs", "")]);
+    let after = package(&[("src/lib.rs", "mod new;\n"), ("src/new.rs", "// new\n"), ("tests/a.rs", "")]);
+    let repository = before.repository();
+    let mut view = repository.view();
+    view.overlay([
+        ("p/src/lib.rs".to_owned(), Some(b"mod new;\n".to_vec())),
+        ("p/src/new.rs".to_owned(), Some(b"// new\n".to_vec())),
+        ("p/src/gone.rs".to_owned(), None),
+    ]);
+    let overlaid = ready(RouteIndex::build(&view)).expect("in-memory reads").expect("every manifest is present");
+    assert_eq!(overlaid, index(&after));
+    let read = |path: &str| ready(view.read(path)).expect("in-memory reads");
+    assert!(matches!(read("p/src/new.rs"), TreeRead::Found(bytes) if *bytes == b"// new\n"));
+    assert_eq!(read("p/src/gone.rs"), TreeRead::Absent);
+    // The ID Git gives these bytes, so one index is shared with a commit's.
+    assert_eq!(view.file("p/src/new.rs").unwrap().id.0, "59666931c67efb743b858cf8ca9127a7f73b2d6f".to_owned());
 }

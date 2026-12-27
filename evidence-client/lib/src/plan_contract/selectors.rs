@@ -74,6 +74,15 @@ impl Selector {
         Json::Object(entry)
     }
 
+    /// The selector [`Self::to_json`] writes, or every reason `value` is none.
+    ///
+    /// # Errors
+    ///
+    /// The located problems a plan validator reports for it.
+    pub fn from_json(value: &Json) -> Result<Self, Vec<String>> {
+        read_selector("selector", value)
+    }
+
     fn term(&self) -> String {
         let binary = format!("binary_id(={})", equality(&self.binary_id));
         match &self.matcher {
@@ -110,13 +119,26 @@ pub(crate) fn selects(expression: &str, binary_id: &str, test: &str) -> bool {
     })
 }
 
-/// `selectors`, sorted and unique, as a cell may carry them: every named test
-/// widened to its binary when the expression would exceed
+/// `selectors`, sorted and unique, as a cell may carry them: a whole binary
+/// stands for its named tests and a family for the exact test of its name,
+/// every named test is widened to its binary when the expression would exceed
 /// [`TEST_FILTER_LIMIT`], and `None` when even the binaries do.
 pub fn fitted(selectors: impl IntoIterator<Item = Selector>) -> Option<Vec<Selector>> {
     let unique = |selectors: BTreeSet<Selector>| selectors.into_iter().collect::<Vec<_>>();
     let fits = |selectors: &Vec<Selector>| selector_filter(selectors).len() <= TEST_FILTER_LIMIT;
-    let named = unique(selectors.into_iter().collect());
+    let given: BTreeSet<Selector> = selectors.into_iter().collect();
+    let holds = |binary_id: &str, matcher: Match| given.contains(&Selector { binary_id: binary_id.to_owned(), matcher });
+    let named: Vec<Selector> = given
+        .iter()
+        .filter(|selector| match &selector.matcher {
+            Match::Binary => true,
+            Match::Family(_) => !holds(&selector.binary_id, Match::Binary),
+            Match::Exact(test) => {
+                !holds(&selector.binary_id, Match::Binary) && !holds(&selector.binary_id, Match::Family(test.clone()))
+            }
+        })
+        .cloned()
+        .collect();
     if fits(&named) {
         return Some(named);
     }
@@ -246,6 +268,22 @@ mod tests {
         assert_eq!(fitted(tests(300)), Some(vec![Selector::binary("a::l1")]));
         let binaries = (0..600).map(|n| Selector::exact(format!("package-{n:0>30}"), "t"));
         assert_eq!(fitted(binaries), None);
+    }
+
+    #[test]
+    fn a_wider_selector_absorbs_the_tests_it_covers() {
+        let given = [
+            Selector::binary("a::ui"),
+            Selector::exact("a::ui", "one"),
+            Selector::family("a::ui", "cases"),
+            Selector::exact("a::l1", "cases"),
+            Selector::family("a::l1", "cases"),
+            Selector::exact("a::l1", "cases::more"),
+        ];
+        assert_eq!(
+            fitted(given),
+            Some(vec![Selector::exact("a::l1", "cases::more"), Selector::family("a::l1", "cases"), Selector::binary("a::ui")])
+        );
     }
 
     #[test]

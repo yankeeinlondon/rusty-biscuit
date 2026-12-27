@@ -234,6 +234,7 @@ flowchart TD
 | Note generation | Becomes |
 | --- | --- |
 | version 3 collection | one bundle per note; every observation keeps its ID and canonical bytes |
+| version 4 collection | the version-3 collection inside it, exactly as if the note held only that; its lint and check records (`commands`) are not imported or journaled |
 | version 2 receipt | adapted to a collection exactly once; the adapted observations are journaled and never re-adapted (see below for a cell whose report is gone) |
 | version 1 receipt | the note's bytes, unchanged, as `rb/legacy/<environment>/<tree>.json` (an exact-tree record) |
 
@@ -349,7 +350,8 @@ evidence-client export-notes --repo /tmp/rollback --output json
 An existing version-3 note on the commit is extended, never replaced; an
 export that adds nothing is `unchanged`. A note is `skipped` (exit 1) when
 the target does not hold the commit, the existing note is not a version-3
-collection or is another environment's, or an observation ID already in
+collection (a version-4 note is left alone, so its lint and check records
+survive) or is another environment's, or an observation ID already in
 the note has different content. Without a journal there is nothing to roll
 back (exit 7).
 

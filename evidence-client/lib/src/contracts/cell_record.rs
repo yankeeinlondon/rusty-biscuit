@@ -1108,6 +1108,13 @@ pub(crate) fn subject_problems(
         )];
     }
     let mut problems = proof.problems(&at);
+    problems.extend(subject_disagreement(&at, proof, subject));
+    problems
+}
+
+/// Where `proof`, at `pointer`, disagrees with the observation it
+/// supplements.
+pub(crate) fn subject_disagreement(pointer: &str, proof: &AttemptProof, subject: &ProofSubject<'_>) -> Option<Problem> {
     let binding = &proof.binding;
     let disagreement: Option<(&[&str], &str)> = match subject {
         ProofSubject::Test { cell, collections } => {
@@ -1146,20 +1153,12 @@ pub(crate) fn subject_problems(
                 )),
             }
         }
-        ProofSubject::Orphan => {
-            problems.push(problem(
-                "invalid-field",
-                &at,
-                "supplements an observation the record does not retain",
-            ));
-            None
-        }
+        ProofSubject::Orphan => Some((&[], "supplements an observation the record does not retain")),
     };
-    if let Some((path, detail)) = disagreement {
-        let pointer = path.iter().fold(at, |pointer, name| child_pointer(&pointer, name));
-        problems.push(problem("invalid-field", &pointer, detail));
-    }
-    problems
+    disagreement.map(|(path, detail)| {
+        let at = path.iter().fold(pointer.to_owned(), |at, name| child_pointer(&at, name));
+        problem("invalid-field", &at, detail)
+    })
 }
 
 /// Adds `proof` under `id`: an equal proof collapses, a different one is an
