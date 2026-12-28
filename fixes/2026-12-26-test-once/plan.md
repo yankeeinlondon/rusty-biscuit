@@ -1,6 +1,6 @@
 ---
 kind: plan
-phase: 5
+phase: 7
 total-phases: 6
 created: 2026-12-27
 status: planned
@@ -91,6 +91,141 @@ packages:
     - evidence-client-cli
     - repo-deps
     - test-toolkit
+source_files_during_phase_5:
+    - .github/workflows/_area-ci.yml
+    - .github/workflows/_package-ci.yml
+    - .github/workflows/ci.yml
+    - .github/workflows/evidence-ingest.yml
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/prebuilt_smoke.rs
+    - ci-planner/lib/src/adapter.rs
+    - ci-planner/lib/src/admission.rs
+    - ci-planner/lib/src/context.rs
+    - ci-planner/lib/src/request.rs
+    - ci-planner/lib/src/selection.rs
+    - ci-planner/lib/src/selection/anchors.rs
+    - ci-planner/lib/src/selection/readers.rs
+    - ci-planner/lib/src/selection/schedule.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/src/start.rs
+    - ci-planner/lib/src/tables.rs
+    - ci-planner/lib/src/tables/suite_registry.json
+    - ci-planner/lib/tests/l1/adapter.rs
+    - ci-planner/lib/tests/l1/context.rs
+    - ci-planner/lib/tests/l1/decisions.rs
+    - ci-planner/lib/tests/l1/golden.rs
+    - ci-planner/lib/tests/l1/policy.rs
+    - ci-planner/lib/tests/l1/projection.rs
+    - ci-planner/lib/tests/l1/reference.rs
+    - ci-planner/lib/tests/l1/selection.rs
+    - ci-planner/lib/tests/l1/test_code.rs
+    - ci-planner/tests/fixtures/reference/blobs/07d323824841c956464a2503d6e7b4700d3e1b96ef8320ea6c796a7cc8920653
+    - ci-planner/tests/fixtures/reference/blobs/1f5f0c9a2451a55402374558d53454bd4a9ee047cde7a41a5aeb3ba97cf5908f
+    - ci-planner/tests/fixtures/reference/blobs/3756777ba87216fa306ce352944d6c9102f32d3c026adf432d4c5f503aee4d62
+    - ci-planner/tests/fixtures/reference/blobs/7e122068429f6eecc780738935932dab3c4ffe6ff70ba49bb3a3c7b93f8cf583
+    - ci-planner/tests/fixtures/reference/blobs/83fffaeb44eec4817e7a4405f0598290256eec2c768a1ee268f34173aa2d0b99
+    - ci-planner/tests/fixtures/reference/blobs/b1b9bcc47b9497f1ce4b9978b711a6f3bb5d0bf7049b7b9ae83c8a32e91d2292
+    - ci-planner/tests/fixtures/reference/capture.py
+    - ci-planner/tests/fixtures/reference/cases/a816f1447-proven-push/case.json
+    - ci-planner/tests/fixtures/reference/cases/a816f1447-proven-push/plan.json
+    - ci-planner/tests/fixtures/reference/cases/a816f1447-proven-push/stdout.json
+    - ci-planner/tests/fixtures/reference/cases/a816f1447-unproven-push/case.json
+    - ci-planner/tests/fixtures/reference/cases/post-merge-full-recovery/case.json
+    - ci-planner/tests/fixtures/reference/cases/push-darkmatter-proven/case.json
+    - ci-planner/tests/fixtures/reference/cases/push-darkmatter-proven/plan.json
+    - ci-planner/tests/fixtures/reference/cases/push-darkmatter-proven/stdout.json
+    - ci-planner/tests/fixtures/reference/manifest.json
+    - evidence-client/cli/src/actions.rs
+    - evidence-client/cli/src/main.rs
+    - evidence-client/cli/src/maintenance.rs
+    - evidence-client/cli/src/reuse_actions.rs
+    - evidence-client/cli/tests/l1/maintenance.rs
+    - evidence-client/lib/src/actions_api.rs
+    - evidence-client/lib/src/anchors.rs
+    - evidence-client/lib/src/anchors/certify.rs
+    - evidence-client/lib/src/anchors/historical.rs
+    - evidence-client/lib/src/contracts/anchor_envelope.rs
+    - evidence-client/lib/src/lib.rs
+    - evidence-client/lib/src/reuse.rs
+    - evidence-client/lib/tests/l1/anchors.rs
+    - evidence-client/lib/tests/l1/differential.rs
+    - evidence-client/lib/tests/l1/hosted.rs
+    - evidence-client/lib/tests/l1/plan_contract.rs
+    - evidence-client/tests/fixtures/differential/capture.py
+    - evidence-client/tests/fixtures/differential/manifest.json
+    - evidence-client/tests/fixtures/differential/python.json
+    - evidence-client/tests/fixtures/differential/report.json
+    - evidence-client/tests/fixtures/differential/tapes.json
+    - justfile
+    - scripts/Cargo.toml
+    - scripts/ci-push.rs
+    - scripts/ci-push/bucket.rs
+    - scripts/ci-push/capture.rs
+    - scripts/ci-push/evidence.rs
+    - scripts/ci-push/mod.rs
+    - scripts/ci-push/open_entries.rs
+    - scripts/ci-push/review.rs
+    - scripts/ci-push/tests/lists.rs
+    - scripts/ci-push/tests/mod.rs
+    - scripts/ci-push/tests/open_entries.rs
+    - scripts/ci-push/tests/orchestration.rs
+    - scripts/ci/open-entries.sh
+    - scripts/ci/post_merge_report.py
+    - scripts/ci/reuse_validation.py
+    - scripts/ci/schema.py
+    - scripts/ci/seed.py
+    - scripts/ci/store-list.sh
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_open_entries.py
+    - scripts/ci/test_post_merge_report.py
+    - scripts/ci/test_reuse_validation.py
+    - scripts/ci/test_seed.py
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_5:
+    - .github/ci/README.md
+    - .github/ci/schemas/README.md
+    - CLAUDE.md
+    - ci-planner/docs/operations.md
+    - ci-planner/docs/overview.md
+    - ci-planner/docs/plan-reuse.md
+    - ci-planner/fixes/2026-12-27-better-test-reduction/plan.md
+    - ci-planner/tests/fixtures/reference/README.md
+    - docs/cicd/evidence-ingestion.md
+    - docs/cicd/evidence.md
+    - docs/cicd/release-planning.md
+    - docs/cicd/schema-versions.md
+    - docs/cicd/test-inputs.md
+    - docs/topics/ci-cd.md
+    - evidence-client/README.md
+    - evidence-client/docs/anchors.md
+    - evidence-client/docs/cli.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/differential.md
+    - evidence-client/docs/hosted.md
+    - evidence-client/docs/open-work.md
+    - evidence-client/docs/operations.md
+    - evidence-client/docs/overview.md
+    - evidence-client/docs/plan-transport.md
+    - evidence-client/docs/recording.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/os/SKILL.md
+    - .claude/skills/os/build-hosts.md
+    - .claude/skills/os/ci-evidence.md
+    - .claude/skills/os/ci-runners.md
+    - .claude/skills/os/windows.md
+    - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+    - .github/ci/evidence-authority.json
+    - scripts/ci/store-list.sh
+docs_updated_during_phase_6:
+    - .github/ci/README.md
+    - docs/cicd/evidence.md
+    - docs/topics/ci-cd.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/open-work.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6: []
 ---
 
 # Plan: test once
@@ -228,14 +363,25 @@ against stored lists for every row of the spec's "Done when".
 
 Pre-approved: see [Approval](#approval).
 
-1. Add the bucket's read key to GitHub, and complete the writer settings in the
+1. [x] Add the bucket's read key to GitHub, and complete the writer settings in the
    `evidence-operator` environment.
-2. Store #170's 22 packages as `main`'s first open list, for Windows and WSL2.
-3. Open the pull request that carries this fix and changes the authority from
+2. [x] Store #170's 22 packages as `main`'s first open list, for Windows and WSL2.
+   A push to `main` also runs Linux, so Linux needed a starting point too: #170's
+   merge commit, whose exact files had passed there.
+3. [ ] _(The authority file is changed in the working tree. The commit, push, and
+   pull request are not done.)_ Open the pull request that carries this fix and changes the authority from
    `notes` to `r2`. The authority is read from `main`, so the first pull
    request still runs under the old rules; the merge is the first run under
-   the new ones.
-4. Merge it once `ci-gate` passes, and watch that merge. It must start only #170's list and this fix's own.
+   the new ones. The push happens under `notes`, so the hook stores no list:
+   run `just store-list` on the final head before step 4, or the merge fails.
+4. [ ] Merge it once `ci-gate` passes, and watch that merge. It must start only #170's list and this fix's own.
+5. [ ] After that merge, in a pull request of its own, remove the evidence that
+   stays in Git notes until the switch: the hook's note
+   (`scripts/ci-push/evidence.rs`), the rigs' note (`scripts/cross-check.sh`),
+   `scripts/ci/local_evidence.py`, `observation_notes.py`,
+   `hosted_observations.py`, and the scope step's own selection for a pull
+   request in `ci.yml` (`mode: full` keeps it). Phase 5 could not: step 3's pull
+   request runs under `notes`, and the Mac's results reach it only that way.
 
 ## What #170 would have cost
 
