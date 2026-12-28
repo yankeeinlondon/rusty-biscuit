@@ -21,7 +21,7 @@ $schema:
     implemented-by: string -> the agent who implemented the plan
 kind: fix
 created: 2026-12-27
-status: finalized-spec
+status: planned
 area: ci-planner
 reviewed: true
 reviewed-by: claude/opus
