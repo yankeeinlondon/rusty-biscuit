@@ -9,6 +9,26 @@ reviewed: false
 implemented: false
 related:
     - 2026-12-25-change-aware-scope
+$schema:
+    status: |-
+        enum(
+            draft-spec,
+            finalized-spec,
+            planned,
+            implemented,
+            review-findings,
+            human-in-the-loop,
+            completed,
+            on-hold,
+            abandoned
+        ) -> an indicator of progress for this specification
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 ---
 
 # Test once: carry one blast radius from the push through the merge

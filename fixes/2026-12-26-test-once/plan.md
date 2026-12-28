@@ -1,10 +1,96 @@
 ---
 kind: plan
-phase: 4
+phase: 5
 total-phases: 6
 created: 2026-12-27
 status: planned
 spec: 2026-12-26-test-once/spec.md
+source_files_during_phase_4:
+    - .github/actions/setup-evidence-client/action.yml
+    - .github/ci/schemas/contract.json
+    - .github/workflows/_wsl-ci.yml
+    - .github/workflows/ci.yml
+    - .github/workflows/evidence-ingest.yml
+    - ci-planner/cli/src/main.rs
+    - ci-planner/cli/tests/l1/wiring.rs
+    - ci-planner/lib/src/adapter/verification.rs
+    - ci-planner/lib/src/lib.rs
+    - ci-planner/lib/src/selection/anchors.rs
+    - ci-planner/lib/src/selection/scope.rs
+    - ci-planner/lib/src/tables/suite_registry.json
+    - ci-planner/lib/tests/l1/adapter.rs
+    - ci-planner/lib/tests/l1/main.rs
+    - ci-planner/lib/tests/l1/policy.rs
+    - ci-planner/lib/tests/l1/reference.rs
+    - evidence-client/cli/src/main.rs
+    - evidence-client/cli/src/maintenance.rs
+    - evidence-client/cli/src/release.rs
+    - evidence-client/cli/src/support.rs
+    - evidence-client/cli/tests/l1/main.rs
+    - evidence-client/lib/src/activation.rs
+    - evidence-client/lib/src/anchors/evaluate.rs
+    - evidence-client/lib/src/client.rs
+    - evidence-client/lib/src/contracts.rs
+    - evidence-client/lib/src/contracts/anchor_envelope.rs
+    - evidence-client/lib/src/keys.rs
+    - evidence-client/lib/src/lib.rs
+    - evidence-client/lib/src/operator/inventory.rs
+    - evidence-client/lib/src/plan_contract/fields.rs
+    - evidence-client/lib/src/plan_contract/validate.rs
+    - evidence-client/lib/src/promotion.rs
+    - evidence-client/lib/src/qualification/plan.rs
+    - evidence-client/lib/tests/l1/activation.rs
+    - evidence-client/lib/tests/l1/certify_attempt.rs
+    - evidence-client/lib/tests/l1/main.rs
+    - evidence-client/lib/tests/l1/plan_contract.rs
+    - evidence-client/lib/tests/l1/promotion.rs
+    - just/ci-local.just
+    - scripts/Cargo.toml
+    - scripts/ci-push/tests/capture.rs
+    - scripts/ci-push/tests/lists.rs
+    - scripts/ci/evidence_client.py
+    - scripts/ci/schema.py
+    - scripts/ci/test_ci_local.py
+    - scripts/ci/test_evidence_client.py
+    - scripts/ci/test_release_path.py
+    - scripts/ci/test_schema.py
+    - scripts/ci/test_setup_evidence_client.py
+    - tools/test-toolkit/tests/ci_workflow_contracts.rs
+    - ci-planner/lib/src/start.rs
+    - ci-planner/lib/tests/l1/start.rs
+    - evidence-client/cli/src/open_work.rs
+    - evidence-client/cli/tests/l1/open_work.rs
+    - evidence-client/lib/src/open_work.rs
+    - evidence-client/lib/tests/l1/open_work.rs
+    - scripts/ci/start-list.sh
+    - scripts/ci/store-list.sh
+    - scripts/ci/test_start_list.py
+docs_updated_during_phase_4:
+    - .github/ci/README.md
+    - ci-planner/docs/overview.md
+    - docs/cicd/evidence-ingestion.md
+    - docs/cicd/evidence.md
+    - docs/cicd/schema-versions.md
+    - docs/topics/ci-cd.md
+    - evidence-client/README.md
+    - evidence-client/docs/cli.md
+    - evidence-client/docs/cutover.md
+    - evidence-client/docs/hosted.md
+    - evidence-client/docs/input-identity.md
+    - evidence-client/docs/installation.md
+    - evidence-client/docs/overview.md
+    - evidence-client/docs/storage.md
+docs_created_during_phase_4:
+    - evidence-client/docs/open-work.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/rust-devops/ci-cd.md
+packages:
+    - ci-planner
+    - ci-planner-cli
+    - evidence-client
+    - evidence-client-cli
+    - repo-deps
+    - test-toolkit
 ---
 
 # Plan: test once
