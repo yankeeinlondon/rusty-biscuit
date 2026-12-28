@@ -37,10 +37,14 @@ Tests: `tests/l1/required_presence.rs` (presence, no defaults) and
 
 - Two steps, kept separate: `prepare_defaults` is the only code that sets a
   value; validators judge the completed candidate and set nothing.
-- `DefaultPlan::compile(Arc<Value>, &ValidatorCache)` reads a lowered or raw
-  schema once into object locations: a location merges every node that can
-  describe it (`$ref` target, `allOf`, every `anyOf`/`oneOf` arm), never
-  choosing an arm; memoized by its sorted nodes, so recursion is finite.
+- `DefaultPlan::compile(Arc<Value>, &ValidatorCache)` checks a lowered or raw
+  schema's declarations without arms (`check_declarations`, memoized) and
+  compiles no location. `DefaultPlan::locate` compiles one when a value first
+  reaches it, and keeps it (`Child`, `Arena`). Never compile them all up
+  front: arms multiply the lifecycle baseline's locations into the thousands,
+  and that was 77% of a slow `claudine` launch. A location merges every node
+  that can describe it (`$ref` target, `allOf`, every `anyOf`/`oneOf` arm),
+  never choosing an arm; it is shared by its nodes and unions.
   Each node is `Reached { pointer, arm }`: `arm` lists the `anyOf`/`oneOf`
   members on its route from the root (one per union, a recursive re-entry
   replacing the earlier choice; a union with at most one member admitting
