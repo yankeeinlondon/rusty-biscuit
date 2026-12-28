@@ -227,12 +227,6 @@ fn policy_digest_reads_only_the_name_and_the_scheduling_events() {
 }
 
 #[test]
-fn frozen_plan_a816f1447_proven_push_validates() {
-    let plan = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/a816f1447-proven-push/plan.json"));
-    assert_eq!(validate_resolved_plan(&plan, today(), false), Vec::<String>::new());
-}
-
-#[test]
 fn frozen_plan_a816f1447_unproven_push_validates() {
     let plan = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/a816f1447-unproven-push/plan.json"));
     assert_eq!(validate_resolved_plan(&plan, today(), false), Vec::<String>::new());
@@ -293,12 +287,6 @@ fn frozen_plan_pr_feature_resolved_validates() {
 }
 
 #[test]
-fn frozen_plan_push_darkmatter_proven_validates() {
-    let plan = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/push-darkmatter-proven/plan.json"));
-    assert_eq!(validate_resolved_plan(&plan, today(), false), Vec::<String>::new());
-}
-
-#[test]
 fn frozen_plan_push_tooling_validates() {
     let plan = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/push-tooling/plan.json"));
     assert_eq!(validate_resolved_plan(&plan, today(), false), Vec::<String>::new());
@@ -330,7 +318,6 @@ fn frozen_plan_seed_windows_wsl2_validates() {
 
 /// The cases above, one `#[test]` each.
 const FROZEN_PLANS: &[&str] = &[
-    "a816f1447-proven-push",
     "a816f1447-unproven-push",
     "apply-hook-evidence",
     "dispatch-full",
@@ -341,7 +328,6 @@ const FROZEN_PLANS: &[&str] = &[
     "pr-darkmatter-ci",
     "pr-docs-hook",
     "pr-feature-resolved",
-    "push-darkmatter-proven",
     "push-tooling",
     "release-guard-error",
     "release-guard-rejected",

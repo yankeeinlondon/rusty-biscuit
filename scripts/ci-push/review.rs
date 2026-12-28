@@ -99,6 +99,9 @@ pub(super) struct FirstContext {
     /// The remote branch of HEAD's update, where the bucket path publishes.
     pub branch: String,
     pub event: TriggerEvent,
+    /// Where the run's results are stored. `Scope::Main` only for main's open
+    /// entries, whose plan compares with nothing (`base` is null).
+    pub scope: Scope,
     /// This machine's entries that failed before at these inputs, with the
     /// failed results; each runs again and names the one it replaces.
     pub failed_before: BTreeMap<CellKey, Vec<String>>,
@@ -136,7 +139,7 @@ pub(super) struct PushReview {
     /// has one stored list of tests.
     pub keeps_lists: bool,
     /// The lists of the pushed commits, in review order.
-    lists: Vec<ReviewedList>,
+    pub lists: Vec<ReviewedList>,
     /// The remote is this repository on GitHub, so its branches are the
     /// source branches the bucket's branch scopes name.
     pub this_repository: bool,
@@ -194,11 +197,7 @@ pub(super) fn review_push(
         name: remote_name.to_owned(),
         url: flow.session.remote_url().map(str::to_owned),
     };
-    let this_repository = matches!(
-        github_repo_of(remote.url()),
-        GithubRemote::Repository(repository)
-            if repository.eq_ignore_ascii_case(&bucket::context().full_name)
-    );
+    let this_repository = is_this_repository(remote.url());
     let keeps_lists = this_repository && flow.bucket.authority() == Authority::R2;
     if keeps_lists && !activation.writes() {
         return Err(BlockReason::NotStored {
@@ -230,6 +229,15 @@ pub(super) fn review_push(
     }
     flow.interruption()?;
     Ok(review)
+}
+
+/// Whether `url` names the repository the bucket keeps evidence for.
+pub(super) fn is_this_repository(url: &str) -> bool {
+    matches!(
+        github_repo_of(url),
+        GithubRemote::Repository(repository)
+            if repository.eq_ignore_ascii_case(&bucket::context().full_name)
+    )
 }
 
 /// The remote the push writes to.
@@ -743,7 +751,7 @@ fn review_context(
     let document = files.review_plan.display().to_string();
     parse_resolved_plan(&plan, &document).map_err(|error| refuse(error.to_string()))?;
     let started = review.keeps_lists.then(|| started_environments(&reviewed.plan, context.event));
-    check_constraints(flow, remote, target, &plan, &document, started.as_ref())?;
+    check_constraints(flow, remote.url(), target.branches, target.label, &plan, &document, started.as_ref())?;
 
     if target.trigger == review.head && target.first_of_update && review.first.is_none() {
         review.first = Some(FirstContext {
@@ -752,6 +760,7 @@ fn review_context(
             review_plan: files.review_plan.clone(),
             branch: target.branches[0].clone(),
             event: context.event,
+            scope: Scope::Branch { digest: branch_digest(bucket::context().repository_id, &target.branches[0]) },
             failed_before,
         });
     }
@@ -900,7 +909,7 @@ fn reader_scope(review: &PushReview, context: &ReviewContext, target: &Target<'_
 /// cannot evaluate blocks the review; any other failure to read is an
 /// outage, which reuses nothing and leaves every cell scheduled.
 #[allow(clippy::too_many_arguments)]
-fn verify_in_bucket(
+pub(super) fn verify_in_bucket(
     flow: &mut Flow<'_, '_>,
     selection: &str,
     failed_before: Option<&mut BTreeMap<CellKey, Vec<String>>>,
@@ -987,24 +996,25 @@ fn reopen_failures(result: &mut VerificationResult, environment: &str) -> BTreeM
 const NO_ACCEPTED: &str = "[]\n";
 const NO_REJECTIONS: &str = "[]";
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Refuses the context when a recorded constraint is unsatisfied by its
-/// evidence-applied plan, matched under the pushed URL and every branch name
-/// of the update. Only cells of the `started` systems count, when given. A
-/// store or plan that cannot be read refuses it too.
-fn check_constraints(
+/// evidence-applied plan, matched under the remote's URL and every name in
+/// `branches`; `label` names what is refused. Only cells of the `started`
+/// systems count, when given. A store or plan that cannot be read refuses it too.
+pub(super) fn check_constraints(
     flow: &mut Flow<'_, '_>,
-    remote: &Remote,
-    target: &Target<'_>,
+    url: &str,
+    branches: &[String],
+    label: &str,
     plan: &[u8],
     document: &str,
     started: Option<&BTreeSet<String>>,
 ) -> Result<(), BlockReason> {
     let refuse = |refusals: Vec<String>| BlockReason::Constraint {
-        update: target.label.to_owned(),
+        update: label.to_owned(),
         refusals,
     };
     let variable = flow.session.variable(constraints::ENVIRONMENT_VARIABLE);
@@ -1013,7 +1023,7 @@ fn check_constraints(
     let directory = match (&home, explicit) {
         (_, Some(_)) | (Some(_), None) => constraints::resolve_directory(
             home.as_deref().unwrap_or(Path::new("")),
-            remote.url(),
+            url,
             None,
             explicit,
         ),
@@ -1031,7 +1041,7 @@ fn check_constraints(
     if let Some(started) = started {
         cells.retain(|cell| started.contains(&cell.environment));
     }
-    let selection = constraints::select(records, remote.url(), target.branches, flow.session.today());
+    let selection = constraints::select(records, url, branches, flow.session.today());
     for expired in &selection.expired {
         flow.info(format!(
             "ci-constraints: ignoring expired constraint — {}",

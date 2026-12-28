@@ -18,7 +18,6 @@ mod plan_candidates;
 mod producers;
 mod readers;
 mod release;
-mod reuse_actions;
 mod support;
 
 use std::process::ExitCode;
@@ -64,9 +63,6 @@ enum Command {
     /// The tests `main` still owes, from the lists of what landed.
     #[command(subcommand)]
     OpenWork(open_work::Command),
-    /// Whole-run reuse of a pull request's CI run by its merge push.
-    #[command(subcommand)]
-    Reuse(maintenance::ReuseCommand),
     /// Retention classification and sweeps.
     #[command(subcommand)]
     Retention(maintenance::RetentionCommand),
@@ -102,7 +98,6 @@ fn main() -> ExitCode {
         Command::Migration(command) => migration::dispatch(&command),
         Command::Anchors(command) => maintenance::anchors(&command),
         Command::OpenWork(command) => open_work::dispatch(&command),
-        Command::Reuse(command) => maintenance::reuse(&command),
         Command::Retention(command) => maintenance::retention(&command),
         Command::Release(command) => release::release(&command),
         Command::Plan(command) => release::plan(&command),

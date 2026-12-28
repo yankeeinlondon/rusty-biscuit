@@ -178,42 +178,9 @@ mod request_validation {
         assert_eq!(
             usage(request.validate()),
             "--anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
-             --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
-        );
-        let request = SelectRequest { anchors: Some(Vec::new()), event: Some("push".into()), ..SelectRequest::default() };
-        assert_eq!(request.validate(), Ok(()));
-    }
-
-    #[test]
-    fn full_recovery_anchors_need_a_known_reason_an_event_and_no_diff() {
-        let recovery = |reason: &str| SelectRequest {
-            full_recovery_anchors: Some(reason.into()),
-            event: Some("push".into()),
-            ..SelectRequest::default()
-        };
-        let request = SelectRequest { anchors: Some(Vec::new()), ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors replaces the anchor document: it excludes --anchors"
-        );
-        assert_eq!(
-            usage(recovery("guess").validate()),
-            "--full-recovery-anchors 'guess' is not a full-scope fallback reason; expected one of \
-             bootstrap-no-run, api-failure, search-exhausted, policy-uncertified, no-qualifying-ancestor"
-        );
-        let request = SelectRequest { event: None, ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors plans the environments an event schedules: it requires --event"
-        );
-        let request = SelectRequest { all: true, ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
              --all-environments, --deleted, --renamed-from, or a file list"
         );
-        assert_eq!(recovery("api-failure").validate(), Ok(()));
-        let request = SelectRequest { proven_event: Some("pull_request".into()), ..recovery("policy-uncertified") };
+        let request = SelectRequest { anchors: Some(Vec::new()), event: Some("push".into()), ..SelectRequest::default() };
         assert_eq!(request.validate(), Ok(()));
     }
 
@@ -222,7 +189,7 @@ mod request_validation {
         let request = SelectRequest { artifact_repo: Some("o/n".into()), ..SelectRequest::default() };
         assert_eq!(
             usage(request.validate()),
-            "--artifact-repo probes inherited coverage and needs --anchors or --full-recovery-anchors"
+            "--artifact-repo probes inherited coverage and needs --anchors"
         );
     }
 
@@ -231,7 +198,7 @@ mod request_validation {
         assert_eq!(
             usage(parse(&["--apply-to", "p", "--constraints", "store"], &Memory::default())),
             "--apply-to applies evidence to a carried plan and performs no selection: it cannot be combined \
-             with --all, --constraints, --event, --all-environments, --proven-event, --deleted, \
+             with --all, --constraints, --event, --all-environments, --deleted, \
              --renamed-from, or a file list"
         );
     }
@@ -288,6 +255,19 @@ mod request_validation {
         let request = select_of(parse(&["--plan-generation=11", "--base=x", "--base", "y"], &inputs).expect("parse"));
         assert_eq!(request.plan_generation, Some(11));
         assert_eq!(request.base, "y");
+    }
+
+    #[test]
+    fn options_that_claim_earlier_work_are_unknown() {
+        for option in ["--full-recovery-anchors=api-failure", "--proven-event=pull_request", "--whole-run-proof=abc"] {
+            for surface in [Surface::Legacy, Surface::Select] {
+                let argv = ["--event", "push", option].map(str::to_owned);
+                assert_eq!(
+                    usage(parse_legacy_argv(&argv, surface, today(), &Memory::default())),
+                    format!("unrecognized arguments: {option}")
+                );
+            }
+        }
     }
 
     #[test]
@@ -2158,7 +2138,7 @@ mod schedule {
     }
 
     fn split(environments: &[Object], event: Option<&str>) -> Schedule {
-        schedule_environments(environments, event, false, None, None).expect("a schedule")
+        schedule_environments(environments, event, false, None).expect("a schedule")
     }
 
     #[test]
@@ -2172,7 +2152,6 @@ mod schedule {
             let schedule = split(&shipped_events(), Some(event));
             assert_eq!(names(&schedule.scheduled), kinds(scheduled), "{event}");
             assert_eq!(names(&schedule.deferred), kinds(deferred), "{event}");
-            assert!(schedule.proven.is_empty());
             for entry in &schedule.deferred {
                 assert!(!entry.strings_of("events").expect("events").iter().any(|name| name == event));
             }
@@ -2187,10 +2166,10 @@ mod schedule {
     fn no_event_or_every_environment_schedules_the_whole_table() {
         for schedule in [
             split(&shipped_events(), None),
-            schedule_environments(&shipped_events(), Some("pull_request"), true, None, None).expect("a schedule"),
+            schedule_environments(&shipped_events(), Some("pull_request"), true, None).expect("a schedule"),
         ] {
             assert_eq!(schedule.scheduled.len(), 4);
-            assert!(schedule.deferred.is_empty() && schedule.proven.is_empty());
+            assert!(schedule.deferred.is_empty());
         }
     }
 
@@ -2213,56 +2192,36 @@ mod schedule {
     fn an_unknown_event_is_refused() {
         let expected = "expected one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']";
         assert_eq!(
-            schedule_environments(&shipped_events(), Some("nightly"), false, None, None),
+            schedule_environments(&shipped_events(), Some("nightly"), false, None),
             Err(ci_planner::PlanError::runtime(format!("unknown event 'nightly'; {expected}")))
-        );
-        assert_eq!(
-            schedule_environments(&shipped_events(), Some("push"), false, Some("merge"), None),
-            Err(ci_planner::PlanError::runtime(format!("unknown proven event 'merge'; {expected}")))
-        );
-    }
-
-    #[test]
-    fn a_proven_event_drops_what_it_validated_and_plans_the_rest() {
-        let schedule = schedule_environments(&shipped_events(), Some("push"), false, Some("pull_request"), None).expect("a schedule");
-        assert!(schedule.scheduled.is_empty());
-        assert_eq!(names(&schedule.deferred), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        assert_eq!(
-            schedule.proven,
-            [
-                obj! { "name" => "ubuntu-latest", "event" => "pull_request" },
-                obj! { "name" => "macos-latest", "event" => "pull_request" },
-            ]
         );
     }
 
     #[test]
     fn an_explicit_selection_schedules_exactly_the_named_environments() {
         let selected = kinds(&["wsl2-ubuntu", "windows-latest"]);
-        let schedule = schedule_environments(&shipped_events(), None, false, None, Some(&selected)).expect("a schedule");
+        let schedule = schedule_environments(&shipped_events(), None, false, Some(&selected)).expect("a schedule");
         assert_eq!(names(&schedule.scheduled), kinds(&["windows-latest", "wsl2-ubuntu"]), "table order");
         assert_eq!(names(&schedule.deferred), kinds(&["ubuntu-latest", "macos-latest"]));
-        assert!(schedule.proven.is_empty());
-        let refuse = |event: Option<&str>, all: bool, proven: Option<&str>, selected: &[&str]| {
-            match schedule_environments(&shipped_events(), event, all, proven, Some(&kinds(selected))) {
+        let refuse = |event: Option<&str>, all: bool, selected: &[&str]| {
+            match schedule_environments(&shipped_events(), event, all, Some(&kinds(selected))) {
                 Err(ci_planner::PlanError::Runtime(message)) => message,
                 other => panic!("expected a refusal, got {other:?}"),
             }
         };
-        let beside = "an explicit environment selection takes no event, all-environments, or proven-event input";
-        assert_eq!(refuse(Some("push"), false, None, &["wsl2-ubuntu"]), beside);
-        assert_eq!(refuse(None, true, None, &["wsl2-ubuntu"]), beside);
-        assert_eq!(refuse(None, false, Some("push"), &["wsl2-ubuntu"]), beside);
+        let beside = "an explicit environment selection takes no event or all-environments input";
+        assert_eq!(refuse(Some("push"), false, &["wsl2-ubuntu"]), beside);
+        assert_eq!(refuse(None, true, &["wsl2-ubuntu"]), beside);
         assert_eq!(
-            refuse(None, false, None, &["linux"]),
+            refuse(None, false, &["linux"]),
             "--environment 'linux' is not in the environment table; expected one of ['ubuntu-latest', \
              'windows-latest', 'macos-latest', 'wsl2-ubuntu']"
         );
         assert_eq!(
-            refuse(None, false, None, &["wsl2-ubuntu", "macos-latest", "wsl2-ubuntu", "macos-latest"]),
+            refuse(None, false, &["wsl2-ubuntu", "macos-latest", "wsl2-ubuntu", "macos-latest"]),
             "--environment repeats ['macos-latest', 'wsl2-ubuntu']"
         );
-        assert_eq!(refuse(None, false, None, &[]), "an explicit environment selection names no environment");
+        assert_eq!(refuse(None, false, &[]), "an explicit environment selection names no environment");
     }
 
     #[test]
@@ -2287,7 +2246,7 @@ mod schedule {
         let pull_request = split(&table, Some("pull_request"));
         assert_eq!(names(&pull_request.scheduled), kinds(&["ubuntu-latest", "macos-latest"]));
         assert_eq!(names(&pull_request.deferred), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        let labeled = schedule_environments(&table, Some("pull_request"), true, None, None).expect("a schedule");
+        let labeled = schedule_environments(&table, Some("pull_request"), true, None).expect("a schedule");
         assert_eq!(labeled.scheduled.len(), 4, "the ci:all-os label plans every environment");
         for event in ["push", "workflow_dispatch"] {
             let schedule = split(&table, Some(event));
@@ -2295,9 +2254,10 @@ mod schedule {
             assert_eq!(names(&schedule.deferred), kinds(&["macos-latest"]), "{event}: no hosted macOS after a merge");
             assert!(producing_environments(&table, &schedule.scheduled).expect("producers").is_empty());
         }
-        let proven = schedule_environments(&table, Some("push"), false, Some("pull_request"), None).expect("a schedule");
-        assert_eq!(names(&proven.scheduled), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        let producing = producing_environments(&table, &proven.scheduled).expect("producers");
+        let selected = kinds(&["windows-latest", "wsl2-ubuntu"]);
+        let without_linux = schedule_environments(&table, None, false, Some(&selected)).expect("a schedule");
+        assert_eq!(names(&without_linux.scheduled), selected);
+        let producing = producing_environments(&table, &without_linux.scheduled).expect("producers");
         assert_eq!(
             producing.iter().map(|(environment, guests)| (environment.str_of("name"), guests.clone())).collect::<Vec<_>>(),
             [(Some("ubuntu-latest"), kinds(&["wsl2-ubuntu"]))],
@@ -2895,13 +2855,20 @@ pub(crate) mod scope {
         assert_eq!(names(&plan, "deferred_environments").len(), 4);
     }
 
+    /// The request of a run whose Linux and macOS cells are not asked for.
+    fn windows_and_wsl2(files: &[&str]) -> ScopeInputs {
+        ScopeInputs {
+            selected_environments: Some(vec!["windows-latest".to_owned(), "wsl2-ubuntu".to_owned()]),
+            ..inputs(files, None)
+        }
+    }
+
     #[test]
-    fn a_proven_pull_request_leaves_the_push_windows_and_wsl2_with_linux_as_producer_only() {
+    fn selecting_windows_and_wsl2_keeps_linux_as_producer_only() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
-        assert_eq!(names(&plan, "proven_environments"), owned(&["macos-latest"]));
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
+        assert_eq!(names(&plan, "deferred_environments"), owned(&["macos-latest"]));
+        assert!(!plan.contains("proven_environments"), "the planner states no proven environment");
         assert_eq!(cell_environments(&plan), set(&["windows-latest", "wsl2-ubuntu"]));
         let producing = list(&plan, "producing_environments");
         assert_eq!(producing.len(), 1);
@@ -2950,18 +2917,16 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn a_proven_push_plans_no_linux_dependents_check() {
+    fn a_producer_only_linux_plans_no_dependents_check() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
         let hosts: Vec<&str> = dependent_checks(&plan).iter().filter_map(|check| check.str_of("environment")).collect();
         assert_eq!(hosts, ["windows-latest"], "Linux only produces for WSL2");
         assert_eq!(texts(&plan, "reverse_dependencies"), owned(&["beta-app"]));
     }
 
     #[test]
-    fn an_unproven_push_compiles_the_consumer_once_per_toolchain_host() {
+    fn a_push_compiles_the_consumer_once_per_toolchain_host() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let plan = Fixture::new(&table, &pair()).plan(&inputs(&[LIBRARY], Some("push")));
         let checks = dependent_checks(&plan);
@@ -3072,9 +3037,7 @@ pub(crate) mod scope {
     #[test]
     fn only_demanded_build_owners_are_scheduled() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
         let producers: BTreeSet<String> =
             list(&plan, "builds").iter().filter_map(|build| build.str_of("producer").map(str::to_owned)).collect();
         assert_eq!(producers, set(&["ubuntu-latest", "windows-latest"]), "no macOS archive is demanded");
@@ -3373,7 +3336,7 @@ mod anchors {
     use ci_planner::doc::{Json, Object, ObjectExt};
     use ci_planner::obj;
     use ci_planner::request::SelectRequest;
-    use ci_planner::selection::anchors::{evidence_authority, full_recovery_anchor_input, inherited_blockers};
+    use ci_planner::selection::anchors::{evidence_authority, inherited_blockers};
     use evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSION;
 
     use super::scope::{
@@ -3707,70 +3670,6 @@ mod anchors {
         );
         assert_eq!(cutover(&other), "paused");
         assert_eq!(cutover("not json"), "paused");
-    }
-
-    #[test]
-    fn full_recovery_names_one_full_anchor_per_scheduled_environment() {
-        let table = every_environment_after_merge();
-        let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
-            .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
-        let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
-        let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
-        assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
-        assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
-        assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
-    }
-
-    #[test]
-    fn a_full_recovery_request_equals_its_explicit_full_anchors() {
-        let table = every_environment_after_merge();
-        let fixture = fixture(&table, &[], "[]");
-        let recovery = SelectRequest {
-            full_recovery_anchors: Some("bootstrap-no-run".to_owned()),
-            resolved_plan: true,
-            ..request(&[], Some("push"))
-        };
-        let recovered = fixture.select(&recovery).expect("a plan");
-        let (explicit, _) = plan_of(&fixture, document(ENVIRONMENTS.iter().map(|name| full(name)).collect()));
-        assert_eq!(recovered.plan, Json::Object(explicit));
-    }
-
-    #[test]
-    fn a_full_recovery_push_omits_the_environments_its_pull_request_proved() {
-        let table = super::scope::read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let fixture = fixture(&table, &[], "[]");
-        let recovery = |proven: Option<&str>| {
-            let request = SelectRequest {
-                full_recovery_anchors: Some("policy-uncertified".to_owned()),
-                proven_event: proven.map(str::to_owned),
-                resolved_plan: true,
-                ..request(&[], Some("push"))
-            };
-            fixture.select(&request).expect("a plan").plan.as_object().cloned().expect("an object")
-        };
-        let whole = recovery(None);
-        let proven = recovery(Some("pull_request"));
-        let environments = |plan: &Object| -> BTreeSet<String> {
-            list(plan, "cells").iter().filter_map(|cell| cell.str_of("environment").map(str::to_owned)).collect()
-        };
-        let named = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|name| (*name).to_owned()).collect() };
-        assert_eq!(environments(&whole), named(&["ubuntu-latest", "windows-latest", "wsl2-ubuntu"]));
-        assert_eq!(environments(&proven), named(&["windows-latest", "wsl2-ubuntu"]));
-        let anchored: Vec<&str> = list(&proven, "coverage_anchors").iter().filter_map(|row| row.str_of("environment")).collect();
-        assert_eq!(anchored, ["windows-latest", "wsl2-ubuntu"], "no fallback stands for a proven environment");
-        let kept = |plan: &Object| -> Vec<(String, String, String)> {
-            list(plan, "cells")
-                .iter()
-                .filter(|cell| cell.str_of("environment") != Some("ubuntu-latest"))
-                .map(|cell| {
-                    let text = |name: &str| cell.str_of(name).unwrap_or_default().to_owned();
-                    (text("package"), text("environment"), text("gate"))
-                })
-                .collect()
-        };
-        assert_eq!(kept(&whole), kept(&proven), "the other environments' work is unchanged");
     }
 
     #[test]

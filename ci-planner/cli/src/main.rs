@@ -155,10 +155,7 @@ Options:
   --all-environments             plan every environment regardless of --event (ci:all-os)
   --environment NAME             plan exactly this environment; repeatable; requires --all
                                  and --resolved-plan
-  --proven-event EVENT           an event whose run already validated this tree; excludes
-                                 --anchors
   --anchors FILE                 per-environment comparison anchors
-  --full-recovery-anchors REASON plan one full-scope fallback per scheduled environment
   --release-packages-file FILE   resolve a release-readiness plan for these candidates
   --release-comparison FILE      trusted release comparison document (with --release-guard)
   --release-guard PATH           trusted release-guard executable
@@ -234,8 +231,6 @@ Options:
   --repository-id N              the forge's numeric repository ID (required)
   --integration-ref REF          the full ref the change targets, refs/heads/<name> (required)
   --request-mode MODE            an admitted manual request's mode: recheck or full
-  --whole-run-proof SHA256       digest of the verified whole-run proof; given exactly
-                                 when --proven-event is
   --partial-paths                the change list is a partial list (never published)
   --context-out FILE             where to write the ci_planning_context document (required)
   -h, --help                     print this help
@@ -248,9 +243,8 @@ usage: ci-planner resolve --repository-id N --integration-ref REF --context FILE
                           --plan-out FILE [OPTIONS] [--] [FILES]...
 
 Takes every `select` option but the --candidate ones, and the context options of `ci-planner context`
-(--repository-id, --integration-ref, --request-mode, --whole-run-proof,
---partial-paths), which must give the
-context in --context exactly. Stdout is
+(--repository-id, --integration-ref, --request-mode, --partial-paths), which
+must give the context in --context exactly. Stdout is
 what `select` prints for the same request; --plan-out receives the pristine
 selection. One line on stderr says whether the selection was reused (and from
 where) or calculated (and the miss reason). A checkout that is not the clean

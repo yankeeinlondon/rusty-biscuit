@@ -1,24 +1,25 @@
-//! L1: coverage anchors and whole-run reuse through the public API, over
-//! the conditional in-memory store.
+//! L1: coverage anchors through the public API, over the conditional
+//! in-memory store.
 //!
 //! Plans and certifications are built the way a nightly builds them
 //! (`certification_document` over a plan with `coverage_anchors`), and
 //! evidence is published with the real append protocol. Races are scripted
-//! with `MemoryStore` hooks; the 90-minute wait runs on an injected clock.
+//! with `MemoryStore` hooks.
 //! The `frozen_*` tests replay `test_reuse_validation` cases of the
 //! qualification corpus; "Frozen cases" in `evidence-client/docs/anchors.md`
 //! lists which were ported and why the rest were not.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use evidence_client::actions_api::ActionsApi;
 use evidence_client::anchors::{
     AdvanceOutcome, AdvanceRefusal, AnchorAdvance, AnchorResolution, CellRef, CoverageRequest,
-    EnvironmentPolicy, JOBS_MAX_PAGES, RecoveryReason, RunFacts, WORKFLOW_PATH, anchor_input_document,
+    EnvironmentPolicy, JOBS_MAX_PAGES, RecoveryReason, RunFacts, anchor_input_document,
     certification_document, certification_document_for, certification_name, certify_run, count_audits,
     coverage_delta, run_jobs,
 };
@@ -31,12 +32,7 @@ use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::Plan;
-use evidence_client::reuse::{
-    ActionsApi, BoundedWait, CheckoutRevisions, NoWait, REUSE_WAIT, ReuseReason, Waiter,
-    check_validation, find_validation, receipt_name,
-};
 use evidence_client::storage::append::{BlobSource, append_record};
-use evidence_client::storage::r2::Sleeper;
 use evidence_client::{
     CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, LocalBytes, RepositoryContext,
     Scope, Services,
@@ -658,75 +654,17 @@ fn a_reopened_cell_is_covered_only_by_this_runs_result() {
     assert_eq!(cited, ["beta"], "only the executed cell cites evidence; the inherited one rests on the anchor");
 }
 
-// --- Whole-run reuse ------------------------------------------------------------
+// --- GitHub API answers ----------------------------------------------------------
 
-/// A clock that only the sleeper advances.
-struct SteppedClock(Mutex<Duration>);
-
-impl Clock for SteppedClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH + *self.0.lock().expect("lock")
-    }
-}
-
-/// Answers every endpoint from a fixed map; counts the calls.
-struct FixedApi(BTreeMap<String, Value>, Mutex<usize>);
+/// Answers every endpoint from a fixed map.
+struct FixedApi(BTreeMap<String, Value>);
 
 #[async_trait]
 impl ActionsApi for FixedApi {
     async fn get(&self, endpoint: &str) -> Result<Json, EvidenceError> {
-        *self.1.lock().expect("lock") += 1;
         let value = self.0.get(endpoint).unwrap_or_else(|| panic!("unexpected endpoint {endpoint}"));
         Ok(lossless(value))
     }
-}
-
-#[test]
-fn the_reuse_wait_gives_up_after_ninety_minutes_on_the_injected_clock() {
-    let (sha, before, tree, head) = ("c".repeat(40), "a".repeat(40), "d".repeat(40), "b".repeat(40));
-    let repo = "owner/repo";
-    let api = FixedApi(
-        BTreeMap::from([
-            (
-                format!("repos/{repo}/commits/{sha}/pulls?per_page=100"),
-                json!([{"merged_at": "2026-11-15T00:00:00Z", "merge_commit_sha": sha, "head": {"sha": head},
-                        "base": {"ref": "main", "repo": {"full_name": repo}}}]),
-            ),
-            (
-                format!("repos/{repo}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=20"),
-                json!({"workflow_runs": [{"id": 295, "event": "pull_request", "path": WORKFLOW_PATH,
-                       "head_sha": head, "repository": {"full_name": repo}, "status": "in_progress"}]}),
-            ),
-        ]),
-        Mutex::new(0),
-    );
-    let clock = Arc::new(SteppedClock(Mutex::new(Duration::ZERO)));
-    let slept = Arc::new(Mutex::new(Vec::new()));
-    let sleeper: Sleeper = {
-        let (clock, slept) = (clock.clone(), slept.clone());
-        Arc::new(move |duration| {
-            *clock.0.lock().expect("lock") += duration;
-            slept.lock().expect("lock").push(duration);
-            Box::pin(async {})
-        })
-    };
-    let mut wait = BoundedWait::standard(clock.clone(), sleeper);
-    let validation = ready(find_validation(repo, &sha, &before, &tree, &api, &mut wait)).expect("decides");
-    assert_eq!((validation.run_id, validation.reason), (None, ReuseReason::Unfinished));
-    let slept = slept.lock().expect("lock");
-    assert_eq!(slept.len(), 90, "one poll a minute");
-    assert_eq!(slept.iter().sum::<Duration>(), REUSE_WAIT);
-    assert_eq!(*clock.0.lock().expect("lock"), REUSE_WAIT);
-    assert_eq!(*api.1.lock().expect("lock"), 92, "the pull request list once, then the run list before each wait and after the last");
-    assert!(!ready(wait.wait()), "the budget is spent");
-}
-
-#[test]
-fn receipt_names_require_full_object_ids() {
-    let (tree, base, head) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
-    assert_eq!(receipt_name(&tree, &base, &head).expect("named"), format!("ci-validation-v1-{tree}-{base}-{head}"));
-    assert!(receipt_name("abc", &base, &head).is_err());
-    assert!(receipt_name(&tree.to_uppercase(), &base, &head).is_err());
 }
 
 // --- Frozen `test_reuse_validation` cases ---------------------------------------
@@ -810,96 +748,6 @@ fn frozen_audit_counts_match() {
         let found = count_audits(&jobs, case["arguments"]["required"].as_u64().expect("required"));
         assert_eq!(found, pair(&case["result"]), "{}", case_name(case));
     }
-}
-
-/// Replays a recorded callback tape in order.
-struct Tape(Mutex<VecDeque<Value>>);
-
-impl Tape {
-    fn of(argument: &Value) -> Self {
-        let entries = argument.get("tape").and_then(Value::as_array).cloned().unwrap_or_default();
-        Self(Mutex::new(entries.into()))
-    }
-
-    fn next(&self, args: &[&str]) -> Result<Value, EvidenceError> {
-        let entry = self.0.lock().expect("lock").pop_front().unwrap_or_else(|| panic!("an unrecorded call {args:?}"));
-        let recorded: Vec<&str> = entry["args"].as_array().expect("args").iter().filter_map(Value::as_str).collect();
-        assert_eq!(recorded, args, "calls replay in the recorded order");
-        match entry.get("result") {
-            Some(result) => Ok(result.clone()),
-            None => Err(EvidenceError::Unavailable(format!("{}", entry["raised"]["type"]))),
-        }
-    }
-
-    fn exhausted(&self) -> bool {
-        self.0.lock().expect("lock").is_empty()
-    }
-}
-
-#[async_trait]
-impl ActionsApi for Tape {
-    async fn get(&self, endpoint: &str) -> Result<Json, EvidenceError> {
-        self.next(&[endpoint]).map(|value| lossless(&value))
-    }
-}
-
-#[async_trait]
-impl Waiter for Tape {
-    async fn wait(&mut self) -> bool {
-        self.next(&[]).expect("a recorded wait").as_bool().expect("a boolean")
-    }
-}
-
-#[async_trait]
-impl CheckoutRevisions for Tape {
-    async fn revision(&self, spelling: &str) -> Result<ObjectId, EvidenceError> {
-        self.next(&[spelling]).map(|value| ObjectId(value.as_str().expect("an object ID").to_owned()))
-    }
-}
-
-fn expected_validation(case: &Value) -> (Option<u64>, &str) {
-    let items = case["result"]["$tuple"].as_array().expect("a tuple");
-    let run = items[0].as_str().expect("run id");
-    (if run.is_empty() { None } else { Some(run.parse().expect("digits")) }, items[1].as_str().expect("reason"))
-}
-
-#[test]
-fn frozen_find_and_check_validation_cases_match() {
-    let corpus = corpus();
-    let mut replayed = 0;
-    for entry_point in ["reuse_validation.find_validation", "reuse_validation.check_validation"] {
-        for case in corpus.cases(entry_point) {
-            let arguments = &case["arguments"];
-            let api = Tape::of(&arguments["api"]);
-            let mut recorded_wait = Tape::of(&arguments["wait"]);
-            let waits = arguments.get("wait").is_some();
-            let mut no_wait = NoWait;
-            let wait: &mut dyn Waiter = if waits { &mut recorded_wait } else { &mut no_wait };
-            let text = |name: &str| arguments[name].as_str().expect(name).to_owned();
-            let validation = if entry_point.ends_with("find_validation") {
-                ready(find_validation(&text("repo"), &text("sha"), &text("before"), &text("tree"), &api, wait)).expect("decides")
-            } else {
-                let checkout = Tape::of(&case["patched"]["reuse_validation.git_revision"]);
-                let before = arguments["event"].get("before").and_then(Value::as_str);
-                let validation = ready(check_validation(
-                    &text("event_name"),
-                    &text("ref"),
-                    before,
-                    &text("repo"),
-                    &text("sha"),
-                    &checkout,
-                    &api,
-                    wait,
-                ));
-                assert!(checkout.exhausted(), "{}: every recorded Git read was made", case_name(&case));
-                validation
-            };
-            assert_eq!((validation.run_id, validation.reason.message()), expected_validation(&case), "{}", case_name(&case));
-            assert!(api.exhausted() && recorded_wait.exhausted(), "{}: every recorded call was made", case_name(&case));
-            replayed += 1;
-        }
-    }
-    assert_eq!(replayed, 38, "29 find_validation and 9 check_validation cases");
 }
 
 /// The certification input matrix: every edit of a certified control
@@ -1062,7 +910,7 @@ fn job_pages(pages: &[usize]) -> FixedApi {
             (format!("repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page={}", index + 1), json!({"jobs": jobs}))
         })
         .collect();
-    FixedApi(answers, Mutex::new(0))
+    FixedApi(answers)
 }
 
 #[test]
@@ -1076,7 +924,6 @@ fn run_jobs_reads_every_page_and_refuses_a_run_too_long_to_count() {
     assert!(matches!(ready(run_jobs(&api, "o/r", 9)), Err(EvidenceError::Unavailable(_))));
     let api = FixedApi(
         BTreeMap::from([("repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page=1".to_owned(), json!({"jobs": {}}))]),
-        Mutex::new(0),
     );
     assert!(matches!(ready(run_jobs(&api, "o/r", 9)), Err(EvidenceError::Malformed { .. })));
 }
@@ -1170,13 +1017,13 @@ fn historical_audits_require_a_nonempty_complete_successful_audit_set() {
         let api = FixedApi(BTreeMap::from([(
             "repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page=1".to_owned(),
             json!({"jobs": jobs}),
-        )]), Mutex::new(0));
+        )]));
         assert_eq!(ready(legacy_audits_passed(&api, "o/r", 9)).unwrap(), passed);
     }
     let malformed = FixedApi(BTreeMap::from([(
         "repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page=1".to_owned(),
         json!({"jobs":[{"name":"area / coverage-audit","conclusion":"success"}, {"name":null}]}),
-    )]), Mutex::new(0));
+    )]));
     assert!(ready(legacy_audits_passed(&malformed, "o/r", 9)).is_err());
     assert!(ready(legacy_audits_passed(&job_pages(&[100; JOBS_MAX_PAGES]), "o/r", 9)).is_err());
 }

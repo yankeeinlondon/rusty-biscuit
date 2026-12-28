@@ -111,7 +111,6 @@ pub const BASELINE_SCHEMA_VERSION: u64 = 3;
 /// `_DEPENDENCY_KINDS`: Cargo dependency kinds, `None` being a normal dependency.
 pub const DEPENDENCY_KINDS: &[Option<&str>] = &[None, Some("dev"), Some("build")];
 pub const POLICY_LINK: &str = ".github/ci/environments.json";
-pub const FULL_RECOVERY_REASONS: &[&str] = &["bootstrap-no-run", "api-failure", "search-exhausted", "policy-uncertified", "no-qualifying-ancestor"];
 pub const DOCUMENTATION_SUFFIXES: &[&str] = &[".adoc", ".markdown", ".md", ".mdx", ".rst", ".txt"];
 pub const CONFIGURATION_SUFFIXES: &[&str] = &[".cfg", ".conf", ".ini", ".json", ".json5", ".jsonc", ".just", ".lock", ".properties", ".toml", ".xml", ".yaml", ".yml"];
 pub const CONFIGURATION_NAMES: &[&str] = &[".dockerignore", ".editorconfig", ".env", ".gitattributes", ".gitignore", ".npmrc", ".nvmrc", "dockerfile", "justfile", "makefile"];

@@ -7,6 +7,7 @@ mod constraints;
 mod documents;
 mod git;
 mod lists;
+mod open_entries;
 mod orchestration;
 mod parity;
 mod planner;

@@ -7,7 +7,7 @@
 //! `required_contracts`, `contract_cells`, `inherited_candidates`,
 //! `inherited_probe`, `inherited_blockers`, `evidence_authority`,
 //! `client_blockers`, `apply_policy_delta`, `reconcile_selected_dependents`,
-//! `anchor_row`, `coverage_anchor_groups`, and `full_recovery_anchor_input`,
+//! `anchor_row`, and `coverage_anchor_groups`,
 //! with the parts of `evidence_client.py` (`command`, `run`,
 //! `read_authority`, `verify`) they call.
 
@@ -18,7 +18,7 @@ use evidence_client::plan_contract::coverage::{
     ComponentDigests, MAINTENANCE_COMPONENT, ORDINARY_COMPONENT, component_contract, digest_map, proven_components,
 };
 use evidence_client::plan_contract::fields::{
-    ANCHOR_INPUT_ENTRY_FIELDS, ANCHOR_INPUT_SCHEMA_VERSION, ANCHOR_SOURCE_DIGESTS, GATES as SCHEMA_GATES,
+    ANCHOR_SOURCE_DIGESTS, GATES as SCHEMA_GATES,
 };
 use evidence_client::plan_contract::validate_anchor_input;
 
@@ -34,10 +34,8 @@ use crate::selection::cells::{
     CellKey, Members, Overlay, archive_guard_lint_reason, compile_guard_owner, dependent_seam, dependent_seam_reason,
     never_reusable, package_cells, seam_native, sorted_strings, string_list,
 };
-use crate::selection::readers::repr_str;
-use crate::selection::schedule::schedule_environments;
 use crate::selection::scope::Selection;
-use crate::tables::{ARCHIVE_GUARD_SUITE, FULL_RECOVERY_REASONS};
+use crate::tables::ARCHIVE_GUARD_SUITE;
 
 /// The authorities `BISCUIT_CI_EVIDENCE_AUTHORITY` may admit
 /// (`evidence_client.AUTHORITIES`).
@@ -1344,56 +1342,4 @@ pub fn coverage_anchor_groups(document: &Json, head: &str, root: &Path, tools: &
         groups.push(group);
     }
     Ok(groups)
-}
-
-/// An anchor input holding one full-scope fallback per environment `event`
-/// schedules (`full_recovery_anchor_input`), standing in for an anchor read
-/// that failed or an unavailable evidence authority. An environment a
-/// `proven_event` run validated owes nothing, so it gets no fallback.
-/// Unvalidated here; [`coverage_anchor_groups`] validates it as it validates a
-/// read document.
-///
-/// # Errors
-///
-/// A runtime error for a reason outside [`FULL_RECOVERY_REASONS`], or as
-/// [`schedule_environments`].
-pub fn full_recovery_anchor_input(
-    environments: &[Object],
-    event: Option<&str>,
-    proven_event: Option<&str>,
-    reason: &str,
-) -> Result<Json> {
-    if !FULL_RECOVERY_REASONS.contains(&reason) {
-        let listed: Vec<String> = FULL_RECOVERY_REASONS.iter().map(|name| repr_str(name)).collect();
-        return Err(PlanError::Runtime(format!(
-            "--full-recovery-anchors reason {} is not a full-scope fallback reason; expected one of [{}]",
-            repr_str(reason),
-            listed.join(", ")
-        )));
-    }
-    let values = crate::obj! {
-        "mode" => "full",
-        "anchor" => Json::Null,
-        "reason" => reason,
-        "source" => crate::obj! { "kind" => "none", "run_id" => Json::Null, "head" => Json::Null },
-        "covered_cells" => Json::Null,
-    };
-    let schedule = schedule_environments(environments, event, false, proven_event, None)?;
-    let scheduled = schedule.scheduled;
-    let mut anchors = Vec::with_capacity(scheduled.len());
-    for environment in &scheduled {
-        let mut entry = Object::new();
-        for (name, _) in ANCHOR_INPUT_ENTRY_FIELDS {
-            if *name == "environment" {
-                entry.insert(name, field(environment, "name")?.clone());
-            } else {
-                entry.insert(name, field(&values, name)?.clone());
-            }
-        }
-        anchors.push(Json::Object(entry));
-    }
-    Ok(Json::Object(crate::obj! {
-        "schema_version" => Json::from(u64::from(ANCHOR_INPUT_SCHEMA_VERSION)),
-        "anchors" => anchors,
-    }))
 }

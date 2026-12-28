@@ -1553,7 +1553,6 @@ macro_rules! frozen_plans {
 }
 
 frozen_plans! {
-    frozen_plan_a816f1447_proven_push => "a816f1447-proven-push",
     frozen_plan_a816f1447_unproven_push => "a816f1447-unproven-push",
     frozen_plan_apply_hook_evidence => "apply-hook-evidence",
     frozen_plan_dispatch_full => "dispatch-full",
@@ -1564,7 +1563,6 @@ frozen_plans! {
     frozen_plan_pr_darkmatter_ci => "pr-darkmatter-ci",
     frozen_plan_pr_docs_hook => "pr-docs-hook",
     frozen_plan_pr_feature_resolved => "pr-feature-resolved",
-    frozen_plan_push_darkmatter_proven => "push-darkmatter-proven",
     frozen_plan_push_tooling => "push-tooling",
     frozen_plan_release_guard_error => "release-guard-error",
     frozen_plan_release_guard_rejected => "release-guard-rejected",
@@ -1608,7 +1606,6 @@ macro_rules! legacy_projections {
 }
 
 legacy_projections! {
-    legacy_projection_a816f1447_proven_push => "a816f1447-proven-push",
     legacy_projection_a816f1447_unproven_push => "a816f1447-unproven-push",
     legacy_projection_post_merge_certified_anchor => "post-merge-certified-anchor",
     legacy_projection_post_merge_full_recovery => "post-merge-full-recovery",
@@ -1616,7 +1613,6 @@ legacy_projections! {
     legacy_projection_pr_claudine_all_os => "pr-claudine-all-os",
     legacy_projection_pr_darkmatter_ci => "pr-darkmatter-ci",
     legacy_projection_pr_docs_hook => "pr-docs-hook",
-    legacy_projection_push_darkmatter_proven => "push-darkmatter-proven",
     legacy_projection_push_tooling => "push-tooling",
     legacy_projection_release_guard_error => "release-guard-error",
     legacy_projection_release_guard_rejected => "release-guard-rejected",

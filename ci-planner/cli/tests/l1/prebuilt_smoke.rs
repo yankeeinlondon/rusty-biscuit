@@ -597,7 +597,6 @@ fn in_process_selection(smoke: &Smoke) -> (Vec<u8>, SelectionClaim) {
     let flags = ContextFlags {
         repository: RepositoryIdentity { repository_id: 1_131_837_348, integration_ref: "refs/heads/main".to_owned() },
         request_mode: None,
-        whole_run_proof: None,
         partial_paths: false,
     };
     let workspace = FsWorkspace::new(&smoke.repo);

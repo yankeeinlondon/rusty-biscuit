@@ -29,7 +29,7 @@ use crate::host::{Tools, Workspace};
 use crate::policy::{ENVIRONMENTS_TABLE, load_environments, package_ci_policy, release_eligible_packages};
 use crate::projection::legacy_scope_document;
 use crate::request::{Outcome, SelectRequest};
-use crate::selection::anchors::{coverage_anchor_groups, full_recovery_anchor_input};
+use crate::selection::anchors::coverage_anchor_groups;
 use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_release_packages};
 use crate::selection::release::{ComparisonRequest, Narrowed, release_comparison, release_diff};
 use crate::selection::scope::{ScopeInputs, ScopePlan, calculate_scope};
@@ -40,8 +40,7 @@ use crate::selection::scope::{ScopeInputs, ScopePlan, calculate_scope};
 ///
 /// The request's files are read in `main`'s order (release packages,
 /// accepted cells, evidence rejections), then the environment table,
-/// metadata, and package policy; then the anchors (read, or synthesized for
-/// `--full-recovery-anchors`) and the release comparison. A release
+/// metadata, and package policy; then the anchors and the release comparison. A release
 /// comparison with no anchors and a known base replaces the request's change
 /// lists with the committed diff, and a conforming one narrows it
 /// ([`release_diff`]) while the change inventory keeps the untrimmed lists.
@@ -91,17 +90,8 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     let exclusion_expiries = crate::context::exclusion_expiries(&policy);
 
     let mut groups = None;
-    if request.anchors.is_some() || request.full_recovery_anchors.is_some() {
-        let document = match &request.anchors {
-            Some(bytes) => load_input(bytes)?,
-            None => full_recovery_anchor_input(
-                &environments,
-                request.event.as_deref(),
-                request.proven_event.as_deref(),
-                request.full_recovery_anchors.as_deref().unwrap_or_default(),
-            )?,
-        };
-        groups = Some(coverage_anchor_groups(&document, &request.head, root, tools)?);
+    if let Some(bytes) = &request.anchors {
+        groups = Some(coverage_anchor_groups(&load_input(bytes)?, &request.head, root, tools)?);
     }
 
     let mut changes = ChangedPaths {
@@ -152,7 +142,6 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
         head: request.head.clone(),
         event: request.event.clone(),
         all_environments: request.all_environments,
-        proven_event: request.proven_event.clone(),
         deleted: changes.deleted,
         renamed_from: changes.renamed_from,
         coverage_groups: groups,

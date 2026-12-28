@@ -21,5 +21,5 @@ fn frozen_plans_are_canonical_and_hash_to_the_manifest_digest() {
         assert_eq!(plan_sha256(&plan), expected, "{name}");
         checked += 1;
     }
-    assert_eq!(checked, 17, "every case that writes a plan");
+    assert_eq!(checked, 15, "every case that writes a plan");
 }

@@ -17,7 +17,7 @@
     "{out}/arguments"
   ],
   "canned": {},
-  "description": "the same push without pull-request proof: exactly one Linux check cell compiles the unchanged consumer",
+  "description": "the a816f1447 regression: a changed library with an unchanged direct consumer and no example or bench target, on a push: exactly one Linux check cell compiles the unchanged consumer",
   "environment": {
     "BISCUIT_EVIDENCE_CLIENT": "evidence-client",
     "CARGO_NET_OFFLINE": "true",

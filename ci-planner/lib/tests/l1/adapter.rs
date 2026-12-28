@@ -43,7 +43,6 @@ fn flags() -> ContextFlags {
     ContextFlags {
         repository: RepositoryIdentity { repository_id: 1_131_837_348, integration_ref: "refs/heads/main".to_owned() },
         request_mode: None,
-        whole_run_proof: None,
         partial_paths: false,
     }
 }
@@ -179,10 +178,6 @@ mod arguments {
             (&["--integration-ref", "refs/heads/main"][..], "required: --repository-id"),
             (&["--repository-id", "0", "--integration-ref", "refs/heads/main"][..], "invalid positive integer"),
             (&["--repository-id", "1131837348"][..], "required: --integration-ref"),
-            (
-                &["--repository-id", "1", "--integration-ref", "refs/heads/main", "--whole-run-proof", "abc"][..],
-                "is not a SHA-256",
-            ),
         ] {
             assert_eq!(refused(read(argv), detail).exit_code(), 2);
         }
@@ -275,11 +270,9 @@ mod derivation {
     }
 
     #[test]
-    fn a_request_without_an_event_or_with_an_unmatched_proof_is_refused() {
+    fn a_request_without_an_event_is_refused() {
         let silent = SelectRequest { event: None, ..select_request() };
         assert_eq!(refused(context_request(&silent, &flags(), &facts()), "needs --event").exit_code(), 2);
-        let proven = SelectRequest { proven_event: Some("push".to_owned()), ..select_request() };
-        assert_eq!(refused(context_request(&proven, &flags(), &facts()), "--whole-run-proof").exit_code(), 2);
     }
 }
 

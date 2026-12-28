@@ -202,15 +202,15 @@ init-test:
 cross-check-test:
     @./scripts/cross-check-hosts-tests.sh
 
-# Seed Windows and WSL2 Level 1 evidence ahead of the post-merge run on the
-# BUILD_WIN and BUILD_WSL rigs at a clean, pinned `main` checkout, publishing
-# each cell as it finishes; the post-merge run reuses it instead of running
-# those cells. Rerun to resume; `--plan` previews without proving anything.
-# Level 1 cells only: a pending cell of another gate is reported `unsupported`
-# and left for post-merge CI, and the exit stays nonzero while it remains.
-# Usage: just ci-seed [--plan] [--os windows|wsl|all] [--package <name>]...
+# Run what `main` still owes on this machine and store each result on `main` in
+# the evidence bucket (Cloudflare R2), so GitHub's run of `main` does not start
+# it. The checkout must be clean and on origin/main. Only entries of this
+# machine's own system run: `main` owes macOS none, and WSL2's need the archive
+# GitHub builds. `--plan` shows the open entries and runs none. To run a
+# package on another machine, use `just cross-check <package> --os …`.
+# Usage: just ci-seed [--plan] [--repo <dir>]
 ci-seed *args:
-    @python3 scripts/ci/seed.py {{ args }}
+    @bash scripts/ci/open-entries.sh {{ args }}
 
 # Usage: just evidence-store <recipe> [args]   e.g. just evidence-store test-real
 # `[no-cd]` keeps the caller's directory for the recipes that resolve relative

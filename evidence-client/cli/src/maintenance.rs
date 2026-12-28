@@ -1,4 +1,4 @@
-//! `promote`, `anchors`, `reuse`, and `retention`: the protected post-merge
+//! `promote`, `anchors`, and `retention`: the protected post-merge
 //! and maintenance commands. Their protocol is in
 //! `evidence-client/docs/cli.md`.
 
@@ -6,7 +6,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{ArgGroup, Args, Subcommand};
 use evidence_client::anchors::{
@@ -20,12 +19,12 @@ use evidence_client::keys::CellKey;
 use evidence_client::promotion::PromotionRequest;
 use evidence_client::qualification::Plan;
 use evidence_client::retention::{RetentionCertificate, RetentionRequest};
-use evidence_client::reuse::{BoundedWait, CheckoutRevisions, POLL_INTERVAL, Validation, check_validation, receipt_name};
-use evidence_client::{EvidenceError, RepositoryContext, SystemClock};
+use evidence_client::{EvidenceError, RepositoryContext};
 use renderable::tree::RenderNode;
 
+use crate::actions::GitHubActions;
 use crate::forge::GitHubForge;
-use crate::reuse_actions::{GitCheckout, GitHubActions};
+use crate::producers::rev_parse;
 use crate::support::{
     NoForge, OutputArgs, Rendered, client, env, heading, paragraph, parse, read, reasons, refuse_read_only, require_r2,
     run, strong,
@@ -61,7 +60,7 @@ pub struct PromoteArgs {
 #[derive(Subcommand, Debug)]
 pub enum AnchorsCommand {
     /// Resolve every environment's coverage anchor (the planner's
-    /// `--anchors` input, as `reuse_validation.py nightly-anchors` printed).
+    /// `--anchors` input).
     Read(AnchorsReadArgs),
     /// Report prior scheduled runs without treating them as durable coverage.
     Historical { #[arg(long, default_value = ".")] repo: PathBuf },
@@ -113,31 +112,6 @@ pub struct AnchorsCertifyArgs {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum ReuseCommand {
-    /// Decide whether a push may reuse its pull request's whole run.
-    Check(ReuseCheckArgs),
-    /// Write a pull request run's whole-run validation receipt.
-    Record(ReuseRecordArgs),
-}
-
-#[derive(Args, Debug)]
-pub struct ReuseCheckArgs {
-    /// How long to wait for an unfinished pull request run of the merged head.
-    #[arg(long, default_value = "0")]
-    wait_minutes: f64,
-    /// The checkout of the pushed commit.
-    #[arg(long, value_name = "PATH", default_value = ".")]
-    repo: PathBuf,
-}
-
-#[derive(Args, Debug)]
-pub struct ReuseRecordArgs {
-    /// The checkout of the pull request head.
-    #[arg(long, value_name = "PATH", default_value = ".")]
-    repo: PathBuf,
-}
-
-#[derive(Subcommand, Debug)]
 pub enum RetentionCommand {
     /// Classify and certify retention for one closed pull request.
     Certify(RetentionCertifyArgs),
@@ -174,13 +148,6 @@ pub fn anchors(command: &AnchorsCommand) -> ExitCode {
         AnchorsCommand::Read(args) => raw(anchors_read(args)),
         AnchorsCommand::Historical { repo } => raw(anchors_historical(repo)),
         AnchorsCommand::Certify(args) => raw(anchors_certify(args)),
-    }
-}
-
-pub fn reuse(command: &ReuseCommand) -> ExitCode {
-    match command {
-        ReuseCommand::Check(args) => raw(reuse_check(args)),
-        ReuseCommand::Record(args) => raw(reuse_record(args)),
     }
 }
 
@@ -328,9 +295,9 @@ async fn promote(args: &PromoteArgs) -> Result<(Rendered, u8), EvidenceError> {
 
 async fn anchors_historical(repo: &Path) -> Result<u8, EvidenceError> {
     let repository = context();
-    let actions = crate::actions::GitHubActions::from_env(&repository.full_name, env)?;
+    let actions = GitHubActions::from_env(&repository.full_name, env)?;
     let git = evidence_client::git_inputs::GixObjects::open(repo)?;
-    let head = GitCheckout { repo: repo.to_path_buf() }.revision("HEAD").await?;
+    let head = rev_parse(repo, "HEAD", "commit")?;
     let anchors = evidence_client::anchors::historical_anchors(&actions, &actions, &git, &repository, &head).await?;
     let report: Vec<_> = anchors.into_iter().map(|anchor| serde_json::json!({
         "head": anchor.head.0, "run_id": anchor.run_id, "environments": anchor.environments, "covered_cells": null,
@@ -346,7 +313,7 @@ async fn anchors_read(args: &AnchorsReadArgs) -> Result<u8, EvidenceError> {
     let table = environment_table(&args.repo)?;
     let head = match &args.plan {
         Some(plan) => plan_head(&read(plan)?, &plan.display().to_string())?,
-        None => GitCheckout { repo: args.repo.clone() }.revision("HEAD").await?,
+        None => rev_parse(&args.repo, "HEAD", "commit")?,
     };
     let environments: Vec<EnvironmentPolicy> = table.into_iter().filter(|row| row.plans_for(&args.event)).collect();
     require_r2("anchors read").await?;
@@ -415,7 +382,7 @@ async fn anchors_certify_attempt(args: &AnchorsCertifyArgs, run_id: u64, attempt
     }
     refuse_read_only("anchors certify")?;
     crate::support::require_live_r2("anchors certify").await?;
-    let actions = crate::actions::GitHubActions::from_env(&repository, env)?;
+    let actions = GitHubActions::from_env(&repository, env)?;
     let git = evidence_client::git_inputs::GixObjects::open(&args.repo)?;
     let client = client(&args.repo, Arc::new(NoForge))?;
     let (report, code) = match client.validate_attempt(&actions, run_id, attempt).await {
@@ -519,7 +486,7 @@ async fn anchors_certify_plan(args: &AnchorsCertifyArgs, path: &Path, gate_resul
             "GITHUB_EVENT_NAME is {event:?}; only {} runs certify coverage", CERTIFICATION_EVENTS.join(", ")
         )));
     }
-    let actions = GitHubActions::from_env(env)?;
+    let actions = GitHubActions::from_env(&repository, env)?;
     refuse_read_only("anchors certify")?;
     crate::support::require_live_r2("anchors certify").await?;
     let tree = git.commit_tree(&head).await?
@@ -593,82 +560,6 @@ fn advance_summary(outcome: &AdvanceOutcome) -> String {
             }
         ),
     }
-}
-
-// --- reuse ------------------------------------------------------------------------
-
-/// The event payload at `GITHUB_EVENT_PATH`: a JSON object.
-fn event_payload() -> Result<serde_json::Value, EvidenceError> {
-    let path = required_env("GITHUB_EVENT_PATH")?;
-    let bytes = read(Path::new(&path))?;
-    match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(value) if value.is_object() => Ok(value),
-        Ok(_) => Err(invalid(format!("{path}: the event payload is not an object"))),
-        Err(error) => Err(invalid(format!("{path}: {error}"))),
-    }
-}
-
-async fn reuse_check(args: &ReuseCheckArgs) -> Result<u8, EvidenceError> {
-    if !(args.wait_minutes.is_finite() && args.wait_minutes >= 0.0) {
-        return Err(invalid("--wait-minutes must be a non-negative number"));
-    }
-    let event = event_payload()?;
-    let sha = required_env("GITHUB_SHA")?;
-    let event_name = required_env("GITHUB_EVENT_NAME")?;
-    let git_ref = required_env("GITHUB_REF")?;
-    let repository = required_env("GITHUB_REPOSITORY")?;
-    let output = required_env("GITHUB_OUTPUT")?;
-    let actions = GitHubActions::from_env(env)?;
-    let checkout = GitCheckout { repo: args.repo.clone() };
-    let sleep: evidence_client::storage::r2::Sleeper = Arc::new(|duration| Box::pin(tokio::time::sleep(duration)));
-    let mut wait = BoundedWait::new(
-        Arc::new(SystemClock),
-        sleep,
-        Duration::from_secs_f64(args.wait_minutes * 60.0),
-        POLL_INTERVAL,
-    );
-    // A `before` that is absent or not a string cannot match a receipt;
-    // `check_validation` reads that as "verify nothing, run normal CI".
-    let before = event.get("before").and_then(serde_json::Value::as_str);
-    let Validation { run_id, reason } =
-        check_validation(&event_name, &git_ref, before, &repository, &sha, &checkout, &actions, &mut wait).await;
-    let id = run_id.map(|id| id.to_string()).unwrap_or_default();
-    append(&output, &format!("reuse={}\nrun_id={id}\n", run_id.is_some()))?;
-    let mut summary = format!("## PR validation reuse\n\n{}\n", reason.message());
-    if run_id.is_some() {
-        let server = env("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".to_owned());
-        summary.push_str(&format!("\n[Original validation]({server}/{repository}/actions/runs/{id})\n"));
-        if let Ok(tree) = checkout.revision("HEAD^{tree}").await {
-            summary.push_str(&format!("\nGit tree: `{}`\n", tree.0));
-        }
-    }
-    step_summary(&summary)?;
-    Ok(0)
-}
-
-const EXIT_NOT_RECORDED: u8 = 1;
-
-async fn reuse_record(args: &ReuseRecordArgs) -> Result<u8, EvidenceError> {
-    let event = event_payload()?;
-    let output = required_env("GITHUB_OUTPUT")?;
-    let sha = |side: &str| {
-        event
-            .pointer(&format!("/pull_request/{side}/sha"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| invalid(format!("the event has no pull_request.{side}.sha; only a pull request run records a receipt")))
-    };
-    let (base, head) = (sha("base")?, sha("head")?);
-    let checkout = GitCheckout { repo: args.repo.clone() };
-    if checkout.revision("HEAD").await?.0 != head {
-        let _ = writeln!(std::io::stderr(), "error: PR checkout does not match the pull request head");
-        return Ok(EXIT_NOT_RECORDED);
-    }
-    let name = receipt_name(&checkout.revision("HEAD^{tree}").await?.0, &base, &head)?;
-    std::fs::write("ci-validation.txt", format!("{name}\n"))
-        .map_err(|error| EvidenceError::Unavailable(format!("writing ci-validation.txt: {error}")))?;
-    append(&output, &format!("receipt={name}\n"))?;
-    Ok(0)
 }
 
 // --- retention ----------------------------------------------------------------------

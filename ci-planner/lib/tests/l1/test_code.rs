@@ -880,7 +880,6 @@ fn an_unavailable_analysis_plans_ordinary_scope_and_shares_nothing() {
             full_workspace: false,
             all_environments: false,
             environments: Vec::new(),
-            whole_run_proof: None,
             post_merge_proof: None,
             resolved_plan_version: 14,
             policy_date: today(),

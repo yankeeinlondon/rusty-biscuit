@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use evidence_client::canonical::load_strict;
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::keys::{CellKey, Scope, branch_digest};
+use evidence_client::keys::CellKey;
 use evidence_client::plan_contract::REFINED_PLAN_SCHEMA_VERSIONS;
 use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
 use evidence_client::recording::RetryChain;
@@ -25,7 +25,7 @@ use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, Proof
 use evidence_client::recording::observe;
 
 use super::review::PushReview;
-use super::{Diagnostic, Flow, bucket, short};
+use super::{Diagnostic, Flow, short};
 
 /// The capture staging directory inside the push's staging directory.
 const CAPTURE_DIRECTORY: &str = "capture";
@@ -160,10 +160,9 @@ fn failures_to_replace(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &[u8]
     let plan = Plan::from_value(&value, "the reviewed plan").map_err(|error| error.to_string())?;
     let tree = flow.session.tree_of(review.head).map_err(|error| error.to_string())?;
     let (head, tree) = (ObjectId(review.head.to_string()), ObjectId(tree.to_string()));
-    let scope = Scope::Branch { digest: branch_digest(bucket::context().repository_id, &first.branch) };
     let mut retries = Vec::new();
     for (cell, results) in first.failed_before.iter().filter(|(cell, _)| cells.contains(cell)) {
-        match flow.bucket.failure_chain(&mut *flow.session, &scope, &plan, cell, &head, &tree, results) {
+        match flow.bucket.failure_chain(&mut *flow.session, &first.scope, &plan, cell, &head, &tree, results) {
             Ok(chain) => retries.extend(chain),
             Err(error) => flow.say(Diagnostic::Advisory(format!(
                 "{}/{}/{} failed before and runs again, but its new result cannot replace the old one: {error}.",

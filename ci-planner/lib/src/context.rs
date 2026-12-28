@@ -90,9 +90,6 @@ pub struct ContextRequest {
     pub all_environments: bool,
     /// An explicit environment subset, in any order; empty for none.
     pub environments: Vec<String>,
-    /// SHA-256 of the verified whole-run proof that removed proven
-    /// environments.
-    pub whole_run_proof: Option<String>,
     /// SHA-256 of the post-merge anchor and inherited-coverage state.
     pub post_merge_proof: Option<String>,
     /// The resolved-plan generation the selection writes.
@@ -277,7 +274,7 @@ pub fn prepare_context(request: &ContextRequest, workspace: &dyn Workspace) -> R
         full_workspace: request.full_workspace,
         all_environments: request.all_environments,
         environments,
-        whole_run_proof: request.whole_run_proof.clone(),
+        whole_run_proof: None,
         planner_policy_sha256,
         approval_state_sha256,
         post_merge_proof: request.post_merge_proof.clone(),

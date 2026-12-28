@@ -838,8 +838,8 @@ CERTIFICATION_FIELDS: dict[str, bool] = {
     "audits": True,
 }
 
-#: The document `reuse_validation.py nightly-anchors` hands the planner: the
-#: anchor resolved for each environment the nightly schedules, plus the cells
+#: The document `evidence-client anchors read` writes for the planner: the
+#: anchor resolved for each environment a push schedules, plus the cells
 #: each certified anchor covers. The plan's own `coverage_anchors` is derived
 #: from it, so this is a planning input, not a stored contract.
 ANCHOR_INPUT_SCHEMA_VERSION = 1

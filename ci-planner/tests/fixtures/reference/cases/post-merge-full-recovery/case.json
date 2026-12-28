@@ -1,5 +1,7 @@
 {
-  "argument_files": {},
+  "argument_files": {
+    "anchors.json": "7e122068429f6eecc780738935932dab3c4ffe6ff70ba49bb3a3c7b93f8cf583"
+  },
   "argv": [
     "--repo",
     "{root}",
@@ -11,8 +13,8 @@
     "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
     "--event",
     "push",
-    "--full-recovery-anchors",
-    "api-failure"
+    "--anchors",
+    "{out}/anchors.json"
   ],
   "canned": {},
   "description": "`ci.yml`'s post-merge plan when the anchors cannot be read: every push environment in full (api-failure), with the evidence authority paused",

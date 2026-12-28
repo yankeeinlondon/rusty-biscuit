@@ -1435,11 +1435,9 @@ jobs:
       # nothing outside the run can find them, so a run that failed elsewhere
       # used to discard every cell it had proved. This records the finished
       # cell as an observation (`hosted_observations.py emit`) and uploads it
-      # before the area or the workflow knows how it ended. Two readers
-      # collect it: on the Git-note path the trusted `publish-observations`
-      # job in `ci.yml` (pushes to `main` and the nightly), and on the R2 path
-      # the protected `evidence-ingest.yml` (every same-repository
-      # pull-request run). The step holds no credential: the artifact
+      # before the area or the workflow knows how it ended. The
+      # protected `evidence-ingest.yml` collects it on the R2 path; on the
+      # Git-note path nothing does. The step holds no credential: the artifact
       # is data that a protected job validates before anything is written.
       # The Python emitter stays until the cutover; `evidence-client hosted
       # emit` writes the same bytes and replaces it then. In proof mode the

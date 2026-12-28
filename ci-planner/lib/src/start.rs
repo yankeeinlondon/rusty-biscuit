@@ -91,7 +91,7 @@ pub fn start_list(
         return Err(PlanError::runtime("the stored list does not cover every environment; store the list of the whole table"));
     }
     let table = members(&plan, "environments")?;
-    let schedule = schedule_environments(&table, Some(event), all_environments, None, None)?;
+    let schedule = schedule_environments(&table, Some(event), all_environments, None)?;
     if schedule.scheduled.is_empty() {
         return Err(PlanError::Runtime(format!("no environment of the stored list runs on {event}")));
     }
@@ -233,7 +233,7 @@ pub fn start_open_work(
     let mut diagnostics = Vec::new();
     let lists: Vec<Object> = open.lists.iter().map(checked_list).collect::<Result<_>>()?;
     let table = load_environments(workspace, ENVIRONMENTS_TABLE, today)?;
-    let schedule = schedule_environments(&table, Some("push"), false, None, None)?;
+    let schedule = schedule_environments(&table, Some("push"), false, None)?;
     let scheduled = names(&schedule.scheduled)?;
     if scheduled != open.complete.keys().cloned().collect() {
         return Err(PlanError::Runtime(format!(

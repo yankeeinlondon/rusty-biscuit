@@ -116,7 +116,6 @@ pub(crate) fn request() -> ContextRequest {
         full_workspace: false,
         all_environments: false,
         environments: Vec::new(),
-        whole_run_proof: None,
         post_merge_proof: None,
         resolved_plan_version: evidence_client::plan_contract::EARLIER_PLAN_SCHEMA_VERSION,
         policy_date: today(),
@@ -296,7 +295,6 @@ mod key {
             ContextRequest { all_environments: true, ..request() },
             ContextRequest { environments: vec!["windows-latest".to_owned()], ..request() },
             ContextRequest { event: "workflow_dispatch".to_owned(), ..request() },
-            ContextRequest { whole_run_proof: Some("1".repeat(64)), ..request() },
             ContextRequest { base: Some(ObjectId("a".repeat(40))), ..request() },
             ContextRequest { deleted: vec!["gone.rs".to_owned()], ..request() },
         ] {

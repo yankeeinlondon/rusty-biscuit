@@ -28,8 +28,8 @@ use crate::ci_push::process::{CancelSignal, Completed, ProcessError, Termination
 use crate::ci_push::python::PythonSelectionError;
 use crate::ci_push::worktree::{CleanupFailure, CreateError};
 use crate::ci_push::{
-    BlockReason, ContextSource, Diagnostic, EvidenceStore, PushMode, PushOutcome, PushRequest,
-    PushServices, PushSession, ReviewStatus, TreeSource, Validation, WithholdReason, run,
+    BlockReason, ContextSource, Diagnostic, EvidenceStore, OpenEntriesRequest, PushMode, PushOutcome, PushRequest,
+    PushServices, PushSession, ReviewStatus, TreeSource, Validation, WithholdReason, run, run_open_entries,
 };
 
 pub(super) const MACOS_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
@@ -951,6 +951,16 @@ pub(super) fn push_with(
     };
     let mut services = Services(fake);
     let outcome = run(request, &mut services).expect("no boundary failed");
+    (outcome, services.0)
+}
+
+/// `ci-push --open-entries` of `plan`, a file holding that text.
+pub(super) fn open_entries(fake: Fake, plan: &str, preview: bool) -> (PushOutcome, Fake) {
+    let path = fake.home.join("open-plan.json");
+    std::fs::write(&path, plan).unwrap();
+    let request = OpenEntriesRequest { cwd: fake.root.clone(), plan: path, preview };
+    let mut services = Services(fake);
+    let outcome = run_open_entries(request, &mut services).expect("no boundary failed");
     (outcome, services.0)
 }
 

@@ -981,7 +981,7 @@ fn audit_receipt_retains_failed_build_and_runner_loss_without_reports() {
 fn historical_schedule_context_requires_its_committed_policy_and_no_certification() {
     use evidence_client::anchors::historical_anchors;
     use evidence_client::git_inputs::TreeEntry;
-    use evidence_client::reuse::ActionsApi;
+    use evidence_client::actions_api::ActionsApi;
 
     struct HistoricalGit { policy: bool }
     #[async_trait]

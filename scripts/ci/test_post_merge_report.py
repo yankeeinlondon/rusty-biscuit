@@ -1909,5 +1909,13 @@ class ReplayRaceTests(unittest.TestCase):
         self.assertEqual({"skipped"}, {job["conclusion"] for job in jobs if job["name"] != "Admit CI request"})
 
 
+class AuditJobNameTests(unittest.TestCase):
+    def test_the_current_and_historical_audit_labels_are_audits_and_lookalikes_are_not(self) -> None:
+        for name in ("area-ci (a) / Check required results", "area-ci (b) / coverage-audit"):
+            self.assertRegex(name, post_merge_report.AUDIT_JOB)
+        for name in ("area-ci (a) / Check required results extra", "area-ci (a) / Publish accepted capability gaps"):
+            self.assertNotRegex(name, post_merge_report.AUDIT_JOB)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

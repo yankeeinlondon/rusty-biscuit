@@ -2,7 +2,7 @@
 //! the `anchor_envelope` (version 1) that stores one at
 //! `rb/anchors/<environment>.json`.
 //!
-//! The certification is the document `reuse_validation.py certify` writes;
+//! The certification is the document `anchors certify` writes;
 //! [`Certification::parse`] is a port of `schema.validate_certification`,
 //! problem codes included. The envelope keeps the certification's exact
 //! bytes as a string, so the stored proof is byte-for-byte the one the run

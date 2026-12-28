@@ -4964,12 +4964,11 @@ fn every_top_level_job_is_either_folded_by_ci_gate_or_the_advisory_report() {
     let mut headers = jobs(&ci)
         .iter()
         .map(|block| block.lines().next().unwrap_or("").trim().trim_end_matches(':').to_owned())
-        // The observation publisher runs beside the gate and is checked by its
-        // own contract. Promotion writes evidence for the post-merge plan;
+        // Promotion writes evidence for the post-merge plan;
         // publication never gates a merge, and a failed promotion is seen
         // through the plan that scope still resolves.
         .filter(|name| {
-            !["ci-gate", "ci-reporting", "post-merge-record", "publish-observations", "promote"]
+            !["ci-gate", "ci-reporting", "post-merge-record", "promote"]
                 .contains(&name.as_str())
         })
         .collect::<Vec<_>>();
@@ -5246,57 +5245,18 @@ fn release_guard_verdict_and_summary_follow_the_projection() {
     }
 }
 
-/// A push may leave out Linux, and only Linux, when its pull request's run
-/// already tested this exact tree on this exact base (`reuse_validation.py`),
-/// and only on the Git-note path, where every push environment is otherwise
-/// planned in full. A re-check, a full dispatch, and every request on the R2
-/// path plan their own scope. Only an ordinary pull request looks up a shared
-/// selection; the scope receipt it once consulted is retired.
+/// No run of a pull request stands in for work after the merge: what a merge
+/// owes is decided by the stored lists and results alone.
 #[test]
-fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments() {
+fn no_pull_request_run_excuses_work_after_the_merge() {
     let validation = named_job("ci.yml", "validation");
-    assert!(
-        !executable_lines(&validation).contains("reuse_validation.py")
-            && !executable_lines(&validation).contains("pull-requests:"),
-        "admission reads no pull request"
-    );
-    let ci = workflow("ci.yml");
-    let scope_steps = steps(&named_job("ci.yml", "scope"));
-    let reuse = step_with_id(&scope_steps, "reuse").expect("the reuse step");
-    assert_eq!(1, executable_lines(&ci).matches("reuse_validation.py check").count());
-    assert_eq!(
-        step_guard(reuse).as_deref(),
-        Some("github.event_name == 'push' && needs.validation.outputs.authority == 'notes'")
-    );
-    assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
-    assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
-
-    let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
-    assert!(plan.contains(
-        "PULL_REQUEST_PROOF: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.proof || '' }}"
-    ));
-    let position = |id: &str| scope_steps.iter().position(|step| step_with_id(std::slice::from_ref(step), id).is_some());
-    assert!(position("reuse") < position("scope"), "the proof is read before planning");
-    let plan = executable_lines(plan);
-    assert_eq!(1, executable_lines(&ci).matches("--proven-event").count());
-    let narrowed = plan.find("proof_args=(--proven-event pull_request --whole-run-proof").expect("the narrowing");
-    let guard = &plan[plan[..narrowed].rfind("\n          if ").expect("a guard")..narrowed];
-    for condition in [
-        r#""$MODE" == "push""#,
-        r#""$anchors_reason" == "policy-uncertified""#,
-        r#""$AUTHORITY" == "notes""#,
-        r#""${EVIDENCE_CREDIT:-}" == "true""#,
-        r#""${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$"#,
-    ] {
-        assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
+    assert!(!executable_lines(&validation).contains("pull-requests:"), "admission reads no pull request");
+    for file in workflow_files() {
+        let source = executable_lines(&workflow(&file));
+        for retired in ["reuse_validation.py", "ci-validation.json", "--proven-event", "--whole-run-proof", "--full-recovery-anchors"] {
+            assert!(!source.contains(retired), "{file} must not carry the retired `{retired}`");
+        }
     }
-    let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
-    assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
-    assert!(receipt.contains("reuse_validation.py record"));
-    let upload = step_named(&scope_steps, "Upload the tested pull request tree").expect("the receipt upload");
-    assert!(upload.contains("path: ci-validation.json") && upload.contains("overwrite: true"));
-    assert_eq!(step_guard(upload).as_deref(), Some("github.event_name == 'pull_request'"));
-    assert!(position("plan_published") < position("receipt"), "a run that planned nothing records nothing");
 
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
@@ -5319,11 +5279,7 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
         gate.contains("      - validation\n") && gate.contains("if: always()"),
         "the required gate folds admission, so a refused admission blocks"
     );
-    // The suite is owned by a package like every other; no workflow job runs one.
-    assert!(
-        suite_registry().contains_key("test_reuse_validation.py"),
-        "the reuse suite must be registered to an owning package"
-    );
+    // Every suite is owned by a package; no workflow job runs one.
     for job in ["  preflight:", "  ci-gate:"] {
         assert!(
             !job_block("ci.yml", job).contains("scripts/ci/test_"),
@@ -5932,10 +5888,8 @@ fn ci_recheck_and_full_dispatch_have_distinct_admission() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     let full = scope.find(r#"if [[ "$MODE" == "full" ]]; then"#).expect("the full branch");
     let all = scope.find("scope_args=(--all)").expect("a full dispatch selects everything");
-    let scoped = scope
-        .find(r#"elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then"#)
-        .expect("the scoped branch");
-    assert!(full < all && all < scoped, "full selects `--all` before the scoped branch");
+    let diff = scope.find("git diff --name-status").expect("a pull request on notes selects from its diff");
+    assert!(full < all && all < diff, "only a full dispatch selects `--all`");
     assert!(!scope.contains("DISPATCH_MODE"), "scope routes on the admitted mode alone");
     let promote = executable_lines(&named_job("ci.yml", "promote"));
     assert!(promote.find("evidence-client inbox ingest").unwrap() < promote.find("evidence-client open-work advance").unwrap());
@@ -7771,7 +7725,6 @@ const NAMING_CONTRACT: [WorkflowNaming; 4] = [
             ("area-drift", Some("Verify package area mapping")),
             ("permission-scope", Some("Report permission changes")),
             ("ci-gate", Some("ci-gate")),
-            ("publish-observations", Some("Publish test observations")),
             ("ci-reporting", Some("Report CI results (advisory)")),
             ("post-merge-record", Some("Record post-merge observations (advisory)")),
         ],
@@ -8339,8 +8292,7 @@ fn the_verdict_consumers_are_rewired_when_the_job_goes() {
 // every area coverage audit must read the plan, policy, and baseline.
 // ---------------------------------------------------------------------------
 
-/// Spec §5: `reuse_validation.py` and `ci-infra-retry.yml` key on the `ci`
-/// run's conclusion, which after the migration is also what branch protection
+/// Spec §5: `ci-infra-retry.yml` keys on the `ci` run's conclusion, which after the migration is also what branch protection
 /// folds. Publication no longer does: `release-plz.yml` is a dispatch-only dry
 /// run, and the release job is reached through `evidence-ingest.yml`, which
 /// runs whatever the run concluded because release authorization reads the
@@ -8367,18 +8319,6 @@ fn every_downstream_consumer_reads_the_same_ci_run_conclusion() {
     assert!(
         source.contains("github.event.workflow_run.conclusion"),
         "{file}: must read the run conclusion, not a named check"
-    );
-    let reuse = read("scripts/ci/reuse_validation.py");
-    assert!(
-        reuse.contains(r#"run.get("status") != "completed""#)
-            && reuse.contains(r#"run.get("conclusion") != "success""#),
-        "reuse_validation must accept only a completed, successful run; a \
-         failure, a cancellation, or an in-flight run must fall back to \
-         normal CI"
-    );
-    assert!(
-        reuse.contains(r#"run.get("path") == ".github/workflows/ci.yml""#),
-        "reuse_validation must pin the run to this repository's ci.yml"
     );
 }
 
@@ -10512,13 +10452,11 @@ fn top_level_job_ids(file: &str) -> Vec<String> {
 /// that may widen the repository's committed permissions. `ci-tooling` and
 /// `biscuit-tui-captured-stdout` retired into their owners' package cells and
 /// the advisory `summary` became `ci-reporting`; `build` and `area-drift`
-/// arrived with the single-OS-compile fix; `publish-observations`, which
-/// turns post-merge hosted cell observations into notes, sits outside the
-/// gate's fold; `promote` (R2 path) copies merged pull requests' evidence
-/// into `main` before a post-merge plan, also outside the fold. The nightly
+/// arrived with the single-OS-compile fix; `promote` (R2 path) copies merged pull requests' evidence
+/// into `main` before a post-merge plan, outside the gate's fold. The nightly
 /// `certify-nightly` retired with the CI schedule. The advisory
 /// `post-merge-record` writes a scoped request's run record.
-const TARGET_CI_JOBS: [&str; 13] = [
+const TARGET_CI_JOBS: [&str; 12] = [
     "validation",
     "promote",
     "scope",
@@ -10528,7 +10466,6 @@ const TARGET_CI_JOBS: [&str; 13] = [
     "area-ci",
     "area-drift",
     "permission-scope",
-    "publish-observations",
     "ci-gate",
     "ci-reporting",
     "post-merge-record",
@@ -11369,45 +11306,17 @@ fn named_job(file: &str, id: &str) -> String {
     job_block(file, &format!("  {id}:"))
 }
 
-/// On the Git-note path both scoped modes plan as the `push` event from a zero
-/// base, every push environment in full with a coded reason: no push's own
-/// diff and no single base.
+/// Only the stored lists say what a merge owes, so a scoped request under any
+/// authority but `r2` stops before a planner runs, and no route plans the push.
 #[test]
-fn the_note_path_plans_a_scoped_request_in_full_and_never_from_a_single_base() {
-    let ci = workflow("ci.yml");
-    let scope = executable_lines(&named_job("ci.yml", "scope"));
-    let branch = scope
-        .find(r#"elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then"#)
-        .expect("the scoped branch");
-    let end = branch
-        + scope[branch..]
-            .find(r#"base="$PR_BASE""#)
-            .expect("the pull-request branch follows the scoped one");
-    let scoped = &scope[branch..end];
-    let mut at = 0;
-    for line in [
-        "planner_event=push",
-        r#"base="0000000000000000000000000000000000000000""#,
-        r#"head="$PUSH_HEAD""#,
-        "anchors_reason=policy-uncertified",
-        r#"scope_args=(--full-recovery-anchors "$anchors_reason")"#,
-    ] {
-        let found = scoped[at..]
-            .find(line)
-            .unwrap_or_else(|| panic!("the scoped branch must carry, in order, `{line}`:\n{scoped}"));
-        at += found + line.len();
-    }
-    assert!(
-        !scoped.contains("git diff") && !scoped.contains("diff_scope.py"),
-        "a scoped plan takes no file list from the push's own diff"
-    );
-    assert!(scope.contains(r#"event_args=(--event "$planner_event")"#));
-    for stale in ["nightly-base", "nightly_base", "nightly-anchors", "anchors read"] {
-        assert!(
-            !executable_lines(&ci).contains(stale),
-            "ci.yml must not call the retired lookup `{stale}`"
-        );
-    }
+fn a_scoped_request_without_the_bucket_starts_nothing() {
+    let (_, selected, rest) = scope_routes();
+    let refusal = rest
+        .find(r#"if [[ "$AUTHORITY" == "notes" && ( "$MODE" == "push" || "$MODE" == "recheck" ) ]]; then"#)
+        .expect("the refusal");
+    let planner = rest.find(r#"planner="${BISCUIT_CI_PLANNER:-}""#).expect("the planner");
+    assert!(refusal < planner && rest[refusal..planner].contains("exit 1"), "it stops before the planner is even found");
+    assert!(!selected.contains(r#""$MODE" == "push""#) && !selected.contains("recheck"), "no push is planned:\n{selected}");
 }
 
 /// The scope step's two routes (starting stored lists, and selecting from the
@@ -11421,8 +11330,8 @@ fn scope_routes() -> (String, String, String) {
 }
 
 /// Under the bucket authority GitHub reads the stored lists and computes no
-/// selection: a planner selection is reachable only for `mode: full` and on the
-/// Git-note path, and nothing the promotion does plans.
+/// selection: a planner selection is reachable only for `mode: full` and, on the
+/// Git-note path, for a pull request, and nothing the promotion does plans.
 #[test]
 fn the_bucket_authority_starts_stored_lists_and_selects_nothing() {
     let (started, selected, rest) = scope_routes();
@@ -11491,12 +11400,10 @@ fn preflight_builds_the_unpinned_client_only_for_jobs_that_record_proof() {
     );
 }
 
-/// The evidence verifier runs for every request but a full dispatch. A scoped
-/// request always overlays the verifier's failures and blocking dispositions
-/// (none included) through the note verifier's typed blocking list. A pull
-/// request passes none.
+/// The Git-note verifier runs for a pull request and never for a full dispatch.
+/// Its result is overlaid only when it accepted or refused something.
 #[test]
-fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
+fn the_evidence_verifier_runs_for_pull_requests_and_skips_full_dispatch() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
         scope.contains(r#"if [[ "$MODE" != "full" ]]; then"#),
@@ -11506,20 +11413,17 @@ fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
         !scope.contains(r#""$EVENT_NAME" != "schedule""#) && !scope.contains("--failure-decision"),
         "no schedule exclusion, and the typed overlay replaced the failure decision"
     );
-    assert!(
-        scope.contains("if (( scoped )); then\n                notes_blocking=(--blocking-evidence blocking-evidence.json)"),
-        "on notes a scoped request asks the note verifier for the same list"
-    );
+    assert!(!scope.contains("blocking-evidence"), "no merge asks the note verifier what to run again");
     assert_eq!(
         0,
         scope.matches("--overlay-failures").count(),
         "a failed cell of a landed list is open and runs again, so no failure is overlaid"
     );
     assert!(
-        scope.contains(r#"elif (( ${#notes_blocking[@]} )) || "#)
-            && scope.contains(r#"--accepted-cells accepted-cells.json
-                "${notes_blocking[@]}""#),
-        "an armed overlay always runs, even with nothing accepted"
+        scope.contains(r#"elif [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]]"#)
+            && scope.contains("jq -e 'type == \"array\" and length > 0' evidence-rejections.json")
+            && scope.contains("overlay=(apply --selection resolved-plan.json --accepted-cells accepted-cells.json"),
+        "a verification that saw no evidence leaves the selection as it was"
     );
 }
 
@@ -11559,8 +11463,6 @@ fn no_ci_job_certifies_coverage_from_git_notes() {
     let ci = executable_lines(&workflow("ci.yml"));
     for retired in [
         "certify-nightly",
-        "reuse_validation.py certify",
-        "reuse_validation.py nightly-anchors",
         "nightly-anchors.json",
         "coverage_environments",
     ] {
@@ -11595,9 +11497,9 @@ fn no_ci_job_certifies_coverage_from_git_notes() {
         "no certification or scope job may hold `checks: write`"
     );
     assert_eq!(
-        vec!["publish-observations".to_owned()],
+        Vec::<String>::new(),
         jobs_containing("ci.yml", "contents: write"),
-        "only the Git-note observation publisher may hold `contents: write`"
+        "no ci.yml job may write to the repository"
     );
 }
 
@@ -11999,59 +11901,7 @@ fn every_node_capable_capture_declares_the_workspace_install_directories() {
     );
 }
 
-#[test]
-fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
-    let publisher = named_job("ci.yml", "publish-observations");
-    let body = executable_lines(&publisher);
-    for required in [
-        "always()",
-        "(needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck')",
-        "needs.validation.outputs.authority == 'notes'",
-        "needs.scope.result == 'success'",
-        "needs: [validation, scope, area-ci]",
-        "ref: ${{ needs.scope.outputs.head }}",
-        "scripts/ci/hosted_observations.py publish",
-        r#"--run-id "$GITHUB_RUN_ID""#,
-        "name: ${{ needs.scope.outputs.plan_artifact }}",
-        "--identities ci-artifacts/ci-resolved-plan/gate-input-identities.json",
-    ] {
-        assert!(body.contains(required), "publish-observations must carry `{required}`");
-    }
-    assert_eq!(
-        vec![
-            ("contents".to_owned(), "write".to_owned()),
-            ("actions".to_owned(), "read".to_owned()),
-        ],
-        job_permissions(&publisher),
-        "the publisher writes refs (notes) and reads artifacts, nothing else"
-    );
-    assert!(
-        !body.contains("continue-on-error") && !body.contains("|| true"),
-        "a publication that fails must fail the run visibly"
-    );
-    assert!(
-        !body.contains("pull_request") && !body.contains("github.head_ref"),
-        "no pull-request value reaches the job that holds the write token"
-    );
-
-    let gate = executable_lines(&named_job("ci.yml", "ci-gate"));
-    assert!(
-        !gate.contains("publish-observations"),
-        "ci-gate stays a policy-free fold and must not wait on, or fold, the publisher"
-    );
-    let report = executable_lines(&named_job("ci.yml", "ci-reporting"));
-    assert!(
-        !report.contains("publish-observations"),
-        "the advisory report does not wait on the publisher"
-    );
-    assert_eq!(
-        vec!["publish-observations".to_owned()],
-        jobs_containing("ci.yml", "contents: write"),
-        "no other ci.yml job holds a write token"
-    );
-}
-
-/// Producers and the publisher have no planner, so the scope job computes
+/// Producers have no planner, so the scope job computes
 /// every recorded identity: from the plan as the evidence overlay left it, and
 /// before the upload that hands both files on. A failure there loses the
 /// observations and never the plan.
@@ -12084,8 +11934,7 @@ fn the_scope_job_supplies_every_recorded_gate_input_identity() {
 /// A run whose publication never happened leaves its finished cells as
 /// artifacts. On the R2 path the next scoped request's protected `promote`
 /// ingests the newest completed runs before it promotes; the scope job
-/// recovers nothing itself, and the Git-note publisher pushes only its own
-/// run's observations. Recovery adds no write credential anywhere.
+/// recovers nothing itself. Recovery adds no write credential anywhere.
 #[test]
 fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_credential() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
@@ -12107,20 +11956,10 @@ fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_cre
         "promotion recovers a bounded window, validated against the admitted head"
     );
 
-    let publisher = named_job("ci.yml", "publish-observations");
-    let publishing: Vec<String> = steps(&publisher)
-        .into_iter()
-        .filter(|step| step.contains("hosted_observations.py publish"))
-        .collect();
-    assert_eq!(1, publishing.len(), "the Git-note publisher has one publication step");
-    assert!(
-        publishing[0].contains(r#"--run-id "$GITHUB_RUN_ID""#) && !publishing[0].contains("--recent"),
-        "the Git-note publisher publishes this run's observations only"
-    );
     assert_eq!(
-        vec!["publish-observations".to_owned()],
+        Vec::<String>::new(),
         jobs_containing("ci.yml", "contents: write"),
-        "recovery adds no write credential anywhere else"
+        "recovery adds no write credential anywhere"
     );
 }
 
@@ -14188,7 +14027,7 @@ fn ci_gate_folds_no_evidence_publication() {
         ["validation", "scope", "preflight", "build", "area-ci", "area-drift", "permission-scope", "release-guard"],
         "ci-gate includes the dedicated Release PR guard"
     );
-    for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release-publication"] {
+    for forbidden in ["promote", "certify", "evidence-client", "release-publication"] {
         assert!(!gate.contains(forbidden), "ci-gate must not reference `{forbidden}`");
     }
 }
@@ -14559,7 +14398,7 @@ fn refused_evidence_credit_runs_no_verifier() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
     let guard = calculate
-        .find("if [[ \"${EVIDENCE_CREDIT:-}\" == \"true\" ]]; then\n              if (( scoped ))")
+        .find("if [[ \"${EVIDENCE_CREDIT:-}\" == \"true\" ]]; then")
         .expect("the note verifier is behind the credit guard");
     assert!(guard < calculate.find("local_evidence.py verify --cells").unwrap());
     assert!(calculate.contains(r#"evidence_failure="evidence credit refused: ${ACTIVATION_REASON:-activation-unread}""#));
@@ -15192,7 +15031,7 @@ fn the_scope_job_marks_a_run_whose_writes_were_withheld_before_its_plan() {
 }
 
 /// The trusted writers in `ci.yml` (promotion with its recovery and inbox
-/// ingestion, and the Git-note publisher) write only when their decision
+/// ingestion) write only when their decision
 /// permits writes; an empty output from a failed decision writes nothing.
 #[test]
 fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
@@ -15232,14 +15071,6 @@ fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
         .into_iter()
         .collect();
         assert!(guard.evaluate(&permitted).truthy(), "`{writer}` still writes when permitted");
-    }
-    let publisher = steps(&named_job("ci.yml", "publish-observations"));
-    let publish = step_named(&publisher, "Publish this run's observations").expect("the Git-note publisher");
-    let guard = step_if_guard(publish);
-    for (output, permitted) in activation_write_outputs() {
-        let facts: BTreeMap<String, GuardValue> =
-            [("needs.scope.outputs.evidence_writes".to_owned(), output.clone())].into_iter().collect();
-        assert_eq!(guard.evaluate(&facts).truthy(), permitted, "the publisher follows the decision ({output:?})");
     }
 }
 

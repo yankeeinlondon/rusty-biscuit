@@ -28,7 +28,7 @@ use evidence_client::contracts::{
     AdapterOptions, COLLECTION_SIZE_LIMIT, COMMAND_COLLECTION_SIZE_LIMIT, CommandObservation, CommandRecord, HostReportReader,
     adapt_receipt_with, parse_receipt,
 };
-use evidence_client::keys::{Scope, branch_digest};
+use evidence_client::keys::Scope;
 use evidence_client::pending::PendingBundle;
 use evidence_client::qualification::ProofFile;
 use evidence_client::recording::capture::{
@@ -98,8 +98,8 @@ impl Validation {
     /// Why this run's results are not in the bucket although it produced
     /// them; `None` when they are, or when the run was never this commit's
     /// (its checkout was dirty, narrowed, or moved), which leaves the entries
-    /// open for another run.
-    pub(super) fn unstored(&self) -> Option<String> {
+    /// open for another run. `again` is how the developer starts one.
+    pub(super) fn unstored(&self, again: &str) -> Option<String> {
         let kept = |report_dir: &Path| format!("the reports are kept under {}", report_dir.display());
         match self {
             Validation::RecordFailed { report_dir } | Validation::PublishFailed { report_dir } => Some(format!(
@@ -107,7 +107,7 @@ impl Validation {
                 kept(report_dir)
             )),
             Validation::RecordedLocally { report_dir, .. } => Some(format!(
-                "this machine's test results could not be stored, for the reason above; {}. Once they are stored, push again: what passed is not run again.",
+                "this machine's test results could not be stored, for the reason above; {}. Once they are stored, {again}: what passed is not run again.",
                 kept(report_dir)
             )),
             Validation::Withheld(
@@ -365,20 +365,19 @@ fn lint_records(flow: &mut Flow<'_, '_>, first: &FirstContext, run: &Run<'_>, sc
         .collect()
 }
 
-/// The capture's finish of `commands` alone, recorded under the pushed
-/// branch's scope, with the tools and build settings the gates recorded.
+/// The capture's finish of `commands` alone, recorded under the reviewed
+/// context's scope, with the tools and build settings the gates recorded.
 fn command_request(
     first: &FirstContext, run: &Run<'_>, run_root: PathBuf, commands: Vec<CommandCapture>, companions: Vec<CompanionOutcome>,
     writes: ProofWrites,
 ) -> Result<FinishRequest, String> {
     let (tools, build) = capture::build_facts(run.reports, run.session, writes)?;
-    let context = bucket::context();
     Ok(FinishRequest {
         staging: run.session.staging().to_path_buf(),
         session: run.session.id().to_owned(),
-        scope: Scope::Branch { digest: branch_digest(context.repository_id, &first.branch) },
+        scope: first.scope.clone(),
         reference: format!("refs/heads/{}", first.branch),
-        context,
+        context: bucket::context(),
         collection: None,
         commands,
         run_root,
@@ -433,7 +432,12 @@ fn record_receipt(
 /// pre-push run records the pushed branch's scope of this repository: a
 /// push to `main` has no scope yet, because `origin/main` cannot reach the
 /// head before the push lands, and a branch scope named `main` is not one.
+/// A run of main's open entries was reviewed only once `origin/main` reached
+/// its head.
 fn destination(review: &PushReview, first: &FirstContext) -> Result<(), WithholdReason> {
+    if first.scope == Scope::Main {
+        return Ok(());
+    }
     if first.event == super::TriggerEvent::Push || first.branch == "main" {
         return Err(WithholdReason::MainDestination);
     }

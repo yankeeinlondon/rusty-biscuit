@@ -217,14 +217,6 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
-  "test_reuse_validation.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
   "test_runner_loss.py": {
     "owner": "repo-deps",
     "kind": "companion",
@@ -241,11 +233,11 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
-  "test_seed.py": {
+  "test_open_entries.py": {
     "owner": "repo-deps",
     "kind": "companion",
     "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py",
+    "recipe": "python3 scripts/ci/suite_runner.py test_open_entries.py",
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },

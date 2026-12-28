@@ -24,7 +24,7 @@ use evidence_client::plan_contract::transport::CommitPlan;
 use evidence_client::plan_publication::publish_commit_plan;
 use evidence_client::storage::plans::get_commit_plan;
 use evidence_client::qualification::Plan;
-use evidence_client::recording::{NativeFiles, RetryChain, recorded_failure_chain};
+use evidence_client::recording::{NativeFiles, RetryChain, recorded_failure_chain, tested_scope};
 use evidence_client::recording::capture::{self, ActualBuild, FinishRequest, Finished, LocalCommand, Session};
 use evidence_client::recording::staged::{self, ReceiptContext, ReceiptHost};
 use evidence_client::canonical::canonical;
@@ -193,6 +193,20 @@ impl Bucket {
         let writer = self.writer(session)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
         self.runtime()?.block_on(publish_commit_plan(writer.as_ref(), &Keys::new(&context()), plan, today, now))
+    }
+
+    /// Whether this machine holds a key that stores results.
+    pub(super) fn require_writer(&mut self, session: &mut dyn PushSession) -> Result<(), EvidenceError> {
+        self.writer(session).map(|_| ())
+    }
+
+    /// The scope of results tested at `head`, a commit `main` reaches.
+    pub(super) fn main_scope(
+        &mut self, session: &mut dyn PushSession, head: gix::ObjectId, main: gix::ObjectId,
+    ) -> Result<Scope, EvidenceError> {
+        let git = self.git(session)?;
+        let (head, main) = (ObjectId(head.to_string()), ObjectId(main.to_string()));
+        self.runtime()?.block_on(tested_scope(&context(), git.as_ref(), &head, Some(&main), None)).map(|(scope, _)| scope)
     }
 
     fn writer(&mut self, session: &mut dyn PushSession) -> Result<Arc<dyn ObjectStore>, EvidenceError> {

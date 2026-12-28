@@ -384,6 +384,9 @@ PLAN_UNAVAILABLE_REASONS = (
 )
 #: The display name of `ci.yml`'s `scope` job, as the jobs listing spells it.
 SCOPE_JOB_NAME = "Choose required work"
+#: An area's audit job: `Check required results` today, `coverage-audit` in
+#: historical runs.
+AUDIT_JOB = re.compile(r"(^|/ )(?:coverage-audit|Check required results)$")
 #: The Windows and WSL2 environments whose first job start the record times.
 WINDOWS = "windows-latest"
 WSL2 = "wsl2-ubuntu"
@@ -786,12 +789,11 @@ def read_area_slice(
     `incomplete-publication` for one whose slice is missing or invalid).
     """
     import artifact_binding
-    import reuse_validation
 
     unavailable = {"proof": None, "failed_tests": {}, "global_findings": [], "source_attempt": None}
     audits = [
         job for job in jobs
-        if job["name"].startswith(f"area-ci ({area}) / ") and reuse_validation.AUDIT_JOB.search(job["name"])
+        if job["name"].startswith(f"area-ci ({area}) / ") and AUDIT_JOB.search(job["name"])
     ]
     if len(audits) != 1:
         return {**unavailable, "failure_class": "not-executed",

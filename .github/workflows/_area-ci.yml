@@ -10,7 +10,7 @@ name: Package area checks
 # check (claudine-cli, check, windows-latest, windows-latest)` — area first,
 # then the package's own row. Two grandfathered readers parse these names:
 # `runner_loss.py` (which cell a lost runner owned) and
-# `reuse_validation.py`'s audit-job lookup. Nothing else may.
+# `post_merge_report.py`'s audit-job lookup. Nothing else may.
 #
 # Area is a GROUPING, never an identity (Design Decision 1). Nothing here
 # re-keys an artifact, a baseline entry, or a receipt by area: the package
@@ -209,7 +209,7 @@ jobs:
   #
   # A literal `name:`, so the whole-job skip that a cancelled run produces is
   # labelled `Check required results` rather than an unresolved expression
-  # (AC10). `reuse_validation.py::AUDIT_JOB` finds this job by that name and by
+  # (AC10). `post_merge_report.py::AUDIT_JOB` finds this job by that name and by
   # its historical `coverage-audit` label.
   coverage-audit:
     name: Check required results

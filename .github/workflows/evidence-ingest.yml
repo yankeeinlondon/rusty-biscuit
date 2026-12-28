@@ -43,9 +43,8 @@ name: Evidence ingestion
 # CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
 # environment, whose deployment branch policy admits the default branch
 # alone, and only the jobs that write declare it. Ingestion runs only on the
-# R2 path (`evidence-client/docs/cutover.md`); on the Git-note path the
-# trusted `publish-observations` job in `ci.yml` publishes notes and this
-# workflow writes nothing. A failed or paused ingestion leaves the run's
+# R2 path (`evidence-client/docs/cutover.md`); on the Git-note path it writes
+# nothing. A failed or paused ingestion leaves the run's
 # artifacts in place (90 days), and a main re-check ingests them
 # through the same validator. A dispatch naming `source_run_id` and
 # `source_attempt` replays exactly that attempt's ingestion, run records
@@ -243,31 +242,6 @@ jobs:
             0|1) ;;
             *) exit "$status" ;;
           esac
-      # THE TRUSTED-RUN SELECTION HANDOFF. A post-merge push run's scope job
-      # uploads its pristine selection and claim
-      # (`ci-pristine-selection-<attempt>`); `hosted ingest` above verified
-      # them against GitHub's facts of the run and published the selection,
-      # never trusting the artifact for its producer. This step reports
-      # that outcome, and says when the pinned client predates plan
-      # transport and so published no selection. A pull-request run's
-      # selection is never shared (`evidence-client/docs/hosted.md`).
-      - name: Report the shared selection handoff
-        if: ${{ !cancelled() && steps.hosted.outcome != 'skipped' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! evidence-client compatibility | jq -e '.introduced.plan_context == 1' >/dev/null; then
-            echo "::notice title=shared selection not published::the pinned evidence-client does not advertise plan_context; no run's pristine selection is published"
-            exit 0
-          fi
-          if [[ -s hosted-ingest.json ]]; then
-            jq -r '.runs[]? | select(.selection != null)
-              | "- run attempt \(.attempt): selection \(.selection.selection_sha256) for context \(.selection.context_sha256) (\(.selection.outcome))"' \
-              hosted-ingest.json > selection-handoff.md || true
-            if [[ -s selection-handoff.md ]]; then
-              { echo "### Shared selections"; echo ""; cat selection-handoff.md; } >>"$GITHUB_STEP_SUMMARY"
-            fi
-          fi
       - name: Record historical coverage context
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && steps.hosted.outcome != 'skipped' }}
         shell: bash

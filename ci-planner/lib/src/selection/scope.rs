@@ -76,7 +76,6 @@ pub struct ScopeInputs {
     pub head: String,
     pub event: Option<String>,
     pub all_environments: bool,
-    pub proven_event: Option<String>,
     /// The subset of `files` the diff reports as removed.
     pub deleted: Vec<String>,
     /// The old name of each renamed path (in neither list above).
@@ -109,7 +108,6 @@ impl Default for ScopeInputs {
             head: crate::NULL_OID.to_owned(),
             event: None,
             all_environments: false,
-            proven_event: None,
             deleted: Vec::new(),
             renamed_from: Vec::new(),
             coverage_groups: None,
@@ -1064,7 +1062,6 @@ pub fn calculate_scope(
             || inputs.coverage_groups.is_some()
             || inputs.event.is_some()
             || inputs.all_environments
-            || inputs.proven_event.is_some()
             || !inputs.accepted_cells.is_empty()
             || !inputs.accepted_environments.is_empty()
             || !inputs.prohibitions.is_empty()
@@ -1103,19 +1100,17 @@ pub fn calculate_scope(
         table,
         inputs.event.as_deref(),
         inputs.all_environments,
-        inputs.proven_event.as_deref(),
         inputs.selected_environments.as_deref(),
     )?;
     let cell_environments = schedule.scheduled;
     // Producers by demand: a scheduled archive-only guest keeps its producer
     // in the plan's table for builds and preflight, cell-less, listed once in
-    // `producing_environments` rather than as deferred or proven.
+    // `producing_environments` rather than as deferred.
     let producing = producing_environments(table, &cell_environments)?;
     let producing_names: BTreeSet<String> =
         producing.iter().map(|(entry, _)| str_field(entry, "name").map(str::to_owned)).collect::<Result<_>>()?;
     let not_producing = |entry: &Object| entry.str_of("name").is_none_or(|name| !producing_names.contains(name));
     let deferred_environments: Vec<Object> = schedule.deferred.into_iter().filter(not_producing).collect();
-    let proven_environments: Vec<Object> = schedule.proven.into_iter().filter(not_producing).collect();
     let mut planned_names: BTreeSet<String> = names_of(&cell_environments)?.into_iter().collect();
     planned_names.extend(producing_names.iter().cloned());
     let environments: Vec<Object> =
@@ -1506,9 +1501,6 @@ pub fn calculate_scope(
     }
     if !deferred_environments.is_empty() {
         plan.insert("deferred_environments", objects(deferred_environments));
-    }
-    if !proven_environments.is_empty() {
-        plan.insert("proven_environments", objects(proven_environments));
     }
     if !producing.is_empty() {
         let mut listed = Vec::new();

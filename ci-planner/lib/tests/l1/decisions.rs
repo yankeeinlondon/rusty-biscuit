@@ -284,7 +284,7 @@ mod binding {
     #[test]
     fn decisions_transplanted_to_another_selection_are_refused() {
         let darkmatter = selection(DARKMATTER);
-        let other = selection(include_bytes!("../../../tests/fixtures/reference/cases/push-darkmatter-proven/plan.json"));
+        let other = selection(include_bytes!("../../../tests/fixtures/reference/cases/pr-docs-hook/plan.json"));
         let decisions = verify_selection(&darkmatter, &context(), &accepting(&[])).unwrap();
         let message = refusal(apply_evidence(&other, &context(), &decisions, today()));
         assert!(message.contains("verified against selection 9adaefaf"), "{message}");

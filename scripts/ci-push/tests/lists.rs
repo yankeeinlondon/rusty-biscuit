@@ -15,7 +15,7 @@ use super::orchestration::{
 };
 use crate::ci_push::{BlockReason, CommitList, Diagnostic, EvidenceStore, TreeSource, Validation, WithholdReason};
 
-const FAILING_REPORT: &str = r#"<testsuites tests="1" failures="1" errors="0"><testsuite name="alpha" tests="1" failures="1"><testcase name="suite::works"><failure>no</failure></testcase></testsuite></testsuites>"#;
+pub(super) const FAILING_REPORT: &str = r#"<testsuites tests="1" failures="1" errors="0"><testsuite name="alpha" tests="1" failures="1"><testcase name="suite::works"><failure>no</failure></testcase></testsuite></testsuites>"#;
 
 /// The list the bucket holds for `commit`.
 fn list_of(store: &MemoryStore, commit: &str) -> Option<Value> {
@@ -58,7 +58,7 @@ fn one_push_computes_one_list_and_a_second_push_of_the_commit_runs_nothing() {
 
 /// A push whose list is `alpha`'s macOS L1 tests, with the build records and
 /// toolchain a planned list states: without them no captured pass qualifies.
-fn tests_push(store: &Arc<MemoryStore>) -> Fake {
+pub(super) fn tests_push(store: &Arc<MemoryStore>) -> Fake {
     let committed: Value = serde_json::from_str(include_str!("../../../.github/ci/environments.json")).unwrap();
     let mut plan: Value = serde_json::from_str(MACOS_EXECUTING).unwrap();
     plan["environments"] = committed["environments"].clone();

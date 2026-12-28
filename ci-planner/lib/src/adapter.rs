@@ -75,7 +75,6 @@ pub const CONTEXT_OPTIONS: &[AdapterOption] = &[
     value("--repository-id"),
     value("--integration-ref"),
     value("--request-mode"),
-    value("--whole-run-proof"),
     flag("--partial-paths"),
 ];
 
@@ -167,9 +166,6 @@ pub struct ContextFlags {
     pub repository: RepositoryIdentity,
     /// `--request-mode recheck|full`: an admitted manual request's mode.
     pub request_mode: Option<String>,
-    /// `--whole-run-proof SHA256`: the digest of the verified whole-run
-    /// proof; given exactly when `--proven-event` is.
-    pub whole_run_proof: Option<String>,
     /// `--partial-paths`: the change list is a caller's partial list.
     pub partial_paths: bool,
 }
@@ -179,8 +175,8 @@ impl ContextFlags {
     ///
     /// # Errors
     ///
-    /// A usage error for a missing repository identity, a repository ID that
-    /// is not a positive integer, or a whole-run proof that is not a SHA-256.
+    /// A usage error for a missing repository identity or a repository ID that
+    /// is not a positive integer.
     pub fn from_split(split: &SplitArgs) -> Result<Self> {
         let required = |name: &str| {
             split
@@ -195,18 +191,9 @@ impl ContextFlags {
             .filter(|id| *id > 0)
             .ok_or_else(|| PlanError::usage(format!("argument --repository-id: invalid positive integer: {id:?}")))?;
         let integration_ref = required("--integration-ref")?.to_owned();
-        let whole_run_proof = split.value("--whole-run-proof").map(str::to_owned);
-        if let Some(proof) = &whole_run_proof
-            && !is_sha256(proof)
-        {
-            return Err(PlanError::usage(format!(
-                "argument --whole-run-proof: {proof:?} is not a SHA-256 digest (64 lowercase hex digits)"
-            )));
-        }
         Ok(Self {
             repository: RepositoryIdentity { repository_id, integration_ref },
             request_mode: split.value("--request-mode").map(str::to_owned),
-            whole_run_proof,
             partial_paths: split.flag("--partial-paths"),
         })
     }
@@ -291,31 +278,25 @@ pub fn recheck_checkout(resolved: &Resolved, repository: &Path, request: &Select
 /// A request with a base and no anchors whose own path lists are not the
 /// committed diff is `partial-paths`, as is any request with
 /// `--partial-paths`. The post-merge proof is the SHA-256 of the anchors
-/// file's bytes, or of `full-recovery-anchors`, NUL, and the reason. The
-/// policy date is the request's. A checkout that departs from the head
+/// file's bytes. The policy date is the request's. A checkout that departs from the head
 /// ([`CommittedFacts::departure`]) makes the request a worktree preview.
 ///
 /// # Errors
 ///
 /// [`SelectRequest::validate`]'s usage errors; a usage error for a request
-/// without `--event` or `--head`, or with `--proven-event` and
-/// `--whole-run-proof` not given together; a runtime error when a
-/// computed-diff request's facts carry no diff.
+/// without `--event` or `--head`; a runtime error when a computed-diff
+/// request's facts carry no diff.
 pub fn context_request(request: &SelectRequest, flags: &ContextFlags, facts: &CommittedFacts) -> Result<ContextRequest> {
     request.validate()?;
     let event = request.event.clone().ok_or_else(|| PlanError::usage("a planning context needs --event"))?;
     if request.head == crate::NULL_OID {
         return Err(PlanError::usage("a planning context needs --head"));
     }
-    if request.proven_event.is_some() != flags.whole_run_proof.is_some() {
-        return Err(PlanError::usage("--proven-event and --whole-run-proof are given together or not at all"));
-    }
     let given = ChangedPaths {
         changed: request.files.clone(),
         deleted: request.deleted.clone(),
         renamed_from: request.renamed_from.clone(),
     };
-    let anchored = request.anchors.is_some() || request.full_recovery_anchors.is_some();
     let mut partial_paths = flags.partial_paths;
     let (diff_kind, base, paths) = if request.all {
         (DiffKind::FullWorkspace, Some(ObjectId(request.base.clone())), given)
@@ -326,19 +307,13 @@ pub fn context_request(request: &SelectRequest, flags: &ContextFlags, facts: &Co
             .changes
             .clone()
             .ok_or_else(|| PlanError::runtime("the committed diff was not read for a request with a base"))?;
-        if !anchored && inventory(&given) != inventory(&committed) {
+        if request.anchors.is_none() && inventory(&given) != inventory(&committed) {
             partial_paths = true;
         }
         let kind = if inventory(&committed).is_empty() { DiffKind::Empty } else { DiffKind::Computed };
         (kind, Some(ObjectId(request.base.clone())), committed)
     };
-    let post_merge_proof = match (&request.anchors, &request.full_recovery_anchors) {
-        (Some(bytes), _) => Some(biscuit_hash::sha256_hash_bytes(bytes)),
-        (None, Some(reason)) => {
-            Some(biscuit_hash::sha256_hash_bytes(format!("full-recovery-anchors\0{reason}").as_bytes()))
-        }
-        (None, None) => None,
-    };
+    let post_merge_proof = request.anchors.as_deref().map(biscuit_hash::sha256_hash_bytes);
     Ok(ContextRequest {
         repository: Some(flags.repository.clone()),
         base,
@@ -353,7 +328,6 @@ pub fn context_request(request: &SelectRequest, flags: &ContextFlags, facts: &Co
         full_workspace: request.all,
         all_environments: request.all_environments,
         environments: request.environments.clone(),
-        whole_run_proof: flags.whole_run_proof.clone(),
         post_merge_proof,
         resolved_plan_version: request.plan_generation.unwrap_or(RESOLVED_PLAN_SCHEMA_VERSION),
         policy_date: request.policy_date()?,
@@ -438,8 +412,4 @@ pub fn check_context_file(prepared: &PreparedContext, file: &PlanningContext, so
         "{source}: the planning context is not this request's: {} differs",
         member.as_deref().unwrap_or("a member")
     )))
-}
-
-fn is_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }

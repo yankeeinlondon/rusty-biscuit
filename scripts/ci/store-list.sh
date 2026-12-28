@@ -10,13 +10,20 @@
 # holds what differs from its merge base with REF (default: origin/main). For
 # a commit already on main, REF is the commit of main before it.
 #
-# This checkout's planner and evidence client do the work whatever DIR holds,
-# so a commit older than them can be listed too. Storing the same list again
-# changes nothing; a different list for the same commit is refused.
+# This checkout's planner and evidence client do the work whatever DIR holds.
+# The planner refuses a commit whose packages declare other companion suites
+# than its own `suite_registry.json`, so such a commit needs tools that carry
+# that commit's registry. Storing the same list again changes nothing; a
+# different list for the same commit is refused.
 set -euo pipefail
 unset CDPATH
 
-tools="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+# On Windows the tools are native programs, which cannot open Bash's own paths.
+native() {
+    if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+
+tools="$(native "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)")"
 base="origin/main"
 repo="${tools}"
 usage() {
@@ -50,7 +57,8 @@ merge_base="$(git -C "${repo}" merge-base "${base}" "${head}")" || fail "'${base
 [[ "${merge_base}" != "${head}" ]] \
     || fail "'${base}' already holds ${head}, so nothing differs; name the commit of main before it with --base"
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/biscuit-store-list.XXXXXX")"
+work="$("${python}" -c 'import pathlib, tempfile; print(pathlib.Path(tempfile.mkdtemp(prefix="biscuit-store-list.")).as_posix())')"
+work="${work%$'\r'}"
 trap 'rm -rf "${work}"' EXIT
 git -C "${repo}" diff --name-status -z "${merge_base}" "${head}" \
     | "${python}" "${tools}/scripts/ci/diff_scope.py" > "${work}/paths"
