@@ -153,6 +153,12 @@ from a name the caller supplies. A fork pull request is covered, but its
 prefixes are never read: fork jobs hold no credentials, so nothing there
 can be trusted.
 
+Each of those prefixes is listed once, and only the keys it holds are read.
+The first promotion covers every pull request ever merged, and most hold
+nothing: one read per prefix and key took more than 17 minutes on GitHub
+(2026-12-28), so the job was cut off before it wrote a boundary, and every
+later merge would have started over.
+
 An absent index is a **miss**: the cell is recorded as `missing` and stays
 scheduled. It does not stop the boundary from completing. An index that
 exists but cannot be read or does not validate is an error.

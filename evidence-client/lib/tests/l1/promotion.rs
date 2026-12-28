@@ -561,6 +561,24 @@ fn an_absent_record_is_a_miss_and_the_boundary_still_completes() {
 /// Selected tests are not the tier, whichever reason selected them: a merge
 /// carries nothing of them to a plan that asks for the whole cell.
 #[test]
+fn a_scope_that_holds_nothing_is_listed_once_and_never_read() {
+    let world = world(all_merged());
+
+    promote(&world, M3).unwrap();
+
+    let calls = world.store.calls();
+    for scope in ["rb/prs/", "rb/branches/"] {
+        assert_eq!(reads_under(&calls, scope), 0, "{scope}: {calls:?}");
+    }
+    let mut listed: Vec<&String> =
+        calls.iter().filter(|(op, key)| *op == Op::List && !key.starts_with("rb/promotions/")).map(|(_, key)| key).collect();
+    let every = listed.len();
+    listed.sort();
+    listed.dedup();
+    assert!(!listed.is_empty() && listed.len() == every, "{calls:?}");
+}
+
+#[test]
 fn a_narrowed_pass_is_never_promoted_to_a_whole_cell() {
     for filter in [crate::common::test_input("test(=one)"), crate::common::test_code("test(=one)")] {
         let world = world(vec![merged(1, P1, M1, "refs/heads/feature-1")]);

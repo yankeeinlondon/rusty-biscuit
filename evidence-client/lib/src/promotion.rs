@@ -11,7 +11,7 @@
 //! no boundary, so a rerun starts from the same previous boundary and every
 //! write it repeats is idempotent. See `evidence-client/docs/promotion.md`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -606,6 +606,18 @@ impl Promoter<'_> {
             }
         }
 
+        // One listing per scope, instead of a read per scope and lookup: the
+        // first promotion covers every merged pull request, and most of them
+        // predate the bucket and hold nothing. A record written after its
+        // scope was listed is late input, which `reconcile_late` carries.
+        let mut held: Vec<(Scope, u64, HashSet<ObjectKey>)> = Vec::new();
+        for (scope, number) in scopes.into_values() {
+            let objects = list_all(self.store, &self.keys.scope_prefix(&scope)?).await?;
+            if !objects.is_empty() {
+                held.push((scope, number, objects.into_iter().map(|meta| meta.key).collect()));
+            }
+        }
+
         let lookups = self.lookups(head_tree).await?;
         let mut sources = Vec::new();
         let mut promoted: BTreeSet<CellKey> = BTreeSet::new();
@@ -613,7 +625,10 @@ impl Promoter<'_> {
         let mut receipts: BTreeMap<CellKey, Vec<(usize, InputDescriptor, AppendReceipt)>> = BTreeMap::new();
         for lookup in &lookups {
             let mut admitted: Vec<CellRecord> = Vec::new();
-            for (scope, number) in scopes.values() {
+            for (scope, number, indexes) in &held {
+                if !indexes.contains(&self.keys.cell_index(scope, &lookup.cell, &lookup.inputs)?) {
+                    continue;
+                }
                 let Some((source, record)) = self.read_source(scope, *number, lookup).await? else {
                     continue;
                 };
