@@ -70,6 +70,14 @@ The spec's own Phase 4 (prompt integration) is follow-up work and is not here.
 - Disposable repositories belong in a temporary directory. A `git clone --shared`
   there is allowed; a new worktree or branch of this repository is not.
 
+### Handoff from change-aware scope
+
+Before Phase 1, check the [second review](../../features/2026-12-25-change-aware-scope/review-2.md)
+and any later repairs against the checkout. Record the baseline revision and
+policy generation in `implementation-log.md`. Extend existing regressions
+where the new rules intersect them. Preserve the current schedule and lint
+rules even when an earlier fixture describes different behavior.
+
 ### Input Robustness Matrix
 
 It applies to every reader this plan adds or changes. Text grammars (Rust source),
@@ -389,6 +397,14 @@ paths named by selected tests are raw, and dependents' closures of a `check` cel
 follow the ordinary rule. `path_identity` (maintenance suites) stays raw, because
 its paths are declared as files.
 
+Preserve filtered qualification in `qualification/plan.rs::inputs_of` and
+`qualification/lookup.rs::input_descriptors`. For eligible L1 filters,
+include raw selected reads outside the closure, excluded paths and paths
+that are currently absent. Inside the closure, R13 must keep a text read
+raw even if the planner omits the redundant path from `selected_test_reads`.
+When required reads cannot be bounded, retain exact-tree qualification.
+Keep filter kind and digest independent of the normalization version.
+
 **R19. Version numbers.** `DOMAIN` becomes `gate-input/v3`, `IDENTITY_ALGORITHM`
 becomes 3, and `scripts/ci/gate-input-policy.json` says `"identity_algorithm": 3`.
 The policy's `schema_version` stays 2: its shape is unchanged. For the pinned CI
@@ -471,6 +487,11 @@ gate and retain ordinary scope. Do not certify an incomplete raw file list.
 - [ ] **Stale refusal** — L1 tests with temporary repositories: each executable control, a shipped
       embed, a build script, a shadowed macro, an unresolved reader and an outside-package
       reader changes the identity; a plain reformat does not
+- [ ] **Filtered evidence** — exercise recording and qualification on two
+      trees. Cover `test-input`, `test-code` and a maintenance-bearing narrowed
+      selection. Verify eligible reuse after unrelated formatting, refusal
+      after raw input changes, missing versus empty L1 read lists, different
+      filter kind or environment, and partial evidence offered for a whole tier.
 - [ ] **Cache parity** — assert identical identities with the file absent, warm, damaged and off
 - [ ] **Measure integrated cost** — use [the v2 workload](spikes/baseline-v2.md)
       and preserve its historical driver. Run the same 76 L1 closures over the
@@ -512,7 +533,9 @@ A formatting-only edit to a shipped file must not prevent narrowing a
 meaningful test edit in the same package.
 
 **R23. When it applies.** Every event whose comparison has both trees available and
-no `unlisted_change`, post-merge anchor diffs included. Full-scope and release
+no `unlisted_change`, including explicit anchor comparisons where supported.
+Preserve compiled-file discovery on ordinary pushes, manual runs, partial
+diffs and release paths even when test-code narrowing is ineligible. Full-scope and release
 plans are unaffected. When a tree is unavailable, ordinary scope applies and a
 diagnostic says why. If missing inputs could change another host's answer,
 withhold shared selection using the existing analysis-unavailable path.
@@ -544,7 +567,10 @@ file, from both snapshots. Then:
 `scan.rs` gains a text mode that accepts a bare root and a single top-level
 directory. It only narrows to a unit. If the scan cannot name a reader, select its known L1-only binary
 or apply the ordinary package fallback above. Never run a removed test by
-its old name. Union all remaining reader and code selections for each cell.
+its old name. Use the existing selector union in `selection/cells.rs`.
+A reader alone uses `test-input`, and a combined filter uses `test-code`.
+Reapply the existing filter-size fallback after the union. A whole tier
+absorbs filters without dropping companions or maintenance checks.
 
 **R26. The archive-path guard runs only for formatting it could notice.** A
 formatting-only file triggers it when either snapshot contains `CARGO_MANIFEST_DIR` or
@@ -574,6 +600,11 @@ does not change. `just test-evidence` prints the count, and the files with `--ve
 ### Wave 2 (after wave 1)
 
 - [ ] **Schedule readers** — R24 to R26 in `scope.rs`, `selection/changes.rs` and `inputs.rs`
+- [ ] **Bind selected inputs** — trace `state_selected_test_reads` in
+      `selection/scope.rs` through qualification and `start.rs`. Ensure
+      ordinary read pruning never hides bytes now normalized by R18.
+      Preserve existing transclusions and `source-inputs`. Test readers
+      inside and outside the closure.
 - [ ] **Mixed files** — teach `selection/test_code.rs` and `test_code/shipped.rs` to skip a change whose
       classes are `[Formatting]`, and to widen on `unexplained` with that reason
 - [ ] **Report lines** — R27 in the planner and `just/ci-local.just`
@@ -600,9 +631,18 @@ does not change. `just test-evidence` prints the count, and the files with `--ve
 - [ ] **Publication parity** — compare the locally resolved list with its
       stored and consumed form, with persistent caching enabled and disabled.
       Confirm the original diff remains available even when no cells are due.
+      Exercise the PR projection and the merge of two stored lists locally.
+      Verify that a combined L1 filter covers both sets of readers. When a
+      contributing filtered selection lacks required read metadata, do not
+      certify the partial union as complete.
 - [ ] **Replay checks** — `just example-replay` and `just reference-replay` in `ci-planner/`
-    - The example has no formatting-only shipped file, so its case must not change
-      except for identities.
+    - Compare cells and selectors with the checked-in example (30 executing
+      cells at `ac53b377d7`). The original 21-cell result used a different
+      schedule. Investigate drift before updating fixtures.
+    - Extend `compiled_inputs.rs` and `test_code.rs` with a shared file
+      compiled by two packages, a test helper plus a document reader and
+      maintenance check, and a formatted file on a partial diff. Check
+      both sides of a rename and all eligible environments.
 - [ ] **Phase gate** — `just test` and `just lint` in `ci-planner/`, `evidence-client/`,
       `tools/test-toolkit/`, and `just test repo-deps` from the root; all pass
 
@@ -733,6 +773,11 @@ as its scope line says. `repository_facts` remains the checkout-based form.
 - [ ] **Downstream tests** — a private helper behind a public method reaches a test in another
       package with its path; a signature change adds the compatibility risk; a removed variant
       keeps its former consumers; a cycle of packages terminates; a deadline yields `unfinished`
+- [ ] **Preserve earlier widening** — reuse `test_code.rs` and `candidates.rs`
+      with a formatted sibling declaration. Check a direct helper caller plus
+      a Serde attribute string, a format capture and a macro emitting L2 or
+      browser tests. Keep existing uncertainty and tier coverage even when
+      the new search also resolves a downstream caller.
 - [ ] **Agreement test** — library, `hug blast-radius --base` and the planner report the same
       findings for one package at depth 3 on one committed snapshot
 - [ ] **Phase gate** — `just test` and `just lint` in `tree-hugger/`, `ci-planner/`, `darkmatter/`
@@ -811,6 +856,9 @@ returns only its own document.
       an independent reason with a failure outside the proposal, a skipped
       test, a green cell without individual names and a timed-out search.
       Assert each disposition and that no missing evidence counts as a hit.
+      Distinguish direct matches, failures caught by widening and possible
+      misses outside the final proposal. Verify the bounded summary still
+      shows the proposal on passing and failing runs and links to the artifact.
 - [ ] **Mirror check** — update version mentions in `ci.yml`, `.github/ci/README.md`,
       `docs/topics/ci-cd.md` and `tools/test-toolkit/tests/ci_workflow_contracts.rs`
 - [ ] **Phase gate** — `just test` and `just lint` in `ci-planner/` and `tools/test-toolkit/`;
@@ -833,7 +881,14 @@ Run locally, on one machine, in release:
 5. the formatting-only and mixed fixtures of Phase 3;
 6. in a temporary shared clone, `apply_edit_set` in
    `biscuit-file/lib/src/yaml/analyze/edit_set.rs` returning its source text unchanged, as in
-   [the downstream example](spikes/downstream-examples.md).
+   [the downstream example](spikes/downstream-examples.md);
+7. `71fe5f494ad2e260950a2bd6fcd2bdd971861429..40d7f50e6ffa161029cd084750b90410b9d7f3c2`,
+   the [153-file review benchmark](../../features/2026-12-25-change-aware-scope/review-2.md#repeated-measurements).
+   Compare plain selection, inline candidates and the workflow's separate
+   candidate pass on the same complete diff. Check identical resolved plans
+   and selection stdout for the first two. Report how many of the original
+   five full-L1 proposals can narrow and why the others still widen. The
+   earlier 18.084 s separate pass is a historical reference only.
 
 **R44. What each replay records:** package and symbol changes, tests, binaries, tiers and
 compile checks that the proposal omits, savings already given by test-only narrowing (listed

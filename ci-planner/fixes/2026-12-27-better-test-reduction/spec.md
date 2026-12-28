@@ -65,10 +65,13 @@ prompt authors can use the same findings. This spec is complete after Phase 3.
 ## Starting point
 
 [Current state](current-state.md) records the 29 to 21 executing cells in
-the previous replay, where a cell is one check of one package on one system.
-That example changed no shipped Rust code. The one recorded analysis of shipped
-code took about 23 seconds and proposed every L1 test for all five packages.
-Neither result predicts savings from selecting tests by symbol.
+the original replay. A cell is one check of one package on one system.
+That example changed no shipped Rust code. The [current replay fixture](../../tests/fixtures/example/case.json)
+records 30 executing cells under the later schedule. Compare selections
+under the same policy before attributing any difference to this work.
+The [second review](../../features/2026-12-25-change-aware-scope/review-2.md#repeated-measurements)
+also reproduced the 153-file production case. Its separate candidate pass
+took 18.084 seconds and still proposed full L1 for all five packages.
 
 The replay predates `2026-12-26-test-once`. Treat its merge and lint behavior
 as a historical baseline. Extend the existing analysis paths below.
@@ -106,18 +109,27 @@ may already apply. A separate probe targeted the largest changed owner in
 searches reached tests, but 16 had gaps. The four without flags changed
 Rust only under `tests/`. Finding some tests never establishes completeness.
 
-## Order with the "test once" fix
+## Boundary with change-aware scope and stored lists
 
-Under the [planned rollout](../../../fixes/2026-12-26-test-once/plan.md),
-the pushing machine computes a common list for all four systems. The merge
-will no longer restore suites narrowed on the PR. A missed test could remain
-undetected until a later change or release. This is why Phase 3 stays advisory.
+Build on `2026-12-25-change-aware-scope`. Its planner already discovers
+compiled consumers on both revisions, narrows test-only edits, combines
+reader and test selectors, and reports proposed tests for shipped changes.
+This work adds a formatting decision ahead of that machinery. Keep the
+original diff available for independently observable inputs. A meaningful
+edit to an inline test in a shipped file still gets ordinary shipped scope.
+Cross-package symbol findings for shipped edits remain advisory.
 
-Phases 1 and 2 can proceed independently. Evaluate Phase 3 against the common
-list once available locally. Coordinate the identity change with the R2
-cutover if possible. Results tied to the previous algorithm cannot satisfy
-the new identity. Measure the one-time loss of reuse separately from ongoing
-savings. Do not change storage authority as part of this work.
+The [stored-list workflow](../../../evidence-client/docs/open-work.md) from
+`2026-12-26-test-once` computes the list on the pushing machine. Apply the
+new selection rules there. Starting or combining stored lists must preserve
+requirements without repeating analysis. Preserve each environment's lint
+and test obligations. Do not restore the earlier cross-OS lint credit or
+assume that a merge will run tests omitted at selection time.
+
+Use the authority selected by `main` during rollout. A branch-local setting
+does not establish which authority is live. Keep storage activation outside
+this change. Measure loss of reuse from the identity version change separately
+from ongoing savings.
 
 ## Who decides what
 
@@ -272,8 +284,16 @@ Apply the same rules when computing the gate-input identity.
   rule or grammar update alters one.
 - Keep commit and tree identifiers, provenance, environment and eligibility
   checks intact. Never rewrite a stored result.
-- Results keyed by exact tree, such as those of a narrowed run, still match
-  only that tree. Measure reuse only for evidence eligible across trees.
+- Preserve [selected-test evidence](../../../evidence-client/docs/input-identity.md#selected-tests).
+  Eligible filtered runs may match across trees when the filter kind, exact
+  filter, package, environment, tier and input identity match. A narrowed L1
+  identity also requires `selected_test_reads`. A missing list means unknown,
+  while an explicit empty list says no additional paths were found. Preserve
+  exact-tree restrictions for ineligible selections, including narrowed
+  maintenance-bearing cells. Never substitute a filtered pass for a whole tier.
+- Preserve raw inputs for Rust text readers even inside the package closure.
+  A selected reader must lose its old pass when the bytes it inspects change.
+  An unrelated formatting edit must preserve otherwise eligible reuse.
 
 The identity covers thousands of Rust files per commit, and one evaluation may
 read a few dozen commits. Compute each digest once per Git object ID and share
@@ -370,6 +390,9 @@ Decide lint, compilation, downstream checks and each test tier separately.
 Incomplete analysis widens the affected scope even if another edit produced
 a precise match. Never drop a requirement because a search found zero tests.
 Keep existing test-only narrowing, empty-filter failures and evidence rules.
+A reader-only filter remains `test-input`. When it joins a test-code filter
+in the same cell, retain `test-code` and union the selectors. Preserve whole
+binary and tier precedence, companions, and independent compile obligations.
 
 For each changed declaration, retain its direct matches and the reason
 for each widening decision. Show the resulting selection by package and
@@ -381,7 +404,9 @@ The report gains tests found in dependent packages. Raise its version from 1
 to 2 and update its reader, `ci-rollup`. Compare against actual test results
 by package, target, test and environment. A dependent package can run for an
 independent reason. Count observed failures omitted by the proposal as
-possible misses. Mark tests without execution evidence as unobserved and
+possible misses. Distinguish failures already named by the search from
+those caught only by widening. A possible miss requires review before
+attribution to the change. Mark tests without execution evidence as unobserved and
 exclude them from both successes and misses.
 
 Replay representative small fixes, broad refactors, formatting-only and mixed
@@ -475,11 +500,17 @@ Verify locally with paired snapshots and existing replay tools.
   `line!`, `column!`, source embedded by `include_str!` and a user-defined
   `vec!` that distinguishes a trailing comma. Reject stale evidence for
   each affected input. Report unsupported formatter rewrites separately.
+- Repeat the same filtered selection across a formatting-only revision.
+  Prove reuse for an unaffected selection and refusal for a changed raw reader.
+  Check both a reader alone and a reader joined to a changed test helper.
 - Compute the digest of one file with LF and with CRLF line endings on disk.
   The planner reaches the same result.
 
 **Phase 2**
 
+- Preserve the earlier review fixes. A directly resolved helper call cannot
+  hide a use inside an attribute string or format capture. Retain every
+  possible tier of a macro-generated test binary when widening.
 - Change a private helper reached through a public method in another
   package. Show the downstream test and reference path. Change the public
   signature separately and show the additional compatibility risk.
