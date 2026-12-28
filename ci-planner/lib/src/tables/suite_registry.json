@@ -265,6 +265,14 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
+  "test_start_list.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_start_list.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
   "test_storage_sample.py": {
     "owner": "repo-deps",
     "kind": "companion",

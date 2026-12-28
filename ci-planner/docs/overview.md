@@ -16,6 +16,7 @@ Every caller that plans CI scope uses this planner:
 | The pre-push hook (`ci-push`) | links the library and plans each reviewed push in process |
 | `just ci-local`, `just ci-seed`, `just cross-check` | run the CLI through `scripts/ci/ci-planner.sh`, which builds it from the checkout first |
 | repo-deps' tests that read a real plan (`ci-build`, `ci-rollup`) | run the launcher with `BISCUIT_CI_PLANNER` set by the `build-ci-planner` Nextest setup script, which builds the checkout's planner before any test starts; without it they fail rather than build |
+| `ci.yml`'s scope job | starts the entries of a stored list with `ci-planner start`; it selects only for `mode: full` and while evidence is in Git notes |
 | Hosted CI (`ci.yml` scope, release publication) | installs the pinned release with the `setup-ci-planner` action ([installation](installation.md)) |
 
 `scripts/ci/ci-planner.sh calc ARGS…` runs a fresh calculation and keeps the
@@ -54,6 +55,7 @@ that install it fail at the install step
 | Ask the evidence client which cells can reuse evidence | `ci_planner::verify_selection` | — |
 | Apply those verified decisions to the selection | `ci_planner::apply_evidence` | — |
 | Apply an `evidence-client verify` decision, bound to the selection and context | `ci_planner::adapter::apply_bound` | `ci-planner apply --verification FILE --scope SCOPE …` |
+| Start the entries of a stored list, or what `main` still owes, without selecting | `ci_planner::start::start_list`, `ci_planner::start::start_open_work` | `ci-planner start --list FILE --event EVENT [--all-environments] --plan-out FILE`, `ci-planner start --open-work FILE --plan-out FILE` |
 | Re-project an existing plan onto workflow rows | `ci_planner::project_workflow` | `ci-planner project --plan FILE` |
 | Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
 | Ask what a cell reads at a commit, one JSON line at a time | `ci_planner::notes::serve` | `ci-planner notes-helper` |

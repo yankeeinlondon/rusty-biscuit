@@ -1569,6 +1569,7 @@ fn suites_every_registered_suite_has_exactly_one_owner() {
         ("test_seed.py", "repo-deps"),
         ("test_setup_ci_planner.py", "repo-deps"),
         ("test_setup_evidence_client.py", "repo-deps"),
+        ("test_start_list.py", "repo-deps"),
         ("test_storage_sample.py", "repo-deps"),
         ("test-audit-typecheck", "test-toolkit"),
         ("test-audit-vitest", "test-toolkit"),

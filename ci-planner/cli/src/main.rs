@@ -21,6 +21,7 @@ use ci_planner::adapter::{self, BoundApply, ContextFlags, SplitArgs};
 use ci_planner::doc::{Json, ObjectExt};
 use ci_planner::host::{FsWorkspace, ProcessTools, Workspace};
 use ci_planner::request::{FsInputs, Invocation, Request, Surface, parse_legacy_argv, wants_help};
+use ci_planner::start::{Release, start_list, start_open_work, record_release};
 use ci_planner::selection::test_code::shipped::{CANDIDATE_BUDGET, candidate_selection};
 use evidence_client::contracts::Document;
 use evidence_client::plan_contract::transport::{PlannerCompatibility, PlanningContext};
@@ -65,6 +66,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
     },
+    /// Write what one event starts of the lists already stored, computing no
+    /// selection.
+    Start(StartArgs),
     /// Validate an already-resolved plan and print its workflow projection.
     Project {
         /// The resolved plan to project.
@@ -90,6 +94,38 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("stored").required(true).args(["list", "open_work"])))]
+struct StartArgs {
+    /// The stored list of a pull request's head (`evidence-client plan fetch`).
+    #[arg(long, value_name = "FILE", requires = "event")]
+    list: Option<String>,
+    /// The event whose environments of --list start.
+    #[arg(long, value_name = "EVENT", value_parser = ["pull_request"], conflicts_with = "open_work")]
+    event: Option<String>,
+    /// Start every environment of --list, not only the event's.
+    #[arg(long, requires = "list")]
+    all_environments: bool,
+    /// What main still owes (`evidence-client open-work read`), started as a push.
+    #[arg(long, value_name = "FILE")]
+    open_work: Option<String>,
+    /// The checkout of the head the plan is for (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    repo: Option<String>,
+    /// Trusted release comparison document to record; selects nothing.
+    #[arg(long, value_name = "FILE", requires = "release_guard")]
+    release_comparison: Option<String>,
+    /// Trusted release-guard executable.
+    #[arg(long, value_name = "PATH", requires = "release_comparison")]
+    release_guard: Option<String>,
+    /// Print the resolved plan instead of the legacy scope document.
+    #[arg(long)]
+    resolved_plan: bool,
+    /// Also write the canonical resolved plan here.
+    #[arg(long, value_name = "FILE")]
+    plan_out: Option<String>,
 }
 
 const SELECT_USAGE: &str = "usage: ci-planner select [OPTIONS] [--] [FILES]...";
@@ -146,11 +182,12 @@ const APPLY_HELP: &str = "\
 Apply verified evidence to a carried selection, reading no checkout.
 
 usage: ci-planner apply --selection FILE [--context FILE] [OPTIONS]
-       ci-planner apply --selection FILE --context FILE --verification FILE --scope SCOPE [OPTIONS]
+       ci-planner apply --selection FILE [--context FILE] --verification FILE --scope SCOPE [OPTIONS]
 
 With --verification the evidence is bound: the planner checks that the
 `evidence-client verify` decision is for this selection's bytes, the
-context's head and tree, the requested scope, and the selection's cells in
+context's head and tree (without --context, the selection's own head), the
+requested scope, and the selection's cells in
 order, under the current gate-input policy, before reusing any cell. It
 cannot be combined with --accepted-cells, --accepted-environment,
 --evidence-rejections, --failure-decision, or --blocking-evidence, which the
@@ -159,8 +196,8 @@ verification supplies.
 Options:
   --selection FILE               the carried resolved plan (required)
   --context FILE                 the selection's planning context (a ci_planning_context
-                                 document); a selection that contradicts it is refused;
-                                 required with --verification
+                                 document); a selection that contradicts it is refused. A
+                                 selection `start` wrote has none
   --verification FILE            the `evidence-client verify --output json` decision
   --scope SCOPE                  the scope the decision was read at: main, prs/<N>, or
                                  branches/<digest> (required with --verification)
@@ -243,6 +280,7 @@ fn main() -> ExitCode {
         Command::Apply { args } => (run_apply(&args), APPLY_USAGE),
         Command::Context { args } => (run_context(&args), CONTEXT_USAGE),
         Command::Resolve { args } => (run_resolve(&args), RESOLVE_USAGE),
+        Command::Start(args) => (run_start(&args), "usage: ci-planner start (--list FILE --event EVENT | --open-work FILE) [OPTIONS]"),
         Command::Project { plan, resolved_plan, plan_out } => {
             (project(&plan, resolved_plan, plan_out.as_deref()), "usage: ci-planner project --plan FILE")
         }
@@ -348,23 +386,22 @@ fn run_apply(args: &[String]) -> Result<(), PlanError> {
             return Err(PlanError::usage(format!("argument {name}: not allowed with argument --verification")));
         }
     }
-    if !mentions(&split.rest, "--context") {
-        return Err(PlanError::usage("argument --verification: requires --context"));
-    }
     let label = required(&split, "--scope")?;
     let scope = adapter::parse_scope(label).ok_or_else(|| {
         PlanError::usage(format!("argument --scope: invalid scope {label:?}: main, prs/<N>, or branches/<digest>"))
     })?;
     let today = policy_date::today_utc();
     let Invocation { plan_out, context, request, .. } = parse_legacy_argv(&split.rest, Surface::Apply, today, &FsInputs)?;
-    let (Request::Apply(request), Some(context_path)) = (request, context) else {
-        return Err(PlanError::usage("argument --verification: requires --selection and --context"));
+    let Request::Apply(request) = request else {
+        return Err(PlanError::usage("argument --verification: requires --selection"));
     };
-    let context = adapter::read_context_file(&context_path, &read_file(&context_path)?)?;
+    let context = context
+        .map(|path| adapter::read_context_file(&path, &read_file(&path)?))
+        .transpose()?;
     let verification = adapter::read_verification(verification_path, &read_file(verification_path)?)?;
     let outcome = adapter::apply_bound(&BoundApply {
         selection: &request.plan,
-        context: &context,
+        context: context.as_ref(),
         verification: &verification,
         scope: &scope,
         overlay_failures: split.flag("--overlay-failures"),
@@ -497,6 +534,36 @@ fn check_context(path: &str, selection: &[u8]) -> Result<(), PlanError> {
         .map_err(|problem| PlanError::runtime(format!("the selection is invalid: {}", problem.message)))?;
     ci_planner::admission::check_plan_against_context(&plan, &context)
         .map_err(|error| PlanError::runtime(format!("{path}: {error}")))
+}
+
+/// `start`: the plan of a stored list's event, or of what `main` owes.
+fn run_start(args: &StartArgs) -> Result<(), PlanError> {
+    let today = policy_date::today_utc();
+    let comparison = args.release_comparison.as_deref().map(read_file).transpose()?;
+    let release = comparison.as_deref().zip(args.release_guard.as_deref()).map(|(comparison, guard)| Release { comparison, guard });
+    let workspace = || Ok::<_, PlanError>(FsWorkspace::new(checkout_root(args.repo.as_deref())?));
+    let outcome = match (&args.list, &args.open_work) {
+        (Some(path), _) => {
+            let stored = read_file(path)?;
+            let event = args.event.as_deref().unwrap_or_default();
+            let started = start_list(&stored, event, args.all_environments, today, args.resolved_plan)?;
+            match release {
+                Some(release) => record_release(started, release, &workspace()?, &ProcessTools, today, args.resolved_plan)?,
+                None => started,
+            }
+        }
+        (None, Some(path)) => {
+            start_open_work(path, &read_file(path)?, release, &workspace()?, &ProcessTools, today, args.resolved_plan)?
+        }
+        (None, None) => return Err(PlanError::usage("one of --list and --open-work is required")),
+    };
+    for line in &outcome.diagnostics {
+        eprintln!("{line}");
+    }
+    if let Some(path) = args.plan_out.as_deref() {
+        output::write_plan(path, &outcome.plan)?;
+    }
+    output::print_document(&outcome.stdout)
 }
 
 fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<(), PlanError> {

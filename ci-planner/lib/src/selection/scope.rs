@@ -1296,7 +1296,7 @@ pub fn calculate_scope(
         }
     }
     // From the final cells, so `selected` is what each cell actually runs.
-    component_coverage(&mut coverage_anchors, &selection, workspace)?;
+    component_coverage(&mut coverage_anchors, &selection.package_records, &selection.cells, workspace)?;
 
     let Selection {
         files,
@@ -1570,7 +1570,7 @@ pub fn calculate_scope(
 /// the identity of its cells leaves out of, and adds to, `input_paths` at
 /// `head`. Neither is written when `head` cannot be read well enough to say;
 /// readers recompute the refinement and only compare it with these.
-fn state_refined_inputs(
+pub(crate) fn state_refined_inputs(
     record: &mut Object,
     workspace: &dyn Workspace,
     tools: &dyn Tools,

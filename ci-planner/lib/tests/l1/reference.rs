@@ -483,7 +483,7 @@ const RETIRED_COMPANION_SUITES: [&str; 2] = ["test_affected_scope.py", "test_bui
 /// lacks, explicitly, and strips them from the plan and stdout it compares,
 /// as it strips the retired suites. A newly registered `repo-deps` companion
 /// joins this list.
-const LATER_COMPANION_SUITES: [&str; 11] = [
+const LATER_COMPANION_SUITES: [&str; 12] = [
     "test_artifact_binding.py",
     "test_artifact_dirs.py",
     "test_ci_planner_launcher.py",
@@ -495,6 +495,7 @@ const LATER_COMPANION_SUITES: [&str; 11] = [
     "test_post_merge_report.py",
     "test_release_path.py",
     "test_setup_ci_planner.py",
+    "test_start_list.py",
 ];
 
 fn is_retired_suite(value: &Json) -> bool {

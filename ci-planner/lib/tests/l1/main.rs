@@ -23,6 +23,7 @@ mod projection;
 mod recipes;
 mod reference;
 mod selection;
+mod start;
 mod test_code;
 mod test_layout;
 mod workspace_audit;

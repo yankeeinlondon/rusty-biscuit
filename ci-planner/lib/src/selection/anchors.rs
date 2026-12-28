@@ -456,8 +456,10 @@ fn named(parts: &BTreeSet<String>) -> String {
 /// # Errors
 ///
 /// As [`coverage_components`], or a runtime error for a malformed row.
-pub fn component_coverage(coverage_anchors: &mut [Object], selection: &Selection, workspace: &dyn Workspace) -> Result<()> {
-    let records = records_by_name(&selection.package_records)?;
+pub fn component_coverage(
+    coverage_anchors: &mut [Object], packages: &[Object], cells: &[Object], workspace: &dyn Workspace,
+) -> Result<()> {
+    let records = records_by_name(packages)?;
     for row in coverage_anchors {
         let environment = str_field(row, "environment")?.to_owned();
         let mut earlier: BTreeMap<(String, String), ComponentDigests> = BTreeMap::new();
@@ -475,7 +477,7 @@ pub fn component_coverage(coverage_anchors: &mut [Object], selection: &Selection
             }
             let components = digest_map("required_cells components", required.get("components"), true).map_err(PlanError::Runtime)?;
             let (package, gate) = (str_field(required, "package")?, str_field(required, "gate")?);
-            let planned = selection.cells.iter().find(|cell| {
+            let planned = cells.iter().find(|cell| {
                 cell.str_of("package") == Some(package)
                     && cell.str_of("environment") == Some(environment.as_str())
                     && cell.str_of("gate") == Some(gate)

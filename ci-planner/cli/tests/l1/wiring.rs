@@ -963,3 +963,55 @@ fn select_writes_the_candidate_selection_beside_an_unchanged_plan() {
         assert_refused(&run(head, extra), code, why, &never);
     }
 }
+
+/// `start` reaches its two loaders, and its flags cannot be mixed.
+#[test]
+fn start_refuses_a_document_it_cannot_start_and_writes_no_plan() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let plan = scratch.path().join("plan.json");
+    let run = |args: &[&str]| {
+        let mut all = vec!["start"];
+        all.extend(args);
+        all.extend(["--plan-out", path(&plan)]);
+        ci_planner(&all)
+    };
+    let garbage = write(scratch.path(), "garbage.json", "{");
+    let missing = scratch.path().join("missing.json");
+    assert_refused(&run(&["--list", path(&garbage), "--event", "pull_request"]), 1, "the stored list is invalid", &plan);
+    assert_refused(&run(&["--list", path(&missing), "--event", "pull_request"]), 1, "missing.json", &plan);
+    assert_refused(&run(&["--open-work", path(&garbage), "--repo", path(scratch.path())]), 1, "garbage.json", &plan);
+    assert_refused(&run(&["--list", path(&garbage)]), 2, "--event", &plan);
+    assert_refused(&run(&["--list", path(&garbage), "--event", "push"]), 2, "push", &plan);
+    assert_refused(&run(&["--list", path(&garbage), "--event", "pull_request", "--open-work", path(&garbage)]), 2, "cannot be used with", &plan);
+    assert_refused(&run(&[]), 2, "required", &plan);
+}
+
+/// `start --list` over a whole-table plan of the reference corpus, restated as
+/// a current pull-request list.
+#[test]
+fn start_writes_the_plan_of_a_stored_list() {
+    use ci_planner::doc::{Json, ObjectExt};
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let recorded = std::fs::read_to_string(
+        biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference/cases/a816f1447-unproven-push/plan.json"),
+    )
+    .expect("read the recorded plan");
+    let current = recorded
+        .replace("\"schema_version\":10,", "\"schema_version\":14,\"reductions\":[],")
+        .replace("\"event\":\"push\"", "\"event\":\"pull_request\"")
+        .replace("\"expiry\":\"2026-12-31\"", "\"expiry\":\"9999-12-31\"")
+        .replace("\"expiry\":\"2027-01-31\"", "\"expiry\":\"9999-12-31\"");
+    let fixture = write(scratch.path(), "list.json", &current);
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&["start", "--list", path(&fixture), "--event", "pull_request", "--plan-out", path(&plan)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let started: Json = evidence_client::canonical::load_strict(&std::fs::read(&plan).expect("a plan"), 1 << 20).expect("JSON");
+    let environments: std::collections::BTreeSet<String> = started
+        .as_object()
+        .and_then(|plan| plan.array_of("cells"))
+        .expect("cells")
+        .iter()
+        .filter_map(|cell| cell.as_object()?.str_of("environment").map(str::to_owned))
+        .collect();
+    assert_eq!(environments.into_iter().collect::<Vec<_>>(), ["macos-latest", "ubuntu-latest"]);
+}
