@@ -46,6 +46,15 @@ pub(crate) struct SeedTests {
     /// to a caller, or a declaration used without its name; set by the
     /// search, not by this walk.
     pub callers_uncertain: bool,
+    /// Uses outside any declaration that selected their file's tests, also
+    /// where every one of those was selected by a reference as well.
+    pub file_fallback_sites: usize,
+    /// The declarations the walk went through, the change included, that are
+    /// not tests themselves.
+    pub helpers: Vec<SeedKey>,
+    /// Where an attribute or a format string may use the change or one of
+    /// `helpers`; set by a search that lists tests, not by this walk.
+    pub text_use: Option<super::resolver::TextUseSite>,
 }
 
 /// Where a walk state's declaration is placed.
@@ -103,6 +112,7 @@ struct Walk {
     selected: Vec<Selected>,
     unfollowed: BTreeSet<SiteId>,
     ownerless: BTreeSet<SiteId>,
+    fallbacks: BTreeSet<SiteId>,
     unresolved: BTreeSet<SiteId>,
     unexpanded: usize,
 }
@@ -193,6 +203,7 @@ fn start(current: &Side<'_>, seed: &ReferenceSeed) -> Walk {
         selected: Vec::new(),
         unfollowed: BTreeSet::new(),
         ownerless: BTreeSet::new(),
+        fallbacks: BTreeSet::new(),
         unresolved: BTreeSet::new(),
         unexpanded: 0,
     };
@@ -487,9 +498,8 @@ fn fallback(
             }
         }
     }
-    if !found {
-        walk.ownerless.insert(site_id(site));
-    }
+    let sites = if found { &mut walk.fallbacks } else { &mut walk.ownerless };
+    sites.insert(site_id(site));
     if !counted_unresolved(tests, &places).is_empty() {
         walk.unresolved.insert(site_id(site));
     }
@@ -625,6 +635,12 @@ fn select(walk: &mut Walk, candidate: Selected) {
 }
 
 fn finish(walk: Walk) -> SeedTests {
+    let helpers: BTreeSet<SeedKey> = walk
+        .states
+        .iter()
+        .filter(|state| state.owner.as_ref().is_some_and(|owner| !owner.is_runnable_test))
+        .filter_map(|state| seed_key(&state.seed))
+        .collect();
     let mut tests: Vec<TestDependent> = walk
         .selected
         .into_iter()
@@ -647,6 +663,9 @@ fn finish(walk: Walk) -> SeedTests {
         ownerless_sites_without_tests: walk.ownerless.len(),
         unresolved_placement_sites: walk.unresolved.len(),
         callers_uncertain: false,
+        file_fallback_sites: walk.fallbacks.len(),
+        helpers: helpers.into_iter().collect(),
+        text_use: None,
     }
 }
 

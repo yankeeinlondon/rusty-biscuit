@@ -117,14 +117,9 @@ pub fn observation_artifact(package: &str, gate: &str, environment: &str) -> Str
     format!("observation-{package}-{gate}-{environment}")
 }
 
-/// `cell_contract.py`'s `status_artifact`: a lint status names no
-/// environment.
+/// `cell_contract.py`'s `status_artifact`.
 pub fn status_artifact(package: &str, gate: &str, environment: &str) -> String {
-    if gate == "lint" {
-        format!("status-{package}-lint")
-    } else {
-        format!("status-{package}-{gate}-{environment}")
-    }
+    format!("status-{package}-{gate}-{environment}")
 }
 
 /// A lint or check cell's attempt proof. It is its own artifact because it
@@ -407,7 +402,7 @@ pub async fn build_envelope_with(
         if !staged.report_present {
             return Err(refused(format!("{package} {gate} ran but staged no report; nothing to cite")));
         }
-        let cell = receipt_cell(git, staged, request.stage, &plan, &head_id, &proven, &required).await?;
+        let cell = receipt_cell(git, staged, request.stage, &plan, Some(planned), &head_id, &proven, &required).await?;
         if text_of(&cell, "completion") != Some("complete") {
             let backend = if crate::recording::staged::BACKEND_PROVEN_GATES.contains(&gate) {
                 " or no backend drove a test"
@@ -449,7 +444,7 @@ pub async fn build_envelope_with(
         ));
     }
     if let Some(filter) = &planned.test_filter {
-        cell.insert("test_filter", Json::string(filter));
+        filter.write(&mut cell);
     }
 
     let mut reports = Vec::new();

@@ -19,6 +19,7 @@ use crate::canonical::{Json, Number, Object, canonical, identity, load_strict};
 use crate::contracts::{CARGO_REPORTS, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, RECEIPT_SCHEMA_VERSION, validate_receipt};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::keys::CellKey;
 use crate::qualification::maintenance::{self, read_case_results, recorded_identity};
 use crate::qualification::{Plan, PlannedCell};
 
@@ -348,7 +349,8 @@ fn integer(value: i64) -> Json {
 
 /// The gate-input identity a receipt cell records: the identity of the
 /// plan's input closure at `head`, or `identity("{package}/{gate}")` when
-/// the plan declares none.
+/// the plan declares none. When `planned`, the cell the run satisfies, runs
+/// selected tests, it covers what they read too ([`Plan::inputs_of`]).
 ///
 /// # Errors
 ///
@@ -356,17 +358,19 @@ fn integer(value: i64) -> Json {
 pub async fn cell_identity(
     git: &dyn GitObjects,
     plan: &Plan,
+    planned: Option<&PlannedCell>,
     head: &ObjectId,
     package: &str,
     gate: &str,
 ) -> Result<String, EvidenceError> {
-    let Some(paths) = plan.input_paths(package, gate) else {
+    let stated = planned.and_then(|planned| plan.inputs_of(planned));
+    let Some(inputs) = stated.or_else(|| plan.cell_inputs(package, gate)) else {
         return Ok(identity(&format!("{package}/{gate}")));
     };
-    match gate_input_identity(git, head, &paths, Some(gate)).await? {
+    match gate_input_identity(git, head, &inputs).await? {
         InputIdentity::Proved(identity) => Ok(identity),
         InputIdentity::Unproved(why) => Err(invalid(format!(
-            "the gate inputs of {package}/{gate} cannot be read at {}: {why:?}",
+            "the gate inputs of {package}/{gate} cannot be read at {}: {why}",
             head.0
         ))),
     }
@@ -379,11 +383,13 @@ pub async fn cell_identity(
 /// # Errors
 ///
 /// As [`cell_identity`], or a report over the member limit.
+#[allow(clippy::too_many_arguments)]
 pub async fn receipt_cell(
     git: &dyn GitObjects,
     record: &StagedRecord,
     stage: &Path,
     plan: &Plan,
+    planned: Option<&PlannedCell>,
     head: &ObjectId,
     proven: &BTreeSet<String>,
     required: &BTreeMap<(String, String), Vec<String>>,
@@ -422,7 +428,7 @@ pub async fn receipt_cell(
         .insert("completion", completion)
         .insert("counts", counted)
         .insert("duration_s", record.duration_s.clone())
-        .insert("gate_input_identity", Json::string(&cell_identity(git, plan, head, package, gate).await?))
+        .insert("gate_input_identity", Json::string(&cell_identity(git, plan, planned, head, package, gate).await?))
         .insert("backends", Json::Array(backends.into_iter().map(|name| Json::string(name)).collect()))
         .insert("report", Json::string(&record.xml));
     let mut failing = failing;
@@ -677,15 +683,15 @@ pub async fn record_cells(
     let mut cells = Vec::new();
     let mut recorded = BTreeSet::new();
     for record in staged_records(stage)? {
-        let mut cell = receipt_cell(git, &record, stage, context.plan, context.head, &proven, &required).await?;
-        let narrowed = context
-            .plan
-            .cells()
-            .iter()
-            .find(|planned| planned.cell.package == record.package && planned.cell.gate == record.tier)
-            .and_then(|planned| planned.test_filter.clone());
-        if let Some(filter) = narrowed {
-            cell.insert("test_filter", Json::string(&filter));
+        let key = CellKey {
+            package: record.package.clone(),
+            environment: context.environment.to_owned(),
+            gate: record.tier.clone(),
+        };
+        let satisfied = context.plan.satisfied_by(&key);
+        let mut cell = receipt_cell(git, &record, stage, context.plan, satisfied, context.head, &proven, &required).await?;
+        if let Some(filter) = context.plan.test_filter_here(&key) {
+            filter.write(&mut cell);
         }
         if let Some(planned) = maintenance_cell_of(context.plan, &record.package, context.environment, &record.tier) {
             cell = maintenance_cell(git, context.plan, planned, context.head, stage, Some(cell)).await?.0;
@@ -839,7 +845,9 @@ pub async fn rig_receipt(git: &dyn GitObjects, context: &ReceiptContext<'_>, run
         duration_s: Json::uint(run.duration_s),
         report_present: true,
     };
-    let mut cell = receipt_cell(git, &record, stage, context.plan, context.head, &BTreeSet::new(), &BTreeMap::new()).await?;
+    let key = CellKey { package: record.package.clone(), environment: context.environment.to_owned(), gate: record.tier.clone() };
+    let own = context.plan.cell(&key);
+    let mut cell = receipt_cell(git, &record, stage, context.plan, own, context.head, &BTreeSet::new(), &BTreeMap::new()).await?;
     if cell.get("completion").and_then(Json::as_str) != Some("complete") {
         return Err(invalid(format!(
             "the remote run produced no usable report for {}; nothing is published",

@@ -441,7 +441,7 @@ fn an_empty_scope_is_a_successful_no_op_that_reads_nothing() {
 }
 
 #[test]
-fn a_ready_scope_reads_main_by_point_lookup_and_never_lists() {
+fn a_ready_scope_reads_only_main_s_evidence() {
     let world = world();
     publish_passes(&world, "alpha");
     let report = readiness(&world, &request(vec![alpha()], plan(l1_everywhere("alpha"))));
@@ -449,7 +449,6 @@ fn a_ready_scope_reads_main_by_point_lookup_and_never_lists() {
     assert_eq!(report.verdict, Verdict::Ready, "{report:?}");
     assert_eq!(report.environments.len(), 4);
     assert!(report.environments.iter().all(|row| row.state == ReleaseCellState::Pass && row.cells == 1));
-    assert_eq!(world.store.count(Op::List), 0);
     assert_eq!(writes(&world), 0);
     for (op, key) in world.store.calls() {
         let main = ["rb/main/", "rb/revisions/main/", "rb/blobs/", "rb/legacy/"].iter().any(|prefix| key.starts_with(prefix));
@@ -474,7 +473,7 @@ fn a_publication_package_without_cells_on_an_environment_is_not_ready() {
 }
 
 #[test]
-fn lint_is_required_on_linux_only() {
+fn each_planned_lint_needs_its_own_proof() {
     let world = world();
     publish_passes(&world, "alpha");
     let mut cells = l1_everywhere("alpha");
@@ -486,7 +485,7 @@ fn lint_is_required_on_linux_only() {
     assert_eq!(state(&unproven, &lint), ReleaseCellState::Missing, "an unproven lint does not pass");
     assert_eq!(unproven.verdict, Verdict::NotReady);
     let macos = unproven.environments.iter().find(|row| row.environment == "macos-latest").expect("macOS");
-    assert_eq!(macos.state, ReleaseCellState::Pass, "macOS needs no lint");
+    assert_eq!(macos.state, ReleaseCellState::Pass, "the plan lists no macOS lint yet");
 
     publish_command(&world, "alpha", "lint", &[], HEAD);
     let proven = readiness(&world, &with_lint);
@@ -494,9 +493,9 @@ fn lint_is_required_on_linux_only() {
     assert_eq!(proven.verdict, Verdict::Ready);
 
     cells.push(json!({"package": "alpha", "environment": "macos-latest", "gate": "lint", "reusable": false}));
-    let error = ReleaseRequest::new(RepositoryContext::rusty_biscuit(), ObjectId(HEAD.into()), vec![alpha()], plan(cells), "plan.json")
-        .expect_err("lint off Linux is refused");
-    assert!(matches!(&error, EvidenceError::InvalidInput(message) if message.contains("lint runs on ubuntu-latest only")), "{error}");
+    let both = readiness(&world, &request(vec![alpha()], plan(cells)));
+    assert_eq!(state(&both, &lint), ReleaseCellState::Pass);
+    assert_eq!(state(&both, &key("alpha", "macos-latest", "lint")), ReleaseCellState::Missing, "Linux's lint proves Linux alone");
 }
 
 #[test]
@@ -534,14 +533,17 @@ fn narrowed_evidence_never_stands_in_for_a_full_tier_cell() {
         let index = world.keys.cell_index(&Scope::Main, &cell, &tree()).expect("index").0;
         objects.remove(&index);
     });
-    let narrowed = InputDescriptor::narrowed("alpha::reads_docs", ObjectId(TREE.into()));
-    let index = world.keys.cell_index(&Scope::Main, &cell, &narrowed).expect("narrowed index");
-    world.store.insert(&index.0, b"{}".to_vec());
+    let indexes = [crate::common::test_input("alpha::reads_docs"), crate::common::test_code("alpha::reads_docs")].map(|filter| {
+        let narrowed = InputDescriptor::narrowed(&filter, ObjectId(TREE.into()));
+        let index = world.keys.cell_index(&Scope::Main, &cell, &narrowed).expect("narrowed index");
+        world.store.insert(&index.0, b"{}".to_vec());
+        index.0
+    });
 
     let report = readiness(&world, &request(vec![alpha()], plan(l1_everywhere("alpha"))));
     assert_eq!(state(&report, &cell), ReleaseCellState::Missing);
     assert_eq!(report.verdict, Verdict::NotReady);
-    assert!(world.store.calls().iter().all(|(_, key)| key != &index.0), "a full cell never probes a narrowed key");
+    assert!(world.store.calls().iter().all(|(_, key)| !indexes.contains(key)), "a full cell never probes a narrowed key");
 }
 
 #[test]
@@ -644,16 +646,12 @@ fn a_source_change_between_readiness_and_authorization_reevaluates() {
     let world = world();
     publish_passes(&world, "alpha");
     let index = world.keys.cell_index(&Scope::Main, &key("alpha", "ubuntu-latest", "L1"), &tree()).expect("index").0;
-    // The first head of the index is evaluation's own freshness check; the
-    // second is authorization's recheck, which another writer beats.
-    let mut heads = 0;
+    // Evaluation checks freshness by listing; the first head of the index is
+    // authorization's recheck, which another writer beats.
     let rewritten = index.clone();
-    world.store.hook(Op::Head, &index, 2, move |objects| {
-        heads += 1;
-        if heads == 2 {
-            let bytes = objects.bytes(&rewritten).expect("index");
-            objects.insert(&rewritten, bytes);
-        }
+    world.store.hook(Op::Head, &index, 1, move |objects| {
+        let bytes = objects.bytes(&rewritten).expect("index");
+        objects.insert(&rewritten, bytes);
         None
     });
 

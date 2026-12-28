@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ci_planner::doc::{Json, Object, ObjectExt};
 use ci_planner::maintenance::{
-    MaintenanceGate, MaintenanceSuite, SUITES, companion_record, registry_problems, snapshot_problems, sweep, triggered,
+    MaintenanceGate, MaintenanceSuite, SUITES, companion_record, registry_problems, snapshot_problems, sweep, sync_recipe, triggered,
 };
 use ci_planner::policy::validate_suite_registry;
 use ci_planner::selection::scope::ScopeInputs;
 use ci_planner::tables::{declared_suite_registry, suite_registry};
 use evidence_client::plan_contract::{
-    PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION,
+    EARLIER_PLAN_SCHEMA_VERSION, EARLIER_REPORTING_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION,
 };
 
 use crate::selection::scope::{
@@ -40,6 +40,22 @@ fn repo_deps() -> Member {
         r#"{{"tests": {{"tiers": ["L1"], "requires-toolchain": true, "companion-suites": {}}}}}"#,
         suite_list(&claims)
     ))
+}
+
+/// [`checkout`] with the `sync-recipe` registration in force too: its inputs
+/// and its claim. `repo_deps` alone stays the predecessor of that change.
+fn with_sync_recipe(table: &str) -> Fixture {
+    let mut claims = vec!["sweep".to_owned(), "sync-recipe".to_owned()];
+    claims.extend(registered_companions("repo-deps"));
+    let owner = member("repo-deps", "scripts", &["lib", "bin", "test"]).ci(&format!(
+        r#"{{"tests": {{"tiers": ["L1"], "requires-toolchain": true, "companion-suites": {}}}}}"#,
+        suite_list(&claims)
+    ));
+    let mut fixture = checkout(table, &[owner]);
+    for path in sync_recipe::SYNC_RECIPE.inputs() {
+        fixture = fixture.file(path, "# fixture\n");
+    }
+    fixture
 }
 
 /// The ubuntu L1 companions of a `repo-deps` cell that runs its ordinary
@@ -155,16 +171,38 @@ fn the_shipped_registrations_are_sound_and_feed_the_suite_registry() {
 }
 
 #[test]
-fn every_input_the_sweep_registration_binds_is_a_file_in_this_repository() {
-    let repository = ci_planner::host::FsWorkspace::new(biscuit_test_harness::manifest_dir!().join("../.."));
-    assert_eq!(snapshot_problems(&sweep::SWEEP, &repository).expect("stat"), Vec::<String>::new());
+fn the_sync_recipe_registration_is_one_syntax_check_and_no_cases() {
+    let entry = suite_registry().object_of("sync-recipe").expect("the entry");
+    assert_eq!(entry.str_of("owner"), Some("repo-deps"));
+    assert_eq!(
+        entry.strings_of("triggers"),
+        Some(owned(&["ci-planner/lib/src/maintenance/sync_recipe.rs", "scripts/sync-recipe.sh"]))
+    );
+    assert!(!entry.strings_of("inputs").expect("inputs").contains(&".github/workflows/_wsl-ci.yml".to_owned()));
+    let gates = entry.object_of("gates").expect("gates");
+    assert_eq!(gates.len(), 1);
+    let lint = gates.object_of("lint").expect("lint");
+    assert_eq!(lint.str_of("recipe"), Some("bash -n scripts/sync-recipe.sh"));
+    assert_eq!(lint.strings_of("environments"), Some(owned(&["ubuntu-latest"])));
+    assert_eq!(lint.strings_of("cases"), Some(Vec::new()));
 }
 
 #[test]
-fn the_repository_claims_the_sweep_registration_exactly_once() {
+fn every_input_a_registration_binds_is_a_file_in_this_repository() {
+    let repository = ci_planner::host::FsWorkspace::new(biscuit_test_harness::manifest_dir!().join("../.."));
+    for suite in SUITES {
+        assert_eq!(snapshot_problems(suite, &repository).expect("stat"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_repository_claims_each_registration_exactly_once() {
     let manifest = read(biscuit_test_harness::manifest_dir!().join("../../scripts/Cargo.toml"));
-    let claims = manifest.lines().filter(|line| line.trim() == "\"sweep\",").count();
-    assert_eq!(claims, 1, "scripts/Cargo.toml must claim `sweep` in companion-suites once");
+    for suite in SUITES {
+        let claim = format!("\"{}\",", suite.name);
+        let claims = manifest.lines().filter(|line| line.trim() == claim).count();
+        assert_eq!(claims, 1, "scripts/Cargo.toml must claim `{}` in companion-suites once", suite.name);
+    }
 }
 
 const NO_CASES: &[&str] = &[];
@@ -322,6 +360,38 @@ fn a_sweep_only_pull_request_selects_its_focused_checks_and_no_owner_rust_work()
     assert!(texts(&plan, "reverse_dependencies").is_empty(), "a script-only contract creates no dependent work");
 }
 
+/// One cell, which builds nothing: an edit to a script nothing runs.
+#[test]
+fn a_sync_recipe_only_change_plans_one_syntax_check() {
+    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let fixture = with_sync_recipe(&table);
+    for event in ["pull_request", "push"] {
+        let plan = fixture.plan(&inputs(&["scripts/sync-recipe.sh"], Some(event)));
+        assert_eq!(cell_keys(&plan), [key("repo-deps", "ubuntu-latest", "lint")], "{event}");
+        let lint = cell(&plan, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+        assert_eq!(companion_names(lint), ["sync-recipe"], "{event}");
+        assert_eq!(companion(lint, "sync-recipe").str_of("recipe"), Some("bash -n scripts/sync-recipe.sh"));
+        assert_eq!(lint.bool_of("companions_only"), Some(true));
+        assert_eq!(lint.strings_of("target_kinds"), Some(Vec::new()));
+        assert!(list(&plan, "builds").is_empty(), "{event}");
+        assert!(!texts(&plan, "source_packages").contains(&"repo-deps".to_owned()));
+    }
+}
+
+#[test]
+fn the_sync_check_joins_the_lint_another_selection_needs() {
+    let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+    let fixture = with_sync_recipe(&table);
+    let both = fixture.plan(&inputs(&["scripts/sync-recipe.sh", SWEEP_SCRIPT], Some("pull_request")));
+    let lint = cell(&both, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+    assert_eq!(companion_names(lint), ["sweep", "sync-recipe"]);
+    assert_eq!(lint.bool_of("companions_only"), Some(true));
+    let source = fixture.plan(&inputs(&["scripts/sync-recipe.sh", OWNER_SOURCE], Some("pull_request")));
+    let lint = cell(&source, "repo-deps", "ubuntu-latest", "lint").expect("lint");
+    assert!(companion_names(lint).contains(&"sync-recipe".to_owned()));
+    assert!(!lint.contains("companions_only"), "Clippy runs beside it");
+}
+
 /// A plan that needs a maintenance shape is never written under a
 /// generation that predates it: asking for 10 or 11 is refused by the
 /// planner's own validation, at the record that carries the shape.
@@ -329,14 +399,14 @@ fn a_sweep_only_pull_request_selects_its_focused_checks_and_no_owner_rust_work()
 fn a_predecessor_generation_refuses_a_plan_that_needs_a_maintenance_shape() {
     let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
     let fixture = checkout(&table, &[repo_deps()]);
-    for generation in [PREDECESSOR_PLAN_SCHEMA_VERSION, PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION] {
+    for generation in [EARLIER_PLAN_SCHEMA_VERSION, EARLIER_REPORTING_PLAN_SCHEMA_VERSION] {
         let mut scope = inputs(&[SWEEP_SCRIPT], Some("pull_request"));
         scope.plan_generation = generation;
         let message = runtime_error(&fixture, &scope);
         assert!(
             message.starts_with(&format!(
                 "the calculated plan is invalid: malformed-receipt: resolved plan version {generation} cell \
-                 repo-deps/ubuntu-latest/lint companions[0] carries maintenance, which only versions 12 and 13 define"
+                 repo-deps/ubuntu-latest/lint companions[0] carries maintenance, which no version before 12 defines"
             )),
             "{generation}: {message}"
         );
@@ -459,7 +529,7 @@ fn unregistered_scripts_ci_inputs_and_the_powershell_sweep_keep_broad_ownership(
 }
 
 #[test]
-fn a_changed_document_read_by_the_owner_shares_the_ubuntu_cell_with_the_checks() {
+fn a_changed_document_read_by_the_owner_shares_its_cells_with_the_checks() {
     let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
@@ -474,18 +544,19 @@ fn a_changed_document_read_by_the_owner_shares_the_ubuntu_cell_with_the_checks()
         cell_keys(&plan),
         [key("repo-deps", "ubuntu-latest", "lint"), key("repo-deps", "ubuntu-latest", "L1"), key("repo-deps", "macos-latest", "L1")]
     );
+    for environment in ["ubuntu-latest", "macos-latest"] {
+        let shared = cell(&plan, "repo-deps", environment, "L1").expect("the shared cell");
+        assert!(!shared.contains("companions_only"), "both components execute");
+        assert_eq!(shared.str_of("test_filter"), Some(filter.as_str()), "the reader keeps its exact filter");
+        assert_eq!(companion_names(shared), ["sweep"]);
+    }
     let shared = cell(&plan, "repo-deps", "ubuntu-latest", "L1").expect("the shared cell");
-    assert!(!shared.contains("companions_only"), "both components execute");
-    assert_eq!(shared.str_of("test_filter"), Some(filter.as_str()), "the reader keeps its exact filter");
-    assert_eq!(companion_names(shared), ["sweep"]);
     assert!(shared.contains("build") && shared.contains("profile"));
     let reason = shared.str_of("selection_reason").expect("a reason");
     assert!(reason.contains("maintenance input scripts/sweep.sh") && reason.contains("test input docs/guide.md"), "{reason}");
-    assert_focused(cell(&plan, "repo-deps", "macos-latest", "L1").expect("macOS"));
     assert_focused(cell(&plan, "repo-deps", "ubuntu-latest", "lint").expect("lint"));
-    let builds = list(&plan, "builds");
-    assert_eq!(builds.len(), 1, "only the narrowed reader needs an archive");
-    assert_eq!(builds[0].str_of("producer"), Some("ubuntu-latest"));
+    let producers: Vec<&str> = list(&plan, "builds").iter().filter_map(|build| build.str_of("producer")).collect();
+    assert_eq!(producers, ["macos-latest", "ubuntu-latest"]);
 }
 
 #[test]
@@ -728,7 +799,7 @@ fn a_mixed_push_counts_the_wsl2_bash_cell_once_and_builds_nothing_for_it() {
 }
 
 #[test]
-fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_lint_never_is() {
+fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_a_lint_of_them_never_is() {
     let table = every_environment_after_merge();
     let fixture = checkout(&table, &[repo_deps()])
         .file("docs/guide.md", "# guide\n")
@@ -740,7 +811,7 @@ fn cells_whose_companions_are_all_bound_attachments_are_reusable_and_lint_never_
         assert_eq!(l1.bool_of("reusable"), Some(true), "{environment}: its Bash proof is environment-bound");
     }
     let lint = cell(&focused, "repo-deps", "ubuntu-latest", "lint").expect("lint");
-    assert_eq!(lint.bool_of("reusable"), Some(false), "a lint cell is never reused for scheduling");
+    assert_eq!(lint.bool_of("reusable"), Some(false), "a recorded lint proves Clippy, which this cell does not run");
 
     let mixed = fixture.plan(&inputs(&[SWEEP_SCRIPT, "docs/guide.md"], Some("push")));
     let shared = cell(&mixed, "repo-deps", "ubuntu-latest", "L1").expect("the shared cell");
@@ -787,7 +858,7 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
             assert_eq!(plan.generation().number(), generation, "{name}");
             let reporting = match plan.reporting() {
                 ReportingFacts::Unknown { generation: read } => {
-                    assert_eq!(read, PlanGeneration::V12, "{name}");
+                    assert_eq!(read, PlanGeneration::V14, "{name}");
                     continue;
                 }
                 ReportingFacts::Known(reporting) => reporting,
@@ -810,7 +881,7 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
                 let cargo = row("ubuntu-latest", "L1").expect("the Cargo row");
                 assert!(!cargo.coverage.companions_only, "{name}");
                 assert_eq!((cargo.coverage.mode, cargo.coverage.profile.is_some()), (CoverageMode::NativeOrArchive, true), "{name}");
-            } else {
+            } else if !files.contains(&"docs/guide.md") {
                 bash_only(row("macos-latest", "L1").expect("the macOS row"));
             }
             if files == [SWEEP_SCRIPT] {
@@ -819,7 +890,8 @@ fn the_evidence_reader_reads_every_maintenance_plan_the_planner_writes_under_bot
             // WSL2 is reported on every event and dispatched only on a push.
             let wsl = row("wsl2-ubuntu", "L1").expect("the WSL2 row");
             bash_only(wsl);
-            assert_eq!(wsl.coverage.cargo_gap.is_some(), source, "{name}: the Cargo half stands under its gap only when owner source changed");
+            let cargo = source || files.contains(&"docs/guide.md");
+            assert_eq!(wsl.coverage.cargo_gap.is_some(), cargo, "{name}: the Cargo half stands under its gap only when the change selects one");
             assert!(wsl.coverage.cargo_gap.as_ref().is_none_or(|gap| gap.governed), "{name}");
             assert!(!wsl.accepted_gap(), "{name}: the Bash work stays required");
             let dispatched = plan.cell(&wsl.cell).is_some();

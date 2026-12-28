@@ -1,5 +1,5 @@
 //! `Plan::from_bytes` across plan generations: the reporting arrays of
-//! versions 11 and 13 and historical 9 are known, a version 7, 8, 10, or 12 plan's are
+//! versions 11, 13, 15, and historical 9 are known, an even version's are
 //! unknown, and every other generation or shape is refused at its location.
 //! One edit to the valid fixture per case.
 
@@ -14,8 +14,8 @@ fn v11() -> Value {
         .expect("the fixture is JSON")
 }
 
-/// The pre-push fixture, written at the current generation 12, as the
-/// predecessor version-10 plan it also is.
+/// The pre-push fixture, written at the current generation, as the
+/// earlier version-10 plan it also is.
 fn v10() -> Value {
     let mut plan: Value =
         serde_json::from_str(include_str!("../../../../scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json"))
@@ -99,7 +99,7 @@ fn the_reporting_arrays_are_required_in_version_11_and_refused_in_version_10() {
         let mut plan = v11();
         plan.as_object_mut().unwrap().remove(name);
         let message = refused(&plan, &format!("/{name}"));
-        assert!(message.contains("is required in a version 9, 11, or 13 plan"), "{message}");
+        assert!(message.contains("is required in a version 9, 11, 13, or 15 plan"), "{message}");
         let mut older = v10();
         older[name] = json!([]);
         let message = refused(&older, &format!("/{name}"));
@@ -285,7 +285,7 @@ fn only_an_integer_known_generation_is_read() {
         (json!(11), Some(PlanGeneration::V11)),
         (json!(9), Some(PlanGeneration::V9)),
         (json!(13), Some(PlanGeneration::V13)),
-        (json!(14), None),
+        (json!(16), None),
         (json!("11"), None),
         (json!(true), None),
         (Value::Null, None),
@@ -467,4 +467,51 @@ fn a_version_13_reader_still_refuses_invalid_companion_only_and_cargo_gap_shapes
     });
     plan["cells"][cell]["cargo_gap"] = serde_json::from_str(CARGO_GAP).unwrap();
     refused(&plan, &format!("/cells/{cell}/cargo_gap"));
+}
+
+/// The stated refinement of each package reaches the identity check as the
+/// plan wrote it, and a plan that wrote none is distinguishable from one that
+/// found nothing to refine.
+#[test]
+fn a_packages_refined_inputs_are_read_as_stated() {
+    let mut plan = v10();
+    plan["schema_version"] = json!(14);
+    let name = plan["packages"][0]["package"].as_str().unwrap().to_owned();
+    plan["packages"][0]["input_paths"] = json!(["alpha", "beta"]);
+    let planned = |plan: &Value| {
+        let read = read(plan).expect("a valid plan");
+        let inputs = read.cell_inputs(&name, "L1").expect("a declared closure");
+        inputs.planned.map(|(_, stated)| (stated.exclusions, stated.additions))
+    };
+    assert_eq!(planned(&plan), None);
+    plan["packages"][0]["input_exclusions"] = json!([]);
+    plan["packages"][0]["input_additions"] = json!([]);
+    assert_eq!(planned(&plan), Some((vec![], vec![])));
+    plan["packages"][0]["input_exclusions"] = json!(["beta/tests/a.rs"]);
+    plan["packages"][0]["input_additions"] = json!(["gamma/shared.rs"]);
+    assert_eq!(planned(&plan), Some((vec!["beta/tests/a.rs".to_owned()], vec!["gamma/shared.rs".to_owned()])));
+}
+
+#[test]
+fn malformed_refined_inputs_are_refused_where_they_are() {
+    let mut control = v10();
+    control["schema_version"] = json!(14);
+    control["packages"][0]["input_exclusions"] = json!(["beta/tests/a.rs"]);
+    control["packages"][0]["input_additions"] = json!([]);
+    read(&control).expect("the unedited control reads");
+    for field in ["input_exclusions", "input_additions"] {
+        let mut alone = control.clone();
+        alone["packages"][0].as_object_mut().unwrap().remove(field);
+        refused(&alone, "/packages/0");
+        for value in [Value::Null, json!("beta/tests/a.rs"), json!({}), json!(3)] {
+            let mut edited = control.clone();
+            edited["packages"][0][field] = value;
+            refused(&edited, &format!("/packages/0/{field}"));
+        }
+        for (value, element) in [(json!([null]), 0), (json!(["a.rs", 7]), 1), (json!([["a.rs"], ["b.rs"]]), 0)] {
+            let mut edited = control.clone();
+            edited["packages"][0][field] = value;
+            refused(&edited, &format!("/packages/0/{field}/{element}"));
+        }
+    }
 }

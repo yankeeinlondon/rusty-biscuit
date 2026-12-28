@@ -59,8 +59,8 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   clone (PowerShell on `windows`, never a WSL process) with the plan's
   features, after `git clean -fdxq -e /target` removes every ignored file
   but `target/`; on `wsl` it is always smoke, since CI runs WSL2 only from
-  an archive. Either mode can prove `windows-latest`; `just ci-seed` runs
-  Windows legs native, which skips producing an archive. `--mode archive` is explicit archive, and refuses a build flag
+  an archive. Either mode can prove `windows-latest`; native skips producing
+  an archive. `--mode archive` is explicit archive, and refuses a build flag
   (exit 2). Without `--mode`, any Cargo build flag (`--features`,
   `--all-features`, `--no-default-features`) switches *every* host to plain
   `cargo nextest run`, with no tier filter, no capture, and no published
@@ -110,7 +110,7 @@ activation`, printed as `evidence generations: …`). Unless it is `active`
 the script requests version-1 records, which are still filed for
 `wsl2-ubuntu` and `windows-latest` only, so a Linux or macOS leg prints
 `<environment> is not a rig environment for a version-1 record`; `active`
-passes `--plan-generation 13` and `--proof-writes attempt-proof`, and any
+passes `--plan-generation 15` and `--proof-writes attempt-proof`, and any
 environment can then be filed. When the activation refuses writes, no leg is
 offered to the client at all. It publishes a `rig` observation for the leg's own
 environment only when all of these hold:

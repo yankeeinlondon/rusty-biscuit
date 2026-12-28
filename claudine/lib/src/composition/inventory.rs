@@ -4,8 +4,8 @@
 //! `build.rs` walks the folder with [`walk`] and refuses the build when it is
 //! not a valid inventory (an unexpected or nonportable file, a symlink or
 //! junction, a case collision, non-UTF-8 text, or an ill-formed member
-//! envelope). Otherwise it generates the include table behind [`members`],
-//! one entry per file in sorted relative-path order. The in-process schemas
+//! envelope). Otherwise it writes the data file behind [`members`], one
+//! entry per file in sorted relative-path order. The in-process schemas
 //! ([`super::schema`]), the shipped artifact's generator, and the publisher
 //! ([`super::registration`]) all read this one table, so the installed
 //! binary, the generated artifacts, and the published bytes agree.
@@ -19,7 +19,7 @@
 //! Folder guide: `claudine/docs/topics/schemas.md`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use simplified_schema::resolve::bundle::BundleSources;
 
@@ -77,12 +77,35 @@ impl InventoryMember {
     }
 }
 
-const MEMBERS: &[InventoryMember] = include!(concat!(env!("OUT_DIR"), "/registration_inventory.rs"));
+/// The table `build.rs` writes; its header documents the format.
+static MEMBERS: LazyLock<Vec<InventoryMember>> = LazyLock::new(|| {
+    parse(include_str!(concat!(env!("OUT_DIR"), "/registration_inventory.txt"))).expect("the build wrote this table")
+});
+
+fn parse(table: &'static str) -> Option<Vec<InventoryMember>> {
+    let (entries, mut texts) = table.split_once("\n\n")?;
+    let mut members = Vec::new();
+    for entry in entries.lines() {
+        let mut fields = entry.split(' ');
+        let kind = match fields.next()? {
+            "schema-trigger" => MemberKind::Trigger,
+            "yaml-schema" => MemberKind::YamlSchema,
+            "namespace-schema" => MemberKind::Namespace,
+            "schema" => MemberKind::Library,
+            "expression-schema" => MemberKind::ExpressionSchema,
+            _ => return None,
+        };
+        let (text, rest) = texts.split_at_checked(fields.next()?.parse().ok()?)?;
+        texts = rest;
+        members.push(InventoryMember { path: fields.next()?, text, kind, name: fields.next() });
+    }
+    texts.is_empty().then_some(members)
+}
 
 /// Every member, sorted by [`InventoryMember::path`] (byte order).
 #[must_use]
-pub const fn members() -> &'static [InventoryMember] {
-    MEMBERS
+pub fn members() -> &'static [InventoryMember] {
+    &MEMBERS
 }
 
 /// The member at inventory path `path` (`seq.yaml`).

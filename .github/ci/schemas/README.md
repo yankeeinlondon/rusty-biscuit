@@ -6,7 +6,7 @@ is also their validator.
 
 | Document | Version | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 12 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
+| Resolved plan | 14 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just test-evidence`, the pre-push hook |
 | Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Coverage certification | 2 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
@@ -61,7 +61,7 @@ catalog documents the current format; it does not replace the runtime validator.
 >
 > A third document, the rollup's own `ci-results.json`, is **not** defined here:
 > it is Rust-owned by `scripts/ci-rollup.rs` and is at `schema_version: 5`,
-> versioned independently of the plan's 12, the receipt's 2, and the baseline's
+> versioned independently of the plan's 14, the receipt's 2, and the baseline's
 > 3. The plan fields that tool reads are asserted against `contract.json` by
 > `plan_fields_match_the_frozen_contract`, so renaming one breaks a test rather
 > than silently dropping a field serde never recognized.
@@ -113,9 +113,8 @@ own tests or backend.
   the GitHub event the plan was resolved for; `deferred_environments` lists
   the table's environments that event does not schedule, each with the
   `events` that do; `proven_environments` lists the environments an earlier
-  run of another event already validated for this tree (a push to `main`
-  after a reused pull request validation plans only the rest). Neither list
-  may name an environment the plan also carries in `environments`.
+  run of another event had already validated for this tree. Nothing writes it
+  now; it stays readable in stored plans. Neither list may name an environment the plan also carries in `environments`.
 - `change_inventory` — the changed paths, normalized to one repository-relative
   POSIX spelling, de-duplicated, and sorted into exactly one of
   `configuration`, `documentation`, `source`, `other`, with per-bucket and
@@ -173,6 +172,20 @@ own tests or backend.
   computed over these plus that gate's global inputs; a plan that omits them
   makes its cells exact-tree-only for reuse. Optional, because only a verifier
   needs them.
+- `input_exclusions[]` and `input_additions[]` on a package record — **versions
+  14 and 15 only**: the files that identity leaves out of `input_paths` (another
+  package's tests) and adds to them (files compiled from outside every input
+  path) at the plan's head. Both sorted lists or neither: absent when the head
+  could not be read well enough to say. A verifier recomputes them and refuses
+  equivalence when they differ ([input identity](../../../evidence-client/docs/input-identity.md)).
+- `reductions[]` — **versions 14 and 15 only**, and required there: which cells
+  the plan narrowed (`state: "filtered"`) or left out (`"omitted"`) because of
+  what changed, each with its `reasons`. Empty when nothing was.
+- `clippy_evidence` on a cell — **versions 14 and 15 only**, optional: the
+  passing evidence that satisfied Clippy on a lint cell, of any environment,
+  that still executes its companions (`companions_only: true`). An object whose
+  `outcome` is `pass` and whose `package`, `environment`, and `gate` are the
+  cell's own.
 - `evidence_rejections[]` — one coded reason per receipt cell that was refused,
   so a reviewer can tell a missing receipt from a rejected one. Optional.
 - `cells[]` — one record per `{package, environment, gate}`, carrying
@@ -193,16 +206,22 @@ own tests or backend.
   is what the producer sets `BISCUIT_TEST_REQUIRED_BACKENDS` to and what
   `completion.py` demands a `backend-proofs.json` entry for. A gap, reused, or
   prohibited cell carries none; the GUI backends stay in the package record
-  only. An executing L1 cell a changed test input selected carries
-  `test_filter`: the nextest filterset naming exactly the tests that read the
-  file, which the producer intersects with the tier expression
-  (`BISCUIT_TEST_NARROW`). Only an exact-tree receipt cell carrying the same
-  filter, from any host, satisfies it
+  only. A test cell that runs only some of its tier's tests carries
+  `test_filter`: the nextest filterset naming exactly those tests, which the
+  producer intersects with the tier expression (`BISCUIT_TEST_NARROW`). In
+  versions 14 and 15 the filter is derived text: beside it the cell carries
+  `filter_kind` and `selectors`, and a validator rebuilds the filter from them
+  ([below](#filter-selectors)). `filter_kind` says why the tests were chosen:
+  `test-input` (they read a changed file; L1 on any environment) or
+  `test-code` (they use changed test code; L1, L2, or browser on any
+  environment; only in a pull request's plan). Only an exact-tree receipt cell carrying the same filter for
+  the same reason satisfies it, from the cell's own environment
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)). Optional;
   absent means the whole tier.
-- **Checks-only L1 cells and maintenance attachments — versions 12 and 13
-  only.** A registered maintenance suite (today `sweep`, owned by
-  `repo-deps`, for `scripts/sweep.sh`) runs focused Bash checks instead of
+- **Checks-only L1 cells and maintenance attachments — version 12 and
+  later.** A registered maintenance suite (today `sweep`, for
+  `scripts/sweep.sh`, and `sync-recipe`, for `scripts/sync-recipe.sh`, both
+  owned by `repo-deps`) runs focused Bash checks instead of
   its owner's Rust gates when only its script or fixtures change. Its
   companion record on the owner's cell carries `maintenance`, which has
   exactly two members: `inputs`, the sorted, canonical repository paths its
@@ -277,40 +296,48 @@ own tests or backend.
   [`docs/cicd/release-planning.md`](../../../docs/cicd/release-planning.md).
 
 - `reporting_environments[]`, `reporting_requirements[]`,
-  `fresh_output_guards[]` — **versions 11 and 13 only** (and historical 9), and each
+  `fresh_output_guards[]` — **versions 11, 13, and 15 only** (and historical 9), and each
   required there even when empty (see [Plan generations](#plan-generations)
   below).
-- `reporting_only: true` on a package record — **versions 11 and 13 only** (and
+- `reporting_only: true` on a package record — **versions 11, 13, and 15 only** (and
   historical 9): the package has requirement rows in an environment the event
   does not dispatch, and no cell. Its area need not be in `areas`, and the scope projection leaves it out.
 
 ### Plan generations
 
-The planner writes version 12 by default. It writes version 13 only when
-asked explicitly (`ci-planner select --plan-generation 13`), and every caller asks only when the
+The planner writes version 14 by default. It writes version 15 only when
+asked explicitly (`ci-planner select --plan-generation 15`), and every caller asks only when the
 evidence activation (`python3 scripts/ci/evidence_client.py activation`) is
-`active`. Every current reader reads 10, 11, 12, and 13, so the planner can be
+`active`. Every current reader reads 10 through 15, so the planner can be
 switched without stranding a pinned reader. The version is read before any
-other field, and must be the JSON integer itself: `"13"`, `13.0`, and `true`
+other field, and must be the JSON integer itself: `"15"`, `15.0`, and `true`
 are refused.
+
+Versions 14 and 15 are versions 12 and 13 plus the change-aware members:
+`filter_kind` and `selectors`, `input_exclusions` and `input_additions`,
+`reductions`, and `clippy_evidence`. An earlier generation that carries one is refused:
+
+```text
+malformed-receipt: resolved plan version 12: package beta carries input_exclusions, which no version before 14 defines
+```
 
 Versions 12 and 13 are versions 10 and 11 plus the maintenance shapes, and
 nothing else: a companion-only L1 cell or requirement row
 (`companions_only: true` on an L1 gate), a `maintenance` member on a
 companion record, a cell's or row's `cargo_gap`, and a coverage anchor's
 `component_coverage` and required-cell `components`. The planner still writes
-10 or 11 when asked (`--plan-generation 10` or `11`), and a plan of either is
+10 through 13 when asked (`--plan-generation 10`), and a plan of any of them is
 byte-identical to what that generation always produced. Every generation
 before 12, historical ones included, refuses a maintenance shape by
 generation, before the field set, at the record that carries it:
 
 ```text
-malformed-receipt: resolved plan version 10 cell sniff/ubuntu-latest/L1 carries companions_only, which only versions 12 and 13 define
+malformed-receipt: resolved plan version 10 cell sniff/ubuntu-latest/L1 carries companions_only, which no version before 12 defines
 ```
 
 A companion-only *lint* cell is as old as version 7 and is not a maintenance
-shape. Below, "version 10" covers 10 and 12, and "version 11" covers 11 and
-13, except where a rule names the maintenance shapes.
+shape. Below, "version 10" covers 10, 12, and 14, and "version 11" covers 11, 13,
+and 15, except where a rule names the maintenance shapes.
 
 Versions 7, 8, and 9 are **historical only**. A current reader refuses them by
 version, before it checks a single field. Only the readers of stored plans,
@@ -323,7 +350,7 @@ reporting arrays below with the same meaning; 7 and 8 carry none.
 Version 11 is version 10 plus three top-level arrays. A version-10 plan, or a
 historical 7 or 8, that carries any of them is refused, and so is a version-11
 or historical-9 plan missing one. The refusal names the generation's own
-reporting partner: 11 for a version-10 plan, 13 for a version-12 one. An empty array states "none". A version-10,
+reporting partner: 11 for a version-10 plan, 15 for a version-14 one. An empty array states "none". A version-10,
 -8, or -7 plan's reporting and fresh-output guard facts are *unknown*, never
 empty.
 
@@ -335,9 +362,9 @@ empty.
 
 `coverage` is `{mode, target_kinds, features, invocation: {check_args,
 runner_tools}, companions, gap}`, plus `profile` on a test gate (not a companion-only row),
-`test_filter` on a narrowed L1 row, `backends` on an L2 row, `dependents` on a
-check row, `companions_only: true` on a lint row (or, in version 13, an L1
-row) whose work is its companions, and, in version 13, `cargo_gap` beside a
+`test_filter` on a narrowed row, `backends` on an L2 row, `dependents` on a
+check row, `companions_only: true` on a lint row (or, from version 13, an L1
+row) whose work is its companions, and, from version 13, `cargo_gap` beside a
 companion-only L1 row. `mode` follows from the gate and the environment's
 `archive_only` capability: `native` for a gate that builds no archive or a
 companion-only row, otherwise `archive`
@@ -383,14 +410,43 @@ How the planner fills the arrays:
   check that compiles dependents and any cell carrying `archive-path-guard`.
   Version 10 keeps the older rules: lint is never reusable, and a check is
   satisfied by its package's L1.
-- **Generation mismatch.** `--apply-to … --plan-generation 13` on a
-  version-12 plan, or any other pair of different generations, fails with
+- **Generation mismatch.** `--apply-to … --plan-generation 15` on a
+  version-14 plan, or any other pair of different generations, fails with
   `scope-schema:`. The caller then resolves a fresh plan.
 
 A reader that needs the fresh-output guard selection from a version-10 plan,
 or a historical 7 or 8, does not treat it as "no guards". The planner's `fresh_output_guard_demand` selects
 the producer of every `schematic-gen` test cell instead, whatever its
 execution state.
+
+### Filter selectors
+
+A filtered cell runs only some tests of its package's tier. `selectors`
+says which, as data, and `test_filter` is the nextest expression built from
+them:
+
+```json
+{"filter_kind": "test-input",
+ "selectors": [{"binary_id": "sniff::l1", "match": "exact", "test": "docs::readme_examples"}],
+ "test_filter": "(binary_id(=sniff::l1) & test(=docs::readme_examples))"}
+```
+
+| `match` | Runs | Extra member |
+| --- | --- | --- |
+| `exact` | the one test of that name | `test` |
+| `family` | that test and the cases generated under it (`name::case_1`) | `test` |
+| `binary` | every test of the binary | none |
+
+The list is not empty, sorted by `binary_id`, `match`, and `test`, and has no
+repeats. A name that cannot be quoted safely in a shell (it holds a `'` or a
+control character) selects its whole binary instead. A filter may be at most
+16,384 bytes, because Windows limits a whole command line; a longer one falls
+back to whole binaries, then to the whole tier.
+
+The producer passes the list to the expected-test listing
+(`BISCUIT_TEST_SELECTORS`), which records it. `completion.py` then looks up
+each selector there and fails the cell when one names no test the cell runs,
+so a renamed test cannot leave a filter that passes on its other half.
 
 `execution`, `origin`, and `state` are independent axes. The cross-field rules
 that make a combination meaningful — a reused cell must name its evidence, an
@@ -525,8 +581,9 @@ Version 2 keys evidence per `{package, environment, gate}` instead of per
 environment, so results from several hosts combine without overwriting one
 another. Each cell carries its outcome, exit code, completion, counts, duration,
 bounded failure detail, backend proof, report path, and its **gate-input
-identity** — the hash of the build closure's tree entries plus the global inputs
-that gate depends on. Two heads with equal gate-input identity for a cell may
+identity** — the hash of what its package's build compiles, the global inputs
+that gate depends on, and what its Just recipes run
+([input identity](../../../evidence-client/docs/input-identity.md)). Two heads with equal gate-input identity for a cell may
 share that cell's result; nothing else makes an older result reusable.
 
 Verification *recomputes* that identity over both trees rather than trusting the
@@ -596,6 +653,33 @@ refused. Today the hook and `cross-check.sh` publish `hook`-kind observations
 built from their version-2 receipts; the `rig`, `hosted`, and `seed` kinds
 require proof those producers do not yet write.
 
+### Version 4: command records
+
+A version-4 collection is a version-3 one plus a required `commands` list, for
+the lint and check runs recorded at the same commit. It exists only as a Git
+note; everywhere else a collection is version 3. The pre-push hook writes one
+when it recorded a lint; a note without a command record stays version 3. When
+the lints would push a note past its size limit, they are left out and the
+test results are still published.
+
+```json
+{"schema_version": 4, "environment": "macos-latest", "head": "…", "tree": "…",
+ "observations": [],
+ "commands": [{"observation": {"observation_id": "…"}, "proof": {}, "members": {"stdout.log": "…"}}]}
+```
+
+| Field of a command record | Meaning |
+|---|---|
+| `observation` | A [command observation](../../../evidence-client/docs/contracts.md): one lint or check run. Its environment, head, and tree are the note's. |
+| `proof` | The attempt proof of that same run. |
+| `members` | The files those two cite, as name to UTF-8 text. Never empty. |
+
+`commands` may be empty, is sorted by `observation_id`, and never repeats one.
+The whole note is at most 1 MiB. `schema.validate_command_collection` judges the
+shape; `evidence_client::contracts::parse_note_collection` also reads each
+observation and proof and refuses a pair that disagrees. A note with one bad
+record is refused whole.
+
 ## Scope receipt
 
 > **Retired as a transport.** The pre-push hook no longer publishes a scope
@@ -610,12 +694,12 @@ OS-independent — and bound to the exact `{base, head, tree}`. It carries two
 documents: `plan`, the canonical resolved plan exactly as `--plan-out` writes
 it, and `scope`, the legacy `scope.json` projection `ci.yml` still fans out
 from; `plan_schema_version` names the plan's version so a plan migration is
-refused as `scope-schema` rather than parsed. A receipt carries a version-10,
--11, -12, or -13 plan, and `plan_schema_version` must equal the carried plan's own
+refused as `scope-schema` rather than parsed. A receipt carries a plan of
+version 10 through 15, and `plan_schema_version` must equal the carried plan's own
 `schema_version`. The version is checked first: a receipt carrying any other
 version, including the historical 8 or 9, is a `scope-schema` miss, and CI
 resolves one fresh plan rather than upgrading the receipt in place. A reader
-that needs reporting facts also treats a version-10 or -12 receipt as a
+that needs reporting facts also treats a version-10, -12, or -14 receipt as a
 `scope-schema` miss and plans again, rather than replaying a plan that cannot
 answer. `validate_scope_receipt` checks
 structure only — that the carried plan validates and names the receipt's base
@@ -729,7 +813,7 @@ unchanged.
   | Disposition | Meaning |
   |---|---|
   | `proven` | `PASS` with no blocking finding |
-  | `proven-narrowed` | `PASS` with no blocking finding on an L1 cell carrying `test_filter`; it proves the narrowed selection, never the whole tier |
+  | `proven-narrowed` | `PASS` with no blocking finding on a test cell carrying `test_filter`; it proves the narrowed selection, never the whole tier |
   | `failed` | `FAIL`, including an omitted `known-failure` |
   | `missing` | `MISSING`: nothing reported stands for the cell |
   | `accepted-gap` | a governed, unexpired gap the verdict accepted |
@@ -749,7 +833,7 @@ unchanged.
 ## Rejection vocabulary
 
 Every refusal to accept evidence names one code from `schema.REJECTIONS`, so the
-planner, the verifier, and `just ci-local --plan` describe the same refusal the
+planner, the verifier, and `just test-evidence` describe the same refusal the
 same way. Adding a code is a contract change.
 
 ### Build rejections
@@ -856,8 +940,8 @@ Level-2 backends changes its `L2` contract on every environment, so a request
 whose anchor certified the `tmux`-only cell selects it again.
 
 The resolved plan's optional `coverage_anchors[]` (present on a plan that
-anchors environments, such as a scoped push or re-check; the plan version does
-not move) holds, per environment, `{environment, mode, anchor, reason,
+anchors environments with `ci-planner select --anchors`, and on a plan of open
+work, whose rows say only `open-work`; the plan version does not move) holds, per environment, `{environment, mode, anchor, reason,
 source{kind, run_id, head, certification_sha256, plan_sha256}, policy_delta[],
 inherited_cells[], reopened_cells[], required_cells[], inherited_probe,
 component_coverage?}`. `mode` is `incremental` (an `anchor` commit) or `full`
@@ -877,9 +961,7 @@ contract, so it inherits nothing and every required cell the diff does not
 reselect is in `policy_delta`. The planner reads the anchors from the document
 `evidence-client anchors read` prints (`schema.ANCHOR_INPUT_*`); a
 malformed anchor document stops planning with a nonzero exit instead of
-producing a reduced plan. A failed read becomes a full-recovery row for every
-environment the push event schedules (`mode: full`, `source.kind: none`, null
-anchor, `api-failure`), so `required_cells` is recorded even then.
+producing a reduced plan. No `ci.yml` run reads anchors.
 
 Two optional row members let certification verify what a row inherits; both
 were amended into versions 10 and 11 without a bump:
@@ -922,7 +1004,7 @@ cell keeps the single whole-cell digest.
 - A checks-only cell (including one beside a `cargo_gap`) carries only
   `maintenance`.
 
-Versions 12 and 13 add `component_coverage` to a coverage-anchor row that
+Version 12 and later add `component_coverage` to a coverage-anchor row that
 has a component-bearing required cell: one `{package, gate, selected,
 inherited}` entry per such cell, where `selected` holds the component
 digests this plan's own cell runs and `inherited` those the anchor lends.

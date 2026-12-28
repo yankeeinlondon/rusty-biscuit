@@ -11,6 +11,7 @@ describes the versioned documents that make that safe, all defined in
 | Selection claim | `plan_selection_claim` | an attachment of a selection-only inbox submission | a producer's claim that a selection answers a context |
 | Lookup record | `plan_context` | `rb/plans/context/sha256/<context sha256>.json` | a claim plus the producer the protected writer verified |
 | Conflict marker | `plan_conflict` | `rb/plans/conflicts/sha256/<context sha256>.json` | records that two producers disagreed; disables reuse of the context |
+| List of a commit | `commit_plan` | `rb/plans/commits/<commit>.json` | names the one list of tests of a pushed commit; see [storage.md](storage.md#the-list-of-a-commit) |
 | Planner compatibility report | `ci_planner_compatibility` | printed by `ci-planner compatibility --json` | what a pinned planner install is checked against |
 | Lookup snapshot | `ci_planner_lookup_snapshot` | a file `evidence-client plan candidates` writes; never stored | what a reader collected for one key, handed to a planner that holds no credential |
 
@@ -81,7 +82,7 @@ in never matters.
 | `full_workspace` | boolean; true exactly when `diff_kind` is `full_workspace` |
 | `all_environments` | boolean; the `ci:all-os` override |
 | `environments` | sorted, unique, known environment names; `[]` means no explicit subset |
-| `whole_run_proof`, `post_merge_proof` | nullable SHA-256 digests of the verified proof the selection used |
+| `whole_run_proof`, `post_merge_proof` | nullable SHA-256 digests of the verified proof the selection used. `whole_run_proof` is `null` in every new context; older stored contexts can carry a digest |
 | `planner_policy_sha256` | the planner implementation and the policy files it read |
 | `approval_state_sha256` | the gap and skip approvals in effect, never the date they were evaluated on |
 | `resolved_plan_version` | a readable resolved-plan generation (10 or 11) |

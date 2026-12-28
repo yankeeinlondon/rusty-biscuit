@@ -1,8 +1,8 @@
 {
   "fixture": {
     "main_tip": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
-    "manifest_sha256": "8f688059d6c354eb95461f4899bb5e708271da24e03aae4ddb9709127581ce41",
-    "python_sha256": "7d6169543129b6ecb252cf1c22c3172e245e511b6acc89bea18ac3f928c20be6"
+    "manifest_sha256": "ba917b5336cd5fe2ce94f337055ba9f85ec9aef414c4db5bb4c7e974bb0f4f61",
+    "python_sha256": "92cbc428ae2c593307fddcdc7b825010ee0a933c21c4b953a486d98a20fe4fe6"
   },
   "schema": "differential-report/v1",
   "sections": {
@@ -1011,19 +1011,6 @@
       "expected_changes": [],
       "stale_expectations": [],
       "unexplained": []
-    },
-    "whole-run-reuse": {
-      "dimensions": {
-        "whole_run_reuse": {
-          "agreed": 7,
-          "compared": 7,
-          "expected": 0,
-          "unexplained": 0
-        }
-      },
-      "expected_changes": [],
-      "stale_expectations": [],
-      "unexplained": []
     }
   },
   "totals": {
@@ -1067,12 +1054,6 @@
       "selected": {
         "agreed": 1,
         "compared": 1,
-        "expected": 0,
-        "unexplained": 0
-      },
-      "whole_run_reuse": {
-        "agreed": 7,
-        "compared": 7,
         "expected": 0,
         "unexplained": 0
       }

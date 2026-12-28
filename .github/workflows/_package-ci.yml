@@ -137,9 +137,9 @@ jobs:
   # Compile gate for the target kinds no test gate builds, and for the seam
   # with the package's unchanged direct reverse dependencies. The test leg
   # compiles only lib/bins/tests, so the planner credits L1 with those kinds
-  # and gives this gate a row on every native environment for a package
-  # declaring `example` or `bench` targets, and on `ubuntu-latest` alone for a
-  # package whose only reason is its dependents. `check_args` carries the
+  # and gives this gate a row on every environment with a toolchain for a
+  # package declaring `example` or `bench` targets or having such dependents.
+  # `check_args` carries the
   # explicit `--examples`/`--benches` selectors; the command adds no target
   # flag of its own, so a blanket `--all-targets` would recompile what L1
   # already covered and mislabel the cell's coverage.
@@ -189,7 +189,7 @@ jobs:
         # them (ruling R1).
         include: ${{ fromJSON(inputs.check-rows) }}
     runs-on: ${{ matrix.runner }}
-    # 45, not 30 — shared by `check`, `test`, and `lint` below.
+    # 45, not 30 — shared by `check` and `lint` below.
     #
     # Measured on run 30562649123: completing cells for the heaviest packages
     # cluster at 19-29 minutes. The old 30-minute ceiling sat inside the normal
@@ -234,9 +234,8 @@ jobs:
           ENVIRONMENT: ${{ matrix.environment }}
         run: |
           set -euo pipefail
-          # The dependent closure's prerequisites are installed only in the one
-          # cell that compiles it (Linux, below), and the union is deduplicated
-          # before it reaches the recipe.
+          # Only Linux names system packages for the dependent closure. The
+          # union is deduplicated before it reaches the recipe.
           dependents='[]'
           if [ "${ENVIRONMENT:-}" = "ubuntu-latest" ]; then
             dependents="${DEPENDENTS_NATIVE:-[]}"
@@ -326,16 +325,13 @@ jobs:
         run: cargo check ${{ steps.cell.outputs.check_args }}
       # The second half of the same cell: this package's UNCHANGED direct
       # reverse dependencies, compiled against its new public API (Open
-      # Question 1, ruled Option B 2026-09-12). Linux only, and inside THIS
-      # package's cell: the consumer's area gets no job, entry, or cell, and a
-      # break lands on the area that caused it. The planner spells the same
-      # environment (`DEPENDENTS_ENVIRONMENT` in `ci-planner/lib/src/tables.rs`) when it
-      # gives a package this cell; `ci_workflow_contracts.rs` pins that the two
-      # agree. On any other OS, or with nothing attributed, the step skips and
-      # its `skipped` outcome folds as a pass below.
+      # Question 1, ruled Option B 2026-09-12), inside THIS package's cell: the
+      # consumer's area gets no job, entry, or cell, and a break lands on the
+      # area that caused it. With nothing attributed, the step skips and its
+      # `skipped` outcome folds as a pass below.
       - name: Compile unchanged dependents
         id: dependents
-        if: ${{ !cancelled() && matrix.environment == 'ubuntu-latest' && steps.cell.outputs.dependents_check_args != '' }}
+        if: ${{ !cancelled() && steps.cell.outputs.dependents_check_args != '' }}
         env:
           # The other half of the same cell, and of the same configuration: one
           # `check <environment>` count covers both `cargo check` invocations.
@@ -542,9 +538,11 @@ jobs:
         # enters this set — it has its own row set and its own workflow.
         include: ${{ fromJSON(inputs.test-rows) }}
     runs-on: ${{ matrix.runner }}
-    # L1 keeps the 45-minute ceiling measured for the heaviest packages; the
-    # expensive tiers keep the 30 they have always had.
-    timeout-minutes: ${{ matrix.gate == 'L1' && 45 || 30 }}
+    # `claudine-cli`'s L1 suite sets the L1 limit: about 2.3 hours on the 4-core
+    # Linux runner and 3.5 on Windows (projected from runs cut off at 45
+    # minutes, 2026-12). 330 leaves room below GitHub's own 6-hour limit. A
+    # hung test cannot use it up: nextest ends each test on its own limit.
+    timeout-minutes: ${{ matrix.gate == 'L1' && 330 || 30 }}
     env:
       # Result identity. The shared `just` recipes stamp this into the
       # per-invocation JUnit manifest so a rollup cell traces back to
@@ -894,6 +892,7 @@ jobs:
           BISCUIT_CI_ENVIRONMENT: ${{ matrix.environment }}
           BISCUIT_L1_INCLUDE_SLOW: ${{ steps.cell.outputs.l1_include_slow }}
           BISCUIT_TEST_NARROW: ${{ steps.cell.outputs.test_filter }}
+          BISCUIT_TEST_SELECTORS: ${{ steps.cell.outputs.selectors }}
           BISCUIT_CI_COMPANION_SUITES: ${{ steps.cell.outputs.companion_suites }}
           ARCHIVE_FILE: ${{ steps.verified.outputs.archive_file }}
           ARCHIVE_WORKSPACE: ${{ steps.verified.outputs.workspace }}
@@ -1438,11 +1437,9 @@ jobs:
       # nothing outside the run can find them, so a run that failed elsewhere
       # used to discard every cell it had proved. This records the finished
       # cell as an observation (`hosted_observations.py emit`) and uploads it
-      # before the area or the workflow knows how it ended. Two readers
-      # collect it: on the Git-note path the trusted `publish-observations`
-      # job in `ci.yml` (pushes to `main` and the nightly), and on the R2 path
-      # the protected `evidence-ingest.yml` (every same-repository
-      # pull-request run). The step holds no credential: the artifact
+      # before the area or the workflow knows how it ended. The
+      # protected `evidence-ingest.yml` collects it on the R2 path; on the
+      # Git-note path nothing does. The step holds no credential: the artifact
       # is data that a protected job validates before anything is written.
       # The Python emitter stays until the cutover; `evidence-client hosted
       # emit` writes the same bytes and replaces it then. In proof mode the
@@ -1468,6 +1465,7 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --identities ci-artifacts/ci-resolved-plan/gate-input-identities.json \
             --cell "$CELL" \
             --stage target/nextest/ci-reports \
             --completion "$RUNNER_TEMP/completion/completion.json" \
@@ -1519,9 +1517,7 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
-  # This area's lint rows. `lint` runs on exactly one environment per package,
-  # so the row set is one row per package — but it is still a row set, because
-  # the alternative is a second way of deciding what runs.
+  # This area's lint rows: one per package and environment with a toolchain.
   lint:
     if: ${{ inputs.lint-rows != '[]' }}
     strategy:
@@ -1899,8 +1895,7 @@ jobs:
           if-no-files-found: ignore
       # `lint` emits no JUnit, so this artifact is the sole basis for its
       # rollup cell — and the reason `ci-baseline.toml` can carry
-      # `tier = "lint"` entries at all. The name carries no environment: lint
-      # runs on exactly one, and the rollup has always keyed it that way.
+      # `tier = "lint"` entries at all.
       - name: Record producer status
         if: ${{ always() }}
         shell: bash

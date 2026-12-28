@@ -15,8 +15,7 @@ library module that implements it.
   target (`json`, `yaml`, …) prints exactly one value on stdout. Human
   output is a `biscuit-terminal` render tree. Commands that port a Python
   command whose callers read raw stdout (`retry-predecessor`,
-  `anchors read`, `reuse check`, `reuse record`) keep that stdout byte for
-  byte and say so below.
+  `anchors read`) keep that stdout byte for byte and say so below.
 - **Flags.** A command that ports a Python command accepts **the same flag
   names with the same meaning**, so a launcher switches by changing only the
   program it runs. Flags that only managed Git-note transport (`--remote`,
@@ -49,8 +48,8 @@ The source is `canonical_main`, `local_cache`, or `unavailable`. The
 ## The activation decision
 
 Run `evidence-client activation` to learn which generations this binary
-must plan and write: the previous ones (resolved-plan 10, version-1 cell
-records and hosted envelopes) or the attempt-proof ones (resolved-plan 11,
+must plan and write: the previous ones (resolved-plan 14, version-1 cell
+records and hosted envelopes) or the attempt-proof ones (resolved-plan 15,
 version-2 records and envelopes). The decision combines canonical main's
 authority, the trusted pin committed on main, and this binary's own
 generation table; the rule is in
@@ -72,9 +71,9 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
   for every decision. There is no `--output` flag.
 
 ```json
-{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":13,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
-{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
-{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
+{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":15,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
+{"authority":"r2","credit":true,"detail":"…","envelope_version":2,"plan_generation":15,"proof_writes":"attempt-proof","reason":"pin-absent","state":"active","writes":true}
+{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":14,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
 ```
 
 | Field | Meaning |
@@ -83,7 +82,7 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
 | `reason` | `authority-notes`, `authority-paused`, `pin-absent`, `pin-unread`, `pin-invalid`, `pin-not-capable`, `runtime-not-capable`, or `enabled`. |
 | `detail` | One sentence for a person. It never names a host path or a credential. |
 | `authority` | The authority the decision used. |
-| `plan_generation` | The resolved-plan version to write: 11 when `active`, otherwise 10. |
+| `plan_generation` | The resolved-plan version to write: 15 when `active`, otherwise 14. |
 | `proof_writes` | The `capture finish --proof-writes` value: `attempt-proof` when `active`, otherwise `legacy`. |
 | `envelope_version` | The `hosted emit --envelope-version` value: 2 when `active`, otherwise 1. |
 | `credit` | `false` only when `refused`: reuse no evidence, so every planned cell executes. |
@@ -95,8 +94,8 @@ authority still refuses reuse and publication through the
 
 The runtime table is the running binary's own, so the decision is about
 the client that will do the work. An installed client older than this
-command fails with a usage error (exit 2); the launcher below reads that as
-`legacy`.
+command fails with a usage error (exit 2); on `r2` the launcher below reads
+that as `refused`.
 
 ## Launchers
 
@@ -116,14 +115,12 @@ one JSON value, and projects the result.
   key set, types, and values. When the binary cannot start, exits nonzero
   (an older client without the command exits 2), or prints anything else,
   it prints a decision with reason `client-unavailable`, the error as
-  `detail`, plan generation 12, and authority `paused` unless `--authority`
+  `detail`, plan generation 14, and authority `paused` unless `--authority`
   named one. It is `legacy`, with `credit` and `writes` true, only where the
-  rule answers without reading the runtime: `--authority notes`,
-  `--authority paused`, and `--authority r2` without `--pin`. Every other
-  case (`--authority r2 --pin F`, or no `--authority`, where the binary
-  would have read main itself) is `refused`, with `credit` and `writes`
-  false: whether main's pin enabled the attempt-proof generations is
-  unknown, so the work runs and earns no credit.
+  rule answers without reading the runtime: `--authority notes` and
+  `--authority paused`. Every other case (`--authority r2`, or no
+  `--authority`, where the binary would have read main itself) is `refused`,
+  with `credit` and `writes` false: the work runs and earns no credit.
   - **`--github-output FILE`** (requires `--authority`) is the CI scope
     job's form. It also appends the decision to `FILE` as the step outputs
     `plan_generation`, `evidence_proof` (the `proof_writes` value),
@@ -191,6 +188,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
 | `capture observe` | — | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
 | `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
+| `publish-bundle` | — | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID`; the retry of a `publish-receipt` that exited 4, and of a push whose results could not be stored. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
 | `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |
@@ -199,10 +197,8 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). New: `--source-receipt-out FILE` also stores the attempt's run records. |
 | `hosted source-receipt` | — | no (reads GitHub) | Writes the ingestion workflow's `source.json`; see [`hosted`](#hosted-emit-and-hosted-ingest). |
 | `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
-| `anchors read` | `reuse_validation.py nightly-anchors` | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
-| `anchors certify` | `reuse_validation.py certify` | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
-| `reuse check` | `reuse_validation.py check` | no (GitHub) | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
-| `reuse record` | `reuse_validation.py record` | no | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
+| `anchors read` | — | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
+| `anchors certify` | — | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
 | `retention certify` | — | writes | One closed pull request's cleanup. |
 | `retention sweep` | — | writes | A full maintenance sweep. |
 | `release ready` | — | reads | Read-only; see `release.md`. |
@@ -212,6 +208,11 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
 | `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
+| `plan publish` | — | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. Allowed while the authority is `notes`. |
+| `plan fetch` | — | reads | Writes a commit's stored list to a file: `--commit SHA --out FILE`. Exit 0 written, 7 none is stored. |
+| `open-work read` | — | reads | Writes [what `main` still owes](open-work.md) at a head: `--head SHA --out FILE [--event push] [--repo DIR]`. Exit 0 written, 7 a list or a system's starting commit is missing, or history could not be read. |
+| `open-work advance` | — | writes | Promotes the landed pull requests' results and moves each system's complete commit: `--head SHA [--event push] [--repo DIR]`. |
+| `open-work start-at` | — | writes | Sets a system's first complete commit with this machine's writer key: `--environment NAME --commit SHA`. |
 | `plan candidates` | — | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
 | `operator cutover` | — | reads | The evidence authority. |
 | `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
@@ -256,7 +257,7 @@ the decision is a human table. `--cells` is accepted for callers of
 - **`--advisory FILE`** also writes the
   [`ci-evidence-advisory`](contracts.md#ci-evidence-advisory) document of the
   same evaluation: one typed outcome per requirement of the plan. It needs a
-  version 11 (or historical 9) plan (exit 2 otherwise, before the authority is read) and is
+  reporting plan, version 11, 13, or 15 or historical 9 (exit 2 otherwise, before the authority is read) and is
   written only for a completed evaluation. If it cannot be written, a
   `warning: advisory-unavailable: …` line goes to stderr and the exit code
   is unchanged.
@@ -278,7 +279,7 @@ Stdout is one `decision` document, version 1:
 | Member | Meaning |
 | --- | --- |
 | `cells` | one entry per plan cell, in plan order. `state` is `accepted`, `missing`, `rejected`, or `unavailable`; only `accepted` lets work be skipped, and its `evidence` is the entry the planner applies |
-| `accepted_policy` | `decided` for a version 11 (or historical 9) plan, `resolved` for any other |
+| `accepted_policy` | `decided` for a reporting plan (version 11, 13, or 15, or historical 9), `resolved` for any other |
 | `accepted` | under `resolved`, exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy. Under `decided`, the evidence of every `accepted` cell in plan order, after plan policy: a check covered by its L1 says `covered_by: "L1"`, and a lint or check proved by its own command says `covered_by: "command"` and `completion: "complete"`, with no test counts |
 | `rejections` | exactly the list the Python wrote to `--rejections` |
 | `blocked` | `blocking_evidence`'s map as a list, for `ci-planner`'s inherited-blocker check |
@@ -315,7 +316,10 @@ record header spells them. It reads Git only: no storage and no authority.
 
 A cell with a declared input closure has its gate-input identity first
 (when Git can prove it) and always its exact tree; a narrowed cell has
-`narrowed/<filter digest>/tree-<tree>`. Exit 2 for an invalid plan, head,
+`narrowed/<filter digest>/tree-<tree>`, or
+`narrowed-test-code/<filter digest>/tree-<tree>` when its `filter_kind` is
+`test-code`, preceded by the same key ending in its identity when the plan
+states what its tests read. Exit 2 for an invalid plan, head,
 or `--cell`, or a `--cell` the plan lacks.
 
 ### `inspect`
@@ -362,8 +366,11 @@ receipt they build and the bundle they stage.
   `GITHUB_TOKEN` or `GH_TOKEN`; `--branch` needs a full `refs/heads/<name>`.
   `--report-dir` must be absolute and must already hold every report a
   complete cell names. It reads no evidence authority and writes no bucket
-  object. Stdout is one line, `{"bundle":"<id>","test":"passed|failed|incomplete"}`;
-  exit 0, 2 for invalid input (nothing staged), 7 when GitHub or Git
+  object. Stdout is one line, `{"bundle":"<id>","outside_plan":["<pkg>/<env>/<gate>",…],"test":"passed|failed|incomplete"}`;
+  `outside_plan` names the cells whose results were
+  [not recorded](recording.md#results-outside-the-plan) because the plan does
+  not hold them, each also on stderr (`record-cells: not recorded: …`).
+  Exit 0, 2 for invalid input (nothing staged), 7 when GitHub or Git
   cannot answer.
 - **`publish-receipt`** (`--kind hook`, the default) publishes the bundle
   `--receipt` (a file holding `record-cells`' stdout) names. `--head` and
@@ -379,9 +386,7 @@ receipt they build and the bundle they stage.
   reaches the head, otherwise the scope of the branch `--branch
   refs/heads/<name>` names (source `refs/heads/<name>`), as `record-cells
   --branch` records a hook run. An unmerged pull-request or branch head is
-  therefore submitted under its branch, under either `--proof-writes`;
-  protected ingestion stores it on `main/` instead if `main` reaches the
-  commit by then (see [the inbox](inbox.md#which-scope-a-submission-lands-in)).
+  therefore stored under its branch, under either `--proof-writes`.
   `just cross-check` passes the current branch, and nothing for a detached
   checkout. The remote runs `capture begin` twice in the
   checkout its tests read: once right before the tests and once after them.
@@ -451,14 +456,14 @@ receipt they build and the bundle they stage.
   predecessor stays visible.
   Success prints `cross-check: published a passing|a FAILING <env>
   observation for <pkg> at <head9>.`; a leg kept locally prints `cross-check:
-  recorded … locally; it could not be pushed (<reason>)` on stderr.
+  recorded … locally; it could not be stored (<reason>)` on stderr.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | published |
 | 2 | invalid flags or a receipt that is not `record-cells` output |
 | 3 | nothing recorded: the bundle is not pending here, or the rig leg was declined |
-| 4 | recorded and retained locally: the authority is `paused`, or the inbox submission did not finish (`publish-receipt: local only - <reason>` on stderr) |
+| 4 | recorded and retained locally: the authority is `paused`, or the results could not be stored, for example because this machine has no writer key (`publish-receipt: local only - <reason>` on stderr) |
 | 7 | the authority is `notes`, or it could not be read |
 
 ### `retry-predecessor`
@@ -490,7 +495,8 @@ evidence-client retry-predecessor --head <rev> --environment <env> --package <pk
 ```sh
 evidence-client capture begin --plan plan.json --cell <pkg>/<env>/<gate> [--cell ...] \
   --mode native|archive --checkout <abs dir> --isolation private-snapshot|disposable-checkout|shared \
-  --staging <new abs dir> [--retry-of ID ...] [--filter EXPR] [--features ARGS] [--output PATH ...]
+  --staging <new abs dir> [--retry-of ID ...] [--filter EXPR]
+  [--native-environment ENV] [--features ARGS] [--output PATH ...]
 evidence-client capture finish --staging <dir> --session <id> --run-root <dir> \
   [--collection FILE] [--command FILE --command-argv JSON ...] --outcome completed|failed|cancelled \
   --rust V [--nextest V] [--tool NAME=VERSION ...] --target TRIPLE --profile P [--rustflags TEXT] \
@@ -523,7 +529,20 @@ or the bucket.
   `--filter EXPR` is the filter the run applies to every `--cell` it names,
   so each must be planned with exactly that `test_filter`; cells selected
   differently need separate captures, or the library's per-cell `filters`
-  (as the pre-push hook binds them).
+  (as the pre-push hook binds them). `--native-environment ENVIRONMENT`
+  names where the run executes when it is not the cells' environment, for
+  example a macOS host running a Linux cell's changed-document tests:
+
+  ```sh
+  evidence-client capture begin --plan plan.json --cell alpha/ubuntu-latest/L1 \
+    --native-environment macos-latest --filter "$filter" \
+    --mode native --checkout "$PWD" --isolation disposable-checkout --staging "$staging"
+  ```
+
+  The session then holds `alpha/macos-latest/L1`. It exits 2 for a cell that
+  only its own environment can prove, and when the plan already has that
+  package and gate on the named environment; see
+  [Running another environment's cell](recording.md#running-another-environments-cell).
 - **`capture finish`** needs the `session` ID `begin` printed and refuses a
   session file that changed. `--collection` and the `--command` files are
   read once; every report they cite is copied into staging before it is
@@ -532,8 +551,10 @@ or the bucket.
   mode. `--cargo-config` is the effective Cargo configuration list (default
   `[]`); the proof records its SHA-256 identity. `--pull-request` and
   `--branch` choose the scope as for `record-cells`. Diagnostics go to
-  stderr (`capture: after: …`, `capture: unproved: …`); stdout is one line,
-  `{"after":{…},"bundle":"<id>","proof_writes":"legacy|attempt-proof","proofs":[…],"reusable":<bool>,"smoke":[…],"test":"passed|failed|incomplete"}`.
+  stderr (`capture: after: …`, `capture: unproved: …`,
+  `capture: not recorded: …` for each cell
+  [outside the plan](recording.md#results-outside-the-plan)); stdout is one line,
+  `{"after":{…},"bundle":"<id>","outside_plan":[…],"proof_writes":"legacy|attempt-proof","proofs":[…],"reusable":<bool>,"smoke":[…],"test":"passed|failed|incomplete"}`.
   `--proof-writes legacy`, the default, stages exactly what recording the
   same collection without capture stages; `attempt-proof` stages version-2 cell records with the proofs. The
   staging directory is left in place; delete it when you no longer need it.
@@ -541,7 +562,7 @@ or the bucket.
 | Exit | Meaning |
 | --- | --- |
 | 0 | the session was written, or the run was staged (smoke or not) |
-| 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation the session did not bind; nothing new is staged |
+| 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation of a planned cell the session did not bind; nothing new is staged |
 | 7 | Git, the host, GitHub, or the disk could not answer |
 
 ### `capture observe`
@@ -647,7 +668,8 @@ evidence-client hosted source-receipt [--repository owner/name] --source-run-id 
   records under `rb/runs/` and writes their receipt to `FILE`, even when
   ingestion is refused or cannot start; a bucket write that fails is exit 7.
   See [hosted.md](hosted.md#storing-the-attempts-run-records).
-  When a `main` push run uploaded its pristine selection
+  When an older `main` push run uploaded its pristine selection (no workflow
+  does now)
   (`ci-pristine-selection-<attempt>`), `hosted ingest` verifies it against
   the run and publishes it as a shared selection; the summary's per-run
   `selection` member reports `published`, `already_published`, or
@@ -743,19 +765,17 @@ per note:
 | 2 | `--repo` is missing or not a Git repository, or no store is configured |
 | 7 | storage could not answer, no migration journal exists, or the target could not be written |
 
-### Anchors and reuse
+### Anchors
 
-These four commands port `reuse_validation.py`; see `anchors.md`. Their
-stdout is what the Python printed, so they take no `--output`; an error
-goes to stderr only.
+See [`anchors.md`](anchors.md). These commands print machine-read stdout, so
+they take no `--output`; an error goes to stderr only. No CI job calls
+`anchors read`.
 
 ```sh
 evidence-client anchors read [--plan plan.json] [--event push] [--repo .] > anchors.json
 evidence-client anchors certify --run-id ID --attempt N --out certifications [--repo .]
 evidence-client anchors certify --plan plan.json --gate-result success --out certifications [--repo .]
 evidence-client anchors historical [--repo .]
-evidence-client reuse check --wait-minutes 90 [--repo .]
-evidence-client reuse record [--repo .]
 ```
 
 - **`anchors read`** resolves the anchor of every environment in
@@ -765,8 +785,7 @@ evidence-client reuse record [--repo .]
   input; a one-line-per-environment summary goes to stderr and, when
   `GITHUB_STEP_SUMMARY` is set, under `## Coverage anchors`. A missing,
   invalid, or unreadable anchor is a full-recovery entry, never an error.
-  Unless the authority is `r2` it exits 7 with nothing on stdout, so the
-  caller keeps its notes path.
+  Unless the authority is `r2` it exits 7 with nothing on stdout.
 - **`anchors certify`** with `--run-id` and `--attempt` validates that
   exact completed attempt as a scoped `main` request (its admission, plan,
   and `main` ancestry, read from GitHub; a cancelled attempt is refused) and
@@ -788,23 +807,13 @@ evidence-client reuse record [--repo .]
   facts from the Actions environment; the two forms cannot be combined.
 - **`anchors historical`** reports audit-only historical schedule context.
   It never advances an anchor or grants covered cells.
-- **`reuse check`** reads `GITHUB_EVENT_PATH`, `GITHUB_SHA`,
-  `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_REPOSITORY`, and
-  `GITHUB_OUTPUT`, and appends `reuse=true|false` and `run_id=<id or
-  empty>` to `GITHUB_OUTPUT`, and `## PR validation reuse` with the reason
-  (and, on reuse, the original run's link and tree) to
-  `GITHUB_STEP_SUMMARY` when it is set. Any GitHub or Git failure is the
-  decision `reuse=false`, not an error. It reads no evidence authority.
-- **`reuse record`** reads `GITHUB_EVENT_PATH` and `GITHUB_OUTPUT`, writes
-  `ci-validation.txt` (the receipt name and a newline) in the current
-  directory, and appends `receipt=ci-validation-v1-<tree>-<base>-<head>`.
 
-| Exit | `anchors read` | `anchors certify` | `reuse check` | `reuse record` |
-| --- | --- | --- | --- | --- |
-| 0 | printed | every environment evaluated (advanced, blocked, or refused) | decided, reuse or not | recorded |
-| 1 | | the attempt is not a validated scoped request; no anchor written | | the checkout is not the pull request head; nothing written |
-| 2 | an unknown `--event`, an unreadable or invalid table or plan | as `anchors read`, a missing variable, a read-only credential, `GITHUB_REPOSITORY` not this repository (`--run-id`), or a `GITHUB_EVENT_NAME` other than `push`, `schedule`, or `workflow_dispatch` (`--plan`) | a missing variable, an unreadable event payload, or a negative wait | a missing variable, or an event with no `pull_request.base.sha`/`head.sha` |
-| 7 | storage could not answer, or the authority is not `r2` | GitHub, Git, or storage could not answer, an environment's anchor write failed (after every environment was attempted), or the authority is not `r2` | `GITHUB_OUTPUT` could not be written | Git could not answer, or a file could not be written |
+| Exit | `anchors read` | `anchors certify` |
+| --- | --- | --- |
+| 0 | printed | every environment evaluated (advanced, blocked, or refused) |
+| 1 | | the attempt is not a validated scoped request; no anchor written |
+| 2 | an unknown `--event`, an unreadable or invalid table or plan | as `anchors read`, a missing variable, a read-only credential, `GITHUB_REPOSITORY` not this repository (`--run-id`), or a `GITHUB_EVENT_NAME` other than `push`, `schedule`, or `workflow_dispatch` (`--plan`) |
+| 7 | storage could not answer, or the authority is not `r2` | GitHub, Git, or storage could not answer, an environment's anchor write failed (after every environment was attempted), or the authority is not `r2` |
 
 ### Retention
 

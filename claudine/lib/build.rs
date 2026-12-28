@@ -4,8 +4,11 @@
 //! the library compiles too; its member envelope admission is Simplified
 //! Schema's `member_envelope.rs`, included by path. A folder that is not a valid inventory fails
 //! the build with every problem listed. Otherwise the build writes
-//! `$OUT_DIR/registration_inventory.rs`: one `InventoryMember` per file, in
-//! sorted relative-path order, each including its file's text. Cargo reruns
+//! `$OUT_DIR/registration_inventory.txt`: one `KIND BYTES PATH [NAME]` line
+//! per file in sorted relative-path order, an empty line, then the files'
+//! texts back to back in the same order. It is data and not Rust, because CI
+//! cannot narrow a test-only edit of a package whose shipped code includes
+//! generated source (`docs/cicd/test-inputs.md`). Cargo reruns
 //! this script when the folder or any file in it changes (an addition,
 //! deletion, move, or edit, at any depth) and when the walk itself changes.
 
@@ -39,22 +42,17 @@ fn main() {
     for directory in &directories {
         println!("cargo:rerun-if-changed={}", directory.display());
     }
-    let mut table = String::from("&[\n");
+    let mut table = String::new();
+    let mut texts = String::new();
     for member in &members {
         println!("cargo:rerun-if-changed={}", member.file.display());
-        let file = member.file.to_str().expect("an inventory path is portable ASCII");
-        let name = match &member.name {
-            Some(name) => format!("Some({name:?})"),
-            None => "None".to_string(),
-        };
-        let _ = writeln!(
-            table,
-            "    InventoryMember {{ path: {:?}, text: include_str!({file:?}), kind: MemberKind::{:?}, name: {name} }},",
-            member.path,
-            member.kind
-        );
+        // The walk admits no path or name holding a space.
+        let name = member.name.as_ref().map(|name| format!(" {name}")).unwrap_or_default();
+        let _ = writeln!(table, "{} {} {}{name}", member.kind.as_str(), member.text.len(), member.path);
+        texts.push_str(&member.text);
     }
-    table.push(']');
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("registration_inventory.rs");
+    table.push('\n');
+    table.push_str(&texts);
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("registration_inventory.txt");
     std::fs::write(&out, table).unwrap_or_else(|error| panic!("cannot write `{}`: {error}", out.display()));
 }

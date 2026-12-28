@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use test_toolkit::{Level, expect_level};
+
 fn ci_planner(args: &[&str]) -> Output {
     Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
         .args(args)
@@ -69,8 +71,8 @@ fn compatibility_prints_the_versioned_report() {
     assert!(stdout.ends_with('\n') && stdout.lines().count() == 1, "{stdout}");
     let report = PlannerCompatibility::load(stdout.trim_end().as_bytes()).expect("a compatibility report");
     assert_eq!(report.planner_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(report.plan_write, [12, 13]);
-    assert_eq!(report.plan_default_write, 12);
+    assert_eq!(report.plan_write, [14, 15]);
+    assert_eq!(report.plan_default_write, 14);
     assert_eq!(report.implementation_sha256, ci_planner::context::IMPLEMENTATION_SHA256);
     assert_eq!(report.to_canonical().expect("canonical"), stdout.trim_end(), "printed as its canonical text");
     let output = ci_planner(&["compatibility"]);
@@ -647,7 +649,7 @@ fn apply_binds_a_verification_to_its_selection_and_context() {
 /// moved to head `2…2`, and a decision for head `1…1` accepting its
 /// `darkmatter/ubuntu-latest/L1` cell with passing evidence. The accepted-cell
 /// projection of that decision carries no head, so the compatibility overlay
-/// reuses the cell; the bound overlay `just ci-local --plan` and the scope job
+/// reuses the cell; the bound overlay `just test-evidence` and the scope job
 /// call refuses the decision and writes nothing.
 #[test]
 fn apply_refuses_a_passing_decision_for_another_head() {
@@ -821,4 +823,195 @@ fn select_refuses_an_unclaimed_maintenance_registration_and_writes_no_plan() {
          'repo-deps' but no package declares it",
         &plan,
     );
+}
+
+/// The entry matrix is `ci_planner`'s `policy` tests; this is its refusal as
+/// the command reports it.
+#[test]
+fn select_refuses_a_malformed_just_recipes_entry_and_writes_no_plan() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let root = repository.path();
+    write(root, "Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\"]\n");
+    std::fs::create_dir_all(root.join("alpha/src")).expect("create alpha/src");
+    let entry = "path = \"justfile\"\nbinary = \"l1\"\ntest = \"reads\"\nrecipes = []\n";
+    write(
+        &root.join("alpha"),
+        "Cargo.toml",
+        &format!(
+            "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [[package.metadata.ci.tests.just-recipes]]\n{entry}"
+        ),
+    );
+    write(&root.join("alpha/src"), "lib.rs", "");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&[
+        "select",
+        "--repo",
+        path(root),
+        "--base",
+        &base,
+        "--head",
+        &head,
+        "--event",
+        "pull_request",
+        "--resolved-plan",
+        "--plan-out",
+        path(&plan),
+        "--",
+        "a.txt",
+    ]);
+    assert_refused(&output, 1, "just-recipes", &plan);
+}
+
+/// `notes-helper` over its pipes: an answer per line, and status 2 for a line
+/// it cannot read. `ci_planner`'s own `notes` tests hold the request matrix.
+#[test]
+fn the_notes_helper_answers_on_stdout_and_refuses_a_bad_line() {
+    use std::io::Write;
+    use std::process::Stdio;
+    expect_level!(Level::L1, Command::new("git").arg("--version").output().is_ok(), "git");
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let created = Command::new("git").args(["init", "-q"]).current_dir(directory.path()).status().expect("run git");
+    assert!(created.success());
+    let commit = "1".repeat(40);
+    let good = format!(
+        "{{\"additions\":null,\"commit\":\"{commit}\",\"exclusions\":null,\"gate\":null,\"package\":null,\
+         \"paths\":[\"a\"],\"plan_digest\":null}}\n"
+    );
+    for (input, code, answers) in [(good.clone(), 0, 1), (format!("{good}{{}}\n"), 2, 1)] {
+        let mut child = Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
+            .args(["notes-helper", "--repo", path(directory.path())])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run ci-planner");
+        child.stdin.take().expect("a piped stdin").write_all(input.as_bytes()).expect("write the requests");
+        let output = child.wait_with_output().expect("collect ci-planner");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "stderr: {stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("\"unproved\":true").count(), answers, "{stdout}");
+        assert_eq!(stderr.contains("line 2: /additions"), code == 2, "{stderr}");
+    }
+}
+
+/// A pull request that edits the shipped function of the one package:
+/// `(base, head)`, checked out clean.
+fn shipped_change(root: &Path) -> (String, String) {
+    planning_repository(root);
+    write(root, "Cargo.toml", "[workspace]\nresolver = \"3\"\nmembers = [\"alpha\"]\n");
+    write(root, "Cargo.lock", "version = 4\n\n[[package]]\nname = \"alpha-core\"\nversion = \"0.1.0\"\n");
+    write(root, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.98.1\"\n");
+    std::fs::create_dir_all(root.join("alpha/src")).expect("create alpha/src");
+    write(&root.join("alpha"), "Cargo.toml", "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let library = "pub fn one() -> u32 {\n    1\n}\n\n#[test]\nfn counts() {\n    assert_eq!(one(), 1);\n}\n";
+    write(&root.join("alpha/src"), "lib.rs", library);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "a package"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    write(&root.join("alpha/src"), "lib.rs", &library.replace("    1\n", "    2 - 1\n"));
+    git(root, &["commit", "-q", "-am", "a shipped change"]);
+    (base, git(root, &["rev-parse", "HEAD"]))
+}
+
+/// The matrix of what a document says is `ci_planner`'s `candidates` tests;
+/// this is that asking for one leaves the plan and stdout alone, and that a
+/// plan already in hand is described without selecting again.
+#[test]
+fn select_writes_the_candidate_selection_beside_an_unchanged_plan() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = shipped_change(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let [plan, other, out, again] = ["plan.json", "other.json", "candidates.json", "again.json"].map(|name| scratch.path().join(name));
+    let run = |head: &str, extra: &[&str]| {
+        let mut args = vec!["select", "--repo", path(repository.path()), "--base", &base, "--head", head];
+        args.extend(["--event", "pull_request", "--resolved-plan"]);
+        args.extend(extra);
+        args.extend(["--", "alpha/src/lib.rs"]);
+        ci_planner(&args)
+    };
+    let read = |path: &Path| std::fs::read_to_string(path).expect("a written document");
+
+    let plain = run(&head, &["--plan-out", path(&plan)]);
+    assert_eq!(plain.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&plain.stderr));
+    let described = run(&head, &["--plan-out", path(&other), "--candidate-out", path(&out)]);
+    assert_eq!(described.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&described.stderr));
+    assert_eq!((&plain.stdout, read(&plan)), (&described.stdout, read(&other)));
+    assert!(read(&out).contains(r#""match":"exact","test":"counts""#), "{}", read(&out));
+
+    let alone = run(&head, &["--candidate-plan", path(&plan), "--candidate-out", path(&again)]);
+    assert_eq!(alone.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&alone.stderr));
+    assert!(alone.stdout.is_empty(), "nothing was selected");
+    assert_eq!(read(&again), read(&out));
+
+    // A document that cannot be written loses nothing but itself.
+    let nowhere = scratch.path().join("absent/candidates.json");
+    let unwritten = run(&head, &["--candidate-out", path(&nowhere)]);
+    assert_eq!((unwritten.status.code(), &unwritten.stdout), (Some(0), &plain.stdout));
+    assert!(String::from_utf8_lossy(&unwritten.stderr).contains("could not write the candidate selection"));
+
+    let never = scratch.path().join("never.json");
+    let refusals: [(&str, &[&str], i32, &str); 3] = [
+        (&base, &["--candidate-plan", path(&plan), "--candidate-out", path(&never)], 1, "/head: is"),
+        (&head, &["--candidate-plan", path(&plan)], 2, "argument --candidate-plan: requires --candidate-out"),
+        (&head, &["--candidate-plan", path(&nowhere), "--candidate-out", path(&never)], 1, "absent"),
+    ];
+    for (head, extra, code, why) in refusals {
+        assert_refused(&run(head, extra), code, why, &never);
+    }
+}
+
+/// `start` reaches its two loaders, and its flags cannot be mixed.
+#[test]
+fn start_refuses_a_document_it_cannot_start_and_writes_no_plan() {
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let plan = scratch.path().join("plan.json");
+    let run = |args: &[&str]| {
+        let mut all = vec!["start"];
+        all.extend(args);
+        all.extend(["--plan-out", path(&plan)]);
+        ci_planner(&all)
+    };
+    let garbage = write(scratch.path(), "garbage.json", "{");
+    let missing = scratch.path().join("missing.json");
+    assert_refused(&run(&["--list", path(&garbage), "--event", "pull_request"]), 1, "the stored list is invalid", &plan);
+    assert_refused(&run(&["--list", path(&missing), "--event", "pull_request"]), 1, "missing.json", &plan);
+    assert_refused(&run(&["--open-work", path(&garbage), "--repo", path(scratch.path())]), 1, "garbage.json", &plan);
+    assert_refused(&run(&["--list", path(&garbage)]), 2, "--event", &plan);
+    assert_refused(&run(&["--list", path(&garbage), "--event", "push"]), 2, "push", &plan);
+    assert_refused(&run(&["--list", path(&garbage), "--event", "pull_request", "--open-work", path(&garbage)]), 2, "cannot be used with", &plan);
+    assert_refused(&run(&[]), 2, "required", &plan);
+}
+
+/// `start --list` over a whole-table plan of the reference corpus, restated as
+/// a current pull-request list.
+#[test]
+fn start_writes_the_plan_of_a_stored_list() {
+    use ci_planner::doc::{Json, ObjectExt};
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let recorded = std::fs::read_to_string(
+        biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference/cases/a816f1447-unproven-push/plan.json"),
+    )
+    .expect("read the recorded plan");
+    let current = recorded
+        .replace("\"schema_version\":10,", "\"schema_version\":14,\"reductions\":[],")
+        .replace("\"event\":\"push\"", "\"event\":\"pull_request\"")
+        .replace("\"expiry\":\"2026-12-31\"", "\"expiry\":\"9999-12-31\"")
+        .replace("\"expiry\":\"2027-01-31\"", "\"expiry\":\"9999-12-31\"");
+    let fixture = write(scratch.path(), "list.json", &current);
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&["start", "--list", path(&fixture), "--event", "pull_request", "--plan-out", path(&plan)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let started: Json = evidence_client::canonical::load_strict(&std::fs::read(&plan).expect("a plan"), 1 << 20).expect("JSON");
+    let environments: std::collections::BTreeSet<String> = started
+        .as_object()
+        .and_then(|plan| plan.array_of("cells"))
+        .expect("cells")
+        .iter()
+        .filter_map(|cell| cell.as_object()?.str_of("environment").map(str::to_owned))
+        .collect();
+    assert_eq!(environments.into_iter().collect::<Vec<_>>(), ["macos-latest", "ubuntu-latest"]);
 }

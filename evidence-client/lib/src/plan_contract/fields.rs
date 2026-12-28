@@ -18,7 +18,7 @@ pub const MAINTENANCE_COMPANION_GATES: &[&str] = &["lint", "L1"];
 /// A maintenance attachment's members (`companions[].maintenance`): the
 /// sorted inputs its result is bound to and the sorted cases it reports.
 pub const MAINTENANCE_ATTACHMENT_FIELDS: Fields = &[("cases", true), ("inputs", true)];
-/// The members only the maintenance generations (12 and 13) define, by the
+/// The members only the maintenance generations (12 and later) define, by the
 /// record that carries them (`schema.MAINTENANCE_PLAN_SHAPES`).
 /// `companions_only` is new only on an L1 cell or row; a companion-only lint
 /// cell is as old as version 7.
@@ -29,6 +29,18 @@ pub const MAINTENANCE_PLAN_SHAPES: &[(&str, &[&str])] = &[
     ("coverage_anchor", &["component_coverage"]),
     ("coverage_required_cell", &["components"]),
 ];
+/// The members only the change-aware generations (14 and 15) define, by the
+/// record that carries them (`schema.REFINED_PLAN_SHAPES`).
+pub const REFINED_PLAN_SHAPES: &[(&str, &[&str])] = &[
+    ("document", &["reductions"]),
+    ("package", &["input_exclusions", "input_additions", "selected_test_reads"]),
+    ("cell", &["filter_kind", "selectors", "clippy_evidence"]),
+    ("reporting_coverage", &["filter_kind", "selectors"]),
+];
+/// Why a cell is filtered: its tests read a changed file, or compile one.
+pub const FILTER_KINDS: &[&str] = &["test-input", "test-code"];
+pub const SELECTOR_MATCHES: &[&str] = &["exact", "family", "binary"];
+pub const REDUCTION_STATES: &[&str] = &["filtered", "omitted"];
 pub const TARGET_KINDS: &[&str] = &["lib", "bin", "test", "example", "bench"];
 pub const EXECUTIONS: &[&str] = &["execute", "reuse", "omit"];
 pub const ORIGINS: &[&str] = &["ci", "local", "prior-local", "none"];
@@ -49,7 +61,13 @@ pub const ANCHOR_REASONS: &[&str] = &[
     "no-qualifying-ancestor",
     "certified-ancestor",
     "legacy-wsl2-ancestor",
+    OPEN_WORK_REASON,
 ];
+
+/// The reason of every row of a plan started from what `main` still owes
+/// ([`crate::open_work`]): the anchor is the commit the system is complete
+/// through.
+pub const OPEN_WORK_REASON: &str = "open-work";
 
 /// The `(mode, source.kind)` each anchor reason implies.
 pub const ANCHOR_REASON_SHAPES: &[(&str, (&str, &str))] = &[
@@ -60,6 +78,7 @@ pub const ANCHOR_REASON_SHAPES: &[(&str, (&str, &str))] = &[
     ("no-qualifying-ancestor", ("full", "none")),
     ("certified-ancestor", ("incremental", "nightly-certified")),
     ("legacy-wsl2-ancestor", ("incremental", "nightly-legacy")),
+    (OPEN_WORK_REASON, ("incremental", "none")),
 ];
 
 pub const ANCHOR_SOURCE_DIGESTS: &[&str] = &["certification_sha256", "plan_sha256"];
@@ -126,6 +145,19 @@ pub const REPORTING_PLAN_FIELDS: Fields = &[
     ("reporting_environments", true),
     ("reporting_requirements", true),
     ("fresh_output_guards", true),
+];
+
+/// The document fields the change-aware generations add.
+pub const REFINED_PLAN_FIELDS: Fields = &[("reductions", true)];
+
+pub const SELECTOR_FIELDS: Fields = &[("binary_id", true), ("match", true), ("test", false)];
+
+pub const REDUCTION_FIELDS: Fields = &[
+    ("package", true),
+    ("environment", true),
+    ("gate", true),
+    ("state", true),
+    ("reasons", true),
 ];
 
 pub const HISTORICAL_PLAN_FIELDS: Fields = &[("archive_guard", true)];
@@ -267,6 +299,9 @@ pub const PACKAGE_FIELDS: Fields = &[
     ("requires_toolchain", false),
     ("exclusion", false),
     ("input_paths", false),
+    ("input_exclusions", false),
+    ("input_additions", false),
+    ("selected_test_reads", false),
     ("dependent_seam", false),
     ("unimplemented", false),
     ("reporting_only", false),
@@ -298,6 +333,9 @@ pub const CELL_FIELDS: Fields = &[
     ("requires_node", false),
     ("backends", false),
     ("test_filter", false),
+    ("filter_kind", false),
+    ("selectors", false),
+    ("clippy_evidence", false),
 ];
 
 pub const REPORTING_REQUIREMENT_FIELDS: Fields = &[
@@ -317,6 +355,8 @@ pub const REPORTING_COVERAGE_FIELDS: Fields = &[
     ("gap", true),
     ("profile", false),
     ("test_filter", false),
+    ("filter_kind", false),
+    ("selectors", false),
     ("backends", false),
     ("dependents", false),
     ("companions_only", false),
@@ -360,5 +400,7 @@ pub const BUILD_IDENTITY_FIELDS: Fields = &[
     ("sidecars", true),
 ];
 
-/// `{dependents, check_args, native}`, the `_dependent_seam` literal.
-pub const DEPENDENT_SEAM_FIELDS: Fields = &[("dependents", true), ("check_args", true), ("native", true)];
+/// `{dependents, check_args, native, input_paths?}`, the `_dependent_seam`
+/// literal.
+pub const DEPENDENT_SEAM_FIELDS: Fields =
+    &[("dependents", true), ("check_args", true), ("native", true), ("input_paths", false)];

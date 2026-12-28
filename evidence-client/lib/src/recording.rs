@@ -16,7 +16,7 @@ pub mod public_staging;
 pub(crate) mod public_proof;
 mod retry;
 
-pub use retry::{RetryChain, recorded_retry_chain};
+pub use retry::{RetryChain, recorded_failure_chain, recorded_retry_chain};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use biscuit_file::{FileReference, FileReferenceError, FileReferenceKind, FileResolutionContext};
 
-use crate::canonical::Json;
+use crate::canonical::{Json, canonical};
 use crate::client::{EvidenceClient, LocalBytes};
 use crate::contracts::{
     Attachment, Availability, BlobRef, COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, CellIndex,
@@ -39,7 +39,7 @@ use crate::pending::{
     AppendResult, BundleTarget, MemberRef, PendingBundle, PendingManifest, PendingStore,
     SourceContext, scope_text,
 };
-use crate::qualification::{Plan, ProofFile, input_descriptors, retry_predecessor};
+use crate::qualification::{Plan, PlannedCell, ProofFile, input_descriptors, retry_predecessor};
 use crate::storage::ObjectStore;
 
 /// One finished run to record. Nothing is inferred from the current
@@ -77,7 +77,11 @@ pub enum TestOutcome {
 #[derive(Debug, Clone)]
 pub struct Recorded {
     pub bundle: PendingBundle,
+    /// The outcome of the whole run, results outside the plan included.
     pub test: TestOutcome,
+    /// The cells the run has results for and the plan does not, sorted.
+    /// The bundle holds nothing of them.
+    pub outside_plan: Vec<CellKey>,
 }
 
 /// A recorded run after one publication attempt. `test` is fixed when the
@@ -93,13 +97,17 @@ pub struct RunOutcome {
 /// Validates `request`, reads every local file it cites, and stages the
 /// bundle in `pending`. Re-recording the same run returns the same bundle.
 ///
+/// A result of a cell the plan does not hold is left out of the bundle and
+/// named in [`Recorded::outside_plan`]. The bundle then holds the collection
+/// without those observations; otherwise it holds the original bytes.
+///
 /// # Errors
 ///
 /// `InvalidInput`, before anything is staged, for an invalid collection, a
-/// collection whose head or tree is not the source's, a cell the plan does
-/// not hold, an observation the record of its cell and inputs cannot hold
-/// (for example a test filter the plan does not name), a branch scope that
-/// is not the source branch's digest, or a relative run root. `local`'s own
+/// collection whose head or tree is not the source's, an observation the
+/// record of its cell and inputs cannot hold (for example a test filter the
+/// plan does not name), a branch scope that is not the source branch's
+/// digest, or a relative run root. `local`'s own
 /// errors (an unreadable or oversized file) refuse the run the same way.
 /// `Integrity` and `Unavailable` come from staging.
 pub async fn record(
@@ -129,8 +137,8 @@ pub struct CommandEvidence {
 /// # Errors
 ///
 /// As [`record`]; also `InvalidInput` when a command observation is not
-/// of the source's head and tree or a plan cell, or its artifact bytes are
-/// not the ones it cites or do not bind to its cell and run.
+/// of the source's head and tree, or its artifact bytes are not the ones it
+/// cites or do not bind to its cell and run.
 pub async fn record_with_commands(
     request: &RecordingRequest,
     commands: &[CommandEvidence],
@@ -145,7 +153,8 @@ pub async fn record_with_commands(
 /// retry chains ([`RetryChain`]): each carried observation is attached as
 /// its stored record attached it, and its bytes become bundle members,
 /// instead of being read from the run root, which holds only this run's
-/// files. Capture binds the chains to the session's predecessors.
+/// files. A chain of a lint or check joins its cell's record beside the
+/// command that retries it. Capture binds the chains to the session's predecessors.
 ///
 /// # Errors
 ///
@@ -174,6 +183,9 @@ pub(crate) async fn record_carrying(
             source.tree.0
         )));
     }
+    let test = test_outcome(&parsed);
+    let PlannedCollection { bytes: collection, parsed, outside: mut outside_plan } =
+        planned_collection(&request.plan, request.collection.clone(), parsed)?;
 
     let mut carried_attachments: BTreeMap<&str, Vec<Attachment>> = BTreeMap::new();
     for chain in carried {
@@ -205,31 +217,17 @@ pub(crate) async fn record_carrying(
         blobs.extend(chain.blobs().iter().map(|(digest, bytes)| (digest.clone(), bytes.clone())));
     }
 
-    let mut by_cell: BTreeMap<CellKey, Vec<&Observation>> = BTreeMap::new();
-    for observation in parsed.observations() {
-        let cell = CellKey {
-            package: observation.package().to_owned(),
-            environment: parsed.environment().to_owned(),
-            gate: observation.gate().to_owned(),
-        };
-        by_cell.entry(cell).or_default().push(observation);
-    }
-
+    let by_cell = by_cell(&parsed);
     let mut descriptors = BTreeMap::new();
-    for cell in by_cell.keys() {
-        let Some(planned) = request.plan.cell(cell) else {
-            return Err(EvidenceError::InvalidInput(format!(
-                "the collection observes {}/{}/{}, which is not a cell of the plan",
-                cell.package, cell.environment, cell.gate
-            )));
-        };
+    for (cell, observations) in &by_cell {
+        let planned = planned_for(&request.plan, cell, observations).expect("the collection holds planned cells only");
         let found = input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await?;
         descriptors.insert(cell.clone(), found);
     }
     let staged = CollectionRecords {
         context: &request.context,
         scope: &request.scope,
-        collection: &request.collection,
+        collection: &collection,
         parsed: &parsed,
         attachments: &attachments,
     };
@@ -252,11 +250,9 @@ pub(crate) async fn record_carrying(
         by_command_cell.entry(cell).or_default().push(evidence);
     }
     for (cell, evidence) in &by_command_cell {
-        let Some(planned) = request.plan.cell(cell) else {
-            return Err(EvidenceError::InvalidInput(format!(
-                "a command observation is of {}/{}/{}, which is not a cell of the plan",
-                cell.package, cell.environment, cell.gate
-            )));
+        let Some(planned) = request.plan.satisfied_by(cell) else {
+            outside_plan.insert(cell.clone());
+            continue;
         };
         for inputs in input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await? {
             let keyed: Vec<&CommandEvidence> = evidence
@@ -265,7 +261,7 @@ pub(crate) async fn record_carrying(
                 .filter(|evidence| match &inputs {
                     InputDescriptor::Identity(identity) => &evidence.observation.body().gate_input_identity == identity,
                     InputDescriptor::Tree(_) => true,
-                    InputDescriptor::Narrowed { .. } => false,
+                    InputDescriptor::Narrowed { .. } | InputDescriptor::NarrowedIdentity { .. } => false,
                 })
                 .collect();
             if keyed.is_empty() {
@@ -292,9 +288,14 @@ pub(crate) async fn record_carrying(
                     cite(ReferenceKind::CommandCompletion, artifact, bytes);
                 }
             }
+            let retried: Vec<&RetryChain> = carried
+                .iter()
+                .filter(|chain| keyed.iter().any(|evidence| evidence.observation.body().retry_of.as_deref() == Some(chain.predecessor())))
+                .collect();
+            attachments.extend(retried.iter().flat_map(|chain| chain.attachments().iter().cloned()));
             let mut runs: BTreeMap<_, Vec<CommandObservation>> = BTreeMap::new();
-            for evidence in &keyed {
-                runs.entry(evidence.observation.body().run.clone()).or_default().push(evidence.observation.clone());
+            for observation in keyed.iter().map(|evidence| &evidence.observation).chain(retried.iter().flat_map(|chain| chain.commands())) {
+                runs.entry(observation.body().run.clone()).or_default().push(observation.clone());
             }
             let groups = runs
                 .into_values()
@@ -320,7 +321,74 @@ pub(crate) async fn record_carrying(
 
     let (manifest, members) = bundle_manifest(&staged, source, targets, records, command_blobs.into_iter().chain(blobs));
     let bundle = pending.stage(manifest, &members)?;
-    Ok(Recorded { bundle, test: test_outcome(&parsed) })
+    Ok(Recorded { bundle, test, outside_plan: outside_plan.into_iter().collect() })
+}
+
+/// The part of a collection its plan can place.
+pub(crate) struct PlannedCollection {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) parsed: ParsedCollection,
+    /// The cells whose observations were left out.
+    pub(crate) outside: BTreeSet<CellKey>,
+}
+
+/// `bytes` (parsed as `parsed`) without the observations of cells `plan`
+/// does not hold: the plan is what says which inputs a result proves, so
+/// there is no truthful key to store them under. The bytes are unchanged
+/// when every cell is planned.
+pub(crate) fn planned_collection(
+    plan: &Plan,
+    bytes: Vec<u8>,
+    parsed: ParsedCollection,
+) -> Result<PlannedCollection, EvidenceError> {
+    let mut outside = BTreeSet::new();
+    let mut left_out = BTreeSet::new();
+    for (cell, observations) in by_cell(&parsed) {
+        if planned_for(plan, &cell, &observations).is_none() {
+            left_out.extend(observations.iter().map(|observation| observation.id()));
+            outside.insert(cell);
+        }
+    }
+    if outside.is_empty() {
+        return Ok(PlannedCollection { bytes, parsed, outside });
+    }
+    let kept = parsed
+        .observations()
+        .iter()
+        .filter(|observation| !left_out.contains(observation.id()))
+        .map(|observation| Json::Object(observation.value().clone()))
+        .collect();
+    let mut document = parsed.value().clone();
+    document.insert("observations", Json::Array(kept));
+    let document = Json::Object(document);
+    let bytes = canonical(&document).into_bytes();
+    let parsed = ParsedCollection::from_value(document).map_err(|problems| {
+        let joined: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        EvidenceError::InvalidInput(format!("the collection's planned observations: {}", joined.join("; ")))
+    })?;
+    Ok(PlannedCollection { bytes, parsed, outside })
+}
+
+fn by_cell(parsed: &ParsedCollection) -> BTreeMap<CellKey, Vec<&Observation>> {
+    let mut by_cell: BTreeMap<CellKey, Vec<&Observation>> = BTreeMap::new();
+    for observation in parsed.observations() {
+        let cell = CellKey {
+            package: observation.package().to_owned(),
+            environment: parsed.environment().to_owned(),
+            gate: observation.gate().to_owned(),
+        };
+        by_cell.entry(cell).or_default().push(observation);
+    }
+    by_cell
+}
+
+/// The planned cell `observations` of `cell` are evidence of.
+fn planned_for<'a>(plan: &'a Plan, cell: &CellKey, observations: &[&Observation]) -> Option<&'a PlannedCell> {
+    // A run on an environment the plan has no cell for is evidence only
+    // of the narrowed cell it was asked to satisfy.
+    plan.satisfied_by(cell).filter(|planned| {
+        planned.cell == *cell || observations.iter().all(|observation| observation.test_filter() == planned.test_filter)
+    })
 }
 
 /// One publication attempt of `recorded` through `client`. Never fails: a
@@ -375,6 +443,11 @@ impl CollectionRecords<'_> {
                             !observation.cell().contains("test_filter")
                                 && observation.gate_input_identity() == Some(identity.as_str())
                         })
+                        .collect(),
+                    InputDescriptor::NarrowedIdentity { identity, .. } => observations
+                        .iter()
+                        .copied()
+                        .filter(|observation| observation.gate_input_identity() == Some(identity.as_str()))
                         .collect(),
                     _ => observations.clone(),
                 };

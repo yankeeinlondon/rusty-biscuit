@@ -78,7 +78,7 @@ pub enum ChangeRequestError {
         start: PathBuf,
         /// Sniff's discovery error.
         #[source]
-        source: SniffError,
+        source: Box<SniffError>,
     },
     /// A Git operation failed without a typed cause.
     #[error("could not read the repository at {}: git {operation} failed: {source}", root.display())]
@@ -126,7 +126,7 @@ pub enum ChangeRequestError {
         path: String,
         /// Sniff's object-read error.
         #[source]
-        source: SniffError,
+        source: Box<SniffError>,
     },
     /// An ignore file deciding a path's eligibility could not be compiled.
     #[error("could not read the ignore rules in '{path}': {message}")]
@@ -216,7 +216,7 @@ impl ChangedCheckout {
             Err(source) => {
                 return Err(ChangeRequestError::Discovery {
                     start: start.to_path_buf(),
-                    source,
+                    source: Box::new(source),
                 });
             }
         };

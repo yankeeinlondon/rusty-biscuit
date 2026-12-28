@@ -143,7 +143,15 @@ failed finishes a **failing** proof, which is kept like a passing one. When
 the capture cannot finish (for example the checkout changed), the envelope
 is still written, without a proof, and the reason is printed as a
 `::warning` annotation: the observation is never lost to its proof, though
-under a version-11 or version-13 plan a pass without one is unproved.
+under a reporting plan (version 11, 13, or 15) a pass without one is unproved.
+
+A cell of any test tier that the plan narrowed to some of its tests is emitted
+the same way. The job passes `--filter` with the cell's `test_filter` to
+`capture begin`, and the observation and proof carry that filter with the
+plan's `filter_kind`, so ingestion files the result under the narrowed cell's
+own key and it never stands for the whole tier. For example, a job that ran
+two of an L2 cell's tests stores under `narrowed-test-code/<filter
+digest>/tree-<tree>`; see [Object keys](input-identity.md#object-keys).
 
 A **companion-only** cell (a Bash-only row: cases, no Cargo) gets a
 [toolchain-free](contracts.md#attempt-proofs) attempt proof. It ran no Rust
@@ -225,7 +233,8 @@ and captures the guest's own clone, so its proof describes the machine that
 ran the tests. If the client cannot be set up, the producer falls back to
 the version 1 envelope. Every capture step is advisory: none can change a
 cell's verdict, and none holds a credential. The Git-note publisher
-(`hosted_observations.py publish`) reads only version 1, so proof mode is
+(`hosted_observations.py publish`, which no GitHub job runs; you can run it by
+hand) reads only version 1, so proof mode is
 for runs whose evidence authority is `r2`.
 
 A second input, the required boolean `evidence-writes`, is the scope job's
@@ -431,7 +440,7 @@ separates them:
 
 ```text
 observation-alpha-L1-ubuntu-latest: 2 of its 2 uploads are attributed to attempt 2; they cannot be told apart
-status-alpha-lint: the run lists it 2 times and an upload cannot be attributed to an attempt, so attempt 2's is unknown: an upload holds no binding.json
+status-alpha-lint-ubuntu-latest: the run lists it 2 times and an upload cannot be attributed to an attempt, so attempt 2's is unknown: an upload holds no binding.json
 ```
 
 An artifact listed once is read as before. A retained producer's single
@@ -478,10 +487,13 @@ rejected and the command is recorded without a proof.
 
 ### A trusted run's pristine selection
 
-A post-merge scope run can share the selection it calculated, so later
-planners with the same planning context reuse it (see
-[storage.md](storage.md#shared-selections)). The scope job uploads it as
-its own artifact, once per attempt: `ci-pristine-selection-<attempt>`
+`ci.yml` no longer uploads one: a commit's selection is
+[its stored list](storage.md#the-list-of-a-commit), which the pushing machine
+writes. Ingestion still accepts the artifact from older runs, as described here.
+
+Such a run shared the selection it calculated, so later planners with the same
+planning context reuse it (see [storage.md](storage.md#shared-selections)). It
+is one artifact per attempt: `ci-pristine-selection-<attempt>`
 (`hosted::PRISTINE_SELECTION_ARTIFACT` with the attempt appended), holding
 exactly two members:
 
@@ -490,13 +502,7 @@ exactly two members:
 | `selection-claim.json` (`PRISTINE_SELECTION_CLAIM`) | the `plan_selection_claim`: the planning context, the selection's digest and length, and the policy snapshot |
 | `selection.json` (`PRISTINE_SELECTION_MEMBER`) | the selection's canonical bytes, before reuse and bans are applied |
 
-`ci.yml`'s scope job uploads it for a `push` run on the R2 path whose
-activation allows writes, from `ci-planner resolve --claim-out` and the
-pristine `--plan-out` bytes. A re-check uploads none: it plans as the `push`
-event but runs as a `workflow_dispatch`, so its claim could not name the
-run's event. `evidence-ingest.yml` reports each published selection in its
-summary, and says so when its pinned client predates plan transport. After
-a run passes the checks above,
+After a run passes the checks above,
 `hosted ingest` reads the attempt's artifact with
 `plan_publication::collect_run_selection` and publishes it only when all of
 this holds:

@@ -1,6 +1,6 @@
 //! The evidence bucket, through the `evidence-client` library: the evidence
 //! authority and the activation decided with it, read once per push, and the
-//! in-process evaluation, recording, and publication the `r2` path makes.
+//! in-process evaluation, recording, and storing the `r2` path makes.
 //!
 //! The library is async; this is the one blocking facade around it, a
 //! current-thread runtime that lives for one push. The authority decides
@@ -16,9 +16,15 @@ use std::sync::Arc;
 
 use evidence_client::activation::{Activation, Capabilities, PinReading, decide};
 use evidence_client::migration::AuthorityReading;
-use evidence_client::pending::{PendingBundle, PendingStore};
-use evidence_client::recording::NativeFiles;
-use evidence_client::keys::CellKey;
+use evidence_client::git_inputs::ObjectId;
+use evidence_client::keys::{CellKey, Keys, Scope};
+use evidence_client::pending::{PendingBundle, PendingStore, store_directly};
+use evidence_client::plan_contract::PolicyDate;
+use evidence_client::plan_contract::transport::CommitPlan;
+use evidence_client::plan_publication::publish_commit_plan;
+use evidence_client::storage::plans::get_commit_plan;
+use evidence_client::qualification::Plan;
+use evidence_client::recording::{NativeFiles, RetryChain, recorded_failure_chain, tested_scope};
 use evidence_client::recording::capture::{self, ActualBuild, FinishRequest, Finished, LocalCommand, Session};
 use evidence_client::recording::staged::{self, ReceiptContext, ReceiptHost};
 use evidence_client::canonical::canonical;
@@ -48,6 +54,8 @@ pub(super) struct Bucket {
     /// `None` unless a usable store is configured; a `paused` push without
     /// one still records locally.
     store: EvidenceStore,
+    /// The bucket under this host's writer key, read on first use.
+    writer: Option<Arc<dyn ObjectStore>>,
     /// The developer checkout's objects, opened on first use.
     git: Option<Arc<dyn GitObjects>>,
 }
@@ -70,14 +78,14 @@ impl Bucket {
                 } else {
                     EvidenceStore::Unconfigured
                 };
-                Self { reading, activation, runtime: Some(runtime), store, git: None }
+                Self { reading, activation, runtime: Some(runtime), store, writer: None, git: None }
             }
             Err(error) => {
                 let reading = AuthorityReading::unavailable(
                     &context(), format!("the evidence client's runtime could not start: {error}"),
                 );
                 let activation = decide(reading.authority, &PinReading::Unread, &Capabilities::runtime());
-                Self { reading, activation, runtime: None, store: EvidenceStore::Unconfigured, git: None }
+                Self { reading, activation, runtime: None, store: EvidenceStore::Unconfigured, writer: None, git: None }
             }
         }
     }
@@ -149,18 +157,68 @@ impl Bucket {
             .block_on(capture::local_command(capture, &context(), git.as_ref(), cell, status, completion, argv, build))
     }
 
-    /// Submit the public proof named by the staged bundle.
-    pub(super) fn publish(
-        &self, session: &mut dyn PushSession, remote: &str, bundle: &PendingBundle,
-    ) -> Result<String, EvidenceError> {
-        session.submit_evidence(self.runtime()?, remote, bundle)
+    /// The stored failure of `cell` at `head` that a run starting now replaces
+    /// (`recording::recorded_failure_chain`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn failure_chain(
+        &mut self, session: &mut dyn PushSession, scope: &Scope, plan: &Plan, cell: &CellKey, head: &ObjectId, tree: &ObjectId,
+        results: &[String],
+    ) -> Result<Option<RetryChain>, EvidenceError> {
+        let git = self.git(session)?;
+        let writer = self.writer(session)?;
+        self.runtime()?.block_on(recorded_failure_chain(
+            writer.as_ref(), git.as_ref(), &context(), scope, plan, cell, head, tree, results,
+        ))
     }
 
-    /// Submit a selection-only inbox submission.
-    pub(super) fn submit_selection(
-        &self, session: &mut dyn PushSession, remote: &str, submission: &super::SelectionSubmission,
-    ) -> Result<String, EvidenceError> {
-        session.submit_selection(self.runtime()?, remote, submission)
+    /// Stores every result of the staged bundle.
+    pub(super) fn publish(&mut self, session: &mut dyn PushSession, bundle: &PendingBundle) -> Result<(), EvidenceError> {
+        let writer = self.writer(session)?;
+        self.runtime()?.block_on(store_directly(&context(), writer.as_ref(), bundle)).map(|_| ())
+    }
+
+    /// The list of tests stored for `commit`, with its record.
+    pub(super) fn stored_list(
+        &mut self, session: &mut dyn PushSession, commit: gix::ObjectId,
+    ) -> Result<Option<(CommitPlan, Vec<u8>)>, EvidenceError> {
+        let writer = self.writer(session)?;
+        let commit = ObjectId(commit.to_string());
+        self.runtime()?.block_on(get_commit_plan(writer.as_ref(), &Keys::new(&context()), &commit))
+    }
+
+    /// Stores `plan` as the one list of tests of the commit it plans.
+    pub(super) fn store_list(
+        &mut self, session: &mut dyn PushSession, plan: &[u8], today: PolicyDate,
+    ) -> Result<CommitPlan, EvidenceError> {
+        let writer = self.writer(session)?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        self.runtime()?.block_on(publish_commit_plan(writer.as_ref(), &Keys::new(&context()), plan, today, now))
+    }
+
+    /// Whether this machine holds a key that stores results.
+    pub(super) fn require_writer(&mut self, session: &mut dyn PushSession) -> Result<(), EvidenceError> {
+        self.writer(session).map(|_| ())
+    }
+
+    /// The scope of results tested at `head`, a commit `main` reaches.
+    pub(super) fn main_scope(
+        &mut self, session: &mut dyn PushSession, head: gix::ObjectId, main: gix::ObjectId,
+    ) -> Result<Scope, EvidenceError> {
+        let git = self.git(session)?;
+        let (head, main) = (ObjectId(head.to_string()), ObjectId(main.to_string()));
+        self.runtime()?.block_on(tested_scope(&context(), git.as_ref(), &head, Some(&main), None)).map(|(scope, _)| scope)
+    }
+
+    fn writer(&mut self, session: &mut dyn PushSession) -> Result<Arc<dyn ObjectStore>, EvidenceError> {
+        if let Some(writer) = &self.writer {
+            return Ok(Arc::clone(writer));
+        }
+        let writer = {
+            let _entered = self.runtime()?.enter();
+            session.evidence_writer()?
+        };
+        self.writer = Some(Arc::clone(&writer));
+        Ok(writer)
     }
 
     fn runtime(&self) -> Result<&tokio::runtime::Runtime, EvidenceError> {

@@ -1,5 +1,9 @@
 //! `ci-push`: the pre-push hook's decision maker.
 //!
+//! Invoked as `ci-push --open-entries PLAN [--preview]` it runs what `main`
+//! still owes on this machine instead ([`repo_deps::ci_push::run_open_entries`];
+//! `scripts/ci/open-entries.sh` makes the plan).
+//!
 //! Invoked as `ci-push [<remote name> [<remote url>]]` with Git's ref-update
 //! lines on stdin. It reads the environment and the complete stdin, hands them
 //! to [`repo_deps::ci_push::run`], which reports as it goes, and exits with
@@ -10,7 +14,30 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use repo_deps::ci_push::{self, HostServices, PushRequest, process};
+use repo_deps::ci_push::{self, HostServices, OpenEntriesRequest, PushOutcome, PushRequest, process};
+
+/// The request of `--open-entries PLAN [--preview]`; `None` for a push.
+fn open_entries() -> Result<Option<OpenEntriesRequest>> {
+    let mut arguments = env::args_os().skip(1);
+    if arguments.next().is_none_or(|first| first != "--open-entries") {
+        return Ok(None);
+    }
+    let rest: Vec<_> = arguments.collect();
+    let (plan, preview) = match rest.as_slice() {
+        [plan] => (plan, false),
+        [plan, flag] if flag == "--preview" => (plan, true),
+        _ => bail!("usage: ci-push --open-entries PLAN [--preview]"),
+    };
+    let cwd = env::current_dir().context("cannot read the current directory")?;
+    Ok(Some(OpenEntriesRequest { cwd, plan: plan.into(), preview }))
+}
+
+fn decide() -> Result<PushOutcome> {
+    match open_entries()? {
+        Some(request) => ci_push::run_open_entries(request, &mut HostServices),
+        None => ci_push::run(request()?, &mut HostServices),
+    }
+}
 
 fn request() -> Result<PushRequest> {
     let mut arguments = env::args_os().skip(1);
@@ -48,11 +75,11 @@ fn main() -> ExitCode {
         eprintln!("Push blocked: cannot install the interruption handlers: {error}");
         return ExitCode::FAILURE;
     }
-    let outcome = request().and_then(|request| ci_push::run(request, &mut HostServices));
-    let code = match outcome {
+    let code = match decide() {
         Ok(outcome) => outcome.exit_code,
         Err(error) => {
-            eprintln!("Push blocked: {error:#}");
+            let stopped = if env::args_os().nth(1).is_some_and(|first| first == "--open-entries") { "open-entries" } else { "Push blocked" };
+            eprintln!("{stopped}: {error:#}");
             1
         }
     };

@@ -1003,7 +1003,10 @@ impl SchemaError {
             SchemaError::Aggregate { errors } => errors.first().and_then(SchemaError::grammar_fault),
             SchemaError::ReferencedSchema { source, .. } => source.grammar_fault(),
             SchemaError::SchemaDocument { source: Some(source), .. } => source.grammar_fault(),
-            SchemaError::TriggerMatch { rule: TriggerMatchRule::TypeExpression { fault }, .. } => fault.as_deref(),
+            SchemaError::TriggerMatch { rule, .. } => match &**rule {
+                TriggerMatchRule::TypeExpression { fault } => fault.as_deref(),
+                _ => None,
+            },
             SchemaError::CallableCatalog { fault, .. } => fault.grammar.as_deref(),
             _ => None,
         }
@@ -1111,7 +1114,7 @@ pub enum SchemaError {
     Unresolved {
         reference: String,
         #[source]
-        source: biscuit_file::FileReferenceError,
+        source: Box<biscuit_file::FileReferenceError>,
         /// The declaration that wrote `reference`, when one did
         /// ([`SchemaError::reference_site`]).
         site: Option<Box<SchemaReferenceSite>>,
@@ -1498,7 +1501,7 @@ pub enum SchemaError {
     /// the message. `field` is the trigger field the refusal is about,
     /// written from the envelope down (`match[1].group`), when it names one.
     #[error("invalid schema-trigger: {message}")]
-    TriggerMatch { message: String, span: Option<Range<usize>>, rule: TriggerMatchRule, field: Option<String> },
+    TriggerMatch { message: String, span: Option<Range<usize>>, rule: Box<TriggerMatchRule>, field: Option<String> },
 
     /// A YAML document's `kind` names a document kind whose definition
     /// cannot be selected: two definitions claim it, its definition failed,
@@ -1706,7 +1709,7 @@ pub enum SchemaError {
     /// JSON Schema; the lowered schema keeps no source position.
     #[error("the default of property `{path}` does not satisfy its definition (schema location `{pointer}`): {message}")]
     InvalidDefault {
-        path: crate::PropertyPath,
+        path: Box<crate::PropertyPath>,
         pointer: String,
         message: String,
         /// Each refusal `message` joins, in the order it reports them: the

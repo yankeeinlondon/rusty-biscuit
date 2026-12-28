@@ -30,7 +30,7 @@ pub use environments::{
 };
 pub use package::{
     just_sources, load_sidecars, missing_tier_sidecars, package_ci_policy, validate_archive_includes, validate_native_map,
-    validate_package_ci, validate_sidecars, validate_source_inputs,
+    validate_just_recipes, validate_package_ci, validate_sidecars, validate_source_inputs,
 };
 pub use suites::{companion_counts_problems, ownership_problems, validate_suite_registry};
 pub use toolchain::{lockfile_digest, package_area, release_eligible_packages, rust_channel};

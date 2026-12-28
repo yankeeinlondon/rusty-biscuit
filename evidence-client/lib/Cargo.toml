@@ -28,6 +28,8 @@ base64 = "0.22"
 # Atomically replace the owner-only authority cache on every supported OS.
 tempfile = "3"
 futures-core = "0.3"
+# `buffered`: bounded parallel bucket reads whose results keep request order.
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # `GixObjects`: committed trees, blobs, and ancestry for the gate-input
 # identity, read from the object database and never from a checkout. Pinned
 # with `sniff` and `repo-deps`; only object reads are needed, so `sha1`, plus

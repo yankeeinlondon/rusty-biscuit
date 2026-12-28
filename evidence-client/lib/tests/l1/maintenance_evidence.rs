@@ -395,7 +395,7 @@ fn lookups_key_maintenance_cells_by_their_shared_identity() {
     assert_eq!(descriptors, vec![InputDescriptor::Identity(expected), InputDescriptor::Tree(tree.clone())]);
     let narrowed = plan.cell(&key(MACOS, "L1")).expect("planned").clone();
     let descriptors = ready(input_descriptors(&history.repo, &plan, &narrowed, &base, &tree)).expect("reads");
-    assert_eq!(descriptors, vec![InputDescriptor::narrowed(FILTER, tree)]);
+    assert_eq!(descriptors, vec![InputDescriptor::narrowed(&crate::common::test_input(FILTER), tree)]);
 }
 
 // --- The recorder -------------------------------------------------------------
@@ -885,7 +885,7 @@ fn lint_decision(history: &History, observed_at: &ObjectId, head: &ObjectId, pol
             companions: vec![Companion { name: "sweep".to_owned(), identity: planned.companions[0].identity.clone() }],
         },
         outcome: "pass".to_owned(),
-        status: artifact("status-repo-deps-lint/status.json", STATUS),
+        status: artifact("status-repo-deps-lint-ubuntu-latest/status.json", STATUS),
         completion: Some(artifact("completion-repo-deps-lint-ubuntu-latest/completion.json", &completion_record(observed_at))),
         retry_of: None,
     };
@@ -921,9 +921,11 @@ fn release_readiness_reuses_a_syntax_lint_only_under_its_identity_and_scheduling
     assert_ne!(refused[0], "state: Accepted");
     assert!(has_code(&refused, "gate-inputs-changed"), "{refused:?}");
 
+    // Scheduling credits a lint's Clippy, never its syntax checks, and only
+    // with a captured run, which this record has none of.
     let scheduled = lint_decision(&history, &base, &base, CommandPolicy::Scheduling);
     assert_ne!(scheduled[0], "state: Accepted");
-    assert!(has_code(&scheduled, "not-reusable"), "{scheduled:?}");
+    assert!(has_code(&scheduled, "execution-unproved"), "{scheduled:?}");
 }
 
 // --- Hosted envelopes ------------------------------------------------------------

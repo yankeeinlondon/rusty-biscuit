@@ -22,7 +22,7 @@ use ci_planner::doc::{Json, Object, ObjectExt, compact, identity};
 use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
 use ci_planner::request::{ArgumentInputs, Request, Surface, parse_legacy_argv};
 use evidence_client::canonical::load_strict;
-use evidence_client::plan_contract::{PREDECESSOR_PLAN_SCHEMA_VERSION, PolicyDate, canonical_plan};
+use evidence_client::plan_contract::{EARLIER_PLAN_SCHEMA_VERSION, PolicyDate, canonical_plan};
 
 const CASE_LIMIT: usize = 64 * 1024 * 1024;
 const BUILD_KEY_ARGV: [&str; 2] = ["{ci-build}", "key"];
@@ -43,7 +43,6 @@ macro_rules! corpus {
 }
 
 corpus! {
-    a816f1447_proven_push => "a816f1447-proven-push",
     a816f1447_unproven_push => "a816f1447-unproven-push",
     apply_hook_evidence => "apply-hook-evidence",
     dispatch_full => "dispatch-full",
@@ -54,7 +53,6 @@ corpus! {
     pr_darkmatter_ci => "pr-darkmatter-ci",
     pr_docs_hook => "pr-docs-hook",
     pr_feature_resolved => "pr-feature-resolved",
-    push_darkmatter_proven => "push-darkmatter-proven",
     push_tooling => "push-tooling",
     refuse_environment_without_all => "refuse-environment-without-all",
     refuse_malformed_anchors => "refuse-malformed-anchors",
@@ -147,17 +145,17 @@ fn the_replay_answers_from_its_case_and_reports_everything_else() {
 
 #[test]
 fn the_retired_suite_amendment_removes_only_the_retired_suites() {
-    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_affected_scope.py"},{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_build_key.py","test_seed.py"]}]}
+    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_affected_scope.py"},{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_build_key.py","test_schema.py"]}]}
 "#;
-    let actual = br#"{"cells":[{"package":"repo-deps","contract":"c","companions":[{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_seed.py"]}]}
+    let actual = br#"{"cells":[{"package":"repo-deps","contract":"c","companions":[{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_schema.py"]}]}
 "#;
     let (frozen, actual) = comparable(frozen.to_vec(), actual.to_vec());
     assert_eq!(frozen, actual);
     assert_eq!(
         String::from_utf8(frozen).expect("text"),
-        "{\"cells\":[{\"package\":\"repo-deps\",\"companions\":[{\"name\":\"test_ci_local.py\"}]},{\"package\":\"sniff\",\"contract\":\"b\"}],\"packages\":[{\"companion_suites\":[\"test_seed.py\"]}]}\n"
+        "{\"cells\":[{\"package\":\"repo-deps\",\"companions\":[{\"name\":\"test_ci_local.py\"}]},{\"package\":\"sniff\",\"contract\":\"b\"}],\"packages\":[{\"companion_suites\":[\"test_schema.py\"]}]}\n"
     );
-    // A frozen document naming neither suite is compared byte for byte.
+    // A frozen document naming no retired suite is compared byte for byte.
     let untouched = br#"{"cells":[{"package":"repo-deps","contract":"a"}]}"#.to_vec();
     assert_eq!(comparable(untouched.clone(), b"other".to_vec()), (untouched, b"other".to_vec()));
     let manifest = b"companion-suites = [\n    \"distribution\",\n    \"test_affected_scope.py\",\n    \"test_build_key.py\",\n]\n".to_vec();
@@ -167,7 +165,7 @@ fn the_retired_suite_amendment_removes_only_the_retired_suites() {
 #[test]
 fn the_later_suite_amendment_claims_each_later_suite_once_and_strips_it_from_the_comparison() {
     let mut metadata = load(
-        br#"{"packages":[{"name":"repo-deps","metadata":{"ci":{"tests":{"companion-suites":["test_seed.py","test_diff_scope.py"]}}}},{"name":"sniff","metadata":null}]}"#,
+        br#"{"packages":[{"name":"repo-deps","metadata":{"ci":{"tests":{"companion-suites":["test_schema.py","test_diff_scope.py"]}}}},{"name":"sniff","metadata":null}]}"#,
     );
     with_later_claims(&mut metadata);
     let claims = metadata.as_object().and_then(|root| root.array_of("packages")).and_then(|packages| packages[0].as_object())
@@ -176,11 +174,11 @@ fn the_later_suite_amendment_claims_each_later_suite_once_and_strips_it_from_the
     let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
     assert_eq!(claims.iter().filter(|claim| **claim == "test_diff_scope.py").count(), 1);
     assert!(LATER_COMPANION_SUITES.iter().all(|suite| claims.contains(suite)), "{claims:?}");
-    assert_eq!(claims[0], "test_seed.py");
+    assert_eq!(claims[0], "test_schema.py");
 
-    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_seed.py"}]}]}
+    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_schema.py"}]}]}
 "#;
-    let actual = br#"{"cells":[{"package":"repo-deps","contract":"b","companions":[{"name":"test_diff_scope.py"},{"name":"test_seed.py"}]}]}
+    let actual = br#"{"cells":[{"package":"repo-deps","contract":"b","companions":[{"name":"test_diff_scope.py"},{"name":"test_schema.py"}]}]}
 "#;
     let (frozen, actual) = comparable(frozen.to_vec(), actual.to_vec());
     assert_eq!(frozen, actual);
@@ -451,14 +449,14 @@ impl Replay {
 }
 
 /// The corpus was frozen while the planner's default generation was
-/// [`PREDECESSOR_PLAN_SCHEMA_VERSION`], so a selection that names none
+/// [`EARLIER_PLAN_SCHEMA_VERSION`], so a selection that names none
 /// replays under that generation: the frozen plans carry no maintenance
 /// shape, so they are exactly what that generation still writes. A carried
 /// plan already fixes its own generation, and an explicit
 /// `--plan-generation` is replayed as given.
 fn frozen_default_generation(request: &mut Request) {
     if let Request::Select(request) = request {
-        request.plan_generation.get_or_insert(PREDECESSOR_PLAN_SCHEMA_VERSION);
+        request.plan_generation.get_or_insert(EARLIER_PLAN_SCHEMA_VERSION);
     }
 }
 
@@ -470,12 +468,13 @@ fn frozen_default_generation(request: &mut Request) {
 const RELEASE_ALLOWLIST_AMENDMENT: &str = "\n[[package]]\nname = \"ci-planner-cli\"\nrelease = true\n";
 
 /// Companion suites the frozen `scripts/Cargo.toml` still declares that were
-/// deleted with the Python planner. The compiled suite registry no longer has
+/// deleted since. The compiled suite registry no longer has
 /// them, so the planner would refuse every frozen manifest. The replay strips
-/// both names from the frozen manifest and metadata, and from the frozen plan
+/// these names from the frozen manifest and metadata, and from the frozen plan
 /// and stdout, where they appear only as `repo-deps`'s companion records; every
 /// other byte of a case is still compared.
-const RETIRED_COMPANION_SUITES: [&str; 2] = ["test_affected_scope.py", "test_build_key.py"];
+const RETIRED_COMPANION_SUITES: [&str; 4] =
+    ["test_affected_scope.py", "test_build_key.py", "test_reuse_validation.py", "test_seed.py"];
 
 /// `repo-deps` companions registered after the earliest case was frozen.
 /// Planning refuses a snapshot whose present owner leaves a registered
@@ -483,7 +482,7 @@ const RETIRED_COMPANION_SUITES: [&str; 2] = ["test_affected_scope.py", "test_bui
 /// lacks, explicitly, and strips them from the plan and stdout it compares,
 /// as it strips the retired suites. A newly registered `repo-deps` companion
 /// joins this list.
-const LATER_COMPANION_SUITES: [&str; 11] = [
+const LATER_COMPANION_SUITES: [&str; 13] = [
     "test_artifact_binding.py",
     "test_artifact_dirs.py",
     "test_ci_planner_launcher.py",
@@ -491,10 +490,12 @@ const LATER_COMPANION_SUITES: [&str; 11] = [
     "test_diff_scope.py",
     "test_evidence_cutover.py",
     "test_evidence_retirement.py",
+    "test_open_entries.py",
     "test_permission_scope.py",
     "test_post_merge_report.py",
     "test_release_path.py",
     "test_setup_ci_planner.py",
+    "test_start_list.py",
 ];
 
 fn is_retired_suite(value: &Json) -> bool {

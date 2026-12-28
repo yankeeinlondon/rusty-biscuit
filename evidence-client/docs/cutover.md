@@ -47,10 +47,23 @@ Rust callers can inject a `MainAuthority` into
 `evidence_client::migration::read_authority`. Python and shell callers can
 run `scripts/ci/evidence_client.py authority` for the selected word.
 
+### What CI does under `notes`
+
+- **A pull request** selects its own tests, and reuses the results the pushing
+  machine recorded in Git notes.
+- **A merge**, and a manual re-check of `main`, starts no test and fails. Only
+  the stored lists under `r2` say what `main` still owes
+  ([open work](open-work.md)). `gh workflow run ci.yml -f mode=full` still
+  tests everything.
+- **No GitHub job writes notes.** The pre-push hook and rig legs do.
+
+The committed authority is `r2`. The remaining Git-note code is still to be
+removed (**planned**).
+
 ## Activate the attempt-proof generations
 
 Moving to R2 does not by itself change what producers write. Until
-canonical main enables more, the planner writes resolved-plan 10, captures
+canonical main enables more, the planner writes resolved-plan 14, captures
 write version-1 cell records, and hosted jobs write version-1 envelopes.
 Readers already accept both generations, so a mixed deployment, where some
 hosts write the old generation and some the new, reads correctly. The
@@ -66,7 +79,7 @@ same main commit:
 
 - the authority (above) is `r2`;
 - the committed pin, `.github/ci/evidence-client-pin.json`, carries a
-  compatibility document that advertises `resolved-plan` 13 under `existing`,
+  compatibility document that advertises `resolved-plan` 15 under `existing`,
   and `cell_record` 2, `attempt_proof` 1, `inbox_submission` 2, and
   `hosted_observation_envelope` 2 under `introduced`.
 
@@ -79,7 +92,8 @@ client matches the pin, so no other switch exists.
 flowchart TD
     A{Authority is r2?} -->|notes or paused| L[legacy]
     A -->|r2| P{Pin on main}
-    P -->|absent, or not read from main| L
+    P -->|absent| T
+    P -->|not read from main| L
     P -->|unreadable or malformed| R[refused]
     P -->|read| C{Pin advertises every required generation?}
     C -->|no| L
@@ -96,6 +110,10 @@ flowchart TD
 
 Some cases a reader will meet:
 
+- **While main commits no pin**, every client is built from the checkout it
+  serves, so there is no older installed client to wait for: a client that
+  advertises the generations is `active` (`pin-absent`), and one that does not
+  is `refused`.
 - **Before the pin advertises the generations**, a client that can read and
   write them stays `legacy` (`pin-not-capable`). Building a candidate
   branch changes only the client's own table, never main's pin, so a
@@ -115,8 +133,8 @@ Some cases a reader will meet:
   authority separately refuses reuse and publication, as it always does.
 - **A launcher whose client cannot answer** (it predates the command, fails,
   or prints an invalid decision) reads that as `refused`
-  (`client-unavailable`) once main commits a pin, and as `legacy` only where
-  the rule needs no client; see the [launcher](cli.md#launchers).
+  (`client-unavailable`) under `r2`, with or without a pin, and as `legacy`
+  only where the rule needs no client; see the [launcher](cli.md#launchers).
 
 Rust callers use `evidence_client::activation::read_activation` with an
 injected `MainAuthority`, or `github_activation` with the process
@@ -234,6 +252,7 @@ flowchart TD
 | Note generation | Becomes |
 | --- | --- |
 | version 3 collection | one bundle per note; every observation keeps its ID and canonical bytes |
+| version 4 collection | the version-3 collection inside it, exactly as if the note held only that; its lint and check records (`commands`) are not imported or journaled |
 | version 2 receipt | adapted to a collection exactly once; the adapted observations are journaled and never re-adapted (see below for a cell whose report is gone) |
 | version 1 receipt | the note's bytes, unchanged, as `rb/legacy/<environment>/<tree>.json` (an exact-tree record) |
 
@@ -349,13 +368,14 @@ evidence-client export-notes --repo /tmp/rollback --output json
 An existing version-3 note on the commit is extended, never replaced; an
 export that adds nothing is `unchanged`. A note is `skipped` (exit 1) when
 the target does not hold the commit, the existing note is not a version-3
-collection or is another environment's, or an observation ID already in
+collection (a version-4 note is left alone, so its lint and check records
+survive) or is another environment's, or an observation ID already in
 the note has different content. Without a journal there is nothing to roll
 back (exit 7).
 
 Under `notes` (and `paused`) the CI planner's shared selections are neither
-looked up nor published: the pre-push hook withholds its selection
-submission and CI's scope job calculates every selection. The lookup records
+looked up nor published: the pre-push hook stores no list of tests and CI's
+scope job calculates every selection. The lookup records
 already in the bucket stay as they are, and a later lookup under `r2` can
 still find one whose planning context matches
 ([plan transport](plan-transport.md)).

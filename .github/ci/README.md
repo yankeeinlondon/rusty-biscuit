@@ -26,7 +26,7 @@ An unchanged direct reverse dependent is reported in the plan's
 `reverse_dependencies` and selected nowhere — no area, no job, no result cell.
 It used to receive a compile-check entry, which presented an untested area as a
 green top-level result (PR #76). Its seam is compiled instead inside the
-changed package's own `ubuntu-latest` check cell (Open Question 1, ruled
+changed package's own check cell on each environment with a toolchain (Open Question 1, ruled
 Option B 2026-09-12): the changed package's record carries `dependent_seam`
 — the sorted dependent names and one explicit `cargo check` argument string —
 and a failure lands on the changed package's area.
@@ -43,20 +43,16 @@ and a newer request replaces the pending one.
   run starts and records it in `ci-admission-<attempt>` before anything else
   is read. That admitted head, not the pushed commit, is what the run tests.
   A re-check dispatched on another ref fails admission; `mode: full` is the
-  way to validate any other revision, in full and without reuse.
-- **Planning.** No push's own diff is used. Each environment is planned from
-  its coverage anchor to the admitted head (`evidence-client anchors read
-  --event push`, after `promote` has recovered recent runs and promoted merged
-  pull requests' evidence), so the changes of a replaced or cancelled request
-  are planned by the run that follows it. Without readable R2 anchors every
-  environment is planned in full, with a coded reason (`api-failure`,
-  `policy-uncertified`), and the per-cell evidence verifier still credits
-  whatever qualifies.
-- **Known failures.** A cell whose newest qualifying evidence for the same
-  inputs is a failure (the verifier's typed `blocking_evidence`, passed to the
-  planner as `--blocking-evidence`) is planned as a `known-failure` cell: not
-  executed again, rolled up as `FAIL` by its area's audit, and enough to keep
-  its environment uncertified. Every other unproved cell still runs.
+  way to validate any other revision, in full (Linux, Windows, WSL2) and
+  without reuse.
+- **What starts.** Under the `r2` evidence authority, `scope` starts the entries of every landed list
+  that no stored pass closes (`scripts/ci/start-list.sh push`, after `promote`
+  ran `evidence-client open-work advance`), so what a replaced, cancelled, or
+  failed run left open is started by the run that follows it. A missing list
+  fails the run and starts nothing. See
+  [what main still owes](../../evidence-client/docs/open-work.md). Under
+  `notes`, today's authority, no stored list says what is owed, so a scoped
+  request starts nothing and fails; only `mode: full` runs.
 - **Record.** The advisory `post-merge-record` job writes the attempt's
   observed run record, `ci-post-merge-record-<attempt>` (kind
   `ci_post_merge_record`), even when the run failed; it is outside `ci-gate`.
@@ -66,33 +62,28 @@ and a newer request replaces the pending one.
   by rerunning the admission job, and only under the same condition; a pull
   request or a `mode: full` dispatch reruns its failed jobs instead.
 - **Certification.** `ci-gate`'s conclusion is never proof. Under the `r2`
-  authority, `evidence-ingest.yml`'s `certify` job evaluates the attempt
-  after ingestion (`evidence-client anchors certify --run-id ID --attempt N`)
-  and advances each environment's anchor independently; a cancelled attempt
-  advances none, and the Git-note path certifies nothing. See
+  authority, `evidence-ingest.yml`'s `certify` job validates the attempt
+  after ingestion (`evidence-client anchors certify --run-id ID --attempt N`),
+  which the release step needs. A plan of open work advances no anchor. See
   [evidence ingestion and post-merge CI](../../docs/cicd/evidence-ingestion.md).
 
 Request and recover these runs from the command line:
 
 ```sh
 gh workflow run ci.yml --ref main -f mode=recheck   # scoped re-check of main's tip
-gh workflow run ci.yml --ref <ref> -f mode=full     # full workspace, every environment, no reuse
-just ci-seed --os all                               # prove Windows and WSL2 Level 1 on the rigs first
+gh workflow run ci.yml --ref <ref> -f mode=full     # full workspace on Linux, Windows, WSL2, no reuse
+just store-list                                     # store the list of a commit that has none
+just ci-seed                                        # run main's open entries on this machine first
 ```
 
 A replaced pending request never runs and is never a pass; the next push or
-re-check plans its changes from the anchors. When a run ended unproved and
+re-check starts what it left open. When a run ended unproved and
 nothing retried it, dispatch a re-check. The walkthrough is in
 [the post-merge queue](../../docs/topics/ci-cd.md#the-post-merge-queue).
 
-On the Git-note path (`notes`), a push plans Windows, WSL2, and Linux in full
-because nothing certifies an anchor there. It leaves Linux out when the merged
-pull request's newest run succeeded on the identical tree and base
-(`reuse_validation.py check`) and the previous merge's own run finished; a
-replaced or cancelled one, or any error, keeps Linux in. Re-checks, full
-dispatches, and the `r2` path never take this shortcut: `promote` already
-reuses the pull request's results cell by cell there. A published selection
-is looked up for ordinary pull requests only.
+`just ci-seed` needs the `r2` authority, a clean checkout of a commit on
+`origin/main`, and this machine's writer key; `--plan` previews. See
+[run main's open entries](../../docs/topics/ci-cd.md#run-mains-open-entries-on-this-machine).
 
 Validate this boundary with `actionlint .github/workflows/ci.yml` and the
 `ci_workflow_contracts` nextest suite, which `test-toolkit` owns and runs in
@@ -100,13 +91,13 @@ its own cell.
 
 ## `ci.yml`'s jobs
 
-`ci.yml` defines exactly 13 top-level jobs, and a contract test
+`ci.yml` defines exactly 12 top-level jobs, and a contract test
 (`ci_defines_exactly_the_surviving_top_level_jobs`) pins the set:
 
 | job | blocks the merge? | what it is for |
 |---|---|---|
 | `validation` | yes | admits the request (`Admit CI request`): its mode, and on a `main` push or re-check the tested head, `main`'s tip when the run starts; a re-check of another ref, or a retry whose admitted head is no longer `main`'s tip, fails here and nothing is planned |
-| `scope` | yes | sources the resolved plan — a matching published selection or one selection run — and publishes it |
+| `scope` | yes | chooses the tests to start: the entries of the stored list (pull request) or the open entries of the lists that landed (push, re-check); selects from the checkout only for `mode: full` and under `notes`. Publishes the resulting plan |
 | `preflight` | yes | bootstrap prerequisites only, per selected OS. Runs no test suite |
 | `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when its owner row selects it (an owner may run the guard alone) |
 | `area-ci` | yes | one caller identity per selected package area; every package gate lives under it |
@@ -114,8 +105,7 @@ its own cell.
 | `permission-scope` | yes | reports whether the change may widen the repository's committed permissions, using only the base commit's trusted code, as one pull-request comment when it may; compiles the checker only when a permission input changed, and fails only when the checker errors |
 | `ci-gate` | yes — **the required check** | a policy-free fold of the seven above |
 | `release-guard` | yes, for Release PRs | reports the verified release comparison from the resolved plan |
-| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or re-check run plans; holds the writer credential through the `evidence-operator` environment |
-| `publish-observations` | no | Git-note path only: publishes finished post-merge and re-check cells' observations; failure still fails the run |
+| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or re-check run starts, and records what the landed lists no longer owe; holds the writer credential through the `evidence-operator` environment |
 | `ci-reporting` | no (`continue-on-error: true`) | renders one reader-facing report of the run |
 | `post-merge-record` | no (`continue-on-error: true`) | push and re-check only: writes the attempt's observed run record, `ci-post-merge-record-<attempt>` (`post_merge_report.py record write`) |
 
@@ -143,12 +133,13 @@ output read before matrix expansion — `preflight_os != '[]'` and
 resolves both to `skipped` immediately after `scope`, which is a decision rather
 than a property of GitHub's empty-matrix handling.
 
-`scope` reads the evidence client's activation decision once, before it plans,
+`scope` reads the evidence client's activation decision once, before it starts anything,
 against `main`'s committed client pin. Its outputs `plan_generation`,
 `evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
-`activation_reason` carry that one answer: generation 13 is passed to the
+`activation_reason` carry that one answer: generation 15 is asked of the
 planner and the overlay only when the decision is
-`active`; `evidence_proof` becomes every producer's `evidence-proof` input
+`active`, and 14 otherwise
+(`scripts/ci/plan-generation.sh` asks an older pinned planner for 13 or 12); `evidence_proof` becomes every producer's `evidence-proof` input
 through `area-ci`; `evidence_writes` becomes every producer's required
 `evidence-writes` input, and when it is not `true` the scope job also uploads
 `ci-evidence-writes-refused`, which makes ingestion refuse the run; and a
@@ -157,6 +148,10 @@ evidence advisory, a separate best-effort step uploads it as
 `ci-evidence-advisory`; otherwise `advisory_unavailable` names why. See
 [which evidence generations a run uses](../../docs/topics/ci-cd.md#which-evidence-generations-a-run-uses).
 
+On a pull request, two last best-effort steps search for the tests a shipped
+change reaches and upload the answer as `ci-candidate-selection`. They run
+after the plan is uploaded, so they cannot change it.
+
 ### `ci-reporting`
 
 Advisory, `if: always()`, `continue-on-error: true`, and `needs` the whole run
@@ -164,9 +159,8 @@ including `ci-gate` — so the report is written after the decision it declines 
 make. It never claims mergeability; `ci-gate` alone does that. It applies no
 baseline, accepted-gap, missing-cell, or merge policy.
 
-It has two modes, selected from its `needs` results. No run is reported as a
-reused pull-request validation: a push always plans and reports its own work,
-even when its pull request's run lets it leave Linux out.
+It has two modes, selected from its `needs` results. A push reports the entries
+it started, not the pull request's results that closed the others.
 
 1. **Successful scope** — it downloads the resolved plan and this run's
    `ci-results-<slug>` area slices and renders them through
@@ -180,12 +174,13 @@ even when its pull request's run lets it leave Linux out.
 
 Mode 1 renders the plan's change inventory, the direct and reverse dependency
 sets, per-environment test counts and durations including machine-recorded
-companion counts, the Linux-only `ci` lint command duration explicitly labeled
+companion counts, the lint command durations explicitly labeled
 as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
-as `0`. There is no `cicd` origin, and `check` and `lint` remain CI-origin.
+as `0`. There is no `cicd` origin. A lint cell whose Clippy already passed
+reads `lint satisfied by ubuntu-latest (local); only the cell's checks ran in CI`.
 
-With a reporting-generation plan (version 13, or its predecessor 11), Mode 1 also renders the scope job's
+With a reporting-generation plan (version 15, or its predecessors 13 and 11), Mode 1 also renders the scope job's
 `ci-evidence-advisory` artifact through `ci-rollup summarize
 --evidence-advisory`: per reporting environment the required count and the
 verifier's six outcome counts, each evidence source's availability, the
@@ -197,6 +192,12 @@ reports now (`pull-requests: read`, its only permission beyond
 artifact renders as unavailable with the scope job's reason code (or
 `artifact-missing`) and leaves the rest of the report intact. See
 [Evidence coverage in the run report](../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report).
+
+On a pull request, Mode 1 also lists the test selections proposed in the
+`ci-candidate-selection` artifact, whatever this run's results are, and compares
+them with the tests that failed. It labels the misses reviewed in
+[`candidate-misses.toml`](candidate-misses.toml), which nothing else reads.
+See [Candidate selections](../../ci-planner/docs/operations.md#candidate-selections).
 
 Because every area uploads its result slice under `always()`, an area whose
 cells were all reused still produces one; a missing slice means that area never
@@ -227,7 +228,7 @@ the package for. A package owning a changed source file carries `lint` and
 `test` always, and `check` when it declares example or bench targets or has
 unchanged direct reverse dependents to compile: the L1 build already compiles
 the library, binary, and test targets, so a separate compile job is scheduled
-on `ubuntu-latest` only, for the kinds no test gate produces and for the
+on each environment with a toolchain, for the kinds no test gate produces and for the
 dependents' seam. Unchanged reverse dependents, their dependencies, and
 transitive reverse dependencies are not selected. Documentation, manifests, lockfiles, Just recipes, workflows,
 and other CI configuration select no package jobs; CI's own suites run in their
@@ -235,14 +236,15 @@ owning packages' cells (see [CI's own tooling](#cis-own-tooling)). Only an expli
 selects every package.
 
 The one exception is a file compiled code reads: embedded into shipped code it
-is that package's source, and read by a test it schedules one narrowed
-`{package, ubuntu-latest, L1}` cell, which an exact-tree local run from any host
-may satisfy. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md).
+is that package's source, and read by a test it schedules one narrowed L1 cell
+on each environment, which an exact-tree local run on that environment may
+satisfy. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md).
 
 A registered maintenance script works the other way round: it is not its
 directory owner's source, so a change to `scripts/sweep.sh` plans only the
 sweep's Bash checks, as checks-only (`companions_only`) `repo-deps` cells with
-no build, Clippy, or nextest, and the owner's Rust work is not selected. See
+no build, Clippy, or nextest, and the owner's Rust work is not selected. A change
+to `scripts/sync-recipe.sh` plans only its syntax check. See
 [registered maintenance scripts](../../docs/cicd/test-inputs.md#registered-maintenance-scripts).
 
 Source classification is path based: `build.rs` and package-owned files with a
@@ -275,23 +277,13 @@ selection to `rb/plans/sha256/{digest}`, and a lookup record at
 `rb/plans/context/sha256/{context-digest}.json` names it for one complete
 planning context.
 
-On a pull request under `r2` with evidence credit, CI's scope job prepares
-the planning context (`ci-planner context`), collects published candidates
-(`evidence-client plan candidates`), and runs `ci-planner resolve`, which
-reuses a candidate's exact bytes on a hit and otherwise calculates, naming
-the miss. It materializes the pinned Rust toolchain (`rustup show`) only when
-there is no candidate. Both planner commands share and publish only when the
-checkout is the clean committed tree of the planned head; the job's own
-scratch files at the repository root (`context.json`, the
-`planner-trusted/` checkout) do not count, and anything else makes the
-request a worktree preview
-([A checkout that is not its commit](../../ci-planner/docs/plan-reuse.md#a-checkout-that-is-not-its-commit)). Any miss, including a conflict marker at
-`rb/plans/conflicts/sha256/{context-digest}.json`, costs a calculation and
-never removes work. A pull request labeled `ci:all-os` plans every
-environment, so its planning context differs and no hook selection stands in
-for it; `workflow_dispatch` never looks one up. However the scope was
-sourced, `evidence-client verify` checks current evidence for every selected
-cell and `ci-planner apply --verification` applies its decisions to the
+On a pull request under `r2`, CI's scope job reads the list stored for the
+head commit (`evidence-client plan fetch`) and starts its Linux and macOS
+entries with `ci-planner start` (`scripts/ci/start-list.sh pull_request`). It
+selects nothing, and a commit with no list fails the job, naming
+`just store-list`. A pull request labeled `ci:all-os` starts every system's
+entries. With evidence credit, `evidence-client verify` checks the results of
+every started cell and `ci-planner apply --verification` applies its decisions to the
 selection. Only a cell's execution, origin, state, and evidence, plus the
 fields derived from them (`accepted_evidence`, `evidence_rejections`,
 `prohibited_cells`, `job_estimate`, `change_class`, `preflight_os`,
@@ -307,10 +299,10 @@ The **validation receipt** is what a host measured. The pre-push hook runs
 lint plus L1 and hostable L2 for source-changed packages. On a clean outgoing
 `HEAD` with no `RUSTY_BISCUIT_PRE_PUSH_AREAS` override it runs them FROM the
 reviewed plan above (`just ci-local --plan-in`, handed over as
-`BISCUIT_CI_PLAN_IN`): the planner does not run again, an L1/L2 cell that
-qualifying prior *passing* evidence already covers is skipped, a cell whose
-newest prior evidence is a failure is rerun (ruling D2), and lint runs as
-always. A dirty checkout or an override replans from the working tree for
+`BISCUIT_CI_PLAN_IN`): the planner does not run again, and only this
+environment's lint, check, L1, and L2 cells run. A cell that qualifying prior
+*passing* evidence already covers is skipped, and one whose newest prior
+evidence is a failure is rerun (ruling D2). A dirty checkout or an override replans from the working tree for
 wider feedback and publishes nothing. It uses `sniff os --json` to identify macOS, Linux, native Windows,
 or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt** under
 `refs/notes/ci-local/<environment>`: schema version 2, carrying the reviewed
@@ -343,8 +335,10 @@ recorded `partial` — published, and refused for reuse — unless a backend it
 required actually drove a test: an absent backend makes a Level 2 suite *skip*,
 and nextest prints PASS in about 0.02 s, which is indistinguishable from
 evidence unless the proof is read. The receipt covers
-L1, L2, and browser only: `lint` and `check` stage no report and are always
-CI-origin, and an environment needed by a companion suite is retained even if
+L1, L2, and browser only: `lint` and `check` stage no report. The hook records
+its lints beside the receipt instead, and a passing one can satisfy the lint
+cell of the same environment ([a lint you already ran](../../docs/cicd/evidence.md#a-lint-you-already-ran)).
+An environment needed by a companion suite is retained even if
 that duplicates its Rust L1 run. Manual full-scope runs ignore local receipts.
 
 `local_evidence.py verify --cells` reads **every** note on every environment's
@@ -366,12 +360,13 @@ maintenance checks stays reusable, from evidence of its own environment only. An
 is satisfied only by the package's passing L1 on the same environment.
 
 A receipt from an **older head** is accepted only when the cell's *gate-input
-identity* is unchanged: the `git ls-tree` entries of the tested package's build
-closure (dev-dependencies included) plus that gate's global inputs, plus the
-Just recipes the gate's CI entry recipes reach — compared by recipe, with the
-same closure that decides selection, so an edit to a recipe CI never runs
-invalidates nothing. Both trees are present locally, so the comparison is
-made rather than read out of the receipt. `schema_version: 1` notes predate per-cell outcomes; they are accepted
+identity* is unchanged: the committed files its package's build compiles
+(another package's own tests are left out), that gate's global inputs, and
+what its Just recipes run, so an edit to a recipe CI never runs invalidates
+nothing ([input identity](../../evidence-client/docs/input-identity.md)). Both
+trees are present locally, so the comparison is
+made rather than read out of the receipt. The Python asks `ci-planner
+notes-helper` for both identities, and a commit it cannot read proves nothing. `schema_version: 1` notes predate per-cell outcomes; they are accepted
 on exact tree identity only, pass-only, whole-environment, are never upgraded
 in place, and render their measurements as `not recorded (v1 receipt)`.
 
@@ -386,23 +381,21 @@ completion step and uploads `observation-<package>-<gate>-<environment>` (90 day
 needs a succeeded gate and a completion record bound to this cell, head, run, and attempt; an honest
 failure with a real report is recorded without one; a cancelled, skipped, report-less, or unproven
 cell records nothing and the step says why (it is `continue-on-error`, so it never changes the
-cell's verdict; the step holds no credential). On the Git-note path the `publish-observations` job in `ci.yml` (a push to `main` or a main re-check, `always()` so an
-unrelated failure or cancellation does not lose finished cells, `contents: write` + `actions: read`,
-outside `ci-gate`'s fold) downloads the run's `observation-*` artifacts, drops any that fail
-`schema.validate_observation`, and publishes the rest through `observation_notes.py` under
-`refs/notes/ci-local/<environment>` (`wsl2-ubuntu` cells under the WSL2 ref). `producer.kind` is
-`hosted`; `producer.host.label` is the environment, from which the discovery probe derives the
-conventional `junit-<package>-<gate>-<environment>` artifact name. `hosted_observations.gh_probe`
-is the `report_probe` for `verify_cells`: it downloads the producer run's artifact and credits the
-cell only when the cited bytes and proof digests match. A run whose publisher never ran is not
-recovered automatically on the Git-note path: `publish-observations` publishes only its own run
-(`publish --run-id "$GITHUB_RUN_ID"`), and no `ci.yml` job runs `publish --recent` any more.
-`hosted_observations.py publish --run-id N` republishes one run by hand, and `publish --recent
---main-recovery` the newest `RECOVERY_RUNS` = 5 completed scheduled, push, and dispatch runs on
-`main`. Expired artifacts are not recovered; their cells execute. On the R2 path the `promote` job's
-`evidence-client hosted ingest --recent 20` recovers recent runs before every scoped request plans. **Unverified:** that the repository ruleset lets `GITHUB_TOKEN` push
-`refs/notes/*` (a refusal fails the publisher step red and leaves the artifacts the only record),
-and behavior on a real cancellation or re-run attempt.
+cell's verdict; the step holds no credential). A producer has no planner to compute a gate-input
+identity with, so it copies its cell's from `gate-input-identities.json`, which the scope job writes
+(`hosted_observations.py identities`) and uploads inside the plan artifact. Under `r2`,
+`evidence-ingest.yml` validates and stores the artifacts, and the `promote` job's
+`evidence-client hosted ingest --recent 20` recovers recent runs before every scoped request starts
+anything. Under `notes` no GitHub job publishes them, and no `ci.yml` job holds `contents: write`. By
+hand, `hosted_observations.py publish --run-id N` files one run's observations under
+`refs/notes/ci-local/<environment>`, and `publish --recent --main-recovery` those of the newest
+`RECOVERY_RUNS` = 5 completed scheduled, push, and dispatch runs on `main`; both drop any that fail
+`schema.validate_observation`, and with `--identities` refuse one that disagrees with the run's file.
+`producer.kind` is `hosted`; `producer.host.label` is the environment, from which the discovery probe
+derives the conventional `junit-<package>-<gate>-<environment>` artifact name.
+`hosted_observations.gh_probe` is the `report_probe` for `verify_cells`: it downloads the producer
+run's artifact and credits the cell only when the cited bytes and proof digests match. Expired
+artifacts are not recovered; their cells execute. **Unverified:** behavior on a re-run attempt.
 
 ### Execution constraints
 
@@ -414,7 +407,7 @@ creates an execution constraint; never infer a blanket WSL prohibition.
 
 A separately explicit execution ban is recorded in a constraint store, not
 remembered: each record names an environment, an optional gate, a reason, an
-owner, an expiry, and optionally a repository and branch. `just ci-local --plan`
+owner, an expiry, and optionally a repository and branch. `just test-evidence`
 and the pre-push hook read it; **CI never does**, so a constraint can only stop
 a push and can never make CI silently skip required coverage. The hook reviews
 every branch update the push carries first — each revision's committed
@@ -440,9 +433,10 @@ so every repository's records bind. Only the hook and `just ci-local` resolve
 that default (`scripts/ci/constraints.py directory`); the planner takes the
 store as an explicit `--constraints` argument, which CI never passes.
 
-`just ci-local --plan` is the developer's working-tree preview of that review:
-it resolves the plan, prints every cell with its execution, origin, state,
-evidence, and governance, and exits non-zero when a prohibited cell has no
+`just test-evidence` is the developer's working-tree preview of that review:
+it resolves the plan, prints a table of the checks each package needs
+(`--verbose` adds every cell with its execution, origin, state, evidence, and
+governance), and exits non-zero when a prohibited cell has no
 qualifying evidence. It runs no gate and starts no build. It and the hook's
 review differ exactly when the checkout is dirty.
 
@@ -490,17 +484,16 @@ and its preflight runner, still cell-less, and is listed in
 (fixes/2026-09-19-nightly-scope). The current table schedules Linux and macOS on pull requests, and Linux,
 Windows, and WSL2 on pushes to `main` and dispatch. macOS is absent after a
 merge because GitHub cannot reliably supply macOS runners: a pull request's
-macOS cells are proved by the pre-push hook on a developer's Mac. A main re-check plans
-from the environment's coverage anchor, with full gated scope as the
-fallback. WSL2 still uses the one Linux archive producer. The
+macOS cells are proved by the pre-push hook on a developer's Mac. A main re-check starts
+what is still open there. WSL2 still uses the one Linux archive producer. The
 `ci:all-os` label takes effect on the next push to a pull request.
 See [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md).
 
-`lint` and `check` are single-environment gates hosted on `ubuntu-latest`, so
-a plan that does not carry Linux lints and checks nowhere; every event plans
-Linux today. Without `--event` (a developer's
-`just ci-local --plan --all`, or a smoke run) every environment is planned;
-`just ci-local --plan` over a diff plans `pull_request`, as the hook does.
+`lint` and `check` run on every planned environment with a toolchain
+(`cargo_toolchain`): Linux, macOS, and Windows. WSL2 has no such cell; the Linux
+one answers for it. Without `--event` (a developer's
+`just test-evidence --all`, or a smoke run) every environment is planned;
+`just test-evidence` over a diff plans `pull_request`, as the hook does.
 
 `cargo_toolchain` and `archive_only` are distinct questions that happen to
 share an answer today. `archive_only` says *how* a cell executes;
@@ -667,7 +660,8 @@ would silently exempt a package and miss its first test.
 | `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is the companion half of the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`) plus the maintenance registrations compiled into the planner (`ci-planner/lib/src/maintenance/`), each of which is in force only while its owner names it here |
 | `archive-includes` | string[] | `[]` | build outputs the producer must add to this package's archive, relative to the profile output directory |
 | `sidecars` | string[] | `[]` | named build sidecars from [`sidecars.json`](sidecars.json) — another package's binaries, compiled by the producer |
-| `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed `ubuntu-latest` L1 cell for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
+| `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed L1 cell on each environment for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
+| `just-recipes` | table[] | `[]` | tests that examine only some recipes of a Just file: `path`, `binary`, `test`, and a nonempty `recipes`, all required. A change to the file runs the test only when it alters what those recipes do. See [a test of one Just recipe](../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes) |
 | `requires-toolchain` | bool | `false` | this package's L1 shells out to `cargo` or `just`, so its consumer provisions the pinned toolchain where the environment has `cargo_toolchain`, and an environment without it renders a governed `ACCEPTED GAP` rather than a red cell |
 | `unimplemented` | string | absent | why a package that is not built yet has no tests. While its source holds no test, it gets no test cell; lint still runs. The first test schedules it normally, and the plan reports the marker as stale |
 
@@ -688,7 +682,8 @@ unimplemented = "not implemented yet, so there are no tests to run"
 The plan records `unimplemented: {reason, tests_found}` on the package. With
 `tests_found: false` the package's tiers are empty; with `true` it runs its
 declared tiers and the marker should be deleted. Until its first test, the
-package's compile coverage is Linux's lint (`clippy --all-targets`) alone.
+package's compile coverage is each environment's lint (`clippy --all-targets`)
+alone.
 
 `requires-toolchain` is for the minority of suites that test the repository's
 own tooling — they open the workspace with `cargo metadata` or drive real
@@ -810,6 +805,7 @@ command surface:
   the editor backend.
 - **`zed-extension`** — provisions the digest-verified official Zed extension
   packager and the `wasm32-wasip2` target for a package-owned companion check.
+  The packager is a Linux program, so only the `ubuntu-latest` lint cell gets it.
   It is a lint-producer verification tool, not an L2 backend, and never uses
   terminal backend-proof evidence.
 
@@ -845,10 +841,10 @@ declared suite is answered for separately, an unreported suite fails its cell,
 and an outcome for a suite the cell never declared fails it as a mis-wired
 producer.
 
-A **maintenance check** (the `sweep` suite) is a companion with a different
+A **maintenance check** (the `sweep` and `sync-recipe` suites) is a companion with a different
 shape. It is registered in the planner rather than in the JSON table, may run
 on several environments, and is selected by exact changes to the script it
-covers rather than by its owner's source. Its L1 gate reports one result per
+covers rather than by its owner's source. An L1 gate, if it has one, reports one result per
 registered case, and `companion_suites.py --stage` writes the cell's case
 listing and results under `companions/<gate>/<package>/` in the cell's report
 directory, where completion reads them. See
@@ -979,8 +975,11 @@ are identified by their content hashes or Mach-O UUIDs. Consumers inspect their
 own resolved libraries and require identical identities. This is deliberately
 more restrictive than a general ABI-version compatibility test: an upgraded
 library can require rebuilding even when it would have been compatible.
-Linker provenance records the probed linker version and pins the compiler's
-linker selection; GNU targets disable implicit bundled LLD selection.
+Linker provenance records the version of the linker the build uses. x86_64 GNU
+Linux links with the LLD that ships with the pinned Rust toolchain, because
+several GNU `ld` processes linking `claudine-cli` at once need more memory than
+a hosted runner has. Other GNU targets, or a toolchain without that LLD, use the
+system linker.
 
 **A build is never a result cell.** It has no `{package, environment, tier}`
 identity, publishes no JUnit and no `status-…` artifact, and is never
@@ -1152,7 +1151,7 @@ A WSL2 row rides on the delegating job, `… / wsl2 (playa, L1, wsl2-ubuntu,
 windows-latest) / Run guest tests`, because the delegated job's name is
 static. No display name is parsed for identity, which still comes from each
 artifact's `manifest.jsonl` and `status.json`; `runner_loss.py` parses the
-label only to attribute a lost runner to its cell, and `reuse_validation.py`
+label only to attribute a lost runner to its cell, and `post_merge_report.py`
 finds each area's audit job (`Check required results`, historically
 `coverage-audit`) by its label.
 
@@ -1372,7 +1371,7 @@ failure twice.
 ## The cache key — per package
 
 `Swatinem/rust-cache` is keyed per package and per job kind:
-`package-ci-<package>-check-<os>`, `package-ci-<package>-lint-ubuntu-latest`,
+`package-ci-<package>-check-<os>`, `package-ci-<package>-lint-<os>`,
 and `build-<package>-<producer>` for the native build owner. The owner's entry
 covers both the workspace and `scripts/` in one action invocation, because
 `scripts/` has no cache anywhere else in the workflow and a second `rust-cache`
@@ -1409,33 +1408,32 @@ A compile-check job exists for the target kinds no test gate produces and for
 the seam with unchanged direct reverse dependents. The planner reads each
 package's declared Cargo targets from `cargo metadata` and records them on its
 plan record; the L1 build is credited with `lib`, `bin`, and `test`, so a
-check cell is scheduled on `ubuntu-latest` where `example` or `bench` targets
-exist. Every cell states which gate its compile coverage came from, and
+check cell is scheduled on each environment with a toolchain where `example` or
+`bench` targets exist. Every cell states which gate its compile coverage came from, and
 an archive-only environment names the runner that built its archive rather than
 claiming to have compiled anything.
 
 A changed package's unchanged direct reverse dependents (workspace members
 that gate something and are not themselves selected) are compiled inside that
-package's own check cell on `ubuntu-latest` only (Open Question 1, Option B).
-A package with no example or bench kinds therefore still owns one Linux check
-cell when it has such dependents; no other environment's check cell is added
-for them. The plan record's `dependent_seam` carries the sorted names and one
+package's own check cell on each of those environments (Open Question 1,
+Option B). A package with no example or bench kinds therefore still owns check
+cells when it has such dependents. The plan record's `dependent_seam` carries the sorted names and one
 `cargo check` argument string — one `-p` per dependent plus the explicit
 `--lib`/`--bins`/`--tests` selectors their declared kinds need (the kinds that
 consume the public API; never their examples or benches, never
 `--all-targets`, no feature flags). `_package-ci.yml` runs it as a second gate
 step, `Compile unchanged dependents`, and the cell's status records
 the names plus which half failed; the rollup renders "also compiled N
-dependent(s): …" on the cell. The local `just ci-local` runs do not execute
-check cells, this half included.
+dependent(s): …" on the cell. Only Linux needs system packages for the
+dependents. `just ci-local` runs its own environment's planned check cells, this
+half included.
 
 The check job runs `cargo check -p <package>` with an explicit selector per
 uncovered kind — `--examples`, `--benches`, or both — plus the declared feature
 flags, never `--all-targets`; the planner renders that string as `check_args`.
-It runs on `ubuntu-latest` only, like lint (fixes/2026-09-18-ci-cadence,
-decision 3): compiling the example and bench kinds once is the coverage, and
-the WSL2 guest, which compiles nothing, names that same `ubuntu-latest`
-archive build as its compile coverage. There is no per-package canonical
+Like lint, it runs on each environment with a toolchain, because each compiles
+different code. The WSL2 guest, which compiles nothing, names the
+`ubuntu-latest` archive build as its compile coverage. There is no per-package canonical
 check recipe. The job
 deliberately does **not** deny warnings; `lint` does, through clippy, where
 `just lint` enforces the same bar locally.
@@ -1710,9 +1708,10 @@ member directory, plus the two owners' own manifests:
 | `.github/ci/schemas/contract.json` | `repo-deps`, `test-toolkit` |
 | `.github/ci/**` (otherwise) | `repo-deps` |
 | `scripts/Cargo.toml` | `repo-deps` |
-| `docs/deployment.yaml`, `dist-workspace.toml`, `about.toml`, `.github/distribution/build-images.json`, `.github/distribution/rollout.json`, `just/distribution.just` | `repo-deps` (its `distribution` companion suite reads them) |
+| `docs/deployment.yaml`, `dist-workspace.toml`, `about.toml`, `.github/distribution/build-images.json`, `.github/distribution/rollout.json` | `repo-deps` (its `distribution` companion suite reads them) |
+| `just/distribution.just`, when the change alters what `distribution-test` runs | `repo-deps` |
 | `.github/workflows/**` | `test-toolkit` |
-| `tools/test-audit/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | `test-toolkit` |
+| `tools/test-audit/**`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | `test-toolkit`; `tools/test-audit/justfile` only when the change alters what `test` or `typecheck` runs |
 | `tools/test-toolkit/Cargo.toml` | `test-toolkit` |
 
 `contract.json` names two owners because it is read by a Rust test
@@ -1751,7 +1750,9 @@ Unix script generation quotes them for Bash.
 ## Evidence authority and retirement
 
 Use [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md)
-for main re-checks and protected recovery. The
+for main re-checks and protected recovery. The committed authority is `r2`.
+**Planned:** the remaining Git-note code (the hook's, the rigs', and the
+pull-request reader in `ci.yml`) is removed. The
 [cutover guide](../../evidence-client/docs/cutover.md) covers notes bootstrap,
 pausing, R2 activation, and rollback. The
 [retirement guide](../../evidence-client/docs/retirement.md) covers exact

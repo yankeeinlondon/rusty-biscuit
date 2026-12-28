@@ -12,6 +12,7 @@ use biscuit_terminal::terminal::Terminal;
 use clap::Args;
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::migration::{AuthorityReading, github_authority};
+use evidence_client::pending::{AppendResult, PendingBundle};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::storage::r2::R2Store;
 use evidence_client::{EvidenceClient, EvidenceError, Forge, RepositoryContext, Services, SystemClock};
@@ -55,6 +56,14 @@ pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Today's date in UTC, `YYYY-MM-DD`.
+pub(crate) fn today() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+    evidence_client::inspection::format_recorded(seconds)[..10].to_owned()
+}
+
 pub(crate) fn read(path: &Path) -> Result<Vec<u8>, EvidenceError> {
     std::fs::read(path).map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))
 }
@@ -71,10 +80,24 @@ pub(crate) fn store() -> Result<R2Store, EvidenceError> {
     R2Store::new(&config.settings)
 }
 
+/// The bucket under this machine's writer key.
+pub(crate) fn writer_store() -> Result<R2Store, EvidenceError> {
+    R2Store::new(&evidence_client::config::direct_writer(env, std::env::home_dir().as_deref())?.settings)
+}
+
+/// Stores a finished run's results directly in the bucket.
+pub(crate) async fn store_bundle(bundle: &PendingBundle) -> Result<AppendResult, EvidenceError> {
+    evidence_client::pending::store_directly(&RepositoryContext::rusty_biscuit(), &writer_store()?, bundle).await
+}
+
 pub(crate) fn client(repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
+    client_over(store()?, repo, forge)
+}
+
+pub(crate) fn client_over(store: R2Store, repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
     let git = evidence_client::git_inputs::GixObjects::open(repo)?;
     let services = Services {
-        store: Arc::new(store()?),
+        store: Arc::new(store),
         git: Arc::new(git),
         forge,
         clock: Arc::new(SystemClock),
@@ -215,6 +238,17 @@ pub(crate) async fn require_r2(operation: &str) -> Result<(), EvidenceError> {
     } else {
         Err(evidence_client::migration::not_authoritative(&reading, operation))
     }
+}
+
+/// A commit's list of tests, and the commit a system starts from, credit
+/// nothing, so both may be stored before the bucket becomes the authority.
+/// Only `paused` refuses them.
+pub(crate) async fn refuse_paused(operation: &str) -> Result<(), EvidenceError> {
+    let reading = authority().await?;
+    if reading.authority == evidence_client::migration::Authority::Paused {
+        return Err(evidence_client::migration::not_authoritative(&reading, operation));
+    }
+    Ok(())
 }
 
 /// A protected mutation requires the live canonical main signal.

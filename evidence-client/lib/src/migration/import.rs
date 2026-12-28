@@ -14,9 +14,9 @@ use bytes::Bytes;
 
 use crate::canonical::{Json, load_strict};
 use crate::contracts::{
-    Attachment, CellIndex, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
+    Attachment, CellIndex, COMMAND_COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
     JournalWrite, MEMBER_LIMIT, MigrationJournal, NoteRef, Observation, ParsedCollection, PendingEntry,
-    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_receipt,
+    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_note_collection, parse_receipt, TestFilter,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
@@ -445,7 +445,7 @@ async fn legacy(
 
 /// `(environment, package, gate, test filter)`: the results that order one
 /// another.
-type Lane = (String, String, String, Option<String>);
+type Lane = (String, String, String, Option<TestFilter>);
 
 /// One observation the selection orders.
 struct Node {
@@ -511,7 +511,7 @@ fn observed(doc: &Doc, observation: &Observation, disposition: &str, justificati
         id: observation.id().to_owned(),
         package: Some(observation.package().to_owned()),
         gate: Some(observation.gate().to_owned()),
-        test_filter: observation.test_filter().map(str::to_owned),
+        test_filter: observation.test_filter(),
         outcome: Some(observation.outcome().to_owned()),
         ..whole(&doc.source, doc.generation, disposition, justification)
     }
@@ -595,7 +595,7 @@ impl Planner<'_> {
 
         for (position, doc) in docs.iter().enumerate() {
             if doc.parsed.observations().is_empty() {
-                records.push(whole(&doc.source, doc.generation, "rejected", "empty: the note holds no observation".to_owned()));
+                records.push(whole(&doc.source, doc.generation, "rejected", "empty: the note holds no test observation".to_owned()));
                 continue;
             }
             for observation in doc.parsed.observations() {
@@ -612,7 +612,7 @@ impl Planner<'_> {
                         doc.source.environment.clone(),
                         observation.package().to_owned(),
                         observation.gate().to_owned(),
-                        observation.test_filter().map(str::to_owned),
+                        observation.test_filter(),
                     ),
                     pass: observation.outcome() == "pass",
                     prior_disposition: None,
@@ -685,7 +685,7 @@ impl Planner<'_> {
         Ok(match version {
             Some(1) => "legacy-receipt",
             Some(2) => "receipt",
-            Some(3) => "collection",
+            Some(3 | 4) => "collection",
             _ => "unreadable",
         })
     }
@@ -739,7 +739,7 @@ impl Planner<'_> {
         let version = object.get("schema_version").and_then(Json::as_u64);
         let generation = match version {
             Some(1) => "legacy-receipt",
-            Some(3) => "collection",
+            Some(3 | 4) => "collection",
             _ => "receipt",
         };
         let mismatch = |environment: Option<String>, head: Option<String>| {
@@ -771,6 +771,19 @@ impl Planner<'_> {
                 Ok(parsed) => Read::Collection(Doc { source, generation, collection: bytes, parsed }),
                 Err(problems) => Read::Settled(whole(&source, generation, "rejected", joined(&problems))),
             }),
+            // The note's command records are Git-note scheduling evidence and
+            // are left out: the import journals test observations, and a
+            // journaled bundle holds the collection a version-3 note would.
+            Some(4) => {
+                let parsed = parse_note_collection(&bytes, COMMAND_COLLECTION_SIZE_LIMIT).and_then(|(note, _commands)| {
+                    let collection = note.canonical().as_bytes().to_vec();
+                    parse_collection(&collection, COLLECTION_SIZE_LIMIT).map(|parsed| (collection, parsed))
+                });
+                Ok(match parsed {
+                    Ok((collection, parsed)) => Read::Collection(Doc { source, generation, collection, parsed }),
+                    Err(problems) => Read::Settled(whole(&source, generation, "rejected", joined(&problems))),
+                })
+            }
             _ => {
                 let receipt = match parse_receipt(&bytes, MEMBER_LIMIT) {
                     Ok(receipt) => receipt,
@@ -923,8 +936,8 @@ impl Planner<'_> {
         }
         let key = (doc.source.commit.clone(), package.clone(), gate.clone());
         if !self.identities.contains_key(&key) {
-            let proved = match self.request.plan.input_paths(package, gate) {
-                Some(paths) => match gate_input_identity(self.sources.git, &doc.source.commit, &paths, Some(gate)).await? {
+            let proved = match self.request.plan.cell_inputs(package, gate) {
+                Some(inputs) => match gate_input_identity(self.sources.git, &doc.source.commit, &inputs).await? {
                     InputIdentity::Proved(identity) => Some(identity),
                     InputIdentity::Unproved(_) => None,
                 },

@@ -43,7 +43,6 @@ fn flags() -> ContextFlags {
     ContextFlags {
         repository: RepositoryIdentity { repository_id: 1_131_837_348, integration_ref: "refs/heads/main".to_owned() },
         request_mode: None,
-        whole_run_proof: None,
         partial_paths: false,
     }
 }
@@ -66,7 +65,7 @@ fn select_request() -> SelectRequest {
         event: Some("pull_request".to_owned()),
         files: vec![CHANGED.to_owned()],
         // The generation the corpus case's frozen plan was written at.
-        plan_generation: Some(evidence_client::plan_contract::PREDECESSOR_PLAN_SCHEMA_VERSION),
+        plan_generation: Some(evidence_client::plan_contract::EARLIER_PLAN_SCHEMA_VERSION),
         ..SelectRequest::default()
     }
 }
@@ -179,10 +178,6 @@ mod arguments {
             (&["--integration-ref", "refs/heads/main"][..], "required: --repository-id"),
             (&["--repository-id", "0", "--integration-ref", "refs/heads/main"][..], "invalid positive integer"),
             (&["--repository-id", "1131837348"][..], "required: --integration-ref"),
-            (
-                &["--repository-id", "1", "--integration-ref", "refs/heads/main", "--whole-run-proof", "abc"][..],
-                "is not a SHA-256",
-            ),
         ] {
             assert_eq!(refused(read(argv), detail).exit_code(), 2);
         }
@@ -275,11 +270,9 @@ mod derivation {
     }
 
     #[test]
-    fn a_request_without_an_event_or_with_an_unmatched_proof_is_refused() {
+    fn a_request_without_an_event_is_refused() {
         let silent = SelectRequest { event: None, ..select_request() };
         assert_eq!(refused(context_request(&silent, &flags(), &facts()), "needs --event").exit_code(), 2);
-        let proven = SelectRequest { proven_event: Some("push".to_owned()), ..select_request() };
-        assert_eq!(refused(context_request(&proven, &flags(), &facts()), "--whole-run-proof").exit_code(), 2);
     }
 }
 
@@ -575,7 +568,7 @@ mod bound_apply {
         let bytes = darkmatter();
         apply_bound(&BoundApply {
             selection: &bytes,
-            context,
+            context: Some(context),
             verification,
             scope,
             overlay_failures: false,
@@ -652,6 +645,35 @@ mod bound_apply {
         refused(apply(&foreign, &accepted, &PR), "evidence-binding: the planning context is for repository 7");
     }
 
+    /// A selection started from stored lists has no context: its own head and
+    /// bytes bind the decision.
+    #[test]
+    fn a_selection_without_a_context_binds_to_its_own_head_and_bytes() {
+        let bytes = darkmatter();
+        let cell = darkmatter_cell();
+        let applied = |verification: &Verification, scope: &Scope| {
+            apply_bound(&BoundApply {
+                selection: &bytes,
+                context: None,
+                verification,
+                scope,
+                overlay_failures: false,
+                plan_generation: None,
+                resolved_plan: true,
+                today: today(),
+            })
+        };
+        let accepted = verification(Some(&cell));
+        assert_eq!(state_of(&applied(&accepted, &PR).expect("applied").plan, &cell), Some("reused"));
+        let mut elsewhere = accepted.clone();
+        elsewhere.head = ObjectId("a".repeat(40));
+        refused(applied(&elsewhere, &PR), "not the selection's");
+        let mut other = accepted.clone();
+        other.plan_sha256 = OTHER.to_owned();
+        refused(applied(&other, &PR), &format!("evidence-binding: the verification is of plan {OTHER}"));
+        refused(applied(&accepted, &Scope::Main), "evidence-binding: the verification read scope prs/7");
+    }
+
     #[test]
     fn a_qualified_failure_leaves_its_cell_executing() {
         let context = context_document(&shared());
@@ -672,7 +694,7 @@ mod bound_apply {
         let bytes = darkmatter();
         let overlaid = apply_bound(&BoundApply {
             selection: &bytes,
-            context: &context,
+            context: Some(&context),
             verification: &failed,
             scope: &PR,
             overlay_failures: true,
@@ -689,7 +711,7 @@ mod bound_apply {
         let context = context_document(&shared());
         let result = apply_bound(&BoundApply {
             selection: &bytes,
-            context: &context,
+            context: Some(&context),
             verification: &verification(None),
             scope: &PR,
             overlay_failures: false,

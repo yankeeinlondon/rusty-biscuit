@@ -1,7 +1,7 @@
 //! The shared gate-input policy, `scripts/ci/gate-input-policy.json`.
 //!
-//! `scripts/ci/local_evidence.py` loads the same file, so the two cannot
-//! drift, and `ci-planner` hashes it into the planning context. It is embedded at compile
+//! `scripts/ci/local_evidence.py` loads the global-path tables from the same
+//! file, and `ci-planner` hashes it into the planning context. It is embedded at compile
 //! time rather than read from the checkout a caller happens to run in: a
 //! decision is only reproducible against the policy this build was made with,
 //! and [`policy_digest`] names exactly those bytes.
@@ -18,6 +18,8 @@ pub const POLICY_JSON: &str = include_str!("../../../../scripts/ci/gate-input-po
 /// one was loaded into by the retired Python planner is named in parentheses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateInputPolicy {
+    /// The rules [`super::gate_input_identity`] computes a digest by.
+    pub identity_algorithm: u64,
     /// (`GLOBAL_PATHS_ALL_GATES`)
     pub global_paths_all_gates: BTreeSet<String>,
     /// (`GLOBAL_PREFIXES_ALL_GATES`) Each ends in `/`.
@@ -43,20 +45,42 @@ pub struct GateInputPolicy {
 /// When the embedded file is malformed, which the `l1` suite rules out for
 /// every build it tests.
 pub fn policy() -> &'static GateInputPolicy {
-    static POLICY: OnceLock<GateInputPolicy> = OnceLock::new();
     POLICY.get_or_init(|| {
         GateInputPolicy::from_bytes(POLICY_JSON.as_bytes())
             .unwrap_or_else(|problem| panic!("scripts/ci/gate-input-policy.json: {problem}"))
     })
 }
 
+static POLICY: OnceLock<GateInputPolicy> = OnceLock::new();
+static DIGEST: OnceLock<String> = OnceLock::new();
+
+/// Make this process decide under `bytes`, a frozen version-1 policy, so that
+/// a corpus recorded under it replays with the digests it recorded.
+///
+/// # Panics
+///
+/// When `bytes` is not a version-1 policy, or this process already read a
+/// policy: a decision must not mix two.
+#[cfg(feature = "test-fixtures")]
+pub fn install_for_replay(bytes: &[u8]) {
+    let frozen = GateInputPolicy::parse(bytes, 1).unwrap_or_else(|problem| panic!("the frozen policy: {problem}"));
+    let digest = biscuit_hash::sha256_hash_bytes(bytes);
+    let known = POLICY.get_or_init(|| frozen.clone());
+    assert!(
+        *known == frozen && *DIGEST.get_or_init(|| digest.clone()) == digest,
+        "a policy was read before the replay installed its own"
+    );
+}
+
 /// The only `schema_version` of the policy document this build reads.
-pub const POLICY_SCHEMA_VERSION: u64 = 1;
+pub const POLICY_SCHEMA_VERSION: u64 = 2;
+
+/// The only `identity_algorithm` this build computes.
+pub const IDENTITY_ALGORITHM: u64 = 2;
 
 /// SHA-256 of [`POLICY_JSON`]'s exact bytes, as lowercase hex: what a decision
 /// records to say which policy computed its identities.
 pub fn policy_digest() -> &'static str {
-    static DIGEST: OnceLock<String> = OnceLock::new();
     DIGEST.get_or_init(|| biscuit_hash::sha256_hash_bytes(POLICY_JSON.as_bytes()))
 }
 
@@ -65,6 +89,7 @@ pub fn policy_digest() -> &'static str {
 const MEMBERS: &[&str] = &[
     "$comment",
     "schema_version",
+    "identity_algorithm",
     "global_paths_all_gates",
     "global_prefixes_all_gates",
     "global_paths_by_gate",
@@ -80,25 +105,41 @@ const POLICY_SIZE_LIMIT: usize = 1 << 20;
 
 impl GateInputPolicy {
     /// Load a policy document with the strict loader: duplicate keys,
-    /// unknown members, a version other than 1, and any member of the wrong
+    /// unknown members, a version other than 2, and any member of the wrong
     /// shape are each a located problem.
     ///
     /// # Errors
     ///
     /// The first problem found.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Problem> {
+        Self::parse(bytes, POLICY_SCHEMA_VERSION)
+    }
+
+    /// Version 1 had no `identity_algorithm`; its digests are algorithm 1's.
+    fn parse(bytes: &[u8], version: u64) -> Result<Self, Problem> {
         let document = load_strict(bytes, POLICY_SIZE_LIMIT)?;
         let object = document
             .as_object()
             .ok_or_else(|| invalid("", "the policy must be an object".to_owned()))?;
-        if object.get("schema_version").and_then(Json::as_u64) != Some(1)
-            || !object.get("schema_version").and_then(Json::as_number).is_some_and(|n| n.is_integer())
-        {
-            return Err(invalid("/schema_version", "schema_version must be 1".to_owned()));
+        let is_integer = |name: &str, expected: u64| {
+            object.get(name).and_then(Json::as_number).is_some_and(|number| number.is_integer())
+                && object.get(name).and_then(Json::as_u64) == Some(expected)
+        };
+        if !is_integer("schema_version", version) {
+            return Err(invalid("/schema_version", format!("schema_version must be {version}")));
         }
         if let Some((name, _)) = object.iter().find(|(name, _)| !MEMBERS.iter().any(|member| *name == *member)) {
             let name = name.to_string_lossy();
             return Err(invalid(&child_pointer("", &name), format!("unknown member '{name}'")));
+        }
+        let identity_algorithm = if version == POLICY_SCHEMA_VERSION { IDENTITY_ALGORITHM } else { 1 };
+        let stated = object.contains("identity_algorithm");
+        if stated != (version == POLICY_SCHEMA_VERSION) || (stated && !is_integer("identity_algorithm", identity_algorithm))
+        {
+            return Err(invalid(
+                "/identity_algorithm",
+                format!("identity_algorithm must be {IDENTITY_ALGORITHM} in a version {POLICY_SCHEMA_VERSION} policy"),
+            ));
         }
         let strings = |key: &str| string_list(object.get(key), &child_pointer("", key));
         let by_gate = |key: &str| -> Result<BTreeMap<String, Vec<String>>, Problem> {
@@ -118,6 +159,7 @@ impl GateInputPolicy {
                 .collect()
         };
         Ok(Self {
+            identity_algorithm,
             global_paths_all_gates: strings("global_paths_all_gates")?.into_iter().collect(),
             global_prefixes_all_gates: strings("global_prefixes_all_gates")?,
             global_paths_by_gate: by_gate("global_paths_by_gate")?
@@ -170,7 +212,8 @@ pub fn planner_gate_of(gate: &str) -> &str {
 /// The lockfile is an input although selection ignores it (a resolved
 /// dependency change makes an older result describe a different build), and
 /// orchestration files are not (they decide what CI runs, not what a gate
-/// produces). Just files enter by recipe, through [`super::just_gate_inputs`].
+/// produces). Just files enter by recipe, through
+/// [`super::just::resolve`].
 pub fn gate_global_inputs(gate: &str) -> Vec<String> {
     let policy = policy();
     let strip = |prefix: &String| prefix.trim_end_matches('/').to_owned();

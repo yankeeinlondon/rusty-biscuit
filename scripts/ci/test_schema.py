@@ -67,7 +67,11 @@ def plan(**overrides: object) -> dict:
         "preflight_os": ["ubuntu-latest"],
         "preflight_reason": "package-local change",
         "flags": {},
+        "reductions": [],
     }
+    if overrides.get("schema_version", document["schema_version"]) not in schema.REFINED_PLAN_SCHEMA_VERSIONS:
+        for name in schema.REFINED_PLAN_FIELDS:
+            document.pop(name, None)
     document.update(overrides)
     if document.get("builds") is None:
         document["builds"] = builds_for(document["cells"])
@@ -325,7 +329,7 @@ class ContractArtifactTests(unittest.TestCase):
             self.assertNotIn("archive_guard", shipped[current])
         self.assertEqual({"archive_guard": True}, shipped["historical_document"])
         self.assertEqual([7, 8, 9], shipped["historical_schema_versions"])
-        self.assertEqual([10, 11, 12, 13], shipped["readable_schema_versions"])
+        self.assertEqual([10, 11, 12, 13, 14, 15], shipped["readable_schema_versions"])
         vocabulary = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["vocabulary"]
         self.assertNotIn("archive_guard_modes", vocabulary)
 
@@ -1227,7 +1231,7 @@ class ResolvedPlanValidationTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertEqual(
             "unknown-schema-version: resolved plan is version 3, this tool writes "
-            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 10, 11, 12, 13",
+            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 10, 11, 12, 13, 14, 15",
             problems[0],
         )
 
@@ -1314,6 +1318,30 @@ class ResolvedPlanValidationTests(unittest.TestCase):
             "and must not also hold a package record",
             schema.validate_resolved_plan(document),
         )
+
+    def test_open_work_may_schedule_a_compiled_dependent(self):
+        # Open work joins several lists: one changed the dependent, another
+        # compiles it.
+        document = plan(
+            packages=[
+                package(
+                    dependent_seam={
+                        "dependents": ["claudine-cli"],
+                        "check_args": "-p claudine-cli",
+                        "native": [],
+                    }
+                ),
+                package(package="claudine-cli"),
+            ],
+            reverse_dependencies=[],
+            coverage_anchors=[coverage_anchor(
+                environment="ubuntu-latest", reason="open-work",
+                source={"kind": "none", "run_id": None, "head": None},
+                policy_delta=[], inherited_cells=[], required_cells=[],
+            )],
+        )
+        self.assertEqual([], [p for p in schema.validate_resolved_plan(document)
+                              if "compiled as a dependent" in p or "coverage_anchors" in p])
 
     def test_a_package_naming_an_unselected_area_is_refused(self):
         self.assertIn(
@@ -2371,6 +2399,136 @@ def scope_receipt(**overrides: object) -> dict:
     return document
 
 
+def command_record(observation_id: str = "11" * 32, **overrides: object) -> dict:
+    return {
+        "observation": {"kind": "command_observation", "observation_id": observation_id},
+        "proof": {"kind": "attempt_proof"},
+        "members": {"status.json": '{"result":"success"}'},
+        **overrides,
+    }
+
+
+def command_collection(*commands: object, **overrides: object) -> dict:
+    return {**collection(observation()), "schema_version": 4, "commands": list(commands), **overrides}
+
+
+class CommandCollectionValidationTests(unittest.TestCase):
+    """The version-4 note collection: one edit of a valid document per case."""
+
+    FIRST, SECOND, THIRD = "11" * 32, "22" * 32, "33" * 32
+
+    def three(self) -> list[dict]:
+        return [command_record(name) for name in (self.FIRST, self.SECOND, self.THIRD)]
+
+    def check(self, document: object, *problems: str) -> None:
+        self.assertEqual(list(problems), schema.validate_command_collection(document))
+
+    def test_the_control_and_an_empty_list_are_valid(self):
+        self.check(command_collection(*self.three()))
+        self.check(command_collection())
+        self.check({**collection(), "schema_version": 4, "commands": []})
+        document = command_collection(*self.three())
+        self.assertEqual(document, schema.loads_strict(schema.canonical(document)))
+
+    def test_commands_that_are_not_a_list(self):
+        absent = command_collection()
+        del absent["commands"]
+        self.check(absent, "malformed-receipt: observation collection is missing required field 'commands'")
+        for bad in (None, {}, "commands", 7):
+            with self.subTest(commands=bad):
+                self.check(command_collection(commands=bad), "malformed-receipt: collection commands must be a list")
+
+    def test_a_bad_element_is_named_by_its_index(self):
+        where = "malformed-receipt: collection commands[1]"
+        without = command_record(self.SECOND)
+        del without["proof"]
+        cases = (
+            (None, f"{where} must be an object"),
+            ("record", f"{where} must be an object"),
+            (without, f"{where} is missing required field 'proof'"),
+            (command_record(self.SECOND, note="x"), f"{where} has unknown field 'note'"),
+            (command_record(self.SECOND, observation=None), f"{where} observation must be an object"),
+            (command_record(self.SECOND, proof=[]), f"{where} proof must be an object"),
+            (command_record(self.SECOND, members=None), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members=[]), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members={}), f"{where} members must be a non-empty object"),
+            (command_record(self.SECOND, members={"a": "x", "b": 7}), f"{where} members 'b' must be UTF-8 text"),
+            (command_record(self.SECOND, members={"a": "\ud800"}), f"{where} members 'a' must be UTF-8 text"),
+            (
+                command_record(self.SECOND, members={"": "x"}),
+                f"{where} members has a name that is not non-empty UTF-8 text: ''",
+            ),
+            (command_record("22"), f"{where} observation observation_id is not a digest: '22'"),
+            (command_record("AB" * 32), f"{where} observation observation_id is not a digest: {'AB' * 32!r}"),
+            (command_record(None), f"{where} observation observation_id is not a digest: None"),
+        )
+        for bad, problem in cases:
+            with self.subTest(problem=problem):
+                first, _, third = self.three()
+                self.check(command_collection(first, bad, third), problem)
+
+    def test_every_bad_element_is_reported(self):
+        self.check(
+            command_collection(None, 7),
+            "malformed-receipt: collection commands[0] must be an object",
+            "malformed-receipt: collection commands[1] must be an object",
+        )
+
+    def test_the_order_is_by_observation_id_and_unique(self):
+        first, second, _ = self.three()
+        self.check(
+            command_collection(second, first), "malformed-receipt: collection commands[1] is not in observation_id order"
+        )
+        self.check(
+            command_collection(first, first),
+            "malformed-receipt: collection commands[1] repeats observation 111111111111",
+        )
+
+    def test_the_collection_around_the_commands_is_held_to_version_3(self):
+        self.check(
+            command_collection(notes=[]), "malformed-receipt: observation collection has unknown field 'notes'"
+        )
+        self.check(
+            command_collection(None, observations=None),
+            "malformed-receipt: collection observations must be a list",
+            "malformed-receipt: collection commands[0] must be an object",
+        )
+
+    def test_the_version_is_read_first_and_neither_generation_reads_the_other(self):
+        for version in (3, 5, 4.0, "4", True, None):
+            with self.subTest(version=version):
+                self.check(
+                    {"schema_version": version},
+                    f"unknown-schema-version: collection is version {version!r}, this tool reads 4",
+                )
+        problems = schema.validate_collection(command_collection())
+        self.assertEqual(["unknown-schema-version: collection is version 4, this tool reads 3"], problems)
+        self.check([], "malformed-receipt: observation collection must be an object")
+
+    def test_the_text_is_loaded_strictly(self):
+        text = schema.canonical(command_collection(command_record()))
+        self.check(schema.loads_strict(text))
+        for name, bad in (
+            ("duplicate key", text[:-1] + ',"commands":[]}'),
+            ("trailing content", text + "{}"),
+            ("NaN", text.replace('"schema_version":4', '"schema_version":NaN')),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                schema.loads_strict(bad)
+
+    def test_the_contract_states_this_generation(self):
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["receipt"]
+        self.assertEqual(
+            {
+                "schema_version": 4,
+                "size_limit": 1024 * 1024,
+                "document": {**shipped["collection"]["document"], "commands": True},
+                "record": {"observation": True, "proof": True, "members": True},
+            },
+            shipped["command_collection"],
+        )
+
+
 class ScopeReceiptValidationTests(unittest.TestCase):
     def test_a_well_formed_scope_receipt_validates(self):
         self.assertEqual(schema.validate_scope_receipt(scope_receipt()), [])
@@ -2403,7 +2561,7 @@ class ScopeReceiptValidationTests(unittest.TestCase):
         # it carries lacks the fields CI needs to apply evidence and project
         # it, so it must miss as `scope-schema` rather than hit.
         other = schema.SCOPE_RECEIPT_SCHEMA_VERSION + 1
-        previous_plan = schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
+        previous_plan = schema.EARLIER_PLAN_SCHEMA_VERSION - 1
         self.assertTrue(schema.validate_scope_receipt(scope_receipt(schema_version=other))[0].startswith("scope-schema:"))
         self.assertTrue(schema.validate_scope_receipt(scope_receipt(plan_schema_version=previous_plan))[0].startswith("scope-schema:"))
 
@@ -2417,9 +2575,9 @@ class ScopeReceiptValidationTests(unittest.TestCase):
         del stale["builds"]
         for entry in stale["cells"]:
             entry.pop("build", None)
-        stale["schema_version"] = schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
+        stale["schema_version"] = schema.EARLIER_PLAN_SCHEMA_VERSION - 1
         receipt = scope_receipt(
-            plan=stale, plan_schema_version=schema.PREDECESSOR_PLAN_SCHEMA_VERSION - 1
+            plan=stale, plan_schema_version=schema.EARLIER_PLAN_SCHEMA_VERSION - 1
         )
         problems = schema.validate_scope_receipt(receipt)
         self.assertTrue(problems[0].startswith("scope-schema:"), problems)
@@ -2706,15 +2864,15 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         document.update(overrides)
         return document
 
-    def test_version_10_is_the_plans_schema_and_the_receipts_do_not_move(self):
+    def test_version_14_is_the_plans_schema_and_the_receipts_do_not_move(self):
         self.assertEqual(
-            12,
+            14,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "the direct-cell-execution fields (rows, the skip policy, and an "
             "executing L2 cell's backends) reached 6 on their own branch while "
             "the archive-path guard's scope first joined in v7; v8 carries failed "
-            "evidence, v10 is v8 without the guard's scope, and v12 is v10 with "
-            "the maintenance shapes",
+            "evidence, v10 is v8 without the guard's scope, v12 is v10 with "
+            "the maintenance shapes, and v14 is v12 with the change-aware members",
         )
         self.assertEqual([], schema.validate_resolved_plan(self.v5_plan(), today="2026-09-20"))
         # The version-5 plan schema moves alone: validation receipts stay
@@ -2724,11 +2882,11 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(1, schema.LEGACY_RECEIPT_SCHEMA_VERSION)
         self.assertEqual(1, schema.SCOPE_RECEIPT_SCHEMA_VERSION)
         shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(12, shipped["resolved_plan"]["schema_version"])
+        self.assertEqual(14, shipped["resolved_plan"]["schema_version"])
 
     def test_a_version_4_plan_is_refused_by_version_before_field_set(self):
         self.assertEqual(
-            12,
+            14,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "a version-4 refusal only exists once the tool writes a later plan schema",
         )
@@ -2742,7 +2900,7 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(
             [
                 "unknown-schema-version: resolved plan is version 4, this tool "
-                "writes 12 and reads 10, 11, 12, 13"
+                "writes 14 and reads 10, 11, 12, 13, 14, 15"
             ],
             problems,
         )
@@ -3018,14 +3176,27 @@ REPORTING_ARRAYS = tuple(schema.REPORTING_PLAN_FIELDS)
 JUDGED = "2026-11-21"
 
 
-def reporting_plan() -> dict:
-    return json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
+def reporting_plan(version: int = 11) -> dict:
+    """The version-11 fixture, rewritten as the later reporting generation `version`."""
+    document = json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
+    document["schema_version"] = version
+    if version in schema.REFINED_PLAN_SCHEMA_VERSIONS:
+        document.update(reductions=[])
+        for record in [*document["cells"], *(row["coverage"] for row in document["reporting_requirements"])]:
+            if "test_filter" in record:
+                selectors = [{"binary_id": "alpha::l1", "match": "exact", "test": "reads_the_changed_fixture"}]
+                record.update(
+                    filter_kind="test-code", selectors=selectors, test_filter=schema.selector_filter(selectors)
+                )
+    return document
 
 
 def v10_plan() -> dict:
-    """The pre-push fixture, written at the current generation, as the predecessor version-10 plan it also is."""
+    """The pre-push fixture, written at the current generation, as the version-10 plan it also is."""
     document = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
-    document["schema_version"] = schema.PREDECESSOR_PLAN_SCHEMA_VERSION
+    document["schema_version"] = schema.EARLIER_PLAN_SCHEMA_VERSION
+    for name in schema.REFINED_PLAN_FIELDS:
+        document.pop(name, None)
     return document
 
 
@@ -3241,7 +3412,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
             with self.subTest(version=version, historical=historical):
                 older["schema_version"] = version
                 self.assertEqual(valid, not self.problems(older, historical=historical))
-        for version in (14, "11", 11.0, True):
+        for version in (16, "11", 11.0, True):
             with self.subTest(version=version):
                 document = reporting_plan()
                 document["schema_version"] = version
@@ -3285,10 +3456,10 @@ class ReportingPlanValidationTests(unittest.TestCase):
 
 
 class MaintenanceGenerationTests(unittest.TestCase):
-    """The maintenance shapes are versions 12 and 13's alone.
+    """The maintenance shapes are defined from version 12 on.
 
     Each shape validates on the current generation; every earlier generation,
-    the readable predecessors 10 and 11 and the historical 7, 8, and 9, refuses
+    the readable generations 10 and 11 and the historical 7, 8, and 9, refuses
     it by generation before the field set, located at the record that carries
     it. `evidence-client`'s `plan_contract::maintenance_generations` pins the
     same texts.
@@ -3299,7 +3470,7 @@ class MaintenanceGenerationTests(unittest.TestCase):
         "owner": "@o", "reason": "no Rust toolchain in the guest", "expiry": "2027-01-31",
     }
     COMPONENTS = {"maintenance": "a" * 64, "ordinary": "b" * 64}
-    DEFINES = "which only versions 12 and 13 define"
+    DEFINES = "which no version before 12 defines"
 
     def companion_only(self, version: int = schema.RESOLVED_PLAN_SCHEMA_VERSION) -> dict:
         """The fixture's L1 cell as a companion-only cell with one maintenance attachment and a Cargo gap."""
@@ -3392,30 +3563,80 @@ class MaintenanceGenerationTests(unittest.TestCase):
             {location: list(members) for location, members in schema.MAINTENANCE_PLAN_SHAPES.items()},
             shipped["maintenance_shapes"],
         )
-        self.assertEqual([12, 13], shipped["maintenance_schema_versions"])
-        self.assertEqual([11, 13], shipped["reporting_schema_versions"])
+        self.assertEqual([12, 13, 14, 15], shipped["maintenance_schema_versions"])
+        self.assertEqual([11, 13, 15], shipped["reporting_schema_versions"])
+
+
+class RefinedPlanTests(unittest.TestCase):
+    """The change-aware members, one edit of a valid plan per case.
+
+    `evidence-client`'s `plan_contract::refined_generations` replays the same
+    file, so the two validators cannot differ on a case or in its text.
+    """
+
+    CASES = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "refined-plan-cases.json"
+
+    @staticmethod
+    def edited(document: dict, edits: list[dict]) -> dict:
+        document = deepcopy(document)
+        for edit in edits:
+            *path, last = edit["at"].split("/")[1:]
+            parent: Any = document
+            for token in path:
+                parent = parent[int(token)] if isinstance(parent, list) else parent[token]
+            if edit["op"] == "remove":
+                del parent[last]
+            else:
+                parent[int(last) if isinstance(parent, list) else last] = edit["value"]
+        return document
+
+    def test_each_case_is_judged_as_the_shared_file_states(self):
+        fixture = schema.loads_strict(self.CASES.read_text(encoding="utf-8"))
+        self.assertEqual([], fixture["cases"][0]["edits"], "the first case is the unedited control")
+        for case in fixture["cases"]:
+            with self.subTest(case["name"]):
+                self.assertEqual(
+                    case["problems"],
+                    schema.validate_resolved_plan(self.edited(fixture["plan"], case["edits"]), fixture["judged"]),
+                )
+
+    def test_the_shape_table_is_the_contract_artifacts(self):
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["resolved_plan"]
+        self.assertEqual(
+            {location: list(members) for location, members in schema.REFINED_PLAN_SHAPES.items()},
+            shipped["refined_shapes"],
+        )
+        self.assertEqual([14, 15], shipped["refined_schema_versions"])
+
+    def test_a_filter_is_escaped_for_the_matcher_that_reads_it(self):
+        name = "f(x), y\\z/w.v"
+        self.assertEqual(
+            r"(binary_id(=a) & (test(=f(x\)\, y\\z/w.v) | test(/^f\(x\), y\\z\/w\.v::/)))",
+            schema.selector_filter([{"binary_id": "a", "match": "family", "test": name}]),
+        )
 
 
 class PlanGenerationMatrixTests(unittest.TestCase):
     """The plan generation at the public readers, one input mutated per case.
 
     Versions 10 and 11 are versions 8 and 9 without the archive-path guard's
-    scan scope, and 12 and 13 are 10 and 11 with the maintenance shapes. A current reader refuses the retired generations by version
-    before it reads a field; a historical read admits them only with the field
+    scan scope, 12 and 13 are 10 and 11 with the maintenance shapes, and 14 and
+    15 are 12 and 13 with the change-aware members. A current reader refuses
+    the retired generations by version before it reads a field; a historical read admits them only with the field
     they always carried. Controls are the real fixtures.
     """
 
     #: Present but not a current generation: each is refused by version.
-    INVALID = (None, "10", True, 10.0, 8, 9, 14)
+    INVALID = (None, "10", True, 10.0, 8, 9, 16)
 
     def current(self) -> list[tuple[str, dict]]:
-        latest = reporting_plan()
-        latest["schema_version"] = schema.REPORTING_PLAN_SCHEMA_VERSION
         return [
-            ("version 10", plan(schema_version=schema.PREDECESSOR_PLAN_SCHEMA_VERSION)),
+            ("version 10", plan(schema_version=schema.EARLIER_PLAN_SCHEMA_VERSION)),
             ("version 11", reporting_plan()),
-            ("version 12", plan()),
-            ("version 13", latest),
+            ("version 12", plan(schema_version=schema.PREDECESSOR_PLAN_SCHEMA_VERSION)),
+            ("version 13", reporting_plan(schema.PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION)),
+            ("version 14", plan()),
+            ("version 15", reporting_plan(schema.REPORTING_PLAN_SCHEMA_VERSION)),
         ]
 
     def test_the_controls_validate(self):
@@ -3455,7 +3676,7 @@ class PlanGenerationMatrixTests(unittest.TestCase):
                 self.assertEqual(
                     [
                         f"unknown-schema-version: resolved plan is version {version}, this tool "
-                        "writes 12 and reads 10, 11, 12, 13"
+                        "writes 14 and reads 10, 11, 12, 13, 14, 15"
                     ],
                     schema.validate_resolved_plan(document, JUDGED),
                 )
@@ -3647,7 +3868,7 @@ class BlockingEvidenceValidationTests(unittest.TestCase):
                 executing["blocking_evidence"] = {**deepcopy(BLOCKING), "kind": "conflict"}
                 self.assertIn(
                     f"malformed-receipt: cell {executing['package']}/{executing['environment']}/"
-                    f"{executing['gate']} carries blocking_evidence, which only versions 10 and 11 define",
+                    f"{executing['gate']} carries blocking_evidence, which no version before 10 defines",
                     schema.validate_resolved_plan(document, JUDGED, historical=True),
                 )
 
@@ -3697,7 +3918,7 @@ class ReleaseComparisonValidationTests(unittest.TestCase):
         return {key: value for key, value in document.items() if value is not ABSENT}
 
     def problems(self, comparison: object) -> list[str]:
-        document = DirectExecutionSchemaOracleTests("test_version_10_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
+        document = DirectExecutionSchemaOracleTests("test_version_14_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
         document["release_comparison"] = comparison
         return schema.validate_resolved_plan(document, today=self.TODAY)
 
@@ -3707,7 +3928,7 @@ class ReleaseComparisonValidationTests(unittest.TestCase):
                         f"expected a release_comparison problem naming {fragment!r}: {problems}")
 
     def test_each_valid_shape_and_an_absent_field_are_admitted(self) -> None:
-        plan = DirectExecutionSchemaOracleTests("test_version_10_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
+        plan = DirectExecutionSchemaOracleTests("test_version_14_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
         self.assertEqual([], schema.validate_resolved_plan(plan, today=self.TODAY), "absent")
         for name, comparison in {
             "conforming": self.comparison(),

@@ -156,3 +156,69 @@ source-inputs = [
     "schematic/define/tests/yaml_serializer_guard.rs",
     "schematic/gen/tests/l1/yaml_serializer_guard.rs",
 ]
+
+# The `just_recipes` tests that examine only the named recipes, so an edit to
+# any other recipe of the file selects none of them. A test there that reads
+# the file as text (`justfile_carries_no_stale_kache_policy_text`) is not
+# declared, and any edit selects it. See `docs/cicd/test-inputs.md`.
+[[package.metadata.ci.tests.just-recipes]]
+path = "biscuit-icon/justfile"
+binary = "just_recipes"
+test = "install_recipe_enables_image_feature"
+recipes = ["install"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "just/notify.just"
+binary = "just_recipes"
+test = "notification_recipes_keep_their_background_cli_contract"
+recipes = ["_speak", "_say", "_play_background"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "just_commit_is_deterministic_under_ci"
+recipes = ["commit"]
+
+# These recipes come from `just/devops.just`, but they call `just`, which finds
+# the root justfile that imports it.
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "an_archive_consumer_hands_native_programs_native_paths"
+recipes = ["_ci_build_verify", "_native_path"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "install_kache_targets_latest_in_a_binary_only_mode"
+recipes = ["install-kache"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "install_kache_resigns_and_gates_on_macos_with_source_fallback"
+recipes = ["install-kache"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "install_kache_owns_the_binary_and_nothing_else"
+recipes = ["install-kache"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "ensure_kache_steps_aside_in_ci_environments"
+recipes = ["_ensure-kache"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "ensure_kache_ends_with_the_one_report_block"
+recipes = ["_ensure-kache"]
+
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"
+binary = "just_recipes"
+test = "kache_status_shares_the_probe_and_fails_loudly_on_drift"
+recipes = ["kache-status"]

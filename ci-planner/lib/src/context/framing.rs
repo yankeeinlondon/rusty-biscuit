@@ -29,6 +29,19 @@ pub fn frame_source(path: &str, content: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// The path a locked package's `Cargo.lock` entry is framed under, before the
+/// package's name.
+pub const LOCKED_PACKAGE: &str = "Cargo.lock#";
+
+/// The `[[package]]` entries of `name` in the text of a `Cargo.lock`: the
+/// version, source, and checksum that decide which code is linked. Empty when
+/// it names no such package.
+pub fn locked_package(lock: &str, name: &str) -> String {
+    let named = format!("name = \"{name}\"");
+    let lock = lock.replace("\r\n", "\n");
+    lock.split("\n\n").map(str::trim).filter(|entry| entry.lines().any(|line| line == named)).collect::<Vec<_>>().join("\n")
+}
+
 /// Lowercase SHA-256 hex of every `(path, content)` frame, in path order
 /// whatever order `files` is given in.
 pub fn implementation_digest(files: &[(&str, &[u8])]) -> String {

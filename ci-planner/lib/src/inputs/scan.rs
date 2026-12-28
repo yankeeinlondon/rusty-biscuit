@@ -18,6 +18,10 @@
 //! absorbs the trailing newline Python's `$` would allow) and `\s` widened to
 //! Python's whitespace set (`py_regex`).
 //!
+//! It departs from the reference where a macro writes tests: a function in a
+//! `macro_rules!` body names no test, and a binary without a visible L1 test
+//! is asked what its macros may write ([`super::written`]).
+//!
 //! Offsets are byte offsets, but the reference's 2,000-character header
 //! windows count code points (`window_start`).
 //!
@@ -26,9 +30,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use evidence_client::plan_contract::selectors::Selector;
 use regex::{Captures, Regex};
 
 use super::InputReader;
+use super::written::{BinarySources, Holds};
 use crate::doc::{Json, Object, ObjectExt};
 use crate::error::{PlanError, Result};
 use crate::policy::truthy;
@@ -115,6 +121,7 @@ pattern!(CFG_TEST_WORD, r"^[^\]]*\btest\b");
 pattern!(FN, r"\bfn\s+(r#)?([A-Za-z_]\w*)");
 // `_MOD_BLOCK` and `_MOD_DECL` are the same pattern in the reference.
 pattern!(MOD_ITEM, r"\bmod\s+(r#)?([A-Za-z_]\w*)\s*\z");
+pattern!(MACRO_RULES, r"\bmacro_rules\s*!\s*[A-Za-z_]\w*\s*\z");
 pattern!(PATH_ATTRIBUTE, r#"#\[\s*path\s*=\s*"([^"]+)"\s*\]"#);
 pattern!(INCLUDE, r"\binclude_(?:str|bytes)\s*!\s*\(\s*\z");
 pattern!(INCLUDE_CONCAT, r"\binclude_(?:str|bytes)\s*!\s*\(\s*concat\s*!\s*\(\s*env\s*!\s*\(\s*\z");
@@ -177,12 +184,14 @@ impl Target {
 /// One place in compiled code that names a repository path (`Reference`).
 ///
 /// `path` is the resolved repository path the literal names: the changed
-/// path itself, or a directory containing it. `unit` is the nextest
-/// filterset selecting the L1 tests that may read it (one test, or a whole
-/// binary for a helper); `None` when no L1 cell can run a reader: the
+/// path itself, or a directory containing it. `unit` selects the L1 tests
+/// that may read it (one test, or a whole binary for a helper); `None` when no L1 cell can run a reader: the
 /// reference is `product` (an embed outside test code), its test is not L1,
 /// its target needs features CI does not enable, or it is a helper in a
-/// binary with no L1 test. `line` is 1-based.
+/// binary with no L1 test. `whole_tier` says that only a macro may write the
+/// unit's L1 tests: a filter naming the binary could match nothing, which
+/// fails its cell, so the package's whole L1 tier runs instead. `line` is
+/// 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Reference {
     pub path: String,
@@ -191,7 +200,8 @@ pub struct Reference {
     pub line: usize,
     pub embedded: bool,
     pub product: bool,
-    pub unit: Option<String>,
+    pub unit: Option<Selector>,
+    pub whole_tier: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +210,9 @@ enum ScopeKind {
     Mod,
     Fn,
     TestFn,
+    /// The body of a `macro_rules!`, whose functions run under names only
+    /// its callers know.
+    Macro,
 }
 
 #[derive(Debug, Clone)]
@@ -524,16 +537,15 @@ fn is_l1(name: &str, include_slow: bool) -> bool {
         .any(|segment| markers.iter().any(|marker| segment.starts_with(marker)))
 }
 
-/// `_unit`: the nextest filterset for a reference at `module`, inside
+/// `_unit`: the L1 tests behind a reference at `module`, inside
 /// `test_fn` when it is in one. Outside a test function the unit is the
 /// whole binary, since a helper's callers may live in any of its modules.
-fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow: bool) -> Option<String> {
+fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow: bool) -> Option<Selector> {
     if !target.built_for_l1 {
         return None;
     }
-    let binary = format!("binary_id({})", target.binary_id());
     let Some(test_fn) = test_fn else {
-        return Some(binary);
+        return Some(Selector::binary(target.binary_id()));
     };
     let mut parts: Vec<&str> = module.iter().map(String::as_str).collect();
     parts.push(test_fn);
@@ -541,7 +553,7 @@ fn unit(target: &Target, module: &[String], test_fn: Option<&str>, include_slow:
     if !is_l1(&name, include_slow) {
         return None;
     }
-    Some(format!("{binary} & test(={name})"))
+    Some(Selector::exact(target.binary_id(), name))
 }
 
 /// `_depth`: the literal's components other than empty, `.`, and `..`.
@@ -704,9 +716,15 @@ struct Matcher {
     /// The last component any matching literal must end with: a candidate's
     /// file name, or a directory containing one.
     needles: HashSet<String>,
+    /// Every path a literal resolves to matches, whatever the candidates.
+    every: bool,
 }
 
 impl Matcher {
+    fn every() -> Self {
+        Self { every: true, ..Self::new(std::iter::empty()) }
+    }
+
     fn new<'a>(candidates: impl IntoIterator<Item = &'a String>) -> Self {
         let exact: BTreeSet<String> = candidates.into_iter().filter_map(|entry| normalize(entry)).collect();
         let mut directories: HashMap<String, BTreeSet<String>> = HashMap::new();
@@ -723,17 +741,21 @@ impl Matcher {
             exact,
             directories,
             needles,
+            every: false,
         }
     }
 
     fn may_match(&self, literal: &str) -> bool {
-        self.needles.contains(last_component(literal))
+        self.every || self.needles.contains(last_component(literal))
     }
 
     /// The candidate paths `resolved` names, as a file or (for a
     /// root-anchored join only) as a containing directory that is not where
     /// the package itself lives.
     fn matches(&self, resolved: &str, manifest_dir: &str, directories: bool) -> Vec<String> {
+        if self.every {
+            return vec![resolved.to_owned()];
+        }
         let mut hits = Vec::new();
         if self.exact.contains(resolved) {
             hits.push(resolved.to_owned());
@@ -1045,7 +1067,8 @@ impl FileFacts<'_> {
 /// `_scan_file`: records every reference in one file and its `mod`
 /// declarations (into `unit.children`). A reference whose unit is
 /// binary-wide is also added to `sinks.wide`; `sinks.tests` collects the
-/// full name of every test function not nested in another.
+/// full name of every test function not nested in another or in the body of a
+/// `macro_rules!`.
 fn scan_file(text: &str, unit: &mut FileUnit, target: &Target, matcher: &Matcher, include_slow: bool, sinks: &mut Sinks<'_>) {
     let mut stack: Vec<Scope> = Vec::new();
     let mut boundary = 0usize;
@@ -1086,10 +1109,13 @@ fn scan_file(text: &str, unit: &mut FileUnit, target: &Target, matcher: &Matcher
                         name: module[2].to_owned(),
                         test: false,
                     };
+                } else if header.contains("macro_rules") && MACRO_RULES.is_match(header) {
+                    scope.kind = ScopeKind::Macro;
                 } else if let Some(function) = header.contains("fn").then(|| FN.captures(header)).flatten() {
                     let is_test = header.contains("#[") && TEST_ATTRIBUTE.is_match(header);
                     let name = function[2].to_owned();
-                    if is_test && let Some(tests) = sinks.tests.as_deref_mut() {
+                    let named = is_test && !stack.iter().any(|scope| scope.kind == ScopeKind::Macro);
+                    if named && let Some(tests) = sinks.tests.as_deref_mut() {
                         let (_, mut module, enclosing) = context(unit, &stack);
                         if enclosing.is_none() {
                             module.push(name.clone());
@@ -1097,7 +1123,7 @@ fn scan_file(text: &str, unit: &mut FileUnit, target: &Target, matcher: &Matcher
                         }
                     }
                     scope = Scope {
-                        kind: if is_test { ScopeKind::TestFn } else { ScopeKind::Fn },
+                        kind: if named { ScopeKind::TestFn } else { ScopeKind::Fn },
                         name,
                         test: is_test,
                     };
@@ -1198,6 +1224,7 @@ fn record(
                 } else {
                     self::unit(target, &module, test_fn.as_deref(), include_slow)
                 },
+                whole_tier: false,
             };
             if test_fn.is_none()
                 && reference.unit.is_some()
@@ -1243,8 +1270,9 @@ fn declarations(text: &str, unit: &mut FileUnit, mod_lines: &[Captures<'_>]) {
 ///
 /// `include_slow` names the packages whose L1 contract keeps `slow_` tests.
 /// A file reached from several targets is reported once per target. A
-/// reference outside any test function names its whole binary, and gets no
-/// unit when that binary holds no L1 test.
+/// reference outside any test function names its whole binary. It gets no
+/// unit when that binary holds no L1 test, and stands for the whole tier when
+/// only a macro may write one.
 ///
 /// # Errors
 ///
@@ -1259,6 +1287,25 @@ pub fn scan(
     if matcher.exact.is_empty() {
         return Ok(Vec::new());
     }
+    scan_for(targets, reader, &matcher, include_slow)
+}
+
+/// [`scan`] for every path a literal names, present in the repository or
+/// not. A `path` may be a directory.
+///
+/// # Errors
+///
+/// A reader failure.
+pub fn named_paths(targets: &[Target], reader: &dyn InputReader, include_slow: &BTreeSet<String>) -> Result<Vec<Reference>> {
+    scan_for(targets, reader, &Matcher::every(), include_slow)
+}
+
+fn scan_for(
+    targets: &[Target],
+    reader: &dyn InputReader,
+    matcher: &Matcher,
+    include_slow: &BTreeSet<String>,
+) -> Result<Vec<Reference>> {
     let mut references: Vec<Reference> = Vec::new();
     let mut cache: HashMap<String, Option<std::rc::Rc<str>>> = HashMap::new();
     let mut cached = |path: &str| -> Result<Option<std::rc::Rc<str>>> {
@@ -1275,13 +1322,7 @@ pub fn scan(
 
     for (index, target) in targets.iter().enumerate() {
         let slow = include_slow.contains(&target.package);
-        let mut pending = vec![FileUnit {
-            path: target.root.clone(),
-            module: Vec::new(),
-            test: target.kind == "test",
-            module_dir: module_dir(&target.root, true),
-            children: Vec::new(),
-        }];
+        let mut pending = vec![root_unit(target)];
         let mut visited: HashSet<String> = HashSet::new();
         while let Some(mut unit) = pending.pop() {
             if !visited.insert(unit.path.clone()) {
@@ -1295,7 +1336,8 @@ pub fn scan(
             // declarations alone: a literal that could name a candidate, or
             // a module declared inside an inline module.
             let needs_tokens = *hot.entry(unit.path.clone()).or_insert_with(|| {
-                literal_tail_in(&text, &matcher.needles)
+                matcher.every
+                    || literal_tail_in(&text, &matcher.needles)
                     || mod_lines.iter().any(|line| !line["indent"].is_empty())
             });
             if needs_tokens {
@@ -1304,57 +1346,41 @@ pub fn scan(
                     wide: Some(&mut wide[index]),
                     tests: None,
                 };
-                scan_file(&text, &mut unit, target, &matcher, slow, &mut sinks);
+                scan_file(&text, &mut unit, target, matcher, slow, &mut sinks);
             } else {
                 declarations(&text, &mut unit, &mod_lines);
             }
-            for child in &unit.children {
-                let options = match &child.path_attribute {
-                    Some(attribute) => vec![normalize(&posix_join(posix_dirname(&unit.path), attribute))],
-                    None => {
-                        let base = child.module[unit.module.len().min(child.module.len())..]
-                            .iter()
-                            .fold(unit.module_dir.clone(), |base, part| posix_join(&base, part));
-                        vec![
-                            normalize(&posix_join(&base, &format!("{}.rs", child.name))),
-                            normalize(&posix_join(&posix_join(&base, &child.name), "mod.rs")),
-                        ]
-                    }
-                };
-                for path in options.into_iter().flatten() {
-                    if cached(&path)?.is_some() {
-                        let mut module = child.module.clone();
-                        module.push(child.name.clone());
-                        pending.push(FileUnit {
-                            module_dir: module_dir(&path, false),
-                            path,
-                            module,
-                            test: child.test,
-                            children: Vec::new(),
-                        });
-                        break;
-                    }
-                }
-            }
+            pending.extend(child_units(&unit, &mut cached)?);
             walked[index].push(unit);
         }
     }
 
-    let mut unreachable: HashSet<Reference> = HashSet::new();
+    let mut unproven: HashMap<Reference, Holds> = HashMap::new();
     for (index, entries) in wide.iter().enumerate() {
         if entries.is_empty() {
             continue;
         }
-        let slow = include_slow.contains(&targets[index].package);
-        if !has_l1_test(&walked[index], &targets[index], &mut cached, slow)? {
-            unreachable.extend(entries.iter().cloned());
+        let mut tests = L1Tests::new(include_slow.contains(&targets[index].package), false);
+        for unit in &walked[index] {
+            // One visible test settles it, and most binaries have one early.
+            if !tests.names().is_empty() {
+                break;
+            }
+            let text = cached(&unit.path)?.unwrap_or_else(|| "".into());
+            tests.read(&text, &mut FileUnit { children: Vec::new(), ..unit.clone() });
+        }
+        let holds = tests.holds();
+        if holds != Holds::Yes {
+            unproven.extend(entries.iter().map(|entry| (entry.clone(), holds)));
         }
     }
     let unique: HashSet<Reference> = references
         .into_iter()
         .map(|mut entry| {
-            if unreachable.contains(&entry) {
-                entry.unit = None;
+            match unproven.get(&entry) {
+                Some(Holds::No) => entry.unit = None,
+                Some(_) => entry.whole_tier = true,
+                None => {}
             }
             entry
         })
@@ -1370,7 +1396,7 @@ pub fn scan(
                 entry.package.clone(),
                 entry.source.clone(),
                 entry.line,
-                entry.unit.clone().unwrap_or_default(),
+                entry.unit.clone(),
             )
         };
         key(left).cmp(&key(right)).then_with(|| left.cmp(right))
@@ -1378,35 +1404,138 @@ pub fn scan(
     Ok(sorted)
 }
 
-/// `_has_l1_test`: whether any test in one binary's walked files belongs to
-/// the L1 tier. A binary-wide unit in a binary holding only `level2_*` tests
-/// would select nothing, and the narrowed cell (`--no-tests=fail`) would fail.
-fn has_l1_test(
-    walked: &[FileUnit],
-    target: &Target,
+fn root_unit(target: &Target) -> FileUnit {
+    FileUnit {
+        path: target.root.clone(),
+        module: Vec::new(),
+        test: target.kind == "test",
+        module_dir: module_dir(&target.root, true),
+        children: Vec::new(),
+    }
+}
+
+/// The files `unit`'s `mod` declarations name, in declaration order; one
+/// that does not exist is left out.
+fn child_units(
+    unit: &FileUnit,
     cached: &mut dyn FnMut(&str) -> Result<Option<std::rc::Rc<str>>>,
-    include_slow: bool,
-) -> Result<bool> {
-    let silent = Matcher::new(std::iter::empty());
-    for unit in walked {
-        let mut found = Vec::new();
-        let mut fresh = FileUnit {
-            children: Vec::new(),
-            ..unit.clone()
+) -> Result<Vec<FileUnit>> {
+    let mut found = Vec::new();
+    for child in &unit.children {
+        let options = match &child.path_attribute {
+            Some(attribute) => vec![normalize(&posix_join(posix_dirname(&unit.path), attribute))],
+            None => {
+                let base = child.module[unit.module.len().min(child.module.len())..]
+                    .iter()
+                    .fold(unit.module_dir.clone(), |base, part| posix_join(&base, part));
+                vec![
+                    normalize(&posix_join(&base, &format!("{}.rs", child.name))),
+                    normalize(&posix_join(&posix_join(&base, &child.name), "mod.rs")),
+                ]
+            }
         };
-        let text = cached(&unit.path)?.unwrap_or_else(|| "".into());
-        let mut discard = Vec::new();
-        let mut sinks = Sinks {
-            out: &mut discard,
-            wide: None,
-            tests: Some(&mut found),
-        };
-        scan_file(&text, &mut fresh, target, &silent, false, &mut sinks);
-        if found.iter().any(|name| is_l1(name, include_slow)) {
-            return Ok(true);
+        for path in options.into_iter().flatten() {
+            if cached(&path)?.is_some() {
+                let mut module = child.module.clone();
+                module.push(child.name.clone());
+                found.push(FileUnit {
+                    module_dir: module_dir(&path, false),
+                    path,
+                    module,
+                    test: child.test,
+                    children: Vec::new(),
+                });
+                break;
+            }
         }
     }
-    Ok(false)
+    Ok(found)
+}
+
+/// The L1 tests of one test binary, read from its files one by one.
+pub struct L1Tests {
+    include_slow: bool,
+    names: BTreeSet<String>,
+    sources: BinarySources,
+}
+
+impl L1Tests {
+    /// `follows_includes` says that a file named by `include!` is read too.
+    pub fn new(include_slow: bool, follows_includes: bool) -> Self {
+        Self { include_slow, names: BTreeSet::new(), sources: BinarySources::new(follows_includes) }
+    }
+
+    /// Read the file `text`, compiled as module `module` (`a::b`, empty in
+    /// the crate root).
+    pub fn read_module(&mut self, text: &str, module: &str) {
+        let module = module.split("::").filter(|part| !part.is_empty()).map(str::to_owned).collect();
+        self.read(text, &mut FileUnit { path: String::new(), module, test: true, module_dir: String::new(), children: Vec::new() });
+    }
+
+    /// Something the binary compiles cannot be read.
+    pub fn read_unknown(&mut self) {
+        self.sources.add_unknown();
+    }
+
+    fn read(&mut self, text: &str, unit: &mut FileUnit) {
+        // Names and `mod` declarations do not depend on the target, and
+        // nothing is searched for.
+        let target = Target {
+            package: String::new(),
+            kind: "test".to_owned(),
+            name: String::new(),
+            root: String::new(),
+            manifest_dir: String::new(),
+            built_for_l1: true,
+        };
+        let (mut discard, mut names) = (Vec::new(), Vec::new());
+        let mut sinks = Sinks { out: &mut discard, wide: None, tests: Some(&mut names) };
+        scan_file(text, unit, &target, &Matcher::new(std::iter::empty()), false, &mut sinks);
+        self.names.extend(names.into_iter().filter(|name| is_l1(name, self.include_slow)));
+        self.sources.add(&unit.module, text);
+    }
+
+    /// The names of the tests written out in the source, as nextest spells
+    /// them.
+    pub fn names(&self) -> &BTreeSet<String> {
+        &self.names
+    }
+
+    /// Whether a macro writes tests, or may, that [`Self::names`] lacks.
+    pub fn may_hold_unnamed(&self) -> bool {
+        self.sources.writes_l1(self.include_slow) != Holds::No
+            || self.sources.tests().iter().any(|name| is_l1(name, self.include_slow) && !self.names.contains(name))
+    }
+
+    /// Whether the binary holds a test of the L1 tier. Only a `Yes` allows a
+    /// cell to name the binary: a filter that matches nothing fails.
+    pub fn holds(&self) -> Holds {
+        if !self.names.is_empty() {
+            return Holds::Yes;
+        }
+        self.sources.writes_l1(self.include_slow).max(if self.may_hold_unnamed() { Holds::Maybe } else { Holds::No })
+    }
+}
+
+/// The L1 tests of `target`.
+///
+/// # Errors
+///
+/// A reader failure.
+pub fn l1_tests(target: &Target, reader: &dyn InputReader, include_slow: bool) -> Result<L1Tests> {
+    let mut read = |path: &str| Ok(reader.read(path)?.map(std::rc::Rc::from));
+    let mut tests = L1Tests::new(include_slow, false);
+    let mut pending = vec![root_unit(target)];
+    let mut visited: HashSet<String> = HashSet::new();
+    while let Some(mut unit) = pending.pop() {
+        if !visited.insert(unit.path.clone()) {
+            continue;
+        }
+        let Some(text) = read(&unit.path)? else { continue };
+        tests.read(&text, &mut unit);
+        pending.extend(child_units(&unit, &mut read)?);
+    }
+    Ok(tests)
 }
 
 #[cfg(test)]

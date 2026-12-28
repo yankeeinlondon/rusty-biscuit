@@ -273,7 +273,7 @@ tests (`ci-build`'s and `ci-rollup`'s round trips over a real plan) ran the
 planner through `scripts/ci/ci-planner.sh calc`, which builds `ci-planner`
 first: 26 s from a cold target directory, so all three timed out at 30 s. A
 third setup script, `build-ci-planner` (recipe `_ci_planner_for_tests`),
-now builds it with the launcher's exact command and target directory and
+now builds it in the dev profile (the launcher builds `--release`) and
 exports `BISCUIT_CI_PLANNER`, and the tests fail at once when that variable
 is unset instead of building. Unlike the two above it is not best effort:
 a test that may compile production tooling when its setup is missing passes

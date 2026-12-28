@@ -17,6 +17,7 @@
 //! `tree-hugger/docs/blast-radius.md`.
 
 mod repository;
+pub mod snapshot;
 mod tests_report;
 mod witnesses;
 

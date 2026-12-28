@@ -18,6 +18,7 @@ measured results override generic ecosystem guidance.
 | Work | Read first |
 |---|---|
 | CI scope, pre-push behavior, local evidence, GitHub Actions, release-plz | [CI/CD and releases](./ci-cd.md) |
+| Whether a CI run or cell is worth adding, and how long a run will take | [CI cost](./ci-duration.md) |
 | The CI planner (`ci-planner`): how hosted jobs install it, its pin, published-selection reuse, recovery | [CI/CD and releases](./ci-cd.md#affected-scope), then `ci-planner/docs/operations.md` |
 | Windows/WSL2 failure reports: the reporter workflow, its App and state branch, rollout, replay, resume | `docs/cicd/os-failure-reports.md` (runbook), then `evidence-client/docs/failure-reports.md` (rules and delivery protocol) |
 | Bumping or reading the version of a CI document (plan, receipts, manifests, results, baseline, environment table) | `docs/cicd/schema-versions.md` — the one changelog, its bump rules, and every mirror that must move together |

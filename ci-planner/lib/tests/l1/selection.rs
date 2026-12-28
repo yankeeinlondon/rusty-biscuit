@@ -178,42 +178,9 @@ mod request_validation {
         assert_eq!(
             usage(request.validate()),
             "--anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
-             --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
-        );
-        let request = SelectRequest { anchors: Some(Vec::new()), event: Some("push".into()), ..SelectRequest::default() };
-        assert_eq!(request.validate(), Ok(()));
-    }
-
-    #[test]
-    fn full_recovery_anchors_need_a_known_reason_an_event_and_no_diff() {
-        let recovery = |reason: &str| SelectRequest {
-            full_recovery_anchors: Some(reason.into()),
-            event: Some("push".into()),
-            ..SelectRequest::default()
-        };
-        let request = SelectRequest { anchors: Some(Vec::new()), ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors replaces the anchor document: it excludes --anchors"
-        );
-        assert_eq!(
-            usage(recovery("guess").validate()),
-            "--full-recovery-anchors 'guess' is not a full-scope fallback reason; expected one of \
-             bootstrap-no-run, api-failure, search-exhausted, policy-uncertified, no-qualifying-ancestor"
-        );
-        let request = SelectRequest { event: None, ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors plans the environments an event schedules: it requires --event"
-        );
-        let request = SelectRequest { all: true, ..recovery("api-failure") };
-        assert_eq!(
-            usage(request.validate()),
-            "--full-recovery-anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
              --all-environments, --deleted, --renamed-from, or a file list"
         );
-        assert_eq!(recovery("api-failure").validate(), Ok(()));
-        let request = SelectRequest { proven_event: Some("pull_request".into()), ..recovery("policy-uncertified") };
+        let request = SelectRequest { anchors: Some(Vec::new()), event: Some("push".into()), ..SelectRequest::default() };
         assert_eq!(request.validate(), Ok(()));
     }
 
@@ -222,7 +189,7 @@ mod request_validation {
         let request = SelectRequest { artifact_repo: Some("o/n".into()), ..SelectRequest::default() };
         assert_eq!(
             usage(request.validate()),
-            "--artifact-repo probes inherited coverage and needs --anchors or --full-recovery-anchors"
+            "--artifact-repo probes inherited coverage and needs --anchors"
         );
     }
 
@@ -231,7 +198,7 @@ mod request_validation {
         assert_eq!(
             usage(parse(&["--apply-to", "p", "--constraints", "store"], &Memory::default())),
             "--apply-to applies evidence to a carried plan and performs no selection: it cannot be combined \
-             with --all, --constraints, --event, --all-environments, --proven-event, --deleted, \
+             with --all, --constraints, --event, --all-environments, --deleted, \
              --renamed-from, or a file list"
         );
     }
@@ -273,8 +240,8 @@ mod request_validation {
             "argument --event: invalid choice: 'merge' (choose from 'pull_request', 'push', 'schedule', 'workflow_dispatch')"
         );
         assert_eq!(
-            usage(parse(&["--plan-generation", "14"], &inputs)),
-            "argument --plan-generation: invalid choice: 14 (choose from 10, 11, 12, 13)"
+            usage(parse(&["--plan-generation", "16"], &inputs)),
+            "argument --plan-generation: invalid choice: 16 (choose from 10, 11, 12, 13, 14, 15)"
         );
         assert_eq!(
             usage(parse(&["--plan-generation", "ten"], &inputs)),
@@ -288,6 +255,19 @@ mod request_validation {
         let request = select_of(parse(&["--plan-generation=11", "--base=x", "--base", "y"], &inputs).expect("parse"));
         assert_eq!(request.plan_generation, Some(11));
         assert_eq!(request.base, "y");
+    }
+
+    #[test]
+    fn options_that_claim_earlier_work_are_unknown() {
+        for option in ["--full-recovery-anchors=api-failure", "--proven-event=pull_request", "--whole-run-proof=abc"] {
+            for surface in [Surface::Legacy, Surface::Select] {
+                let argv = ["--event", "push", option].map(str::to_owned);
+                assert_eq!(
+                    usage(parse_legacy_argv(&argv, surface, today(), &Memory::default())),
+                    format!("unrecognized arguments: {option}")
+                );
+            }
+        }
     }
 
     #[test]
@@ -841,6 +821,7 @@ mod cells {
         whole_environment_evidence,
     };
     use evidence_client::plan_contract::{REPORTING_PLAN_SCHEMA_VERSION, RESOLVED_PLAN_SCHEMA_VERSION};
+    use evidence_client::plan_contract::selectors::Selector;
 
     pub(crate) const COMPATIBLE: u32 = RESOLVED_PLAN_SCHEMA_VERSION;
     pub(crate) const REPORTING: u32 = REPORTING_PLAN_SCHEMA_VERSION;
@@ -967,18 +948,18 @@ mod cells {
     // CheckCellTests ---------------------------------------------------------
 
     #[test]
-    fn an_example_target_is_checked_on_the_check_environment_only() {
+    fn an_example_target_is_checked_on_every_toolchain_host() {
         let checks = checks(&cells_of(&policy_record("a"), &["lib", "example"], &Overlay::default(), &[]));
-        assert_eq!(checks.len(), 1);
+        let hosts: Vec<&str> = checks.iter().filter_map(|cell| cell.str_of("environment")).collect();
+        assert_eq!(hosts, ["ubuntu-latest", "windows-latest", "macos-latest"]);
+        assert!(checks.iter().all(|cell| cell.strings_of("target_kinds") == Some(kinds(&["example"]))));
         let cell = &checks[0];
-        assert_eq!(cell.str_of("environment"), Some("ubuntu-latest"));
-        assert_eq!(cell.strings_of("target_kinds"), Some(kinds(&["example"])));
         assert_eq!(cell.str_of("compile_coverage_from"), Some("check"));
         assert_eq!(cell.str_of("execution"), Some("execute"));
         assert_eq!(
             cell.str_of("selection_reason"),
             Some(
-                "example target(s) are compiled by no test gate; checked on ubuntu-latest only, which also stands \
+                "example target(s) are compiled by no test gate; checked on ubuntu-latest, which also stands \
                  for wsl2-ubuntu (archive built here, never compiles)"
             )
         );
@@ -986,13 +967,12 @@ mod cells {
     }
 
     #[test]
-    fn a_plan_without_the_check_environment_checks_nowhere() {
+    fn a_plan_of_windows_alone_lints_and_checks_there() {
         let environments = only(&environments_for_tests(), &["windows-latest"]);
         let cells = package_cells(&policy_record("a"), "a", &kinds(&["lib", "example"]), &environments, &Overlay::default(), &[], COMPATIBLE)
             .expect("cells");
-        assert!(checks(&cells).is_empty());
         let gates: Vec<&str> = cells.iter().filter_map(|cell| cell.str_of("gate")).collect();
-        assert_eq!(gates, ["L1"]);
+        assert_eq!(gates, ["lint", "check", "L1"]);
     }
 
     #[test]
@@ -1020,7 +1000,7 @@ mod cells {
     }
 
     #[test]
-    fn a_reused_linux_l1_reuses_the_check_and_another_host_reuses_nothing() {
+    fn a_reused_l1_reuses_the_check_of_its_own_host() {
         let evidence = object(r#"{"origin": "local", "evidence": "refs/notes/ci-local/ubuntu-latest"}"#);
         let macos = object(r#"{"origin": "local", "evidence": "refs/notes/ci-local/macos-latest"}"#);
         let accepted = accepted(&[("a", "ubuntu-latest", "L1", evidence), ("a", "macos-latest", "L1", macos)]);
@@ -1036,7 +1016,8 @@ mod cells {
         assert_eq!(proof.str_of("measurements"), Some("compile-only; covered by the passing L1 on ubuntu-latest"));
         assert!(!proof.contains("counts"), "test counts are not a check measurement");
         assert_eq!(cells[&key("macos-latest", "L1")].str_of("execution"), Some("reuse"));
-        assert!(!cells.contains_key(&key("macos-latest", "check")));
+        assert_eq!(cells[&key("macos-latest", "check")].str_of("execution"), Some("reuse"));
+        assert_eq!(cells[&key("windows-latest", "check")].str_of("execution"), Some("execute"));
     }
 
     #[test]
@@ -1063,7 +1044,9 @@ mod cells {
         assert_eq!(check.str_of("execution"), Some("execute"));
         assert_eq!(check.strings_of("dependents"), Some(kinds(&["b"])));
         assert!(check.str_of("selection_reason").expect("a reason").ends_with(&format!("; {}", dependent_seam_reason("a", &kinds(&["b"])))));
-        assert_eq!(never_reusable(check), Ok(true));
+        for (generation, never) in [(13, true), (14, true), (15, false)] {
+            assert_eq!(never_reusable(check, generation), Ok(never), "generation {generation}");
+        }
     }
 
     #[test]
@@ -1071,7 +1054,7 @@ mod cells {
         let prohibited = obj! { "ubuntu-latest" => constraint() };
         let overlay = Overlay { prohibitions: Some(&prohibited), ..Overlay::default() };
         let checked = checks(&cells_of(&policy_record("a"), &["lib", "bench"], &overlay, &[]));
-        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.len(), 3);
         assert_eq!(checked[0].str_of("state"), Some("prohibited"));
         assert_eq!(checked[0].str_of("execution"), Some("omit"));
         assert_eq!(checked[0].str_of("origin"), Some("none"));
@@ -1079,23 +1062,24 @@ mod cells {
         let elsewhere = obj! { "windows-latest" => constraint() };
         let overlay = Overlay { prohibitions: Some(&elsewhere), ..Overlay::default() };
         let checked = checks(&cells_of(&policy_record("a"), &["lib", "bench"], &overlay, &[]));
-        assert_eq!(checked.iter().filter_map(|cell| cell.str_of("execution")).collect::<Vec<_>>(), ["execute"]);
+        assert_eq!(checked.iter().filter_map(|cell| cell.str_of("execution")).collect::<Vec<_>>(), ["execute", "omit", "execute"]);
     }
 
     // DependentCheckSchedulingTests (cell placement) -------------------------
 
     #[test]
-    fn a_dependents_only_check_exists_only_where_its_host_is_scheduled() {
+    fn a_dependents_only_check_runs_on_every_scheduled_toolchain_host() {
         let record = policy_record("alpha-core");
         let unscheduled = only(&environments_for_tests(), &["windows-latest", "wsl2-ubuntu"]);
         let cells = package_cells(&record, "alpha", &kinds(&["lib"]), &unscheduled, &Overlay::default(), &kinds(&["beta-app"]), COMPATIBLE)
             .expect("cells");
-        assert!(checks(&cells).is_empty(), "an event without the dependents host plans no such cell");
+        let hosts: Vec<String> = checks(&cells).iter().filter_map(|cell| cell.str_of("environment").map(str::to_owned)).collect();
+        assert_eq!(hosts, ["windows-latest"], "the guest has no toolchain");
 
         let cells = package_cells(&record, "alpha", &kinds(&["lib"]), &environments_for_tests(), &Overlay::default(), &kinds(&["beta-app"]), COMPATIBLE)
             .expect("cells");
         let checked = checks(&cells);
-        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.len(), 3);
         let check = &checked[0];
         assert_eq!(check.str_of("environment"), Some("ubuntu-latest"));
         assert_eq!(check.strings_of("target_kinds"), Some(Vec::new()));
@@ -1105,7 +1089,7 @@ mod cells {
             check.str_of("selection_reason"),
             Some(
                 "no target kind of alpha-core needs a check; also compiles 1 unchanged dependent(s) against \
-                 alpha-core's public API: beta-app; checked on ubuntu-latest only"
+                 alpha-core's public API: beta-app; checked on ubuntu-latest"
             )
         );
     }
@@ -1191,13 +1175,20 @@ mod cells {
     fn a_seam_compiles_every_dependent_with_the_union_of_their_selectors() {
         let workspace = workspace();
         let members = members(&workspace);
-        let seam = dependent_seam(&kinds(&["gamma-tool", "beta-app"]), &members).expect("a seam").expect("dependents");
+        let seam = dependent_seam(&kinds(&["gamma-tool", "beta-app"]), &members, 14).expect("a seam").expect("dependents");
         assert_eq!(seam.strings_of("dependents"), Some(kinds(&["beta-app", "gamma-tool"])));
         assert_eq!(seam.str_of("check_args"), Some("-p beta-app -p gamma-tool --lib --bins --tests"));
-        let single = dependent_seam(&kinds(&["beta-app"]), &members).expect("a seam").expect("dependents");
+        let inputs = seam.strings_of("input_paths").expect("the dependents' files");
+        for dependent in ["beta-app", "gamma-tool"] {
+            let own = closure_directories(&format!("{dependent}-id"), &members).expect("a closure");
+            assert!(own.iter().all(|directory| inputs.contains(directory)), "{dependent}: {inputs:?}");
+        }
+        let earlier = dependent_seam(&kinds(&["beta-app"]), &members, 13).expect("a seam").expect("dependents");
+        assert!(!earlier.contains("input_paths"), "a generation that never reuses the check");
+        let single = dependent_seam(&kinds(&["beta-app"]), &members, 14).expect("a seam").expect("dependents");
         assert_eq!(single.str_of("check_args"), Some("-p beta-app --bins --tests"), "no selector is a no-op");
-        assert_eq!(dependent_seam(&[], &members), Ok(None));
-        assert!(dependent_seam(&kinds(&["absent"]), &members).is_err());
+        assert_eq!(dependent_seam(&[], &members, 14), Ok(None));
+        assert!(dependent_seam(&kinds(&["absent"]), &members, 14).is_err());
     }
 
     #[test]
@@ -1256,7 +1247,7 @@ mod cells {
             assert!(!cell.contains("requires_node"), "no suite needs Node");
         }
         assert_eq!(cells[&key("wsl2-ubuntu", "L1")].str_of("compile_coverage_from"), Some("ubuntu-latest archive build"));
-        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(cells[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         assert!(!cells[&key("ubuntu-latest", "lint")].contains("profile"));
     }
 
@@ -1424,7 +1415,7 @@ mod cells {
             .iter()
             .filter_map(|cell| cell.str_of("gate").map(str::to_owned))
             .collect();
-        assert_eq!(gates, ["lint"], "a package with no tier owns only its lint");
+        assert_eq!(gates, ["lint"; 3], "a package with no tier owns only its lint, on each toolchain host");
     }
 
     #[test]
@@ -1457,11 +1448,13 @@ mod cells {
     }
 
     #[test]
-    fn a_narrowed_cell_takes_only_exact_tree_evidence_with_its_filter() {
+    fn a_narrowed_cell_takes_only_evidence_with_its_filter() {
         let narrowed = l1_cell(Some("(test(=a))"));
         assert!(cell_evidence(&narrowed, &pass("local", Some("(test(=a))")), None, COMPATIBLE).expect("evidence").is_some());
         assert_eq!(cell_evidence(&narrowed, &pass("local", Some("(test(=b))")), None, COMPATIBLE), Ok(None));
-        assert_eq!(cell_evidence(&narrowed, &pass("prior-local", Some("(test(=a))")), None, COMPATIBLE), Ok(None));
+        let earlier_commit = pass("prior-local", Some("(test(=a))"));
+        assert!(cell_evidence(&narrowed, &earlier_commit, None, COMPATIBLE).expect("evidence").is_some());
+        assert_eq!(cell_evidence(&narrowed, &earlier_commit, None, 12), Ok(None), "an earlier generation needs the exact tree");
         assert_eq!(cell_evidence(&narrowed, &pass("local", None), None, COMPATIBLE), Ok(None));
         let whole = whole_environment_evidence(&kinds(&["ubuntu-latest"]));
         assert_eq!(cell_evidence(&narrowed, &Accepted::new(), Some(&whole), COMPATIBLE), Ok(None));
@@ -1470,12 +1463,39 @@ mod cells {
         assert!(cell_evidence(&plain, &pass("prior-local", None), None, COMPATIBLE).expect("evidence").is_some());
     }
 
+    /// The same tests run for another reason answer another question. A record
+    /// without a kind predates the second one, so it is `test-input`.
+    #[test]
+    fn a_narrowed_cell_takes_only_evidence_of_its_own_kind() {
+        let of_kind = |kind: Option<&str>| {
+            let (mut cell, mut accepted) = (l1_cell(Some("(test(=a))")), pass("local", Some("(test(=a))")));
+            if let Some(kind) = kind {
+                cell.insert("filter_kind", kind);
+                accepted.values_mut().for_each(|entry| {
+                    entry.insert("filter_kind", kind);
+                });
+            }
+            (cell, accepted)
+        };
+        let kinds = [None, Some("test-input"), Some("test-code")];
+        for wanted in kinds {
+            for ran in kinds {
+                let same = wanted.unwrap_or("test-input") == ran.unwrap_or("test-input");
+                let found = cell_evidence(&of_kind(wanted).0, &of_kind(ran).1, None, COMPATIBLE).expect("evidence");
+                assert_eq!(found.is_some(), same, "{ran:?} for {wanted:?}");
+            }
+            assert_eq!(cell_evidence(&l1_cell(None), &of_kind(wanted).1, None, COMPATIBLE), Ok(None), "{wanted:?} for a whole tier");
+        }
+    }
+
     #[test]
     fn the_reporting_generation_takes_lint_and_check_from_the_verifier() {
         let record = policy_record("a");
+        let before = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], 12).expect("cells"));
+        assert_eq!(before[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false), "no note carried a lint yet");
         let old = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], COMPATIBLE).expect("cells"));
         let new = by_key(&package_cells(&record, "a", &kinds(&["lib", "example"]), &environments_for_tests(), &Overlay::default(), &[], REPORTING).expect("cells"));
-        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(false));
+        assert_eq!(old[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true), "from a note's lint");
         assert_eq!(new[&key("ubuntu-latest", "lint")].bool_of("reusable"), Some(true));
         let l1 = obj! { "origin" => "local" };
         let lint = obj! { "origin" => "local", "outcome" => "pass" };
@@ -1561,7 +1581,7 @@ mod cells {
         let cell = &cells[0];
         assert_eq!((cell.str_of("environment"), cell.str_of("gate")), (Some("ubuntu-latest"), Some("lint")));
         assert_eq!(cell.bool_of("companions_only"), Some(true));
-        assert_eq!(cell.bool_of("reusable"), Some(false));
+        assert_eq!(cell.bool_of("reusable"), Some(true));
         assert_eq!(cell.str_of("selection_reason"), Some(reason.as_str()));
         assert_eq!(names(cell.array_of("companions")), ["archive-path-guard"]);
         assert_eq!(shaped.strings_of("gates"), Some(kinds(&["lint"])));
@@ -1573,7 +1593,7 @@ mod cells {
             &record, "tools", &environments_for_tests(), &reason, Object::new(), &[], REPORTING, &[],
         )
         .expect("a selection");
-        assert_eq!(cells[0].bool_of("reusable"), Some(false), "a guard cell is never reusable in any generation");
+        assert_eq!(cells[0].bool_of("reusable"), Some(true), "a reporting plan too");
         let (_, none) = archive_guard_only_selection(
             &record, "tools", &only(&environments_for_tests(), &["macos-latest"]), &reason, Object::new(), &[], COMPATIBLE, &[],
         )
@@ -1595,7 +1615,8 @@ mod cells {
             &record, "tools", &environments_for_tests(), &reason, Object::new(), &[], COMPATIBLE, &kinds(&["lib", "example"]),
         )
         .expect("a selection");
-        assert_eq!(cells.len(), 1, "Clippy's --all-targets compiles the example: no check cell");
+        assert!(cells.iter().all(|cell| cell.str_of("gate") == Some("lint")), "Clippy's --all-targets compiles the example: no check cell");
+        assert_eq!(cells.len(), 3);
         assert!(!cells[0].contains("companions_only"));
         assert_eq!(cells[0].strings_of("target_kinds"), Some(kinds(&["lib", "example"])));
         assert_eq!(shaped.strings_of("targets"), Some(kinds(&["lib", "example"])));
@@ -1612,25 +1633,36 @@ mod cells {
             line: 1,
             embedded: false,
             product,
-            unit: unit.map(str::to_owned),
+            unit: unit.map(selector),
+            whole_tier: false,
+        }
+    }
+
+    /// `binary` or `binary!test`.
+    fn selector(text: &str) -> Selector {
+        match text.split_once('!') {
+            Some((binary, test)) => Selector::exact(binary, test),
+            None => Selector::binary(text),
         }
     }
 
     #[test]
-    fn a_read_document_schedules_one_narrowed_linux_l1_cell() {
+    fn a_read_document_schedules_one_narrowed_l1_cell_per_environment() {
         let record = with(policy_record("reader"), "companion_suites", ci_planner::doc::strings(["homelab-frontend"]));
-        let cells = test_input_only_cells(&record, "reader", &kinds(&["lib", "example"]), &environments_for_tests(), "why", "(t)")
+        let cells = test_input_only_cells(&record, "reader", &kinds(&["lib", "example"]), &environments_for_tests(), "why", &[selector("reader::l1!t")], COMPATIBLE)
             .expect("cells");
-        assert_eq!(cells.len(), 1);
+        let environments: Vec<&str> = cells.iter().filter_map(|cell| cell.str_of("environment")).collect();
+        assert_eq!(environments, ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]);
+        assert!(cells.iter().all(|cell| cell.str_of("gate") == Some("L1") && cell.get("selectors") == cells[0].get("selectors")));
         let cell = &cells[0];
-        assert_eq!((cell.str_of("environment"), cell.str_of("gate")), (Some("ubuntu-latest"), Some("L1")));
-        assert_eq!(cell.str_of("test_filter"), Some("(t)"));
+        assert_eq!(cell.str_of("test_filter"), Some("(binary_id(=reader::l1) & test(=t))"));
+        assert_eq!(cell.str_of("filter_kind"), Some("test-input"));
         assert_eq!(cell.str_of("selection_reason"), Some("why"));
         assert_eq!(cell.strings_of("target_kinds"), Some(kinds(&["lib"])));
         assert!(!cell.contains("companions"), "a narrowed cell runs no companion");
         assert_eq!(cell.bool_of("reusable"), Some(true));
-        let without = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", "(t)");
-        assert_eq!(without, Ok(Vec::new()));
+        let earlier = test_input_only_cells(&record, "reader", &kinds(&["lib"]), &only(&environments_for_tests(), &["macos-latest"]), "why", &[selector("reader::l1!t")], 12);
+        assert_eq!(earlier, Ok(Vec::new()), "a plan before version 14 runs readers on Linux alone");
     }
 
     #[test]
@@ -1638,11 +1670,11 @@ mod cells {
         let workspace = workspace();
         let members = members(&workspace);
         let references = [
-            reference("beta-app", "docs/b.md", Some("binary_id(beta-app::l1) & test(=reads_b)"), false),
-            reference("beta-app", "docs/a.md", Some("binary_id(beta-app::l1) & test(=reads_a)"), false),
-            reference("gamma-tool", "docs/a.md", Some("binary_id(gamma-tool) & test(=g)"), false),
+            reference("beta-app", "docs/b.md", Some("beta-app::l1!reads_b"), false),
+            reference("beta-app", "docs/a.md", Some("beta-app::l1!reads_a"), false),
+            reference("gamma-tool", "docs/a.md", Some("gamma-tool!g"), false),
             reference("gamma-tool", "docs/c.md", None, false),
-            reference("alpha-core", "docs/a.md", Some("binary_id(alpha-core) & test(=covered)"), false),
+            reference("alpha-core", "docs/a.md", Some("alpha-core!covered"), false),
             reference("zlib-sys", "docs/embedded.md", Some("never"), true),
         ];
         let mut records = vec![
@@ -1653,19 +1685,23 @@ mod cells {
             },
         ];
         let mut cells = Vec::new();
-        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests()).expect("selected");
-        assert_eq!(selected, BTreeSet::from(["beta-app-id".to_owned(), "gamma-tool-id".to_owned()]));
+        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
+        assert_eq!(selected.into_keys().collect::<Vec<_>>(), ["beta-app-id", "gamma-tool-id"]);
+        assert_eq!(cells.len(), 2 * environments_for_tests().len());
         let filters: Vec<(&str, &str)> = cells
             .iter()
+            .filter(|cell| cell.str_of("environment") == Some("ubuntu-latest"))
             .map(|cell| (cell.str_of("package").expect("package"), cell.str_of("test_filter").expect("a filter")))
             .collect();
         assert_eq!(
             filters,
             [
-                ("beta-app", "(binary_id(beta-app::l1) & test(=reads_a)) | (binary_id(beta-app::l1) & test(=reads_b))"),
-                ("gamma-tool", "(binary_id(gamma-tool) & test(=g))"),
+                ("beta-app", "(binary_id(=beta-app::l1) & test(=reads_a)) | (binary_id(=beta-app::l1) & test(=reads_b))"),
+                ("gamma-tool", "(binary_id(=gamma-tool) & test(=g))"),
             ]
         );
+        let stated: Vec<Json> = ["beta-app::l1!reads_a", "beta-app::l1!reads_b"].map(|text| selector(text).to_json()).into();
+        assert_eq!(cells[0].array_of("selectors"), Some(&stated[..]));
         assert_eq!(
             cells[0].str_of("selection_reason"),
             Some("test input docs/a.md changed (and 1 more); runs only the 2 test unit(s) of beta-app that read it")
@@ -1690,6 +1726,39 @@ mod cells {
     }
 
     #[test]
+    fn a_plan_of_an_earlier_generation_keeps_the_filter_text_it_always_had() {
+        for generation in [10, 12] {
+            let cells = test_input_only_cells(
+                &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why",
+                &[selector("reader"), selector("reader::l1!t")], generation,
+            )
+            .expect("cells");
+            assert_eq!(cells[0].str_of("test_filter"), Some("(binary_id(reader)) | (binary_id(reader::l1) & test(=t))"));
+            assert!(!cells[0].contains("filter_kind") && !cells[0].contains("selectors"), "{generation}");
+        }
+    }
+
+    #[test]
+    fn a_filter_no_command_line_can_carry_leaves_the_whole_tier() {
+        let units: Vec<Selector> = (0..600).map(|n| Selector::binary(format!("reader::{n:0>40}"))).collect();
+        let cells = test_input_only_cells(
+            &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why", &units, COMPATIBLE,
+        )
+        .expect("cells");
+        assert_eq!(cells[0].str_of("execution"), Some("execute"));
+        assert!(!cells[0].contains("test_filter") && !cells[0].contains("filter_kind"), "{:?}", cells[0]);
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so the whole tier runs"));
+
+        let units: Vec<Selector> = (0..600).map(|n| Selector::exact("reader::l1", format!("{n:0>40}"))).collect();
+        let cells = test_input_only_cells(
+            &policy_record("reader"), "reader", &kinds(&["lib"]), &environments_for_tests(), "why", &units, COMPATIBLE,
+        )
+        .expect("cells");
+        assert_eq!(cells[0].str_of("test_filter"), Some("(binary_id(=reader::l1))"));
+        assert_eq!(cells[0].str_of("selection_reason"), Some("why; a 16384-byte filter cannot name them, so every test of their binaries runs"));
+    }
+
+    #[test]
     fn a_gates_false_or_l1_less_reader_is_not_selected() {
         let mut workspace = workspace();
         let quiet = workspace.policy.get_mut("beta-app").and_then(Json::as_object_mut).expect("a record");
@@ -1702,7 +1771,7 @@ mod cells {
             reference("gamma-tool", "docs/a.md", Some("t2"), false),
         ];
         let (mut records, mut cells) = (Vec::new(), Vec::new());
-        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests()).expect("selected");
+        let selected = select_test_inputs(&references, &mut records, &mut cells, &members, &environments_for_tests(), COMPATIBLE).expect("selected");
         assert!(selected.is_empty() && records.is_empty() && cells.is_empty());
     }
 }
@@ -1924,7 +1993,8 @@ mod builds {
 
         let guest = cells.iter_mut().find(|cell| cell.str_of("environment") == Some("wsl2-ubuntu")).expect("a guest cell");
         guest.insert("execution", "reuse");
-        let macos = cells.iter_mut().find(|cell| cell.str_of("environment") == Some("macos-latest")).expect("a macOS cell");
+        let macos = |cell: &&mut Object| cell.str_of("environment") == Some("macos-latest") && cell.str_of("gate") == Some("L1");
+        let macos = cells.iter_mut().find(macos).expect("a macOS cell");
         macos.insert("execution", "omit");
         let pruned = prune_build_records(&builds, &mut cells).expect("pruned");
         assert_eq!(pruned.iter().filter_map(|record| record.str_of("producer")).collect::<Vec<_>>(), ["ubuntu-latest", "windows-latest"]);
@@ -1969,7 +2039,11 @@ mod builds {
 
     #[test]
     fn a_requirement_row_keeps_what_covering_the_cell_takes() {
-        let mut cell = selected(&["alpha-core"], &Overlay::default()).remove(1);
+        let cell_of = |environment: &str| -> Object {
+            let mine = |cell: &Object| cell.str_of("environment") == Some(environment) && cell.str_of("gate") == Some("L1");
+            selected(&["alpha-core"], &Overlay::default()).into_iter().find(mine).expect("an L1 cell")
+        };
+        let mut cell = cell_of("ubuntu-latest");
         cell.insert("test_filter", "(t)");
         cell.insert("build", "0000000000000000");
         let record = package_record("alpha-core", &[], &[]);
@@ -1981,7 +2055,7 @@ mod builds {
                              "companions": [], "gap": null, "profile": "ci", "test_filter": "(t)"}}"#,
         );
         assert_eq!(row, expected);
-        let guest = selected(&["alpha-core"], &Overlay::default()).remove(4);
+        let guest = cell_of("wsl2-ubuntu");
         let row = requirement_row(&guest, &record, &environments_for_tests()[3]).expect("a row");
         assert_eq!(row.object_of("coverage").and_then(|coverage| coverage.str_of("mode")), Some("archive"));
         let mut check = obj! { "package" => "alpha-core", "area" => "a", "environment" => "ubuntu-latest", "gate" => "check",
@@ -2064,7 +2138,7 @@ mod schedule {
     }
 
     fn split(environments: &[Object], event: Option<&str>) -> Schedule {
-        schedule_environments(environments, event, false, None, None).expect("a schedule")
+        schedule_environments(environments, event, false, None).expect("a schedule")
     }
 
     #[test]
@@ -2078,7 +2152,6 @@ mod schedule {
             let schedule = split(&shipped_events(), Some(event));
             assert_eq!(names(&schedule.scheduled), kinds(scheduled), "{event}");
             assert_eq!(names(&schedule.deferred), kinds(deferred), "{event}");
-            assert!(schedule.proven.is_empty());
             for entry in &schedule.deferred {
                 assert!(!entry.strings_of("events").expect("events").iter().any(|name| name == event));
             }
@@ -2093,10 +2166,10 @@ mod schedule {
     fn no_event_or_every_environment_schedules_the_whole_table() {
         for schedule in [
             split(&shipped_events(), None),
-            schedule_environments(&shipped_events(), Some("pull_request"), true, None, None).expect("a schedule"),
+            schedule_environments(&shipped_events(), Some("pull_request"), true, None).expect("a schedule"),
         ] {
             assert_eq!(schedule.scheduled.len(), 4);
-            assert!(schedule.deferred.is_empty() && schedule.proven.is_empty());
+            assert!(schedule.deferred.is_empty());
         }
     }
 
@@ -2119,56 +2192,36 @@ mod schedule {
     fn an_unknown_event_is_refused() {
         let expected = "expected one of ['pull_request', 'push', 'schedule', 'workflow_dispatch']";
         assert_eq!(
-            schedule_environments(&shipped_events(), Some("nightly"), false, None, None),
+            schedule_environments(&shipped_events(), Some("nightly"), false, None),
             Err(ci_planner::PlanError::runtime(format!("unknown event 'nightly'; {expected}")))
-        );
-        assert_eq!(
-            schedule_environments(&shipped_events(), Some("push"), false, Some("merge"), None),
-            Err(ci_planner::PlanError::runtime(format!("unknown proven event 'merge'; {expected}")))
-        );
-    }
-
-    #[test]
-    fn a_proven_event_drops_what_it_validated_and_plans_the_rest() {
-        let schedule = schedule_environments(&shipped_events(), Some("push"), false, Some("pull_request"), None).expect("a schedule");
-        assert!(schedule.scheduled.is_empty());
-        assert_eq!(names(&schedule.deferred), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        assert_eq!(
-            schedule.proven,
-            [
-                obj! { "name" => "ubuntu-latest", "event" => "pull_request" },
-                obj! { "name" => "macos-latest", "event" => "pull_request" },
-            ]
         );
     }
 
     #[test]
     fn an_explicit_selection_schedules_exactly_the_named_environments() {
         let selected = kinds(&["wsl2-ubuntu", "windows-latest"]);
-        let schedule = schedule_environments(&shipped_events(), None, false, None, Some(&selected)).expect("a schedule");
+        let schedule = schedule_environments(&shipped_events(), None, false, Some(&selected)).expect("a schedule");
         assert_eq!(names(&schedule.scheduled), kinds(&["windows-latest", "wsl2-ubuntu"]), "table order");
         assert_eq!(names(&schedule.deferred), kinds(&["ubuntu-latest", "macos-latest"]));
-        assert!(schedule.proven.is_empty());
-        let refuse = |event: Option<&str>, all: bool, proven: Option<&str>, selected: &[&str]| {
-            match schedule_environments(&shipped_events(), event, all, proven, Some(&kinds(selected))) {
+        let refuse = |event: Option<&str>, all: bool, selected: &[&str]| {
+            match schedule_environments(&shipped_events(), event, all, Some(&kinds(selected))) {
                 Err(ci_planner::PlanError::Runtime(message)) => message,
                 other => panic!("expected a refusal, got {other:?}"),
             }
         };
-        let beside = "an explicit environment selection takes no event, all-environments, or proven-event input";
-        assert_eq!(refuse(Some("push"), false, None, &["wsl2-ubuntu"]), beside);
-        assert_eq!(refuse(None, true, None, &["wsl2-ubuntu"]), beside);
-        assert_eq!(refuse(None, false, Some("push"), &["wsl2-ubuntu"]), beside);
+        let beside = "an explicit environment selection takes no event or all-environments input";
+        assert_eq!(refuse(Some("push"), false, &["wsl2-ubuntu"]), beside);
+        assert_eq!(refuse(None, true, &["wsl2-ubuntu"]), beside);
         assert_eq!(
-            refuse(None, false, None, &["linux"]),
+            refuse(None, false, &["linux"]),
             "--environment 'linux' is not in the environment table; expected one of ['ubuntu-latest', \
              'windows-latest', 'macos-latest', 'wsl2-ubuntu']"
         );
         assert_eq!(
-            refuse(None, false, None, &["wsl2-ubuntu", "macos-latest", "wsl2-ubuntu", "macos-latest"]),
+            refuse(None, false, &["wsl2-ubuntu", "macos-latest", "wsl2-ubuntu", "macos-latest"]),
             "--environment repeats ['macos-latest', 'wsl2-ubuntu']"
         );
-        assert_eq!(refuse(None, false, None, &[]), "an explicit environment selection names no environment");
+        assert_eq!(refuse(None, false, &[]), "an explicit environment selection names no environment");
     }
 
     #[test]
@@ -2193,7 +2246,7 @@ mod schedule {
         let pull_request = split(&table, Some("pull_request"));
         assert_eq!(names(&pull_request.scheduled), kinds(&["ubuntu-latest", "macos-latest"]));
         assert_eq!(names(&pull_request.deferred), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        let labeled = schedule_environments(&table, Some("pull_request"), true, None, None).expect("a schedule");
+        let labeled = schedule_environments(&table, Some("pull_request"), true, None).expect("a schedule");
         assert_eq!(labeled.scheduled.len(), 4, "the ci:all-os label plans every environment");
         for event in ["push", "workflow_dispatch"] {
             let schedule = split(&table, Some(event));
@@ -2201,9 +2254,10 @@ mod schedule {
             assert_eq!(names(&schedule.deferred), kinds(&["macos-latest"]), "{event}: no hosted macOS after a merge");
             assert!(producing_environments(&table, &schedule.scheduled).expect("producers").is_empty());
         }
-        let proven = schedule_environments(&table, Some("push"), false, Some("pull_request"), None).expect("a schedule");
-        assert_eq!(names(&proven.scheduled), kinds(&["windows-latest", "wsl2-ubuntu"]));
-        let producing = producing_environments(&table, &proven.scheduled).expect("producers");
+        let selected = kinds(&["windows-latest", "wsl2-ubuntu"]);
+        let without_linux = schedule_environments(&table, None, false, Some(&selected)).expect("a schedule");
+        assert_eq!(names(&without_linux.scheduled), selected);
+        let producing = producing_environments(&table, &without_linux.scheduled).expect("producers");
         assert_eq!(
             producing.iter().map(|(environment, guests)| (environment.str_of("name"), guests.clone())).collect::<Vec<_>>(),
             [(Some("ubuntu-latest"), kinds(&["wsl2-ubuntu"]))],
@@ -2232,11 +2286,12 @@ pub(crate) mod scope {
     use ci_planner::apply::{AppliedEvidence, apply_accepted_cells};
     use ci_planner::doc::{Json, Object, ObjectExt, strings};
     use ci_planner::error::Result;
-    use ci_planner::host::{Entry, EntryKind, Output, Tools, Workspace};
+    use ci_planner::host::{Entry, EntryKind, Output, Revision, SourceTree, Tools, Workspace};
     use ci_planner::obj;
     use ci_planner::projection::legacy_scope_document;
     use ci_planner::request::SelectRequest;
     use ci_planner::selection::scope::{ScopeInputs, calculate_scope};
+    use evidence_client::git_inputs::routes::{GitTreeView, Refinement};
     use evidence_client::plan_contract::{PolicyDate, REPORTING_PLAN_SCHEMA_VERSION};
 
     pub(crate) const ROOT: &str = "/ws";
@@ -2390,6 +2445,8 @@ pub(crate) mod scope {
         /// `Tools::run` answers by argument prefix (program first).
         pub runs: Vec<(Vec<String>, Output)>,
         pub env: BTreeMap<String, String>,
+        /// What `Tools::refined_inputs` answers for every package.
+        pub refinement: Option<std::result::Result<Refinement, String>>,
         pub calls: RefCell<Vec<Vec<String>>>,
     }
 
@@ -2437,6 +2494,7 @@ pub(crate) mod scope {
                 runs: Vec::new(),
                 // A Cargo home nothing reads: no source replacement applies.
                 env: BTreeMap::from([("CARGO_HOME".to_owned(), "/cargo-home".to_owned())]),
+                refinement: None,
                 calls: RefCell::new(Vec::new()),
             }
         }
@@ -2485,8 +2543,8 @@ pub(crate) mod scope {
         pub(crate) fn scope(&self, inputs: &ScopeInputs) -> Result<(Object, Vec<String>)> {
             let (metadata, table, policy) = self.facts();
             let mut diagnostics = Vec::new();
-            let plan = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
-            Ok((plan, diagnostics))
+            let scope = calculate_scope(inputs, today(), &metadata, &table, &policy, self, self, &mut diagnostics)?;
+            Ok((scope.plan, diagnostics))
         }
 
         pub(crate) fn plan(&self, inputs: &ScopeInputs) -> Object {
@@ -2537,6 +2595,24 @@ pub(crate) mod scope {
     }
 
     impl Tools for Fixture {
+        /// The checkout, on both sides: these tests name what changed.
+        fn source_tree(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<SourceTree>> {
+            SourceTree::index(GitTreeView::of_files(self.files.clone()))
+        }
+
+        fn files(&self, _root: &Path, _revision: Revision<'_>) -> Result<Option<GitTreeView<'static>>> {
+            Ok(Some(GitTreeView::of_files(self.files.clone())))
+        }
+
+        fn refined_inputs(&self, _root: &Path, commit: &str, package: &str, input_paths: &[String]) -> Result<Option<Refinement>> {
+            self.record(["refined_inputs", commit, package].into_iter().map(str::to_owned).chain(input_paths.iter().cloned()).collect());
+            match &self.refinement {
+                Some(Ok(refinement)) => Ok(Some(refinement.clone())),
+                Some(Err(why)) => Err(PlanError::runtime(why.clone())),
+                None => Ok(None),
+            }
+        }
+
         fn cargo_metadata(&self, _root: &Path) -> Result<Output> {
             Ok(Output { status: 0, stdout: self.metadata.clone(), stderr: Vec::new() })
         }
@@ -2779,13 +2855,20 @@ pub(crate) mod scope {
         assert_eq!(names(&plan, "deferred_environments").len(), 4);
     }
 
+    /// The request of a run whose Linux and macOS cells are not asked for.
+    fn windows_and_wsl2(files: &[&str]) -> ScopeInputs {
+        ScopeInputs {
+            selected_environments: Some(vec!["windows-latest".to_owned(), "wsl2-ubuntu".to_owned()]),
+            ..inputs(files, None)
+        }
+    }
+
     #[test]
-    fn a_proven_pull_request_leaves_the_push_windows_and_wsl2_with_linux_as_producer_only() {
+    fn selecting_windows_and_wsl2_keeps_linux_as_producer_only() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
-        assert_eq!(names(&plan, "proven_environments"), owned(&["macos-latest"]));
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
+        assert_eq!(names(&plan, "deferred_environments"), owned(&["macos-latest"]));
+        assert!(!plan.contains("proven_environments"), "the planner states no proven environment");
         assert_eq!(cell_environments(&plan), set(&["windows-latest", "wsl2-ubuntu"]));
         let producing = list(&plan, "producing_environments");
         assert_eq!(producing.len(), 1);
@@ -2834,22 +2917,21 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn a_proven_push_plans_no_dependents_check() {
+    fn a_producer_only_linux_plans_no_dependents_check() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
-        assert!(dependent_checks(&plan).is_empty(), "Linux only produces for WSL2");
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
+        let hosts: Vec<&str> = dependent_checks(&plan).iter().filter_map(|check| check.str_of("environment")).collect();
+        assert_eq!(hosts, ["windows-latest"], "Linux only produces for WSL2");
         assert_eq!(texts(&plan, "reverse_dependencies"), owned(&["beta-app"]));
     }
 
     #[test]
-    fn an_unproven_push_plans_exactly_one_linux_check_compiling_the_consumer() {
+    fn a_push_compiles_the_consumer_once_per_toolchain_host() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let plan = Fixture::new(&table, &pair()).plan(&inputs(&[LIBRARY], Some("push")));
         let checks = dependent_checks(&plan);
-        assert_eq!(checks.len(), 1);
-        assert_eq!(checks[0].str_of("environment"), Some("ubuntu-latest"));
+        let hosts: Vec<&str> = checks.iter().filter_map(|check| check.str_of("environment")).collect();
+        assert_eq!(hosts, ["ubuntu-latest", "windows-latest"]);
         assert_eq!(checks[0].strings_of("dependents"), Some(owned(&["beta-app"])));
         assert_eq!(checks[0].bool_of("reusable"), Some(false), "a seam check is never reusable");
     }
@@ -2955,9 +3037,7 @@ pub(crate) mod scope {
     #[test]
     fn only_demanded_build_owners_are_scheduled() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let mut proven = inputs(&[LIBRARY], Some("push"));
-        proven.proven_event = Some("pull_request".to_owned());
-        let plan = Fixture::new(&table, &pair()).plan(&proven);
+        let plan = Fixture::new(&table, &pair()).plan(&windows_and_wsl2(&[LIBRARY]));
         let producers: BTreeSet<String> =
             list(&plan, "builds").iter().filter_map(|build| build.str_of("producer").map(str::to_owned)).collect();
         assert_eq!(producers, set(&["ubuntu-latest", "windows-latest"]), "no macOS archive is demanded");
@@ -2989,12 +3069,15 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn a_document_a_test_reads_schedules_one_narrowed_linux_l1_cell() {
+    fn a_document_a_test_reads_schedules_the_same_test_on_every_environment() {
         let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
         let plan = reader_fixture(&table).plan(&inputs(&["alpha/lib/fixtures/page.md"], Some("push")));
-        assert_eq!(cell_keys(&plan), [("alpha-core".to_owned(), "ubuntu-latest".to_owned(), "L1".to_owned())]);
-        let narrowed = cell(&plan, "alpha-core", "ubuntu-latest", "L1").expect("the narrowed cell");
-        assert!(narrowed.str_of("test_filter").is_some_and(|filter| filter.contains("fixture_parses")), "{narrowed:?}");
+        let planned = ["ubuntu-latest", "windows-latest", "wsl2-ubuntu"];
+        assert_eq!(cell_keys(&plan), planned.map(|environment| ("alpha-core".to_owned(), environment.to_owned(), "L1".to_owned())));
+        for environment in planned {
+            let narrowed = cell(&plan, "alpha-core", environment, "L1").expect("the narrowed cell");
+            assert!(narrowed.str_of("test_filter").is_some_and(|filter| filter.contains("fixture_parses")), "{narrowed:?}");
+        }
         assert!(texts(&plan, "source_packages").is_empty());
         let areas = list(&plan, "areas");
         assert!(areas[0].str_of("selection_reason").is_some_and(|reason| reason.starts_with("changed test input")));
@@ -3007,9 +3090,57 @@ pub(crate) mod scope {
         reporting.plan_generation = REPORTING_PLAN_SCHEMA_VERSION;
         let plan = reader_fixture(&table).plan(&reporting);
         let rows = list(&plan, "reporting_requirements");
-        assert_eq!(rows.len(), 1);
-        assert!(ci_planner::doc::compact(&Json::Object(rows[0].clone())).contains("fixture_parses"), "{:?}", rows[0]);
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert!(ci_planner::doc::compact(&Json::Object(row.clone())).contains("fixture_parses"), "{row:?}");
+        }
         assert_eq!(plan.str_of("rust_toolchain"), Some("1.98.1"));
+    }
+
+    #[test]
+    fn a_plan_states_the_refined_inputs_of_every_package_at_its_head() {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let mut fixture = Fixture::new(&table, &pair());
+        let refinement = Refinement { exclusions: owned(&["alpha/lib/tests/a.rs"]), additions: owned(&["shared/b.rs"]) };
+        fixture.refinement = Some(Ok(refinement));
+        let request = inputs(&[LIBRARY], Some("pull_request"));
+        let plan = fixture.plan(&request);
+        let packages = list(&plan, "packages");
+        assert!(!packages.is_empty());
+        for package in packages.iter().copied() {
+            assert_eq!(texts(package, "input_exclusions"), ["alpha/lib/tests/a.rs"]);
+            assert_eq!(texts(package, "input_additions"), ["shared/b.rs"]);
+            let mut asked = owned(&["refined_inputs", &request.head, package.str_of("package").unwrap()]);
+            asked.extend(texts(package, "input_paths"));
+            assert!(fixture.calls_of("refined_inputs").contains(&asked), "{asked:?}");
+        }
+
+        // The build keys and closures are the unrefined plan's.
+        let unrefined = Fixture::new(&table, &pair()).plan(&request);
+        for (stated, plain) in packages.iter().zip(list(&unrefined, "packages")) {
+            assert!(!plain.contains("input_exclusions") && !plain.contains("input_additions"), "{plain:?}");
+            let mut stated = (*stated).clone();
+            stated.remove("input_exclusions");
+            stated.remove("input_additions");
+            assert_eq!(&stated, plain);
+        }
+        assert_eq!(plan.get("cells"), unrefined.get("cells"));
+        assert_eq!(plan.get("builds"), unrefined.get("builds"));
+
+        // The predecessor generation never carries them.
+        let mut predecessor = request.clone();
+        predecessor.plan_generation = 12;
+        assert!(list(&fixture.plan(&predecessor), "packages").iter().all(|package| !package.contains("input_exclusions")));
+    }
+
+    #[test]
+    fn inputs_that_cannot_be_refined_are_reported_and_leave_the_plan_whole() {
+        let table = read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let mut fixture = Fixture::new(&table, &pair());
+        fixture.refinement = Some(Err("the pack is damaged".to_owned()));
+        let (plan, diagnostics) = fixture.scope(&inputs(&[LIBRARY], Some("pull_request"))).expect("a plan");
+        assert!(list(&plan, "packages").iter().all(|package| !package.contains("input_exclusions")));
+        assert!(diagnostics.iter().any(|line| line.contains("are not refined") && line.contains("the pack is damaged")), "{diagnostics:?}");
     }
 
     fn passes(plan: &Object, wanted: &dyn Fn(&Object) -> bool) -> Vec<Json> {
@@ -3041,7 +3172,8 @@ pub(crate) mod scope {
         with_evidence.accepted_cells = accepted.clone();
         let evidence = AppliedEvidence { accepted_cells: &accepted, ..AppliedEvidence::default() };
         let applied = apply_accepted_cells(&Json::Object(resolved), &evidence, None, today()).expect("applied");
-        assert_eq!(applied, Json::Object(fixture.plan(&with_evidence)));
+        let resolved = Json::Object(fixture.plan(&with_evidence));
+        assert_eq!(ci_planner::doc::canonical(&applied), ci_planner::doc::canonical(&resolved));
     }
 
     #[test]
@@ -3052,8 +3184,10 @@ pub(crate) mod scope {
     }
 
     #[test]
-    fn applying_lint_evidence_equals_resolving_with_it_in_the_reporting_generation() {
-        apply_equals_resolve(REPORTING_PLAN_SCHEMA_VERSION, &|cell| cell.str_of("gate") == Some("lint"));
+    fn applying_lint_evidence_equals_resolving_with_it() {
+        for generation in [evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION] {
+            apply_equals_resolve(generation, &|cell| cell.str_of("gate") == Some("lint"));
+        }
     }
 
     #[test]
@@ -3144,7 +3278,7 @@ pub(crate) mod scope {
         assert_eq!(owned_cells, [("test-toolkit".to_owned(), "ubuntu-latest".to_owned(), "lint".to_owned())]);
         let lint = cell(&plan, "test-toolkit", "ubuntu-latest", "lint").expect("the guard cell");
         assert_eq!(lint.bool_of("companions_only"), Some(true));
-        assert_eq!(lint.bool_of("reusable"), Some(false), "a guard cell is never reused");
+        assert_eq!(lint.bool_of("reusable"), Some(true), "a pass on this exact tree proves it");
         assert!(lint.str_of("selection_reason").is_some_and(|reason| reason
             .starts_with("archive-path guard selected by changed path alpha/lib/src/lib.rs")));
         let owner = record(&plan, "test-toolkit").expect("the owner's record");
@@ -3202,7 +3336,7 @@ mod anchors {
     use ci_planner::doc::{Json, Object, ObjectExt};
     use ci_planner::obj;
     use ci_planner::request::SelectRequest;
-    use ci_planner::selection::anchors::{evidence_authority, full_recovery_anchor_input, inherited_blockers};
+    use ci_planner::selection::anchors::{evidence_authority, inherited_blockers};
     use evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSION;
 
     use super::scope::{
@@ -3539,70 +3673,6 @@ mod anchors {
     }
 
     #[test]
-    fn full_recovery_names_one_full_anchor_per_scheduled_environment() {
-        let table = every_environment_after_merge();
-        let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
-            .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
-        let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
-        let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
-        assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
-        assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
-        assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
-    }
-
-    #[test]
-    fn a_full_recovery_request_equals_its_explicit_full_anchors() {
-        let table = every_environment_after_merge();
-        let fixture = fixture(&table, &[], "[]");
-        let recovery = SelectRequest {
-            full_recovery_anchors: Some("bootstrap-no-run".to_owned()),
-            resolved_plan: true,
-            ..request(&[], Some("push"))
-        };
-        let recovered = fixture.select(&recovery).expect("a plan");
-        let (explicit, _) = plan_of(&fixture, document(ENVIRONMENTS.iter().map(|name| full(name)).collect()));
-        assert_eq!(recovered.plan, Json::Object(explicit));
-    }
-
-    #[test]
-    fn a_full_recovery_push_omits_the_environments_its_pull_request_proved() {
-        let table = super::scope::read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
-        let fixture = fixture(&table, &[], "[]");
-        let recovery = |proven: Option<&str>| {
-            let request = SelectRequest {
-                full_recovery_anchors: Some("policy-uncertified".to_owned()),
-                proven_event: proven.map(str::to_owned),
-                resolved_plan: true,
-                ..request(&[], Some("push"))
-            };
-            fixture.select(&request).expect("a plan").plan.as_object().cloned().expect("an object")
-        };
-        let whole = recovery(None);
-        let proven = recovery(Some("pull_request"));
-        let environments = |plan: &Object| -> BTreeSet<String> {
-            list(plan, "cells").iter().filter_map(|cell| cell.str_of("environment").map(str::to_owned)).collect()
-        };
-        let named = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|name| (*name).to_owned()).collect() };
-        assert_eq!(environments(&whole), named(&["ubuntu-latest", "windows-latest", "wsl2-ubuntu"]));
-        assert_eq!(environments(&proven), named(&["windows-latest", "wsl2-ubuntu"]));
-        let anchored: Vec<&str> = list(&proven, "coverage_anchors").iter().filter_map(|row| row.str_of("environment")).collect();
-        assert_eq!(anchored, ["windows-latest", "wsl2-ubuntu"], "no fallback stands for a proven environment");
-        let kept = |plan: &Object| -> Vec<(String, String, String)> {
-            list(plan, "cells")
-                .iter()
-                .filter(|cell| cell.str_of("environment") != Some("ubuntu-latest"))
-                .map(|cell| {
-                    let text = |name: &str| cell.str_of(name).unwrap_or_default().to_owned();
-                    (text("package"), text("environment"), text("gate"))
-                })
-                .collect()
-        };
-        assert_eq!(kept(&whole), kept(&proven), "the other environments' work is unchanged");
-    }
-
-    #[test]
     fn a_package_the_anchor_selects_is_compiled_by_its_own_lint_cell_not_as_a_dependent() {
         let table = every_environment_after_merge();
         let fixture = fixture(&table, &[LIBRARY], "[]");
@@ -3862,6 +3932,27 @@ mod release {
         assert_eq!(result.str_of("outcome"), Some("rejected"));
         assert_eq!(result.str_of("reason"), Some("changelog-input"));
         assert_eq!(result.str_of("path"), Some("alpha/lib/CHANGELOG.md"));
+    }
+
+    /// The compiler follows more spellings than the search for test inputs.
+    #[test]
+    fn a_changelog_only_the_compiled_routes_show_rejects_the_release() {
+        const CHANGELOG: &str = "alpha/lib/CHANGELOG.md";
+        const MANIFEST: &str = "[package]\nname = \"alpha-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+        for (case, library, notes, read) in [
+            ("an included file", "include!(\"notes.in\");\n", "pub const LOG: &str = include_str!(\"../CHANGELOG.md\");\n", true),
+            ("the package's directory", "pub const LOG: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/CHANGELOG.md\"));\n", "", true),
+            ("nothing", "", "", false),
+        ] {
+            let committed = [(CHANGELOG, "# Changes\n"), ("alpha/lib/src/lib.rs", library), ("alpha/lib/src/notes.in", notes)];
+            let mut fixture = guarded(&pair(), &verdict("conforming"), 0, &committed);
+            fixture.files.extend(committed.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec())));
+            fixture.files.insert("Cargo.toml".to_owned(), b"[workspace]\nmembers = [\"alpha/lib\"]\n".to_vec());
+            fixture.files.insert("alpha/lib/Cargo.toml".to_owned(), MANIFEST.as_bytes().to_vec());
+            let result = settled(&fixture, &verified(r#"["alpha-core"]"#));
+            assert_eq!(result.str_of("reason"), Some(if read { "changelog-input" } else { "verified" }), "{case}");
+            assert_eq!(result.str_of("path"), read.then_some(CHANGELOG), "{case}");
+        }
     }
 
     #[test]

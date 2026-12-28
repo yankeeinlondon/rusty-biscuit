@@ -2,6 +2,7 @@
 //! with an in-memory repository built from its loose objects, and a
 //! commit-only repository for tests that need just trees and ancestry.
 
+pub mod files;
 pub mod memory;
 pub mod s3_fake;
 pub mod stub_forge;
@@ -327,4 +328,14 @@ impl GitObjects for Commits {
         }
         Ok(Some(false))
     }
+}
+
+/// A filter to the tests that read a changed file.
+pub fn test_input(expression: &str) -> evidence_client::contracts::TestFilter {
+    evidence_client::contracts::TestFilter::new(evidence_client::contracts::FilterKind::TestInput, expression)
+}
+
+/// A filter to the tests that compile a changed file.
+pub fn test_code(expression: &str) -> evidence_client::contracts::TestFilter {
+    evidence_client::contracts::TestFilter::new(evidence_client::contracts::FilterKind::TestCode, expression)
 }

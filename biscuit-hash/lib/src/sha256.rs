@@ -113,7 +113,7 @@ mod tests {
         impl std::io::Read for Uneven<'_> {
             fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
                 self.1 += 1;
-                if self.1 % 3 == 0 {
+                if self.1.is_multiple_of(3) {
                     return Err(std::io::ErrorKind::Interrupted.into());
                 }
                 let take = self.0.len().min(out.len()).min(7919);

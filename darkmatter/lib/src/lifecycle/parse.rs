@@ -271,7 +271,7 @@ pub fn parse_lifecycle_config_with(
             return Err(LifecycleError::LifecycleInvalid {
                 property: loop_key.to_string(),
                 message: format!("`{loop_key}` must be an object, got {}", json_type_name(loop_value)),
-                source_file: source_file.to_path_buf(),
+                source_file: source_file.into(),
                 unknown_field: None,
                 expected_fields: Vec::new(),
                 fault: ShapeFault::of(ShapeRule::LoopType).actual_type(json_type_name(loop_value)),
@@ -329,7 +329,7 @@ fn refuse_renamed_events(
         }
         if let KeyResolution::Renamed { authored, replacement } = registry.resolve_key(authored) {
             return Err(LifecycleError::LifecycleRenamedEvent {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 authored,
                 replacement,
             });
@@ -351,7 +351,7 @@ fn refuse_initialize_shells(nodes: &[LifecycleNode], source_file: &Path) -> Resu
     match offending {
         None => Ok(()),
         Some(action) => Err(LifecycleError::LifecycleActionPlacement {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: action.path.to_string(),
             action: "shell".to_string(),
             event: "initialize".to_string(),
@@ -380,7 +380,7 @@ fn refuse_undeclared_action_types(
     match offending {
         None => Ok(()),
         Some(action) => Err(LifecycleError::LifecycleActionPlacement {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: action.path.to_string(),
             action: action_verb(action).to_string(),
             event: registry.name(id).to_string(),
@@ -468,7 +468,7 @@ fn refuse_task_set_shell(action: &LifecycleAction, source_file: &Path) -> Result
     match set.shell_values().next() {
         None => Ok(()),
         Some((key, _)) => Err(LifecycleError::LifecycleActionInvalidLongForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: action.path.parent().to_string(),
             action: "set".to_string(),
             message: format!(
@@ -673,7 +673,7 @@ impl StackParser<'_> {
         for (index, item) in items.iter().enumerate() {
             if let Some(directive) = terminal.take() {
                 return Err(LifecycleError::LifecycleActionOrder {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     property: directive.to_string(),
                 });
             }
@@ -896,7 +896,7 @@ impl StackParser<'_> {
         match removed {
             None => Ok(()),
             Some((key, replacement, rule, action)) => Err(LifecycleError::RemovedGrammar {
-                source_path: self.source_file.to_path_buf(),
+                source_path: self.source_file.into(),
                 path: path.field(key).to_string(),
                 removed: key.to_string(),
                 replacement,
@@ -912,7 +912,7 @@ impl StackParser<'_> {
         match value {
             serde_json::Value::String(text) => parse(text).map_err(|source| {
                 LifecycleError::LifecycleWhenExpressionInvalid {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     property: path.to_string(),
                     message: format!("`when` is not a valid expression: {source}"),
                     source,
@@ -989,7 +989,7 @@ impl StackParser<'_> {
         }
         if verbs.iter().filter(|(verb, _)| is_lifecycle_control_verb(verb) && !ignores(verb)).count() > 1 {
             return Err(LifecycleError::LifecycleMultipleLifecycleActions {
-                source_path: self.source_file.to_path_buf(),
+                source_path: self.source_file.into(),
                 property: path.to_string(),
             });
         }
@@ -1065,7 +1065,7 @@ impl StackParser<'_> {
                 if source.written(map, "no_error").is_some() {
                     no_error = literal_flag("no_error", value).map_err(|(message, fault)| {
                         LifecycleError::LifecycleActionInvalidLongForm {
-                            source_path: self.source_file.to_path_buf(),
+                            source_path: self.source_file.into(),
                             property: property.clone(),
                             action: verb.to_string(),
                             message,
@@ -1085,7 +1085,7 @@ impl StackParser<'_> {
                     format!("name the payload `text`: `{verb}: {{ text: … }}`")
                 };
                 return Err(LifecycleError::RemovedGrammar {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     path: path.field(key.as_str()).to_string(),
                     removed: format!("{verb}.{key}"),
                     replacement,
@@ -1098,7 +1098,7 @@ impl StackParser<'_> {
             if key == "with" {
                 if !matches!(verb, "proxy" | "retry" | "prep") {
                     return Err(LifecycleError::LifecycleWithUnsupported {
-                        source_path: self.source_file.to_path_buf(),
+                        source_path: self.source_file.into(),
                         property,
                         verb: verb.to_string(),
                     });
@@ -1110,7 +1110,7 @@ impl StackParser<'_> {
             // number would pass the expression rule below.
             if verb == "break" && key == "code" && !value.is_number() {
                 return Err(LifecycleError::LifecycleInvalidArgs {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     property,
                     action: verb.to_string(),
                     message: format!(
@@ -1125,7 +1125,7 @@ impl StackParser<'_> {
             if verb == "edit" && matches!(key.as_str(), "create_new" | "gui") {
                 let flag = literal_flag(&format!("edit.{key}"), value).map_err(|(message, fault)| {
                     LifecycleError::LifecycleInvalidArgs {
-                        source_path: self.source_file.to_path_buf(),
+                        source_path: self.source_file.into(),
                         property: path.field(key.as_str()).to_string(),
                         action: verb.to_string(),
                         message,
@@ -1152,7 +1152,7 @@ impl StackParser<'_> {
             // data must be passed through a whole-value `{{ ... }}` span.
             if let serde_json::Value::Object(_) = value {
                 return Err(LifecycleError::LifecycleObjectDataThroughInterpolationParameter {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     property,
                     verb: verb.to_string(),
                     param: key.clone(),
@@ -1160,7 +1160,7 @@ impl StackParser<'_> {
             }
             let expr = action_value_to_expr(value).map_err(|source| {
                 LifecycleError::LifecycleActionInvalidLongForm {
-                    source_path: self.source_file.to_path_buf(),
+                    source_path: self.source_file.into(),
                     property: property.clone(),
                     action: verb.to_string(),
                     message: format!("`{property}.{key}` is not a valid value: {source}"),
@@ -1199,7 +1199,7 @@ impl StackParser<'_> {
             && !control.is_valid_for(self.signal)
         {
             return Err(LifecycleError::LifecycleActionPlacement {
-                source_path: self.source_file.to_path_buf(),
+                source_path: self.source_file.into(),
                 property: action.path.to_string(),
                 action: control.verb().to_string(),
                 event: event_name(self.options.registry, self.signal).to_string(),
@@ -1493,7 +1493,7 @@ fn loop_concerns(
 
 fn shape_error(source_file: &Path, path: &LifecyclePath, message: String, fault: ShapeFault) -> LifecycleError {
     LifecycleError::LifecycleStackInvalidShape {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: path.to_string(),
         message,
         fault,
@@ -1505,7 +1505,7 @@ fn unknown_verb(source_file: &Path, property: &str, verb: &str) -> LifecycleErro
         .map(|suggestion| format!("; did you mean `{suggestion}`?"))
         .unwrap_or_default();
     LifecycleError::LifecycleUnknownVerb {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         verb: verb.to_string(),
         rewrite,
@@ -1683,7 +1683,7 @@ fn bare_verb_action(
     let property = item.to_string();
     if verb.is_empty() {
         return Err(LifecycleError::LifecycleActionInvalidShortForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property,
             raw: raw.to_string(),
             message: "action cannot be empty".to_string(),
@@ -1691,7 +1691,7 @@ fn bare_verb_action(
     }
     if verb == "set" {
         return Err(LifecycleError::LifecycleSetNotMapping {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property,
             path: "set".to_string(),
             actual: "bare name".to_string(),
@@ -1782,7 +1782,7 @@ fn parse_runtime_set(
         let actual = match value {
             serde_json::Value::Array(_) => {
                 return Err(LifecycleError::LifecycleSetPositionalRemoved {
-                    source_path: source_file.to_path_buf(),
+                    source_path: source_file.into(),
                     property: owner,
                     path: "set".to_string(),
                 });
@@ -1803,7 +1803,7 @@ fn parse_runtime_set(
             _ => json_type_name(value),
         };
         return Err(LifecycleError::LifecycleSetNotMapping {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: owner,
             path: "set".to_string(),
             actual: actual.to_string(),
@@ -1816,14 +1816,14 @@ fn parse_runtime_set(
         .collect();
     let set = RuntimeSet::new_with_order(authored, authored_order).map_err(|error| match error {
         RuntimeSetError::EmptyKey => LifecycleError::LifecycleSetInvalidKey {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: owner.clone(),
             path: "set".to_string(),
             key: String::new(),
             message: "destination keys must not be empty".to_string(),
         },
         RuntimeSetError::DynamicKey(key) => LifecycleError::LifecycleSetInvalidKey {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: owner.clone(),
             path: if is_safe_path_segment(&key) {
                 format!("set.{key}")
@@ -1837,7 +1837,7 @@ fn parse_runtime_set(
             path: value_path,
             message,
         } => LifecycleError::LifecycleActionInvalidLongForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: owner.clone(),
             action: "set".to_string(),
             message: format!("`{path}.{value_path}` is not a valid value: {message}"),
@@ -1850,7 +1850,7 @@ fn parse_runtime_set(
             message,
             syntax,
         } => LifecycleError::LifecycleActionInvalidLongForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: owner.clone(),
             action: "set".to_string(),
             message: format!("`{path}.{value_path}` is not a valid value: {message}"),
@@ -1899,7 +1899,7 @@ fn parse_with(
             path: value_path,
             message,
         } => LifecycleError::LifecycleActionInvalidLongForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.clone(),
             action: verb.to_string(),
             message: format!("`{property}.with.{value_path}` is not a valid value: {message}"),
@@ -1936,7 +1936,7 @@ pub fn with_mapping_shape<'a>(
                 && span.end == trimmed.len()
             {
                 return Err(LifecycleError::LifecycleWithWholeMapping {
-                    source_path: source_file.to_path_buf(),
+                    source_path: source_file.into(),
                     property: property.to_string(),
                     path: "with".to_string(),
                     raw: raw.clone(),
@@ -1944,7 +1944,7 @@ pub fn with_mapping_shape<'a>(
             }
         }
         return Err(LifecycleError::LifecycleWithNotMapping {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.to_string(),
             path: "with".to_string(),
             actual: json_type_name(value).to_string(),
@@ -1964,7 +1964,7 @@ pub fn is_dynamic_with_key(key: &str) -> bool {
 
 fn with_dynamic_key_error(source_file: &Path, property: &str, key: &str) -> LifecycleError {
     LifecycleError::LifecycleWithDynamicKey {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         // A dynamic key has no honest dotted representation — `with.{{ x }}`
         // would name a property that does not exist — so the path stays
         // rooted at `with` and the key travels in its own field.

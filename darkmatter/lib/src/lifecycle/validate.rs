@@ -83,7 +83,7 @@ fn reject_nested_spans<'n>(
                                   lifecycle surface, so it cannot be checked for nested \
                                   interpolation"
                             .to_string(),
-                        source_file: source_path.to_path_buf(),
+                        source_file: source_path.into(),
                         unknown_field: None,
                         expected_fields: Vec::new(),
                         fault: ShapeFault::of(ShapeRule::MissingAuthoredSource),
@@ -119,7 +119,7 @@ fn reject_nested_span(
     };
     let ExpressionLintKind::NestedSpanInStringLiteral { literal, .. } = &lint.kind;
     Err(LifecycleError::LifecycleNestedSpanInLiteral {
-        source_path: source_path.to_path_buf(),
+        source_path: source_path.into(),
         property: property.to_string(),
         literal: source[literal.clone()].to_string(),
         nested: source[lint.span.clone()].to_string(),
@@ -432,7 +432,7 @@ fn rejections(
             classify_outer_verb_rejection(&mut diagnostic, &found.check, finding.argument, &property, event);
         }
         rejected_calls.push(LifecycleError::LifecycleCallRejected {
-            source_path: source_path.to_path_buf(),
+            source_path: source_path.into(),
             property,
             expression: found.expression.clone(),
             diagnostic: Box::new(diagnostic),

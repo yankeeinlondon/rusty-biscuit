@@ -163,7 +163,7 @@ class JobNameTests(unittest.TestCase):
             "area-ci (darkmatter) / darkmatter / test-browser (ubuntu-latest)": ("darkmatter", "browser", "ubuntu-latest"),
             "area-ci (biscuit-file) / biscuit-file / check (windows-latest)": ("biscuit-file", "check", "windows-latest"),
             # `lint`'s label names its environment; its artifact does not.
-            "area-ci (claudine) / claudine-cli / lint (ubuntu-latest)": ("claudine-cli", "lint", None),
+            "area-ci (claudine) / claudine-cli / lint (ubuntu-latest)": ("claudine-cli", "lint", "ubuntu-latest"),
         }
         for name, (package, job, environment) in cases.items():
             self.assertEqual(
@@ -202,10 +202,10 @@ class JobNameTests(unittest.TestCase):
             parse_job_name("playa-cli / wsl2 (playa-cli) / test (playa-cli on wsl2-ubuntu)")
         )
 
-    def test_status_directory_omits_a_missing_environment(self) -> None:
+    def test_status_directory_names_the_whole_cell(self) -> None:
         self.assertEqual(
-            "status-claudine-cli-lint",
-            status_directory({"package": "claudine-cli", "job": "lint", "environment": None}),
+            "status-claudine-cli-lint-ubuntu-latest",
+            status_directory({"package": "claudine-cli", "job": "lint", "environment": "ubuntu-latest"}),
         )
         self.assertEqual(
             "status-playa-cli-L1-wsl2-ubuntu",
@@ -1167,7 +1167,7 @@ class RenamedJobNameTests(unittest.TestCase):
                 "playa-cli", "L1", "wsl2-ubuntu",
             ),
             "area-ci (claudine) / claudine-cli / lint (ubuntu-latest)": (
-                "claudine-cli", "lint", None,
+                "claudine-cli", "lint", "ubuntu-latest",
             ),
         }
         for name, (package, job, environment) in cases.items():

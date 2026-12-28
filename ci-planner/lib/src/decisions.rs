@@ -30,7 +30,7 @@ use crate::doc::{Json, Object, ObjectExt};
 use crate::error::{PlanError, Result};
 use crate::policy::truthy;
 use crate::request::Outcome;
-use crate::selection::cells::{cell_key, never_reusable};
+use crate::selection::cells::{cell_key, narrowing_of, never_reusable, partial_lints};
 
 /// A validated resolved plan and the exact bytes it was read from.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,9 +229,10 @@ fn check_policy(digest: &str) -> Result<()> {
 }
 
 /// Applies bound decisions to `selection`: only a cell's own
-/// [`CellState::Accepted`] decision reuses it, verified known failures and
-/// blocking dispositions are overlaid as [`crate::apply::apply_accepted_cells`]
-/// does, and every cell-derived field is recomputed. The plan is the stdout
+/// [`CellState::Accepted`] decision reuses it, a missing lint cell's partial
+/// credit satisfies its Clippy, verified known failures and blocking
+/// dispositions are overlaid as [`crate::apply::apply_accepted_cells`] does,
+/// and every cell-derived field is recomputed. The plan is the stdout
 /// document; there are no diagnostics. `selection` is never modified.
 ///
 /// # Errors
@@ -281,11 +282,14 @@ pub fn apply_evidence(
         known_failures: &known_failures,
         blocking_evidence: &blocking_evidence,
     };
-    let plan = overlay(&selection.plan, &evidence, None, today, &|cell, _generation| {
+    let partial = partial_lints(
+        result.decisions.iter().filter(|decision| decision.state == CellState::Missing).filter_map(|decision| decision.evidence.as_ref()),
+    );
+    let plan = overlay(&selection.plan, &evidence, &partial, None, today, &|cell, _generation| {
         let (package, environment, gate) = cell_key(cell)?;
         Ok(reuse.get(&CellKey { package, environment, gate }).cloned())
     })?;
-    Ok(Outcome { stdout: plan.clone(), plan, diagnostics: Vec::new(), exclusion_expiries: Vec::new() })
+    Ok(Outcome { stdout: plan.clone(), plan, diagnostics: Vec::new(), exclusion_expiries: Vec::new(), withheld: None })
 }
 
 /// The evidence of each accepted decision whose cell can take it. A cell the
@@ -298,6 +302,8 @@ fn eligible_reuse(selection: &Selection, result: &VerificationResult) -> Result<
         .as_object()
         .and_then(|root| root.array_of("cells"))
         .ok_or_else(|| PlanError::runtime("the selection's 'cells' is not a list"))?;
+    let version = selection.plan.as_object().and_then(|root| root.get("schema_version")).and_then(Json::as_u64);
+    let generation = version.and_then(|version| u32::try_from(version).ok()).unwrap_or_default();
     let mut reuse = BTreeMap::new();
     for (decision, cell) in result.decisions.iter().zip(cells) {
         if decision.state != CellState::Accepted {
@@ -312,14 +318,13 @@ fn eligible_reuse(selection: &Selection, result: &VerificationResult) -> Result<
         if !matches!(cell.str_of("state"), Some("pending" | "prohibited")) {
             continue;
         }
-        if !cell.get("reusable").is_some_and(truthy) || never_reusable(cell)? {
+        if !cell.get("reusable").is_some_and(truthy) || never_reusable(cell, generation)? {
             return Err(binding(format!(
                 "the verifier accepted {}, which the selection marks not reusable",
                 label(&decision.cell)
             )));
         }
-        let narrowed = |object: &Object| object.get("test_filter").filter(|value| truthy(value)).cloned();
-        if narrowed(&evidence) != narrowed(cell) {
+        if narrowing_of(&evidence) != narrowing_of(cell) {
             return Err(binding(format!(
                 "the accepted evidence for {} carries another test filter",
                 label(&decision.cell)

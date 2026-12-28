@@ -662,7 +662,10 @@ impl MarkdownError {
             {
                 return Some(failure);
             }
-            if let Some(reference) = error.downcast_ref::<biscuit_file::FileReferenceError>() {
+            let reference = error
+                .downcast_ref::<biscuit_file::FileReferenceError>()
+                .or_else(|| error.downcast_ref::<Box<biscuit_file::FileReferenceError>>().map(AsRef::as_ref));
+            if let Some(reference) = reference {
                 return Some(reference.resolution_failure());
             }
             // `ExpressionError::GlobReference` shares its cause through an `Arc`.

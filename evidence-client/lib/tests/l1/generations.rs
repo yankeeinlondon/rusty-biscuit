@@ -66,6 +66,7 @@ fn the_historical_plan_generations_match_the_frozen_contract() {
     assert_eq!(plan["historical_reporting_schema_version"], contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION);
     assert_eq!(plan["historical_document"], serde_json::json!({"archive_guard": true}));
     assert_eq!(plan["readable_schema_versions"], serde_json::json!([
+        contracts::EARLIER_PLAN_SCHEMA_VERSION, contracts::EARLIER_REPORTING_PLAN_SCHEMA_VERSION,
         contracts::PREDECESSOR_PLAN_SCHEMA_VERSION, contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION,
         contracts::RESOLVED_PLAN_SCHEMA_VERSION, contracts::REPORTING_PLAN_SCHEMA_VERSION
     ]));

@@ -349,7 +349,6 @@ fn first_executing(plan: &[u8]) -> CellKey {
         .position(|cell| {
             cell.str_of("state") == Some("pending")
                 && cell.get("reusable") == Some(&evidence_client::canonical::Json::Bool(true))
-                && !ci_planner::selection::cells::never_reusable(cell).expect("a cell")
         })
         .expect("the selection executes a reusable cell");
     validated.cells()[index].clone()
@@ -550,7 +549,8 @@ fn a_qualified_failure_returns_the_executing_row_without_selection_calls() {
 fn in_process_selection(smoke: &Smoke) -> (Vec<u8>, SelectionClaim) {
     use ci_planner::adapter::{self, ContextFlags};
     use ci_planner::context::RepositoryIdentity;
-    use ci_planner::host::{FsWorkspace, Output as ToolOutput, Tools};
+    use ci_planner::host::{FsWorkspace, Output as ToolOutput, ProcessTools, Revision, SourceTree, Tools};
+    use evidence_client::git_inputs::routes::{GitTreeView, Refinement};
     /// Cargo's answer, and the empty Cargo home the binary's runs get.
     struct Canned(String, PathBuf);
     impl Tools for Canned {
@@ -565,6 +565,22 @@ fn in_process_selection(smoke: &Smoke) -> (Vec<u8>, SelectionClaim) {
         }
         fn run(&self, _root: &Path, program: &str, _args: &[String]) -> ci_planner::error::Result<ToolOutput> {
             panic!("ran {program}")
+        }
+        // Read from the object database, as the binary does, with no process.
+        fn source_tree(&self, root: &Path, revision: Revision<'_>) -> ci_planner::error::Result<Option<SourceTree>> {
+            ProcessTools.source_tree(root, revision)
+        }
+        fn refined_inputs(
+            &self,
+            root: &Path,
+            commit: &str,
+            package: &str,
+            input_paths: &[String],
+        ) -> ci_planner::error::Result<Option<Refinement>> {
+            ProcessTools.refined_inputs(root, commit, package, input_paths)
+        }
+        fn files(&self, root: &Path, revision: Revision<'_>) -> ci_planner::error::Result<Option<GitTreeView<'static>>> {
+            ProcessTools.files(root, revision)
         }
         fn env(&self, name: &str) -> Option<String> {
             (name == "CARGO_HOME").then(|| path(&self.1).to_owned())
@@ -581,7 +597,6 @@ fn in_process_selection(smoke: &Smoke) -> (Vec<u8>, SelectionClaim) {
     let flags = ContextFlags {
         repository: RepositoryIdentity { repository_id: 1_131_837_348, integration_ref: "refs/heads/main".to_owned() },
         request_mode: None,
-        whole_run_proof: None,
         partial_paths: false,
     };
     let workspace = FsWorkspace::new(&smoke.repo);

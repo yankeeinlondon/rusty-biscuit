@@ -262,8 +262,8 @@ pub enum Resolution {
 ///
 /// A publishable context requires the request's policy date, head, base,
 /// event, full-workspace and all-environments flags, environment subset,
-/// plan generation, whole-run proof presence, and (for a computed diff
-/// without anchors) change lists to be the context's, and no evidence,
+/// plan generation, and (for a computed diff without anchors) change lists to
+/// be the context's, and no evidence,
 /// constraints, or release input, so a calculated selection is publishable
 /// under the context. An unpublishable context checks only the policy date
 /// and head.
@@ -324,12 +324,8 @@ fn check_request_against_context(request: &SelectRequest, prepared: &PreparedCon
     if request.plan_generation.unwrap_or(RESOLVED_PLAN_SCHEMA_VERSION) != context.resolved_plan_version {
         return mismatch("resolved plan generation");
     }
-    if request.proven_event.is_some() != context.whole_run_proof.is_some() {
-        return mismatch("whole-run proof");
-    }
-    let anchored = request.anchors.is_some() || request.full_recovery_anchors.is_some();
     if context.diff_kind == DiffKind::Computed
-        && !anchored
+        && request.anchors.is_none()
         && ChangeInventory::new(&request.files, &request.deleted, &request.renamed_from) != *prepared.inventory()
     {
         return mismatch("change inventory");

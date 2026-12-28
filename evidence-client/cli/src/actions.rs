@@ -96,7 +96,7 @@ impl GitHubActions {
 }
 
 #[async_trait]
-impl evidence_client::reuse::ActionsApi for GitHubActions {
+impl evidence_client::actions_api::ActionsApi for GitHubActions {
     async fn get(&self, endpoint: &str) -> Result<Json, EvidenceError> {
         let prefix = format!("repos/{}", self.repository);
         let path = endpoint.strip_prefix(&prefix).filter(|path| path.starts_with('/'))
@@ -157,5 +157,14 @@ mod tests {
     fn a_plain_http_api_is_refused() {
         let env = |name: &str| (name == "GITHUB_API_URL").then(|| "http://127.0.0.1:9".to_owned());
         assert!(matches!(GitHubActions::from_env("o/r", env), Err(EvidenceError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn an_unreachable_api_is_unavailable_not_an_answer() {
+        let env = |name: &str| (name == "GITHUB_API_URL").then(|| "https://github.invalid".to_owned());
+        let github = GitHubActions::from_env("o/r", env).expect("builds");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let error = runtime.block_on(github.get("/actions/runs/1/jobs")).expect_err("no such host");
+        assert!(matches!(error, EvidenceError::Unavailable(_)), "{error}");
     }
 }

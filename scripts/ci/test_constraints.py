@@ -182,7 +182,7 @@ class SatisfactionTests(StoreFixture):
         self.assertEqual(1, len(constraints.unsatisfied(self.active(), None)))
 
     def test_a_cell_the_planner_already_marked_prohibited_is_unsatisfied(self) -> None:
-        # `just ci-local --plan` with the store resolves an unsatisfied cell to
+        # `just test-evidence` with the store resolves an unsatisfied cell to
         # `omit`/`prohibited`; that plan must not read as satisfied here.
         plan = {
             "cells": [
@@ -221,7 +221,7 @@ class SatisfactionTests(StoreFixture):
 
 
 class CommandTests(StoreFixture):
-    """The CLI the hook and `just ci-local --plan` actually invoke."""
+    """The CLI the hook and `just test-evidence` actually invoke."""
 
     def run_check(self, *extra: str) -> subprocess.CompletedProcess:
         return subprocess.run(

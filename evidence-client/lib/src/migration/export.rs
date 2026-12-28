@@ -129,8 +129,9 @@ struct Pending {
 /// `Missing` when no migration journal exists (nothing was ever imported,
 /// so there is no cutover to roll back); the store's own errors; and
 /// `Unavailable` when the target repository cannot be written. A commit the
-/// target does not hold, or whose note is not a version-3 collection, is a
-/// skipped note, never an overwrite.
+/// target does not hold, or whose note is not a version-3 collection (a
+/// version-4 note's command records would be lost), is a skipped note, never
+/// an overwrite.
 pub async fn export_notes(
     context: &RepositoryContext,
     store: &dyn ObjectStore,

@@ -693,16 +693,22 @@ fn a_retained_slice_counts_on_a_rerun_and_a_rerun_audit_never_falls_back() {
 
 #[test]
 fn a_narrowed_proof_never_satisfies_a_whole_cell() {
-    let mut narrowed = executed("alpha", LINUX, "L1");
-    narrowed["test_filter"] = json!("test(docs)");
-    let plan = plan(HEAD, vec![narrowed], Vec::new(), vec![full_row(LINUX, &[("alpha", "L1")])]);
-    for disposition in ["proven-narrowed", "proven"] {
-        let mut scenario = Scenario::new(&plan);
-        scenario.slice(&[("alpha", LINUX, "L1", disposition)]);
-        scenario.status("alpha", "L1", LINUX, "success", None, 20);
-        let report = scenario.certify(&world(), &[LINUX]);
-        assert_eq!(kinds(&report), [(LINUX, OutcomeKind::Blocked)], "{disposition}");
-        assert!(reasons(&report, LINUX).contains("cannot satisfy a whole-cell requirement"), "{disposition}: {}", reasons(&report, LINUX));
+    for (gate, kind) in [("L1", None), ("L1", Some("test-code")), ("L2", Some("test-code")), ("browser", Some("test-code"))] {
+        let mut narrowed = executed("alpha", LINUX, gate);
+        narrowed["test_filter"] = json!("test(docs)");
+        if let Some(kind) = kind {
+            narrowed["filter_kind"] = json!(kind);
+        }
+        let plan = plan(HEAD, vec![narrowed], Vec::new(), vec![full_row(LINUX, &[("alpha", gate)])]);
+        for disposition in ["proven-narrowed", "proven"] {
+            let mut scenario = Scenario::new(&plan);
+            scenario.slice(&[("alpha", LINUX, gate, disposition)]);
+            scenario.status("alpha", gate, LINUX, "success", None, 20);
+            let report = scenario.certify(&world(), &[LINUX]);
+            let why = reasons(&report, LINUX);
+            assert_eq!(kinds(&report), [(LINUX, OutcomeKind::Blocked)], "{gate} {kind:?} {disposition}");
+            assert!(why.contains("cannot satisfy a whole-cell requirement"), "{gate} {kind:?} {disposition}: {why}");
+        }
     }
 }
 
@@ -809,6 +815,25 @@ fn an_environment_without_exactly_one_anchor_row_has_no_authority() {
     assert_eq!(kinds(&report), [(LINUX, OutcomeKind::Blocked), (WINDOWS, OutcomeKind::Blocked)]);
     assert!(reasons(&report, LINUX).contains("carries 2 coverage anchor rows"), "{}", reasons(&report, LINUX));
     assert!(reasons(&report, WINDOWS).contains("carries 0 coverage anchor rows"), "{}", reasons(&report, WINDOWS));
+}
+
+/// Every cell passed, but the plan held only what main owed: an anchor over it
+/// would claim packages no list named.
+#[test]
+fn a_plan_of_open_work_never_certifies_an_environment() {
+    let world = world();
+    let mut input = two_environment_plan();
+    input["coverage_anchors"][0]["mode"] = json!("incremental");
+    input["coverage_anchors"][0]["anchor"] = json!(PREV);
+    input["coverage_anchors"][0]["reason"] = json!("open-work");
+    let mut scenario = Scenario::new(&input);
+    scenario.slice(&[("alpha", WINDOWS, "L1", "proven"), ("alpha", WSL2, "L1", "proven")]);
+    scenario.status("alpha", "L1", WINDOWS, "success", None, 20);
+    scenario.status("alpha", "L1", WSL2, "success", None, 21);
+    let report = scenario.certify(&world, &[WINDOWS, WSL2]);
+    assert_eq!(kinds(&report), [(WINDOWS, OutcomeKind::Blocked), (WSL2, OutcomeKind::Created)]);
+    assert!(reasons(&report, WINDOWS).contains("only what main still owed"), "{}", reasons(&report, WINDOWS));
+    assert_eq!(anchored(&world, WINDOWS), None);
 }
 
 // --- inherited cells ---------------------------------------------------------------------------

@@ -1,8 +1,7 @@
-//! The wiring of `promote`, `anchors`, `reuse`, and `retention`: invalid
-//! input is refused with exit 2 and an empty stdout before anything runs,
-//! the bucket commands refuse with exit 7 while the authority is `notes`
-//! (no storage configured, so nothing is dialed), and the GitHub-only
-//! `reuse` commands write `GITHUB_OUTPUT` as `reuse_validation.py` did.
+//! The wiring of `promote`, `anchors`, and `retention`: invalid input is
+//! refused with exit 2 and an empty stdout before anything runs, and the
+//! bucket commands refuse with exit 7 while the authority is `notes` (no
+//! storage configured, so nothing is dialed).
 //! Behavior is proven in the library's `anchors`, `promotion`, and
 //! `retention` tests.
 
@@ -86,12 +85,6 @@ impl Fixture {
             .env("GITHUB_EVENT_NAME", "push");
         command
     }
-
-    fn event(&self, payload: &serde_json::Value) -> String {
-        let path = self.path("event.json");
-        std::fs::write(&path, payload.to_string()).expect("event");
-        path.display().to_string()
-    }
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
@@ -153,13 +146,10 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
     let (plan, repo, out) = (fixture.arg("plan.json"), fixture.arg("repo"), fixture.arg("out"));
     let bare = fixture.arg("bare");
     std::fs::create_dir_all(fixture.path("bare")).expect("bare");
-    let not_a_pull_request = fixture.event(&serde_json::json!({"before": HEAD}));
     let mut pull_request_event = fixture.certify();
     pull_request_event.env("GITHUB_EVENT_NAME", "pull_request");
     let mut no_run = fixture.certify();
     no_run.env_remove("GITHUB_RUN_ID");
-    let mut record = fixture.command();
-    record.env("GITHUB_EVENT_PATH", &not_a_pull_request).env("GITHUB_OUTPUT", fixture.path("output"));
     let mut read_only = fixture.command();
     read_only
         .env("EVIDENCE_R2_READ_ENDPOINT", "https://evidence.invalid")
@@ -210,9 +200,6 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
             vec!["anchors", "certify", "--run-id", "41", "--attempt", "0", "--out", &out],
             "--attempt",
         ),
-        ("no event payload", fixture.command(), vec!["reuse", "check", "--wait-minutes", "90"], "GITHUB_EVENT_PATH"),
-        ("a negative wait", fixture.command(), vec!["reuse", "check", "--wait-minutes=-1"], "--wait-minutes"),
-        ("a push event to record", record, vec!["reuse", "record", "--repo", &repo], "pull_request.base.sha"),
         ("pull request zero", fixture.command(), vec!["retention", "certify", "--pull-request", "0"], "pull-request"),
     ];
     for (name, command, args, needle) in cases {
@@ -221,57 +208,5 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
         assert!(output.stdout.is_empty(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
         assert!(stderr(&output).contains(needle), "{name}: {}", stderr(&output));
     }
-    assert!(!fixture.path("output").exists() && !fixture.path("ci-validation.txt").exists());
     assert!(!fixture.path("out").exists(), "no refused certification wrote an outcome");
-}
-
-#[test]
-fn reuse_check_outside_a_push_to_main_decides_normal_ci_without_github() {
-    let fixture = Fixture::new();
-    let event = fixture.event(&serde_json::json!({"pull_request": {"number": 3}}));
-    let mut command = fixture.command();
-    command
-        .env("GITHUB_EVENT_PATH", &event)
-        .env("GITHUB_SHA", HEAD)
-        .env("GITHUB_EVENT_NAME", "pull_request")
-        .env("GITHUB_REF", "refs/pull/3/merge")
-        .env("GITHUB_REPOSITORY", "yankeeinlondon/rusty-biscuit")
-        .env("GITHUB_OUTPUT", fixture.path("output"))
-        .env("GITHUB_STEP_SUMMARY", fixture.path("summary"));
-
-    let output = run(command, &["reuse", "check", "--wait-minutes", "90", "--repo", &fixture.arg("repo")]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(output.stdout.is_empty());
-    assert_eq!(std::fs::read_to_string(fixture.path("output")).expect("output"), "reuse=false\nrun_id=\n");
-    assert_eq!(
-        std::fs::read_to_string(fixture.path("summary")).expect("summary"),
-        "## PR validation reuse\n\nPR and manual runs always perform normal CI.\n"
-    );
-}
-
-#[test]
-fn reuse_record_writes_the_receipt_of_the_checked_out_pull_request_head() {
-    let fixture = Fixture::new();
-    let repo = fixture.path("repo");
-    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "head"]);
-    let (head, tree) = (git(&repo, &["rev-parse", "HEAD"]), git(&repo, &["rev-parse", "HEAD^{tree}"]));
-    let base = "a".repeat(40);
-    let record = |head_sha: &str| {
-        let event = fixture.event(&serde_json::json!({"pull_request": {"base": {"sha": base}, "head": {"sha": head_sha}}}));
-        let mut command = fixture.command();
-        command.env("GITHUB_EVENT_PATH", &event).env("GITHUB_OUTPUT", fixture.path("output"));
-        run(command, &["reuse", "record", "--repo", &fixture.arg("repo")])
-    };
-
-    let other = record(HEAD);
-    assert_eq!(other.status.code(), Some(1), "{}", stderr(&other));
-    assert!(stderr(&other).contains("does not match the pull request head"));
-    assert!(!fixture.path("ci-validation.txt").exists());
-
-    let output = record(&head);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(output.stdout.is_empty());
-    let name = format!("ci-validation-v1-{tree}-{base}-{head}");
-    assert_eq!(std::fs::read_to_string(fixture.path("ci-validation.txt")).expect("receipt"), format!("{name}\n"));
-    assert_eq!(std::fs::read_to_string(fixture.path("output")).expect("output"), format!("receipt={name}\n"));
 }

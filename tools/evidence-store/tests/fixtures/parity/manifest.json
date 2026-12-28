@@ -135,13 +135,13 @@
         "collection-hosted-fail.json",
         "collection-hosted-fail.canonical"
       ],
-      "identity": "79a5849992183b95da01cf3f8a6012de099914c0ea7880b0f31b86f335fd1c99",
+      "identity": "45308ff642fcb507e7963287ff9e900d1dd3f637921f64653be6812c7a7f8d01",
       "input": "collection-hosted-fail.json",
       "kind": "collection",
       "name": "collection-hosted-fail",
       "note": "A hosted fail observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "9a6e5bf857e27d3e8be60b0ed5773e911137ccdaa6aef0d6854afcf789f8a54d"
+        "cf463de4e1d77f585a7f3db706b27b8ded1f4c92a6e04b564a9c44448d8210fc"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"
@@ -152,13 +152,13 @@
         "collection-hosted-pass.json",
         "collection-hosted-pass.canonical"
       ],
-      "identity": "894310e49d7d83b896c5afa443f8d16ecc7982cfd659e5633cd783f875f9fbb4",
+      "identity": "3218cb8f51166a72bae07b53cf5d4bd15392bf3edb5c84a7da6e302ecbee8b41",
       "input": "collection-hosted-pass.json",
       "kind": "collection",
       "name": "collection-hosted-pass",
       "note": "A hosted pass observation (artifact report store, workflow/run_id/attempt).",
       "observation_ids": [
-        "7296b834764b5e302cc8e3a89b57ad1028c6034f28e186b8439a64a9e35bd1d7"
+        "530919dd92abcc04527c68c4967eb35169b3c5a44bb4bd1df786ec38593724ac"
       ],
       "problems": [],
       "source": "hosted_observations.build_observation + observation_notes.collection_of"
@@ -1093,6 +1093,38 @@
       "valid": false
     },
     {
+      "codes": [
+        "malformed-receipt"
+      ],
+      "files": [
+        "v-cell-filter-kind-alone.json"
+      ],
+      "input": "v-cell-filter-kind-alone.json",
+      "kind": "validator",
+      "name": "v-cell-filter-kind-alone",
+      "problems": [
+        "malformed-receipt: receipt cell claudine/macos-latest/L1 carries filter_kind and no test_filter"
+      ],
+      "target": "collection",
+      "valid": false
+    },
+    {
+      "codes": [
+        "malformed-receipt"
+      ],
+      "files": [
+        "v-cell-filter-kind-unknown.json"
+      ],
+      "input": "v-cell-filter-kind-unknown.json",
+      "kind": "validator",
+      "name": "v-cell-filter-kind-unknown",
+      "problems": [
+        "malformed-receipt: receipt cell claudine/macos-latest/L1 filter_kind is 'test-docs', expected one of ['test-input', 'test-code']"
+      ],
+      "target": "collection",
+      "valid": false
+    },
+    {
       "codes": [],
       "files": [
         "v-cell-gate-input-identity-int-digits.json"
@@ -1280,15 +1312,95 @@
       "valid": true
     },
     {
+      "codes": [],
+      "files": [
+        "v-cell-test-filter-test-code-browser.json"
+      ],
+      "input": "v-cell-test-filter-test-code-browser.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-code-browser",
+      "problems": [],
+      "target": "collection",
+      "valid": true
+    },
+    {
+      "codes": [],
+      "files": [
+        "v-cell-test-filter-test-code-l1.json"
+      ],
+      "input": "v-cell-test-filter-test-code-l1.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-code-l1",
+      "problems": [],
+      "target": "collection",
+      "valid": true
+    },
+    {
+      "codes": [],
+      "files": [
+        "v-cell-test-filter-test-code-l2.json"
+      ],
+      "input": "v-cell-test-filter-test-code-l2.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-code-l2",
+      "problems": [],
+      "target": "collection",
+      "valid": true
+    },
+    {
       "codes": [
         "malformed-receipt"
       ],
       "files": [
-        "v-cell-test-filter-l2.json"
+        "v-cell-test-filter-test-code-lint.json"
       ],
-      "input": "v-cell-test-filter-l2.json",
+      "input": "v-cell-test-filter-test-code-lint.json",
       "kind": "validator",
-      "name": "v-cell-test-filter-l2",
+      "name": "v-cell-test-filter-test-code-lint",
+      "problems": [
+        "malformed-receipt: receipt cell claudine/macos-latest/lint carries a test-code test_filter, which only a non-empty L1, L2 or browser narrowing may be"
+      ],
+      "target": "collection",
+      "valid": false
+    },
+    {
+      "codes": [
+        "malformed-receipt"
+      ],
+      "files": [
+        "v-cell-test-filter-test-input-browser.json"
+      ],
+      "input": "v-cell-test-filter-test-input-browser.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-input-browser",
+      "problems": [
+        "malformed-receipt: receipt cell claudine/macos-latest/browser carries a test_filter, which only a non-empty L1 narrowing may be"
+      ],
+      "target": "collection",
+      "valid": false
+    },
+    {
+      "codes": [],
+      "files": [
+        "v-cell-test-filter-test-input-l1.json"
+      ],
+      "input": "v-cell-test-filter-test-input-l1.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-input-l1",
+      "problems": [],
+      "target": "collection",
+      "valid": true
+    },
+    {
+      "codes": [
+        "malformed-receipt"
+      ],
+      "files": [
+        "v-cell-test-filter-test-input-l2.json"
+      ],
+      "input": "v-cell-test-filter-test-input-l2.json",
+      "kind": "validator",
+      "name": "v-cell-test-filter-test-input-l2",
       "problems": [
         "malformed-receipt: receipt cell claudine/macos-latest/L2 carries a test_filter, which only a non-empty L1 narrowing may be"
       ],
@@ -2374,6 +2486,23 @@
       "name": "v-graph-retry-across-cells",
       "problems": [
         "observation-link-invalid: observation 5821f42bd0d6 retries an observation of another cell"
+      ],
+      "target": "collection",
+      "valid": false
+    },
+    {
+      "codes": [
+        "observation-link-invalid"
+      ],
+      "files": [
+        "v-graph-retry-across-filter-kind.json"
+      ],
+      "input": "v-graph-retry-across-filter-kind.json",
+      "kind": "validator",
+      "name": "v-graph-retry-across-filter-kind",
+      "note": "Why a cell was narrowed is part of the cell key.",
+      "problems": [
+        "observation-link-invalid: observation ed6b66516f28 retries an observation of another cell"
       ],
       "target": "collection",
       "valid": false

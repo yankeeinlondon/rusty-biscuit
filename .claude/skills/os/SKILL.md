@@ -69,7 +69,7 @@ environment's cell and how to record an execution ban.
 | A symlink test red only on Windows | `/` in a relative target, or `..` read by name | [windows-paths.md](windows-paths.md) |
 | `wt remove` exits 3 on Windows naming `SearchProtocolHost.exe` | Windows Search held a file through the usage check's one 500 ms recheck (holds measured at ≤ 17 ms), or the first check also found another holder | [windows.md](windows.md#transient-system-holders-and-wt-remove) |
 | A shell test red only on native Windows, a recorded argument is `''` where `""` (empty) was expected | exact-approved bytes run under `cmd.exe` on native Windows, which has no single quotes; author the empty word as `""` there | [windows.md](windows.md#environment-and-processes) |
-| `clippy -D warnings` red only on Windows (`result_large_err`, `set_readonly(false)`, dead test helpers) | `PathBuf` is 8 bytes wider; `#[cfg(unix)]`-only callers; CI lints on Linux only | [windows.md](windows.md#clippy-findings-only-windows-produces) |
+| `clippy -D warnings` red only on Windows (`result_large_err`, `set_readonly(false)`, dead test helpers) | `PathBuf` is 8 bytes wider; `#[cfg(unix)]`-only callers; CI lints on Windows only after the merge | [windows.md](windows.md#clippy-findings-only-windows-produces) |
 | Red only on native Windows, a schema `file` value shown with `\` or as a native absolute path where `/` or a checkout-relative path was expected (or the reverse) | a resolved `file`/`file(eager)` value's visible text is its repository-relative, `/`-separated spelling inside the launch checkout and an absolute path outside it, with `/` wherever that preserves the name (drive-letter paths too); only a name that `/` would change keeps a native spelling. `absolute(spec)` and other file operands still return the **native** absolute path. Expect `sub/mod.md` or `C:/…/mod.md` for the value, and the native path (normalize a fixture's `join("a/b")` through `components()`) only for `absolute()`; a schema verdict naming a bound file's operand shows its `biscuit_file::faithful_path_text` (`C:/…`), so build that expectation with the same function | `darkmatter/docs/inline/schema-validation.md` |
 | Red only on native Windows, a test looks for a path in a user-event message and the output shows it with `/` | template-written messages and their `detail` path facts spell paths with forward slashes on every OS; build the expected text with `biscuit_file::to_forward_slash_string(path)`, never `path.display()` | this row |
 | Red only on `windows-latest`, elapsed time equals some child's timeout | handle inheritance keeps pipes open | [windows.md](windows.md#environment-and-processes) |
@@ -134,16 +134,16 @@ environment's cell and how to record an execution ban.
   nightly. A Windows or WSL2 failure surfaces in the push run on `main` and
   is fixed forward; before that, a pull request's run report lists
   the deferred Windows/WSL2 cells in its advisory evidence-coverage section,
-  which never affects `ci-gate`. `just ci-seed` proves the post-merge cells
-  on the rigs at a pinned `main` checkout, resumably; post-merge CI reuses
-  that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is never native
+  which never affects `ci-gate`. `just ci-seed` runs `main`'s open entries on
+  the machine you are on (never through a rig; a Mac is owed none, and a native
+  WSL2 run cannot count), so post-merge CI does not start them. To drive a rig,
+  use `just cross-check`. Until the evidence authority is `r2`, a merge starts
+  nothing and fails. Read `docs/topics/ci-cd.md`; WSL2 is never native
   Windows evidence.
 - The Windows and WSL2 Level 2 CI cells are a **temporary policy gap**
   (`.github/ci/environments.json`, owner and expiry recorded there). Do not
   amend an acceptance criterion to exclude them; record the criterion as unmet
-  with provisioning as the required change. When a gap is lifted, `just
-  ci-seed` still proves Level 1 only: it reports those cells `unsupported`
-  and post-merge CI runs them on hosted runners.
+  with provisioning as the required change.
 - A cross-compile is compile evidence, never behavioral evidence. Say which
   one you have.
 - CI legs are compared within one environment only, on matched test

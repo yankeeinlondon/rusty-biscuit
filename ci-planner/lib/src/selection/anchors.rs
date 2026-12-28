@@ -7,7 +7,7 @@
 //! `required_contracts`, `contract_cells`, `inherited_candidates`,
 //! `inherited_probe`, `inherited_blockers`, `evidence_authority`,
 //! `client_blockers`, `apply_policy_delta`, `reconcile_selected_dependents`,
-//! `anchor_row`, `coverage_anchor_groups`, and `full_recovery_anchor_input`,
+//! `anchor_row`, and `coverage_anchor_groups`,
 //! with the parts of `evidence_client.py` (`command`, `run`,
 //! `read_authority`, `verify`) they call.
 
@@ -18,7 +18,7 @@ use evidence_client::plan_contract::coverage::{
     ComponentDigests, MAINTENANCE_COMPONENT, ORDINARY_COMPONENT, component_contract, digest_map, proven_components,
 };
 use evidence_client::plan_contract::fields::{
-    ANCHOR_INPUT_ENTRY_FIELDS, ANCHOR_INPUT_SCHEMA_VERSION, ANCHOR_SOURCE_DIGESTS, GATES as SCHEMA_GATES,
+    ANCHOR_SOURCE_DIGESTS, GATES as SCHEMA_GATES,
 };
 use evidence_client::plan_contract::validate_anchor_input;
 
@@ -34,10 +34,8 @@ use crate::selection::cells::{
     CellKey, Members, Overlay, archive_guard_lint_reason, compile_guard_owner, dependent_seam, dependent_seam_reason,
     never_reusable, package_cells, seam_native, sorted_strings, string_list,
 };
-use crate::selection::readers::repr_str;
-use crate::selection::schedule::schedule_environments;
 use crate::selection::scope::Selection;
-use crate::tables::{ARCHIVE_GUARD_SUITE, FULL_RECOVERY_REASONS};
+use crate::tables::ARCHIVE_GUARD_SUITE;
 
 /// The authorities `BISCUIT_CI_EVIDENCE_AUTHORITY` may admit
 /// (`evidence_client.AUTHORITIES`).
@@ -150,9 +148,11 @@ pub fn merge_selections(selections: &[Selection]) -> Result<Selection> {
         source_ids,
         suite_ids,
         input_ids,
+        test_code_ids: union(|selection| &selection.test_code_ids),
+        reductions: selections.iter().flat_map(|selection| selection.reductions.iter().cloned()).collect(),
         reverse_ids,
         full_scope: all_full,
-        full_gates: all_full && first.full_gates,
+        full_gates: all_full && selections.iter().any(|selection| selection.full_gates),
         inventory: described.inventory.clone(),
         // Only the group planning the lint host can select the guard owner.
         guard_reason: selections.iter().find_map(|selection| selection.guard_reason.clone()),
@@ -421,8 +421,7 @@ fn component_cell(need: &Object, components: &ComponentDigests, parts: &BTreeSet
         // Generation 10 holds an L1 cell carrying companions back from reuse;
         // one left without any is reusable as its ordinary cell always was.
         if str_field(&cell, "gate")? == "L1" && !cell.contains("companions") && cell.contains("reusable") {
-            let reusable = !never_reusable(&cell)?;
-            cell.insert("reusable", reusable);
+            cell.insert("reusable", true);
         }
         return Ok(cell);
     }
@@ -435,7 +434,7 @@ fn component_cell(need: &Object, components: &ComponentDigests, parts: &BTreeSet
     if cell.contains("reusable") {
         cell.insert("reusable", false);
     }
-    for name in ["profile", "requires_node", "test_filter", "build", "backends", "dependents"] {
+    for name in ["profile", "requires_node", "test_filter", "filter_kind", "selectors", "build", "backends", "dependents"] {
         cell.remove(name);
     }
     Ok(cell)
@@ -455,8 +454,10 @@ fn named(parts: &BTreeSet<String>) -> String {
 /// # Errors
 ///
 /// As [`coverage_components`], or a runtime error for a malformed row.
-pub fn component_coverage(coverage_anchors: &mut [Object], selection: &Selection, workspace: &dyn Workspace) -> Result<()> {
-    let records = records_by_name(&selection.package_records)?;
+pub fn component_coverage(
+    coverage_anchors: &mut [Object], packages: &[Object], cells: &[Object], workspace: &dyn Workspace,
+) -> Result<()> {
+    let records = records_by_name(packages)?;
     for row in coverage_anchors {
         let environment = str_field(row, "environment")?.to_owned();
         let mut earlier: BTreeMap<(String, String), ComponentDigests> = BTreeMap::new();
@@ -474,7 +475,7 @@ pub fn component_coverage(coverage_anchors: &mut [Object], selection: &Selection
             }
             let components = digest_map("required_cells components", required.get("components"), true).map_err(PlanError::Runtime)?;
             let (package, gate) = (str_field(required, "package")?, str_field(required, "gate")?);
-            let planned = selection.cells.iter().find(|cell| {
+            let planned = cells.iter().find(|cell| {
                 cell.str_of("package") == Some(package)
                     && cell.str_of("environment") == Some(environment.as_str())
                     && cell.str_of("gate") == Some(gate)
@@ -1155,7 +1156,7 @@ pub fn reconcile_selected_dependents(
                 // A generation-10 cell was projected while it was never
                 // reusable. It stays executing rather than being projected
                 // again: that adds a run and loses no coverage.
-                let reusable = !never_reusable(check)?;
+                let reusable = !never_reusable(check, generation)?;
                 check.insert("reusable", reusable);
             }
         }
@@ -1165,7 +1166,7 @@ pub fn reconcile_selected_dependents(
         let Some(seam) = seam else { continue };
         let remaining: Vec<String> = string_list(&seam, "dependents")?.into_iter().filter(|name| !held.contains(name)).collect();
         let record = &mut selection.package_records[index];
-        match dependent_seam(&remaining, members)? {
+        match dependent_seam(&remaining, members, generation)? {
             None => {
                 record.remove("dependent_seam");
             }
@@ -1341,55 +1342,4 @@ pub fn coverage_anchor_groups(document: &Json, head: &str, root: &Path, tools: &
         groups.push(group);
     }
     Ok(groups)
-}
-
-/// An anchor input holding one full-scope fallback per environment `event`
-/// schedules (`full_recovery_anchor_input`), standing in for an anchor read
-/// that failed or an unavailable evidence authority. An environment a
-/// `proven_event` run validated owes nothing, so it gets no fallback.
-/// Unvalidated here; [`coverage_anchor_groups`] validates it as it validates a
-/// read document.
-///
-/// # Errors
-///
-/// A runtime error for a reason outside [`FULL_RECOVERY_REASONS`], or as
-/// [`schedule_environments`].
-pub fn full_recovery_anchor_input(
-    environments: &[Object],
-    event: Option<&str>,
-    proven_event: Option<&str>,
-    reason: &str,
-) -> Result<Json> {
-    if !FULL_RECOVERY_REASONS.contains(&reason) {
-        let listed: Vec<String> = FULL_RECOVERY_REASONS.iter().map(|name| repr_str(name)).collect();
-        return Err(PlanError::Runtime(format!(
-            "--full-recovery-anchors reason {} is not a full-scope fallback reason; expected one of [{}]",
-            repr_str(reason),
-            listed.join(", ")
-        )));
-    }
-    let values = crate::obj! {
-        "mode" => "full",
-        "anchor" => Json::Null,
-        "reason" => reason,
-        "source" => crate::obj! { "kind" => "none", "run_id" => Json::Null, "head" => Json::Null },
-        "covered_cells" => Json::Null,
-    };
-    let scheduled = schedule_environments(environments, event, false, proven_event, None)?.scheduled;
-    let mut anchors = Vec::with_capacity(scheduled.len());
-    for environment in &scheduled {
-        let mut entry = Object::new();
-        for (name, _) in ANCHOR_INPUT_ENTRY_FIELDS {
-            if *name == "environment" {
-                entry.insert(name, field(environment, "name")?.clone());
-            } else {
-                entry.insert(name, field(&values, name)?.clone());
-            }
-        }
-        anchors.push(Json::Object(entry));
-    }
-    Ok(Json::Object(crate::obj! {
-        "schema_version" => Json::from(u64::from(ANCHOR_INPUT_SCHEMA_VERSION)),
-        "anchors" => anchors,
-    }))
 }

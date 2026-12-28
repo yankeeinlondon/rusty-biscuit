@@ -1,17 +1,15 @@
-# Coverage anchors and whole-run reuse
+# Coverage anchors
 
-This page covers two ways CI avoids repeating work it already proved:
+A **coverage anchor** is one environment's last certified commit on `main`,
+for example "everything `wsl2-ubuntu` requires was proven at `4f2c…`". A
+planner given the anchor compares the head with it and selects only what
+changed since, plus whatever current policy requires that the anchor does not
+cover.
 
-- A **coverage anchor** is one environment's last certified commit on
-  `main`, for example "everything `wsl2-ubuntu` requires was proven at
-  `4f2c…`". The planner compares the head with the anchor and selects only
-  what changed since, plus whatever current policy requires that the anchor
-  does not cover.
-- **Whole-run reuse** lets a push to `main` reuse its pull request's
-  complete CI run when that run tested exactly the merged tree against the
-  same base. No workflow calls it any more: a push now plans from the
-  anchors like a re-check. The library and its commands stay for the frozen
-  parity tests.
+No CI job plans from an anchor any more: a merge starts what
+[the stored lists of tests](open-work.md) say `main` still owes. The protected
+ingestion workflow still validates and certifies each scoped `main` attempt,
+and a release uses that same attempt validation.
 
 Read it before you call `EvidenceClient::resolve_anchors`,
 `validate_attempt`, `certify_attempt`, `advance_anchor`,
@@ -89,7 +87,6 @@ every environment, even after another is blocked or its write fails.
 | `certification_name(environment, head, digest)` | name the artifact a certification is uploaded as | `ci-coverage-v2-<environment>-<head>-<digest[..16]>` |
 | `EnvironmentPolicy::table(bytes, source)` | read `.github/ci/environments.json` | one policy (name, events) per row |
 | `coverage_delta(...)` / `plan_coverage(request)` | decide which required cells the anchor still covers | `CoverageDelta { policy_delta, inherited, reopened }` |
-| `reuse::check_validation(...)` | decide whether a push to `main` reuses its pull request's run (no workflow calls it) | `Validation { run_id, reason }` |
 
 ## What an anchor holds
 
@@ -118,7 +115,7 @@ certification, so the envelope keeps the proof itself:
 - `evidence` names, for each reusable cell the run executed or reused, the
   observation that qualified it on `main` at the head. Inherited cells
   cite none: they rest on the previous anchor. A cell evidence can never
-  stand in for (lint, a check that compiles unchanged dependents, a cell
+  stand in for (before version 14 lint, before version 15 a check that compiles unchanged dependents, a cell
   running an ordinary companion suite) cites none either; the run's audits
   are its proof. A cell whose only companions are maintenance attachments is
   reusable, so it cites its observation like any test cell.
@@ -420,48 +417,6 @@ Component entries were introduced with certification version 2. A version-1
 certification holds whole-cell entries only and is still read; a version-1
 document that carries `components` is refused.
 
-## Whole-run reuse
-
-`ci.yml` does not call this library. While the evidence authority is `notes`,
-its Python counterpart (`scripts/ci/reuse_validation.py check`) applies the
-rules below, and also requires that the previous merge's run finished, before
-a push leaves out the environments its pull request tested. Under `r2` a push
-plans from the anchors and reuses per-cell evidence instead. The library and
-the `reuse` commands decide the same rules for the frozen parity cases.
-
-A push to `main` reuses its pull request's run only when:
-
-1. the event is a push to `refs/heads/main` and the checkout is the pushed
-   commit;
-2. one of the first three pull requests GitHub associates with the commit
-   was merged into this repository's `main` with the commit as its merge
-   commit;
-3. that pull request's **newest** `ci.yml` run completed successfully, so
-   an older green run never outlives a newer failure; and
-4. the run uploaded the live, unexpired artifact
-   `ci-validation-v1-<tree>-<base>-<head>`, which names the tested tree,
-   the integration base (the push's `before`), and the pull request head.
-
-A merge commit whose tree differs from the tested head's tree never
-matches: the merged tree was not tested. The receipt stays a workflow
-artifact rather than an R2 object, because its name is the whole proof and
-it describes a run, not a cell.
-
-```rust,ignore
-use evidence_client::reuse::{BoundedWait, check_validation};
-
-let mut wait = BoundedWait::standard(clock, sleeper); // 90 minutes, polling each minute
-let decision = check_validation("push", "refs/heads/main", Some(before), repo, sha, &checkout, &api, &mut wait).await;
-if let Some(run_id) = decision.run_id { /* reuse that run */ }
-println!("{}", decision.reason.message());
-```
-
-If the pull request's run is still going, the push waits for it, at most
-`REUSE_WAIT` (90 minutes). The clock and the sleep are injected, so tests
-advance time instead of waiting. Every error (missing permissions, rate
-limits, malformed answers, an unreadable checkout, an event without
-`before`) means normal CI.
-
 ## Frozen cases
 
 The `test_reuse_validation` cases of the
@@ -472,7 +427,7 @@ replayed by `tests/l1/anchors.rs`:
 |---|---|---|---|
 | `certification_document` | 16 | all | `frozen_certification_documents_match` |
 | `count_audits` | 5 | all | `frozen_audit_counts_match` |
-| `find_validation`, `check_validation` | 29, 9 | all | `frozen_find_and_check_validation_cases_match` |
+| `find_validation`, `check_validation` | 29, 9 | none | |
 | `resolve_anchors`, certification input matrix | 84 | 83 | `frozen_certification_matrix_edits_never_anchor` |
 | `resolve_anchors`, other | 16 | none | |
 | `legacy_audits_passed` | 6 | none | |
@@ -487,6 +442,9 @@ Not ported, and why:
   GitHub Actions API: paging, the search budget, foreign or unsuccessful
   runs, expired or duplicated artifacts, and the newest qualifying run. R2
   replaces that discovery: an environment has one anchor key.
+- **`find_validation` and `check_validation`** decided whether a merge could
+  reuse its pull request's whole run. That feature was removed; the cases stay
+  only because the corpus is frozen.
 - The protected `anchors historical` command recognizes both historical
   audit names. It verifies a successful reachable scheduled run, the
   policy committed at that run, a complete successful audit set, and the
@@ -502,16 +460,15 @@ in the case.
 
 ## From the command line
 
-The protected workflows run these operations through `evidence-client`
-(flags, stdout, and exit codes are in [the CLI page](cli.md#anchors-and-reuse)):
+`evidence-client` runs these operations. The protected ingestion workflow calls
+`anchors historical` and `anchors certify`; no CI job calls `anchors read`
+(flags, stdout, and exit codes are in [the CLI page](cli.md#anchors)):
 
-| Command | Replaces | What it does |
-|---|---|---|
-| `anchors read` | `reuse_validation.py nightly-anchors` | prints the planner's anchor input for the environments an event plans |
-| `anchors certify --run-id ID --attempt N` | `reuse_validation.py certify` | validates one attempt, judges each environment, writes `outcome.json` and each certification, and advances every complete environment's anchor |
-| `anchors historical` | — | reports a historical scheduled run's audit-only context; grants no covered cells |
-| `reuse check` | `reuse_validation.py check` | decides whole-run reuse and writes `reuse=` and `run_id=` to `GITHUB_OUTPUT` (no workflow calls it) |
-| `reuse record` | `reuse_validation.py record` | writes the pull request run's `ci-validation-v1-…` receipt (no workflow calls it) |
+| Command | What it does |
+|---|---|
+| `anchors read` | prints the planner's anchor input for the environments an event plans |
+| `anchors certify --run-id ID --attempt N` | validates one attempt, judges each environment, writes `outcome.json` and each certification, and advances every complete environment's anchor |
+| `anchors historical` | reports a historical scheduled run's audit-only context; grants no covered cells |
 
 A blocked or refused environment, or an anchor that may not move, is
 reported in `outcome.json`, on stderr, and in the step summary and is not

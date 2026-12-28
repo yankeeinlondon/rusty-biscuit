@@ -9,15 +9,18 @@
 pub mod anchors;
 pub mod builds;
 pub mod cells;
+pub mod changes;
 pub mod readers;
 pub mod release;
 pub mod schedule;
 pub mod scope;
+pub mod test_code;
 
 use std::collections::BTreeSet;
 
 use evidence_client::plan_contract::{RESOLVED_PLAN_SCHEMA_VERSION, validate_resolved_plan};
 
+use crate::context::Unpublishable;
 use crate::diff::{ChangedPaths, git_changes};
 use crate::discovery::{load_metadata, validate_no_shadow_workspaces, workspace_packages};
 use crate::doc::{Json, ObjectExt};
@@ -26,10 +29,10 @@ use crate::host::{Tools, Workspace};
 use crate::policy::{ENVIRONMENTS_TABLE, load_environments, package_ci_policy, release_eligible_packages};
 use crate::projection::legacy_scope_document;
 use crate::request::{Outcome, SelectRequest};
-use crate::selection::anchors::{coverage_anchor_groups, full_recovery_anchor_input};
+use crate::selection::anchors::coverage_anchor_groups;
 use crate::selection::readers::{load_input, read_accepted_cells, read_evidence_rejections, read_release_packages};
 use crate::selection::release::{ComparisonRequest, Narrowed, release_comparison, release_diff};
-use crate::selection::scope::{ScopeInputs, calculate_scope};
+use crate::selection::scope::{ScopeInputs, ScopePlan, calculate_scope};
 
 /// Resolves the plan a selection request asks for: `main`'s branch without
 /// `--apply-to` (an [`crate::request::Request::Apply`] goes to
@@ -37,8 +40,7 @@ use crate::selection::scope::{ScopeInputs, calculate_scope};
 ///
 /// The request's files are read in `main`'s order (release packages,
 /// accepted cells, evidence rejections), then the environment table,
-/// metadata, and package policy; then the anchors (read, or synthesized for
-/// `--full-recovery-anchors`) and the release comparison. A release
+/// metadata, and package policy; then the anchors and the release comparison. A release
 /// comparison with no anchors and a known base replaces the request's change
 /// lists with the committed diff, and a conforming one narrows it
 /// ([`release_diff`]) while the change inventory keeps the untrimmed lists.
@@ -88,17 +90,8 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     let exclusion_expiries = crate::context::exclusion_expiries(&policy);
 
     let mut groups = None;
-    if request.anchors.is_some() || request.full_recovery_anchors.is_some() {
-        let document = match &request.anchors {
-            Some(bytes) => load_input(bytes)?,
-            None => full_recovery_anchor_input(
-                &environments,
-                request.event.as_deref(),
-                request.proven_event.as_deref(),
-                request.full_recovery_anchors.as_deref().unwrap_or_default(),
-            )?,
-        };
-        groups = Some(coverage_anchor_groups(&document, &request.head, root, tools)?);
+    if let Some(bytes) = &request.anchors {
+        groups = Some(coverage_anchor_groups(&load_input(bytes)?, &request.head, root, tools)?);
     }
 
     let mut changes = ChangedPaths {
@@ -149,7 +142,6 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
         head: request.head.clone(),
         event: request.event.clone(),
         all_environments: request.all_environments,
-        proven_event: request.proven_event.clone(),
         deleted: changes.deleted,
         renamed_from: changes.renamed_from,
         coverage_groups: groups,
@@ -159,7 +151,8 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
         selected_environments: (!request.environments.is_empty()).then(|| request.environments.clone()),
         inventory_changes: comparison.as_ref().map(|_| untrimmed),
     };
-    let mut plan = calculate_scope(&inputs, today, &metadata, &environments, &policy, workspace, tools, &mut diagnostics)?;
+    let ScopePlan { mut plan, withheld } =
+        calculate_scope(&inputs, today, &metadata, &environments, &policy, workspace, tools, &mut diagnostics)?;
     if let Some(mut comparison) = comparison {
         let planned: BTreeSet<String> = plan
             .array_of("environments")
@@ -186,7 +179,8 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
     } else {
         Json::Object(legacy_scope_document(&plan)?)
     };
-    Ok(Outcome { plan: Json::Object(plan), stdout, diagnostics, exclusion_expiries })
+    let withheld = withheld.map(|_| Unpublishable::AnalysisUnavailable);
+    Ok(Outcome { plan: Json::Object(plan), stdout, diagnostics, exclusion_expiries, withheld })
 }
 
 /// `parse_args`' combination checks.

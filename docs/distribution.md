@@ -1412,7 +1412,8 @@ Pending and disabled results are reported but never count as a pass.
 CI runs `just distribution-test` as the `distribution` companion suite of the `repo-deps` package,
 on `ubuntu-latest`, when the distribution scripts or configuration files (`docs/deployment.yaml`,
 `dist-workspace.toml`, `about.toml`, the files under `.github/distribution/`, or
-`just/distribution.just`) change. See [the CI README](../.github/ci/README.md) for how changed files
+`just/distribution.just`) change. An edit to `just/distribution.just` counts only when it alters
+what `distribution-test` runs. See [the CI README](../.github/ci/README.md) for how changed files
 select work.
 
 ### A verification build

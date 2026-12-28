@@ -134,4 +134,4 @@ uncommitted-side files.
 
 - `just test claudine` (L1) and the prompt tests above
 - `just test-l2` in `claudine/` for the shipped-route row
-- `just ci-local --plan` before pushing
+- `just test-evidence` before pushing

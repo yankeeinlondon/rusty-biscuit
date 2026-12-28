@@ -74,17 +74,20 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
   notes and R2
 - [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), and
   [Local inspection](docs/inspection.md)
+- [Input routes and recipes](docs/input-routes.md): which targets compile a
+  file at a commit, and what a Just recipe runs
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
+- [Open work](docs/open-work.md): what `main` still owes after a merge, and
+  what to do when a list of tests is missing
 - [Storage](docs/storage.md): the R2 transport and how an append is
   published
 - [Recording](docs/recording.md): pending bundles, replay, and the protected
   configuration
 - [Promotion](docs/promotion.md): carrying merged pull-request evidence
   onto `main`
-- [Coverage anchors and whole-run reuse](docs/anchors.md): each
-  environment's certified coverage boundary, how one CI attempt certifies
-  it, and the whole-run reuse no workflow calls any more
+- [Coverage anchors](docs/anchors.md): each environment's certified coverage
+  boundary and how one CI attempt certifies it
 - [Plan transport](docs/plan-transport.md): the planning context, lookup
   records, and conflict markers that let CI reuse a selection the CI
   planner already calculated (operator view:

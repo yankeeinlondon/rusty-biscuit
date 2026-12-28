@@ -21,7 +21,6 @@ use super::python::PythonSelectionError;
 use super::worktree::{CleanupFailure, CreateError, RuntimeWorktree};
 use super::{
     BlockReason, Diagnostic, EvidenceStore, HookTools, PushRequest, PushServices, PushSession, PythonCommand,
-    SelectionSubmission,
 };
 
 /// Services that read the host `ci-push` runs on. Diagnostics go to stderr
@@ -332,33 +331,10 @@ impl PushSession for HostSession<'_> {
         Ok(result)
     }
 
-    fn submit_evidence(
-        &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
-        bundle: &evidence_client::pending::PendingBundle,
-    ) -> Result<String, evidence_client::EvidenceError> {
-        let remote = self.url.as_deref().unwrap_or(remote);
-        let receipt = runtime.block_on(evidence_client::inbox_transport::submit_saved(
-            self.repository.root(), remote, bundle,
-        ))?;
-        Ok(format!("{}@{}", receipt.reference, receipt.commit.0))
-    }
-
-    fn submit_selection(
-        &mut self, runtime: &tokio::runtime::Runtime, remote: &str, submission: &SelectionSubmission,
-    ) -> Result<String, evidence_client::EvidenceError> {
-        use evidence_client::inbox;
-        let remote = self.url.as_deref().unwrap_or(remote);
-        let root = self.repository.root();
-        runtime.block_on(async {
-            let git = evidence_client::git_inputs::GixObjects::open(root)?;
-            let prepared = inbox::prepare_selection(
-                &git, &submission.source, &submission.environment, &submission.claim, &submission.selection,
-            )
-            .await?;
-            let transport = evidence_client::inbox_transport::GitInboxTransport::new(root, remote)?;
-            let commit = inbox::submit(&transport, &git, &prepared).await?;
-            Ok(format!("{}@{}", prepared.reference(), commit.0))
-        })
+    fn evidence_writer(&mut self) -> Result<Arc<dyn evidence_client::ObjectStore>, evidence_client::EvidenceError> {
+        let home = self.home();
+        let config = evidence_client::config::direct_writer(|name| std::env::var(name).ok(), home.as_deref())?;
+        Ok(Arc::new(evidence_client::storage::r2::R2Store::new(&config.settings)?))
     }
 
     fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {

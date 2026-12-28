@@ -19,10 +19,10 @@ use crate::canonical::python::{head as prefix, repr, repr_list, repr_string, str
 use crate::canonical::{Json, JsonString, Object, load_strict};
 use crate::contracts::{
     AttemptProof, ExecutionMode, MEMBER_LIMIT, Observation, ParsedCollection, ReportReference,
-    SupplementalRef, validate_receipt,
+    SupplementalRef, validate_receipt, FilterKind, TestFilter, narrows,
 };
 use crate::error::EvidenceError;
-use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_input_identity};
+use crate::git_inputs::{CellInputs, GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::CellKey;
 
 use super::execution::{Expectation, companion_only_refusal, test_refusal};
@@ -158,7 +158,7 @@ pub struct AcceptedEvidence {
     pub identifier: String,
     pub origin: String,
     pub legacy: bool,
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     /// How the credited attempt executed, from its attempt proof; `None`
     /// for an attempt without one.
     pub execution: Option<ExecutionMode>,
@@ -226,7 +226,7 @@ pub struct QualifiedObservation {
     /// Any non-empty `test_filter` narrows, including one that is not valid
     /// Unicode, which [`Self::test_filter`] cannot name.
     pub narrowed: bool,
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     pub source: Source,
     /// The locator an accepted entry's `evidence.ref` carries for it.
     pub reference: String,
@@ -337,19 +337,21 @@ impl Entry {
     /// `bool(cell.get("test_filter"))`: any non-empty filter narrows, including
     /// one that is not valid Unicode, which [`Self::test_filter`] cannot name.
     fn is_narrowed(&self) -> bool {
-        self.cell
-            .get("test_filter")
-            .and_then(Json::as_json_string)
-            .is_some_and(|filter| !filter.is_empty())
+        narrows(&self.cell)
     }
 
     /// The narrowing filter as text; `None` for a narrowed entry whose filter
     /// is not valid Unicode, which therefore stands in for no plan cell.
-    fn test_filter(&self) -> Option<&str> {
-        self.cell
-            .get("test_filter")
-            .and_then(Json::as_str)
-            .filter(|filter| !filter.is_empty())
+    fn test_filter(&self) -> Option<TestFilter> {
+        TestFilter::of(&self.cell)
+    }
+
+    /// How a refusal names a narrowed entry's tests.
+    fn narrowed_to(&self) -> &'static str {
+        match self.test_filter().map(|filter| filter.kind) {
+            Some(FilterKind::TestCode) => "the tests its change compiles",
+            _ => "its test inputs",
+        }
     }
 }
 
@@ -416,7 +418,7 @@ pub async fn resolve(
     }
     let mut rejections = reader.rejections;
 
-    let mut identities: HashMap<(ObjectId, Vec<String>, String), InputIdentity> = HashMap::new();
+    let mut identities: HashMap<(ObjectId, CellInputs), InputIdentity> = HashMap::new();
     let mut maintenance: HashMap<CellKey, Option<InputIdentity>> = HashMap::new();
     let mut by_key: BTreeMap<CellKey, Vec<(usize, String, Option<String>)>> = BTreeMap::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -548,7 +550,7 @@ pub async fn resolve(
             identifier: entry.identifier.clone(),
             origin: origin.clone(),
             legacy: entry.legacy,
-            test_filter: entry.test_filter().map(str::to_owned),
+            test_filter: entry.test_filter(),
             execution: entry.proof.as_ref().map(|proof| proof.execution.mode),
         });
     }
@@ -687,6 +689,7 @@ impl Reader<'_> {
             .into_iter()
             .map(|cell| {
                 let filter = text(cell, "test_filter");
+                let kind = if text(cell, "filter_kind") == "test-code" { "/test-code" } else { "" };
                 Entry {
                     environment: candidate.environment.clone(),
                     commit: candidate.commit.clone(),
@@ -694,7 +697,7 @@ impl Reader<'_> {
                     source,
                     exact_tree: str_of(object.get("tree")),
                     identifier: format!(
-                        "{}:{}:{}/{}/{filter}",
+                        "{}:{}:{}/{}/{filter}{kind}",
                         candidate.commit.0,
                         candidate.environment,
                         text(cell, "package"),
@@ -995,7 +998,9 @@ async fn revision_mismatch(
 
 /// `_plan_keys`: the plan cells a candidate may stand in for, and whether
 /// it is narrowed. A narrowed result stands in only for a plan cell with
-/// the identical package, gate, and filter, on any environment.
+/// the identical package, gate, and filter (its kind included) that
+/// [admits a run](super::plan::PlannedCell::admits_run_on) on its environment;
+/// a maintenance cell is kept, to be refused by name.
 fn plan_keys(entry: &Entry, plan: &Plan, wanted: &BTreeSet<CellKey>) -> Vec<(CellKey, bool)> {
     let (package, gate) = (entry.text("package"), entry.text("gate"));
     if entry.is_narrowed() {
@@ -1006,7 +1011,8 @@ fn plan_keys(entry: &Entry, plan: &Plan, wanted: &BTreeSet<CellKey>) -> Vec<(Cel
             .cells()
             .iter()
             .filter(|planned| {
-                planned.test_filter.as_deref() == Some(filter)
+                planned.test_filter.as_ref() == Some(&filter)
+                    && (planned.admits_run_on(&entry.environment) || planned.maintenance_bearing())
                     && planned.cell.package == package
                     && planned.cell.gate == gate
                     && wanted.contains(&planned.cell)
@@ -1037,35 +1043,37 @@ async fn qualification(
     label: &str,
     git: &dyn GitObjects,
     availability: &dyn Availability,
-    identities: &mut HashMap<(ObjectId, Vec<String>, String), InputIdentity>,
+    identities: &mut HashMap<(ObjectId, CellInputs), InputIdentity>,
 ) -> Result<(String, Option<String>), EvidenceError> {
     let commit9 = prefix(&entry.commit.0, 9);
-    let origin = if narrowed {
-        if !exact {
-            return Ok((
-                "local".to_owned(),
-                Some(format!(
-                    "gate-inputs-changed: {label} was narrowed to its test inputs on {commit9}, \
-                     and a narrowed run proves only its exact tree"
-                )),
-            ));
-        }
-        "local"
+    let selected = plan.cell(key).filter(|_| narrowed);
+    let exact_tree_only = narrowed && !selected.is_some_and(super::plan::PlannedCell::selected_tests_qualify_by_inputs);
+    let origin = if exact_tree_only && !exact {
+        return Ok((
+            "local".to_owned(),
+            Some(format!(
+                "gate-inputs-changed: {label} was narrowed to {} on {commit9}, \
+                 and a narrowed run proves only its exact tree",
+                entry.narrowed_to()
+            )),
+        ));
     } else if exact {
         "local"
     } else {
         let (package, gate) = (entry.text("package"), entry.text("gate"));
-        let Some(paths) = plan.input_paths(package, gate) else {
+        let inputs = selected.map_or_else(|| plan.cell_inputs(package, gate), |planned| plan.inputs_of(planned));
+        let Some(inputs) = inputs else {
             return Ok((
                 "prior-local".to_owned(),
                 Some(format!(
-                    "gate-inputs-changed: {label} was tested on {commit9}, and the plan declares \
-                     no build closure for it, so equivalence with this head cannot be established"
+                    "gate-inputs-changed: {label} was tested on {commit9}, and the plan {}, so \
+                     equivalence with this head cannot be established",
+                    if narrowed { "does not state every file its tests read" } else { "declares no build closure for it" }
                 )),
             ));
         };
-        let before = cached_identity(git, identities, &entry.commit, &paths, gate).await?;
-        let after = cached_identity(git, identities, head, &paths, gate).await?;
+        let before = cached_identity(git, identities, &entry.commit, &inputs).await?;
+        let after = cached_identity(git, identities, head, &inputs).await?;
         match (before, after) {
             (InputIdentity::Proved(before), InputIdentity::Proved(after)) => {
                 if before != after {
@@ -1079,15 +1087,11 @@ async fn qualification(
                 }
             }
             (InputIdentity::Unproved(why), _) | (_, InputIdentity::Unproved(why)) => {
-                let detail = match why {
-                    Unproved::MissingObject(id) => format!("Git object {} is not available here", prefix(&id.0, 9)),
-                    Unproved::UndecodableJustSource(path) => format!("{path} is not UTF-8"),
-                };
                 return Ok((
                     "prior-local".to_owned(),
                     Some(format!(
                         "equivalence-unproved: {label} was tested on {commit9}, and its gate \
-                         inputs cannot be compared with this head's: {detail}"
+                         inputs cannot be compared with this head's: {why}"
                     )),
                 ));
             }
@@ -1157,8 +1161,9 @@ fn maintenance_refusal(
     }
     if entry.is_narrowed() && !exact {
         return refuse(format!(
-            "gate-inputs-changed: {label} was narrowed to its test inputs on {commit9}, and a narrowed run proves \
-             only its exact tree"
+            "gate-inputs-changed: {label} was narrowed to {} on {commit9}, and a narrowed run proves \
+             only its exact tree",
+            entry.narrowed_to()
         ));
     }
     match expected {
@@ -1167,16 +1172,10 @@ fn maintenance_refusal(
             "gate-inputs-changed: {label} was tested on {commit9} with maintenance inputs or an invocation that \
              differ from this head's plan"
         )),
-        InputIdentity::Unproved(why) => {
-            let detail = match why {
-                Unproved::MissingObject(id) => format!("Git object {} is not available here", prefix(&id.0, 9)),
-                Unproved::UndecodableJustSource(path) => format!("{path} is not UTF-8"),
-            };
-            refuse(format!(
-                "equivalence-unproved: {label} was tested on {commit9}, and its maintenance inputs cannot be read \
-                 at this head: {detail}"
-            ))
-        }
+        InputIdentity::Unproved(why) => refuse(format!(
+            "equivalence-unproved: {label} was tested on {commit9}, and its maintenance inputs cannot be read \
+             at this head: {why}"
+        )),
     }
 }
 
@@ -1255,16 +1254,15 @@ fn execution_refusal(
 
 async fn cached_identity(
     git: &dyn GitObjects,
-    identities: &mut HashMap<(ObjectId, Vec<String>, String), InputIdentity>,
+    identities: &mut HashMap<(ObjectId, CellInputs), InputIdentity>,
     commit: &ObjectId,
-    paths: &[String],
-    gate: &str,
+    inputs: &CellInputs,
 ) -> Result<InputIdentity, EvidenceError> {
-    let cache_key = (commit.clone(), paths.to_vec(), gate.to_owned());
+    let cache_key = (commit.clone(), inputs.clone());
     if let Some(found) = identities.get(&cache_key) {
         return Ok(found.clone());
     }
-    let computed = gate_input_identity(git, commit, paths, Some(gate)).await?;
+    let computed = gate_input_identity(git, commit, inputs).await?;
     identities.insert(cache_key, computed.clone());
     Ok(computed)
 }
@@ -1414,7 +1412,9 @@ fn reruns(newer: &Comparable<'_>, older: &Comparable<'_>) -> bool {
     let (Some(new), Some(old)) = (newer.observation, older.observation) else {
         return false;
     };
-    let filter = |ordering: &Comparable<'_>| ordering.cell.get("test_filter").cloned();
+    let filter = |ordering: &Comparable<'_>| {
+        ["test_filter", "filter_kind"].map(|name| ordering.cell.get(name).cloned())
+    };
     match (HostedRun::of_observation(new), HostedRun::of_observation(old)) {
         (Some(new), Some(old)) => filter(newer) == filter(older) && new.reruns(&old),
         _ => false,
@@ -1431,7 +1431,7 @@ fn qualified_observation(entry: &Entry, candidate: &Candidate, key: &CellKey, or
         commit: entry.commit.clone(),
         exact_tree,
         narrowed: entry.is_narrowed(),
-        test_filter: entry.test_filter().map(str::to_owned),
+        test_filter: entry.test_filter(),
         source: candidate.source.clone(),
         reference: evidence_ref(entry, candidate),
         retries: entry.retries.clone(),

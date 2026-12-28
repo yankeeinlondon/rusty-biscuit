@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tool_guard import require_tools
@@ -56,6 +57,15 @@ def real_planner(*, enforced_by: str) -> Path:
         detail="Set BISCUIT_CI_PLANNER to a built ci-planner to run it without Cargo.",
     )
     return _built()
+
+
+def install(*, enforced_by: str) -> None:
+    """Name the planner in `BISCUIT_CI_PLANNER` until the calling module's
+    tests end; for a `setUpModule` whose tests compute gate-input identities,
+    so no test pays for the launcher's build check."""
+    patch = unittest.mock.patch.dict(os.environ, {"BISCUIT_CI_PLANNER": str(real_planner(enforced_by=enforced_by))})
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
 
 
 def warm(*, enforced_by: str) -> None:

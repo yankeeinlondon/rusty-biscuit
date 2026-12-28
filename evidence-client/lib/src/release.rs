@@ -3,7 +3,7 @@
 //!
 //! - [`ready`] (`EvidenceClient::release_ready`) is read-only: it decides
 //!   every cell of a canonical all-environment release plan from `main/`
-//!   records alone, by point lookup, and renders each package and
+//!   records alone and renders each package and
 //!   environment as pass, fail, conflict, missing, gap, or unavailable.
 //! - [`authorize`] (`EvidenceClient::authorize_release`) pins the exact
 //!   verified record bytes under `releases/<lead tag>/`, rechecks main's tip
@@ -52,9 +52,6 @@ pub use publication::{
 pub use reconcile::{
     BatchState, DistributionProof, OUTPUT_DOCUMENT_VERSION, ProofState, ReconciledBatch, Reconciliation,
 };
-
-/// The only environment a release plan may carry lint cells on.
-pub const LINT_ENVIRONMENT: &str = "ubuntu-latest";
 
 /// What to decide or authorize: the head, the publication candidates the
 /// inventory reports for it, and the canonical all-environment release plan
@@ -106,14 +103,6 @@ impl ReleaseRequest {
             return Err(crate::contracts::DocumentError::Invalid(problems).into_input_error("release request"));
         }
         let plan = Plan::from_bytes(&plan_bytes, plan_source)?;
-        for planned in plan.cells() {
-            if planned.cell.gate == "lint" && planned.cell.environment != LINT_ENVIRONMENT {
-                return Err(EvidenceError::InvalidInput(format!(
-                    "{plan_source}: the plan has a lint cell for {} on {}; lint runs on {LINT_ENVIRONMENT} only",
-                    planned.cell.package, planned.cell.environment
-                )));
-            }
-        }
         let gaps = plan_gaps(&plan_bytes, plan_source)?;
         Ok(Self {
             context,

@@ -55,7 +55,7 @@ impl RustResolver {
 
     /// The placements of a function named `function_name` (its name key)
     /// declared in module `local` of input `file`.
-    fn placements_at(&self, file: usize, local: usize, function_name: &str, name_match: NameMatch) -> Vec<TestPlacementFact> {
+    pub(super) fn placements_at(&self, file: usize, local: usize, function_name: &str, name_match: NameMatch) -> Vec<TestPlacementFact> {
         let mut out = Vec::new();
         for &module in self.graph.at.get(&(file, local)).map(Vec::as_slice).unwrap_or_default() {
             let krate = &self.graph.crates[self.graph.mods[module].krate];
@@ -339,7 +339,7 @@ impl RustResolver {
     }
 }
 
-fn unplaced(nextest: Option<NextestPlacement>, reason: UnplacedReason) -> TestPlacementFact {
+pub(super) fn unplaced(nextest: Option<NextestPlacement>, reason: UnplacedReason) -> TestPlacementFact {
     TestPlacementFact { key: None, placement: TestPlacement::Unplaced { reason, nextest } }
 }
 

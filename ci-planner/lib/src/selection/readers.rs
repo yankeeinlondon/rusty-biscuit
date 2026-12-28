@@ -28,7 +28,7 @@ use evidence_client::plan_contract::{
 use crate::error::{PlanError, Result};
 use crate::request::{ApplyRequest, SelectRequest};
 use crate::tables::{
-    COMPARISON_REASONS, FULL_RECOVERY_REASONS, RELEASE_PACKAGES_FIELDS, RELEASE_PACKAGES_KIND,
+    COMPARISON_REASONS, RELEASE_PACKAGES_FIELDS, RELEASE_PACKAGES_KIND,
     RELEASE_PACKAGES_SCHEMA_VERSION,
 };
 
@@ -60,14 +60,11 @@ pub struct RequestFlags<'a> {
     pub constraints: bool,
     pub evidence_rejections: bool,
     pub anchors: bool,
-    /// `--full-recovery-anchors`, whose value the checks read.
-    pub full_recovery_anchors: Option<&'a str>,
     pub artifact_repo: bool,
     pub release_comparison: bool,
     pub release_guard: bool,
     pub event: bool,
     pub all_environments: bool,
-    pub proven_event: bool,
     /// `--environment`, in argument order.
     pub environment: &'a [String],
     pub deleted: bool,
@@ -88,13 +85,11 @@ impl<'a> RequestFlags<'a> {
                 || !request.prohibitions.is_empty(),
             evidence_rejections: request.evidence_rejections.is_some(),
             anchors: request.anchors.is_some(),
-            full_recovery_anchors: request.full_recovery_anchors.as_deref(),
             artifact_repo: request.artifact_repo.as_deref().is_some_and(|name| !name.is_empty()),
             release_comparison: request.release_comparison.is_some(),
             release_guard: request.release_guard.as_deref().is_some_and(|path| !path.is_empty()),
             event: request.event.as_deref().is_some_and(|event| !event.is_empty()),
             all_environments: request.all_environments,
-            proven_event: request.proven_event.as_deref().is_some_and(|event| !event.is_empty()),
             environment: &request.environments,
             deleted: !request.deleted.is_empty(),
             renamed_from: !request.renamed_from.is_empty(),
@@ -146,7 +141,6 @@ pub fn validate_apply(request: &ApplyRequest) -> Result<()> {
 /// [`PlanError::Usage`] with the reference's message.
 pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
     let refuse = |message: String| Err(PlanError::Usage(message));
-    let full_recovery = args.full_recovery_anchors.is_some_and(|reason| !reason.is_empty());
     if !args.environment.is_empty() {
         let mut repeated: Vec<&str> = args
             .environment
@@ -162,9 +156,7 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
         let excluded: Vec<&str> = [
             ("--event", args.event),
             ("--all-environments", args.all_environments),
-            ("--proven-event", args.proven_event),
             ("--anchors", args.anchors),
-            ("--full-recovery-anchors", full_recovery),
             ("--artifact-repo", args.artifact_repo),
             ("--release-packages-file", args.release_packages_file),
             ("--release-comparison", args.release_comparison),
@@ -211,9 +203,7 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
             || args.renamed_from
             || args.event
             || args.all_environments
-            || args.proven_event
             || args.anchors
-            || full_recovery
             || args.artifact_repo
             || args.constraints
             || args.accepted_cells
@@ -226,47 +216,22 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
                 .to_owned(),
         );
     }
-    let derives_diffs = args.apply_to
-        || args.all
-        || args.files
-        || args.deleted
-        || args.renamed_from
-        || args.all_environments;
-    if args.anchors && (derives_diffs || args.proven_event) {
+    if args.anchors
+        && (args.apply_to
+            || args.all
+            || args.files
+            || args.deleted
+            || args.renamed_from
+            || args.all_environments)
+    {
         return refuse(
             "--anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
-             --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
+             --all-environments, --deleted, --renamed-from, or a file list"
                 .to_owned(),
         );
     }
-    if let Some(reason) = args.full_recovery_anchors {
-        if args.anchors {
-            return refuse("--full-recovery-anchors replaces the anchor document: it excludes --anchors".to_owned());
-        }
-        if !FULL_RECOVERY_REASONS.contains(&reason) {
-            return refuse(format!(
-                "--full-recovery-anchors {} is not a full-scope fallback reason; expected one of {}",
-                repr_str(reason),
-                FULL_RECOVERY_REASONS.join(", ")
-            ));
-        }
-        if !args.event {
-            return refuse(
-                "--full-recovery-anchors plans the environments an event schedules: it requires --event".to_owned(),
-            );
-        }
-        if derives_diffs {
-            return refuse(
-                "--full-recovery-anchors derives every diff itself: it cannot be combined with --apply-to, \
-                 --all, --all-environments, --deleted, --renamed-from, or a file list"
-                    .to_owned(),
-            );
-        }
-    }
-    if args.artifact_repo && !(args.anchors || args.full_recovery_anchors.is_some()) {
-        return refuse(
-            "--artifact-repo probes inherited coverage and needs --anchors or --full-recovery-anchors".to_owned(),
-        );
+    if args.artifact_repo && !args.anchors {
+        return refuse("--artifact-repo probes inherited coverage and needs --anchors".to_owned());
     }
     if args.apply_to
         && (args.all
@@ -275,13 +240,12 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
             || args.deleted
             || args.renamed_from
             || args.event
-            || args.all_environments
-            || args.proven_event)
+            || args.all_environments)
     {
         return refuse(
             "--apply-to applies evidence to a carried plan and performs no selection: it cannot be \
-             combined with --all, --constraints, --event, --all-environments, --proven-event, \
-             --deleted, --renamed-from, or a file list"
+             combined with --all, --constraints, --event, --all-environments, --deleted, \
+             --renamed-from, or a file list"
                 .to_owned(),
         );
     }

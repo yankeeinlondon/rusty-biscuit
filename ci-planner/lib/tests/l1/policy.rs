@@ -21,6 +21,7 @@ use ci_planner::policy::{
     lockfile_digest, native_environments, package_area, package_ci_policy, producer_of, release_eligible_packages,
     ownership_problems, rust_channel, validate_expiry, validate_package_ci, validate_sidecars, validate_suite_registry,
 };
+use ci_planner::inputs::recipes::declared_just_recipes;
 use ci_planner::tables::{self, BASELINE_POLICY_PATH, SIDECAR_TABLE, suite_registry};
 use evidence_client::plan_contract::PolicyDate;
 
@@ -1089,6 +1090,7 @@ fn package_ci_fields_refuse_an_explicit_null_where_absence_is_a_default() {
         (r#"{"tests": {"archive-includes": null}}"#, ".tests field 'archive-includes' must be a list of paths"),
         (r#"{"tests": {"sidecars": null}}"#, ".tests field 'sidecars' must be a list of sidecar names"),
         (r#"{"tests": {"source-inputs": null}}"#, ".tests field 'source-inputs' must be a list of repository paths"),
+        (r#"{"tests": {"just-recipes": null}}"#, ".tests field 'just-recipes' must be a list of tables"),
         (r#"{"tests": {"companion-suites": null}}"#, ".tests field 'companion-suites' must be a list of suite names"),
     ];
     for (ci, expected) in cases {
@@ -1141,6 +1143,7 @@ fn package_ci_empty_lists_are_valid_except_an_empty_tier_list() {
         "archive-includes",
         "sidecars",
         "source-inputs",
+        "just-recipes",
         "companion-suites",
     ] {
         validate(&format!(r#"{{"tests": {{"{field}": []}}}}"#)).unwrap_or_else(|error| panic!("{field}: {error}"));
@@ -1185,6 +1188,60 @@ fn package_a_source_input_inside_the_declaring_package_is_refused() {
     );
     let root = package("top", "Cargo.toml", Some(r#"{"tests": {"source-inputs": ["beta/src/lib.rs"]}}"#));
     assert!(message(policy_of(&workspace, &[root])).contains("is its own source"));
+}
+
+/// Each malformed shape of one entry, one edit from the control. What the
+/// entry names need not exist: that is judged against the files, later.
+#[test]
+fn package_a_malformed_just_recipes_entry_is_named_with_its_field() {
+    const VALID: &str = r#"{"path": "just/x.just", "binary": "b", "test": "m::t", "recipes": ["one", "two"]}"#;
+    let check = |entries: &str| validate(&format!(r#"{{"tests": {{"just-recipes": {entries}}}}}"#));
+    check(&format!("[{VALID}]")).expect("the control");
+    check(&format!("[{}]", VALID.replace(r#"["one", "two"]"#, r#"["two", "one"]"#))).expect("a set has no order");
+    check(&format!("[{VALID}, {}]", VALID.replace("m::t", "m::u"))).expect("two tests of one file");
+    let path = "field 'path' must be the canonical repository path of a Just file, not";
+    for (from, to, expected) in [
+        (VALID, "1", "entry 0 must be a table".to_owned()),
+        (r#""path": "just/x.just", "#, "", "entry 0 field 'path' must be a non-empty string".to_owned()),
+        (r#""just/x.just""#, "null", "entry 0 field 'path' must be a non-empty string".to_owned()),
+        (r#""just/x.just""#, r#""""#, "entry 0 field 'path' must be a non-empty string".to_owned()),
+        ("just/x.just", "./just/x.just", format!("entry 0 {path} \"./just/x.just\"")),
+        ("just/x.just", "/justfile", format!("entry 0 {path} \"/justfile\"")),
+        ("just/x.just", "just/x.rs", format!("entry 0 {path} \"just/x.rs\"")),
+        (r#""binary": "b", "#, "", "entry 0 field 'binary' must be a non-empty string".to_owned()),
+        (r#""b""#, "7", "entry 0 field 'binary' must be a non-empty string".to_owned()),
+        (r#""m::t""#, r#"" ""#, "entry 0 field 'test' must be a non-empty string".to_owned()),
+        (r#", "recipes": ["one", "two"]"#, "", "entry 0 field 'recipes' must be a list of recipe names".to_owned()),
+        (r#"["one", "two"]"#, r#""one""#, "entry 0 field 'recipes' must be a list of recipe names".to_owned()),
+        (r#"["one", "two"]"#, "null", "entry 0 field 'recipes' must be a list of recipe names".to_owned()),
+        (r#"["one", "two"]"#, "[]", "entry 0 field 'recipes' names no recipe".to_owned()),
+        (r#""two""#, "2", "entry 0 field 'recipes' item 1 must be a recipe name".to_owned()),
+        (
+            r#"["one", "two"]"#,
+            "[1]",
+            "entry 0 field 'recipes' item 0 must be a recipe name".to_owned(),
+        ),
+        (r#""two""#, r#""one""#, "entry 0 field 'recipes' names 'one' twice".to_owned()),
+        (r#""binary""#, r#""extra": 1, "binary""#, "entry 0 has unknown field 'extra'".to_owned()),
+    ] {
+        assert_eq!(VALID.matches(from).count(), 1, "{from}");
+        let error = message(check(&format!("[{}]", VALID.replacen(from, to, 1))));
+        assert_eq!(error, format!("package 'a' [package.metadata.ci].tests field 'just-recipes' {expected}"));
+    }
+    let error = message(check(&format!("[{VALID}, {VALID}]")));
+    assert!(error.ends_with("entry 1 repeats an earlier entry's path, binary, and test"), "{error}");
+}
+
+#[test]
+fn package_just_recipes_reach_the_policy_record_only_when_declared() {
+    let entry = r#"[{"path": "justfile", "binary": "b", "test": "t", "recipes": ["one"]}]"#;
+    let declaring = package("alpha", "alpha/Cargo.toml", Some(&format!(r#"{{"tests": {{"just-recipes": {entry}}}}}"#)));
+    let policy = policy_of(&Memory::new(), &[declaring, package("beta", "beta/Cargo.toml", None)]).expect("a policy");
+    assert!(!policy.object_of("beta").expect("beta").contains("just_recipes"));
+    let declared = declared_just_recipes(&policy).expect("declarations");
+    assert_eq!(declared.len(), 1);
+    assert_eq!((declared[0].package.as_str(), declared[0].path.as_str()), ("alpha", "justfile"));
+    assert_eq!(declared[0].recipes, ["one"]);
 }
 
 #[test]
@@ -1506,12 +1563,12 @@ fn suites_every_registered_suite_has_exactly_one_owner() {
         ("test_publish_gaps.py", "repo-deps"),
         ("test_release_path.py", "repo-deps"),
         ("test_resolved_plan.py", "repo-deps"),
-        ("test_reuse_validation.py", "repo-deps"),
         ("test_runner_loss.py", "repo-deps"),
         ("test_schema.py", "repo-deps"),
-        ("test_seed.py", "repo-deps"),
+        ("test_open_entries.py", "repo-deps"),
         ("test_setup_ci_planner.py", "repo-deps"),
         ("test_setup_evidence_client.py", "repo-deps"),
+        ("test_start_list.py", "repo-deps"),
         ("test_storage_sample.py", "repo-deps"),
         ("test-audit-typecheck", "test-toolkit"),
         ("test-audit-vitest", "test-toolkit"),

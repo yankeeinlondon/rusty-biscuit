@@ -64,9 +64,9 @@ impl EvidenceClient {
     /// Decide every requested cell: exactly one decision each, plus the
     /// accepted, rejected, and blocker projections.
     ///
-    /// Reads only by point lookup (indexes, their revisions, attachment
-    /// blobs, and `legacy/` receipts), rechecks every consulted version
-    /// before returning, and reevaluates when one changed. See
+    /// Lists each scope's indexes, reads only the ones the request needs
+    /// (with their revisions, attachment blobs, and `legacy/` receipts),
+    /// lists again before returning, and reevaluates when one changed. See
     /// `evidence-client/docs/qualification.md`.
     ///
     /// # Errors
@@ -140,6 +140,42 @@ impl EvidenceClient {
         request: &PromotionRequest,
     ) -> Result<PromotionBoundary, EvidenceError> {
         crate::promotion::promote(&self.context, &self.services, request).await
+    }
+
+    /// What `main` owes at `head` on `environments`: every entry of every list
+    /// that landed since each was last complete, less the ones a stored result
+    /// closes. See `evidence-client/docs/open-work.md`.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::open_work::derive`].
+    pub async fn open_work(
+        &self, head: &crate::git_inputs::ObjectId, environments: &[&str],
+    ) -> Result<crate::open_work::OpenWork, EvidenceError> {
+        crate::open_work::derive(&self.context, &self.services, head, environments).await
+    }
+
+    /// Promote every landed list's results and move each of `environments` to
+    /// the newest commit it has nothing open before.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::open_work::advance`].
+    pub async fn advance_complete(
+        &self, head: &crate::git_inputs::ObjectId, environments: &[&str],
+    ) -> Result<Vec<crate::open_work::CompleteThrough>, EvidenceError> {
+        crate::open_work::advance(&self.context, &self.services, head, environments).await
+    }
+
+    /// Set the commit of `main` `environment` starts from.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::open_work::start_at`].
+    pub async fn start_complete_at(
+        &self, environment: &str, commit: &crate::git_inputs::ObjectId,
+    ) -> Result<crate::open_work::CompleteThrough, EvidenceError> {
+        crate::open_work::start_at(&self.context, &self.services, environment, commit).await
     }
 
     /// Run one retention request: a full maintenance sweep or one closed

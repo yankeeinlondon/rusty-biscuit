@@ -32,7 +32,6 @@ import hashlib
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -110,7 +109,7 @@ PINNED_ENVIRONMENT = {
     "PYTHONHASHSEED": "0",
 }
 
-MANAGED = ("manifest.json", "objects.pack", "python.json", "tapes.json")
+MANAGED = ("manifest.json", "objects.pack", "python.json")
 
 
 def dump(document: Any) -> bytes:
@@ -290,55 +289,6 @@ def planned_packages(plan: dict[str, Any]) -> set[str]:
     return {cell["package"] for cell in plan["cells"]}
 
 
-def merges(repo: Path) -> list[dict[str, Any]]:
-    """`main`'s first-parent pull-request merges inside the window."""
-    found = []
-    for line in git(repo, "log", "--first-parent", "--format=%H %P", f"{WINDOW_BOTTOM}..{MAIN_TIP}").splitlines():
-        fields = line.split()
-        if len(fields) != 3:
-            continue
-        merge, before, head = fields
-        subject = git(repo, "log", "-1", "--format=%s", merge)
-        number = re.match(r"Merge pull request #(\d+) ", subject)
-        if not number:
-            continue
-        found.append({
-            "merge": merge, "before": before, "head": head, "number": int(number.group(1)),
-            "tree": git(repo, "rev-parse", f"{merge}^{{tree}}"),
-            "head_tree": git(repo, "rev-parse", f"{head}^{{tree}}"),
-        })
-    return sorted(found, key=lambda entry: entry["merge"])
-
-
-def receipt_tape(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    """The GitHub answers whole-run reuse reads, as a pull request whose last
-    run passed against `before` and uploaded its receipt would give them.
-
-    The receipt names the tree the run tested (the pull request head's), so
-    whether a merge reuses its run is decided by the real trees."""
-    tape: dict[str, Any] = {}
-    root = f"repos/{REPOSITORY}"
-    for index, entry in enumerate(entries):
-        run_id = 9000 + index
-        name = f"ci-validation-v1-{entry['head_tree']}-{entry['before']}-{entry['head']}"
-        expected = f"ci-validation-v1-{entry['tree']}-{entry['before']}-{entry['head']}"
-        tape[f"{root}/commits/{entry['merge']}/pulls?per_page=100"] = [{
-            "number": entry["number"], "merged_at": FIXED_DATE, "merge_commit_sha": entry["merge"],
-            "base": {"ref": "main", "repo": {"full_name": REPOSITORY}}, "head": {"sha": entry["head"]},
-        }]
-        tape[f"{root}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={entry['head']}&per_page=20"] = {
-            "workflow_runs": [{
-                "id": run_id, "event": "pull_request", "path": ".github/workflows/ci.yml",
-                "head_sha": entry["head"], "repository": {"full_name": REPOSITORY},
-                "status": "completed", "conclusion": "success",
-            }],
-        }
-        tape[f"{root}/actions/runs/{run_id}/artifacts?name={expected}&per_page=100"] = {
-            "artifacts": [{"name": name, "expired": False}],
-        }
-    return tape
-
-
 def capture(out: Path, work: Path) -> None:
     repo = REPO_ROOT
     commits, boundary = window(repo)
@@ -396,10 +346,6 @@ def capture(out: Path, work: Path) -> None:
                  data="".join(f"{oid}\n" for oid in sorted(every)).encode())
     (out / "objects.pack").write_bytes(packed)
 
-    found_merges = merges(repo)
-    tape = receipt_tape(found_merges)
-    (out / "tapes.json").write_bytes(dump({"schema": "differential-tapes/v1", "receipts": tape}))
-
     manifest = {
         "schema": "differential-fixture/v1",
         "generator": GENERATOR,
@@ -417,7 +363,6 @@ def capture(out: Path, work: Path) -> None:
             for scenario in SCENARIOS
         ],
         "reports": {**files, "stored_packages": sorted(planned)},
-        "merges": found_merges,
         "changed_files": {group: list(files) for group, files in CHANGED_FILES.items()},
         "certification_run": CERTIFICATION_RUN,
         "pinned_environment": PINNED_ENVIRONMENT,
@@ -547,13 +492,7 @@ def worker(fixture: Path, work: Path) -> int:
             }
         decisions[scenario["name"]] = decision
 
-    tape = json.loads((fixture / "tapes.json").read_text(encoding="utf-8"))["receipts"]
-    reuse = []
-    for entry in manifest["merges"]:
-        run_id, reason = reuse_validation.find_validation(
-            REPOSITORY, entry["merge"], entry["before"], entry["tree"], api=lambda endpoint: tape[endpoint])
-        reuse.append({"merge": entry["merge"], "run_id": run_id, "reason": reason})
-    document = {"schema": "differential-python/v1", "scenarios": decisions, "whole_run_reuse": reuse}
+    document = {"schema": "differential-python/v1", "scenarios": decisions}
     sys.stdout.buffer.write(dump(document))
     return 0
 

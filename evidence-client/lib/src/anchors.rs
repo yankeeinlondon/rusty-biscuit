@@ -113,8 +113,7 @@ impl AnchorResolution {
     }
 
     /// This environment's entry of the planner's anchor input
-    /// (`schema.ANCHOR_INPUT_ENTRY_FIELDS`), the document
-    /// `reuse_validation.py nightly-anchors` used to print, plus the stored
+    /// (`schema.ANCHOR_INPUT_ENTRY_FIELDS`), plus the stored
     /// envelope's `certification_sha256` and `plan_sha256` in `source` (both
     /// `null` on full recovery). The planner copies them into the plan's
     /// coverage anchor so certification can tell whether the anchor it
@@ -260,8 +259,7 @@ async fn read_stored(store: &dyn ObjectStore, key: &ObjectKey) -> Result<Option<
     }
 }
 
-/// Every reason `certification` does not belong to `environment` under the
-/// frozen verifier's bindings (`reuse_validation.run_certification`).
+/// Every reason `certification` does not belong to `environment`.
 fn binding_problems(certification: &Certification, environment: &EnvironmentPolicy) -> Vec<String> {
     let mut problems = Vec::new();
     if certification.environment != environment.name {

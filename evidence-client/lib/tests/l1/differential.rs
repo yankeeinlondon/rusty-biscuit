@@ -22,13 +22,12 @@ use async_trait::async_trait;
 use evidence_client::anchors::{EnvironmentPolicy, RunFacts, certification_document};
 use evidence_client::canonical::{Json, canonical, load_strict};
 use evidence_client::contracts::{ReportReadFailure, ReportReader};
-use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId, RawTreeEntry};
+use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId, RawTreeEntry, install_for_replay};
 use evidence_client::migration::{ImportMode, ImportRequest, ImportSources, NoArtifacts, import_notes};
 use evidence_client::pending::PendingStore;
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan, VerificationResult};
 use evidence_client::recording::NativeFiles;
-use evidence_client::reuse::{ActionsApi, NoWait, find_validation};
 use evidence_client::{
     CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, RepositoryContext, Scope, Services,
     VerificationRequest,
@@ -51,9 +50,6 @@ const SCENARIOS: [&str; 10] = [
     "main-tip-nightly",
     "main-tip-pruned",
 ];
-
-/// The section of `report.json` the whole-run reuse test owns.
-const WHOLE_RUN: &str = "whole-run-reuse";
 
 /// When set, each test writes its computed section to this directory
 /// instead of comparing it; `just differential-report` assembles them.
@@ -119,6 +115,7 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Vec<u8> {
 }
 
 fn rebuild(fixture: &Fixture) -> Repository {
+    install_for_replay(crate::input_identity::POLICY_V1);
     let scratch = tempfile::tempdir().expect("temp dir");
     let path = shared_repository(fixture).join("repo");
     Repository { scratch: scratch.path().to_path_buf(), _scratch: scratch, path }
@@ -844,45 +841,6 @@ fn differential_main_tip_with_pruned_reports_keeps_durable_blobs() {
     scenario(root, "main-tip-pruned");
 }
 
-/// The GitHub answers `tapes.json` recorded, by endpoint.
-struct Tape(BTreeMap<String, Value>);
-
-#[async_trait]
-impl ActionsApi for Tape {
-    async fn get(&self, endpoint: &str) -> Result<Json, EvidenceError> {
-        let value = self.0.get(endpoint).ok_or_else(|| EvidenceError::Unavailable(format!("no tape for {endpoint}")))?;
-        Ok(load_strict(value.to_string().as_bytes(), usize::MAX).expect("tape json"))
-    }
-}
-
-#[test]
-fn differential_whole_run_reuse_matches_the_python() {
-    let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/differential");
-    let fixture = Fixture::load(root);
-    let tapes = read_json(&fixture.root.join("tapes.json"));
-    let tape = Tape(tapes["receipts"].as_object().expect("receipts").clone().into_iter().collect());
-    let repository = fixture.manifest["repository"].as_str().expect("repository");
-    let mut dimension = Dimension::new();
-    for (entry, decided) in fixture.manifest["merges"].as_array().expect("merges").iter().zip(fixture.python["whole_run_reuse"].as_array().expect("reuse")) {
-        let merge = entry["merge"].as_str().expect("merge");
-        assert_eq!(decided["merge"], merge, "python.json decides the manifest's merges in order");
-        let found = ready(find_validation(
-            repository,
-            merge,
-            entry["before"].as_str().expect("before"),
-            entry["tree"].as_str().expect("tree"),
-            &tape,
-            &mut NoWait,
-        ))
-        .expect("find_validation");
-        let rust = json!({"run_id": found.run_id.map(|id| id.to_string()).unwrap_or_default(), "reason": found.reason.message()});
-        insert(&mut dimension, merge.to_owned(), Some(json!({"run_id": decided["run_id"], "reason": decided["reason"]})), Some(rust));
-    }
-    let dimensions = BTreeMap::from([("whole_run_reuse", dimension)]);
-    let expected = expected_changes(&fixture.root);
-    settle(&fixture.root, WHOLE_RUN, &section(WHOLE_RUN, &dimensions, &expected));
-}
-
 #[test]
 fn differential_tests_cover_every_fixture_scenario_and_report_section() {
     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/differential");
@@ -907,7 +865,6 @@ fn differential_tests_cover_every_fixture_scenario_and_report_section() {
         );
     }
     let mut sections: Vec<&str> = SCENARIOS.to_vec();
-    sections.push(WHOLE_RUN);
     let mut written: Vec<&str> = report["sections"].as_object().expect("sections").keys().map(String::as_str).collect();
     written.sort_unstable();
     sections.sort_unstable();

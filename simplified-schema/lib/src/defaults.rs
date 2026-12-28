@@ -1361,7 +1361,7 @@ impl<'a> Fill<'a> {
                 })
                 .map_or_else(|| first.pointer.clone(), |site| site.pointer.clone());
             let refusals = messages.iter().map(|words| (words.to_string(), crate::format::raised(words))).collect();
-            Err(SchemaError::InvalidDefault { path, pointer, message: messages.join("; "), refusals })
+            Err(SchemaError::InvalidDefault { path: Box::new(path), pointer, message: messages.join("; "), refusals })
         }
     }
 

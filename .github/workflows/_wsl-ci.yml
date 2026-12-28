@@ -124,7 +124,8 @@ jobs:
   wsl:
     name: Run guest tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The L1 limit of `_package-ci.yml`'s `test` job, for the same suite.
+    timeout-minutes: 330
     env:
       # Result identity, declared once. The environment is `wsl2-ubuntu` even
       # though the runner label is `windows-latest`; stamping the label here
@@ -600,6 +601,7 @@ jobs:
           # The planned narrowing, exactly as the capture's `--filter` records
           # it; `_tier_filter` intersects it with the tier, as on the host legs.
           export BISCUIT_TEST_NARROW='${{ steps.cell.outputs.test_filter }}'
+          export BISCUIT_TEST_SELECTORS='${{ steps.cell.outputs.selectors }}'
           export BISCUIT_NEXTEST_BIN='cargo-nextest nextest'
           export BISCUIT_JUNIT_WORKSPACE_ROOT="$guest_root"
           export BISCUIT_JUNIT_TARGET_DIR="$guest_root/target"
@@ -622,6 +624,16 @@ jobs:
       # is the run's read-only `github.token` for the release download,
       # forwarded by WSLENV alone; it is never a bucket credential. Every
       # capture step is `continue-on-error` and never changes the verdict.
+      #
+      # While no client release is pinned there is no asset: the guest then
+      # runs the Linux build another job of this run made and kept.
+      - name: Download this run's Linux evidence client
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && hashFiles('.github/ci/evidence-client-pin.json') == '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-evidence-client-Linux-X64
+          path: ${{ github.workspace }}/ci-evidence-client
       - name: Install the evidence client in the guest
         id: guest_client
         if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
@@ -636,10 +648,17 @@ jobs:
           capture=/home/biscuit/capture
           rm -rf "$capture"
           mkdir -p "$capture"
-          GITHUB_ENV="$capture/client.env" python3 -I \
-            '${{ env.GUEST_ROOT }}/.github/actions/setup-evidence-client/install.py' \
-            --dest "$capture/tools"
-          sed -n 's/^BISCUIT_EVIDENCE_CLIENT=//p' "$capture/client.env" >"$capture/client"
+          if [ -e '${{ env.GUEST_ROOT }}/.github/ci/evidence-client-pin.json' ]; then
+            GITHUB_ENV="$capture/client.env" python3 -I \
+              '${{ env.GUEST_ROOT }}/.github/actions/setup-evidence-client/install.py' \
+              --dest "$capture/tools"
+            sed -n 's/^BISCUIT_EVIDENCE_CLIENT=//p' "$capture/client.env" >"$capture/client"
+          else
+            # Copied off the 9p mount, which keeps no execute permission.
+            mkdir -p "$capture/tools"
+            install -m 755 ci-evidence-client/evidence-client "$capture/tools/evidence-client"
+            printf '%s\n' "$capture/tools/evidence-client" >"$capture/client"
+          fi
           "$(cat "$capture/client")" --version
       # The build facts are the verified manifest's and the verdict is the
       # guest verifier's; the nextest version is the expected listing's. The
@@ -1198,6 +1217,7 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/hosted_observations.py emit \
             --plan ci-resolved-plan/resolved-plan.json \
+            --identities ci-resolved-plan/gate-input-identities.json \
             --cell "$CELL" \
             --stage wsl-junit \
             --completion wsl-completion/completion.json \

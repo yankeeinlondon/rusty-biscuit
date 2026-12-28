@@ -2276,16 +2276,19 @@ dependencies = [
 name = "ci-planner"
 version = "0.1.0"
 dependencies = [
+ "biscuit-file",
  "biscuit-hash",
  "biscuit-test-harness",
  "evidence-client",
  "gix",
  "regex",
+ "serde_json",
  "sniff",
  "tempfile",
  "test-toolkit",
  "thiserror 2.0.21",
  "toml 1.1.2+spec-1.1.0",
+ "tree-hugger",
 ]
 
 [[package]]
@@ -4332,6 +4335,7 @@ dependencies = [
  "evidence-client",
  "flate2",
  "futures-core",
+ "futures-util",
  "gix",
  "http 1.4.0",
  "libc",

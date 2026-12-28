@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 
 use crate::canonical::python::{PyNumber, head};
 use crate::canonical::{Json, Object, observation_identity};
-use crate::contracts::Observation;
+use crate::contracts::{FilterKind, Observation};
 
 /// Python `==` over loaded JSON: dicts ignore member order, and numbers
 /// compare by value across int, float, and bool (`1 == 1.0 == True`).
@@ -111,13 +111,15 @@ fn attempt(observation: &Object) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// `(package, gate, test_filter)` with an absent filter as `""`.
-fn cell_identity(observation: &Object) -> (Option<&str>, Option<&str>, &str) {
+/// `(package, gate, test_filter, filter_kind)` with an absent filter as `""`
+/// and an absent kind as the `test-input` it means.
+fn cell_identity(observation: &Object) -> (Option<&str>, Option<&str>, &str, &str) {
     let cell = observation.get("cell").and_then(Json::as_object);
     (
         cell.and_then(|cell| text(cell, "package")),
         cell.and_then(|cell| text(cell, "gate")),
         cell.and_then(|cell| text(cell, "test_filter")).unwrap_or(""),
+        cell.and_then(|cell| text(cell, "filter_kind")).unwrap_or(FilterKind::TestInput.as_str()),
     )
 }
 
@@ -162,7 +164,7 @@ fn hosted_predecessor<'a>(observation: &Object, merged: &'a [Object]) -> Option<
 }
 
 /// `observation` re-identified as the retry of `predecessor`.
-fn with_retry_of(observation: &Object, predecessor: &str) -> Object {
+pub(crate) fn with_retry_of(observation: &Object, predecessor: &str) -> Object {
     let mut body = observation.without("observation_id");
     body.insert("retry_of", Json::string(predecessor));
     let mut identified = Object::new();

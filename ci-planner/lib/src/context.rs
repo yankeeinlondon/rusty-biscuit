@@ -17,7 +17,7 @@
 
 mod framing;
 
-pub use framing::{frame_source, implementation_digest};
+pub use framing::{LOCKED_PACKAGE, frame_source, implementation_digest, locked_package};
 
 include!(concat!(env!("OUT_DIR"), "/implementation.rs"));
 
@@ -90,9 +90,6 @@ pub struct ContextRequest {
     pub all_environments: bool,
     /// An explicit environment subset, in any order; empty for none.
     pub environments: Vec<String>,
-    /// SHA-256 of the verified whole-run proof that removed proven
-    /// environments.
-    pub whole_run_proof: Option<String>,
     /// SHA-256 of the post-merge anchor and inherited-coverage state.
     pub post_merge_proof: Option<String>,
     /// The resolved-plan generation the selection writes.
@@ -123,6 +120,10 @@ pub enum Unpublishable {
     ManualFull,
     /// Change paths given with a diff kind whose key does not bind them.
     UnboundPaths,
+    /// The search for affected tests ran out of time, or could not read what
+    /// it needed, so ordinary scope was planned where another host might
+    /// narrow it.
+    AnalysisUnavailable,
 }
 
 impl Unpublishable {
@@ -135,6 +136,7 @@ impl Unpublishable {
             Self::Release => "release",
             Self::ManualFull => "manual-full",
             Self::UnboundPaths => "unbound-paths",
+            Self::AnalysisUnavailable => "analysis-unavailable",
         }
     }
 }
@@ -272,7 +274,7 @@ pub fn prepare_context(request: &ContextRequest, workspace: &dyn Workspace) -> R
         full_workspace: request.full_workspace,
         all_environments: request.all_environments,
         environments,
-        whole_run_proof: request.whole_run_proof.clone(),
+        whole_run_proof: None,
         planner_policy_sha256,
         approval_state_sha256,
         post_merge_proof: request.post_merge_proof.clone(),
@@ -419,7 +421,7 @@ pub(crate) fn exclusion_expiries(policy: &Object) -> Vec<ExclusionExpiry> {
 /// SHA-256 and length, the policy date, the next policy boundary (the
 /// earlier of the approvals' and the day after the earliest member
 /// exclusion expiry), and the exclusion snapshot. `None` when the context is
-/// unpublishable.
+/// unpublishable or the outcome is [withheld](Outcome::withheld).
 ///
 /// Pass only an outcome calculated without evidence: accepted cells or
 /// rejections would publish one host's evidence as everyone's selection.
@@ -430,7 +432,7 @@ pub(crate) fn exclusion_expiries(policy: &Object) -> Vec<ExclusionExpiry> {
 /// ([`crate::admission::check_plan_against_context`]) or the claim breaks
 /// the claim contract.
 pub fn selection_claim(context: &PreparedContext, outcome: &Outcome) -> Result<Option<SelectionClaim>> {
-    let Some(shared) = context.context() else {
+    let Some(shared) = context.context().filter(|_| outcome.withheld.is_none()) else {
         return Ok(None);
     };
     crate::admission::check_plan_against_context(&outcome.plan, shared)?;

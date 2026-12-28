@@ -34,6 +34,10 @@ pub const ENVIRONMENTS: &[&str] = &[
     "wsl2-ubuntu",
 ];
 pub const GATES: &[&str] = &["lint", "check", "L1", "L2", "browser"];
+/// `schema.BUILD_GATES`: the tiers a nextest filter can narrow.
+pub const BUILD_GATES: &[&str] = &["L1", "L2", "browser"];
+/// `schema.FILTER_KINDS`: why a cell ran part of its tier.
+pub const FILTER_KINDS: &[&str] = &["test-input", "test-code"];
 pub const COMPLETIONS: &[&str] = &["complete", "interrupted", "partial"];
 pub const OUTCOMES: &[&str] = &["pass", "fail"];
 pub const PRODUCER_KINDS: &[&str] = &["hook", "rig", "hosted", "seed"];
@@ -74,6 +78,7 @@ const RECEIPT_CELL_FIELDS: Fields = &[
     ("failure_detail_truncated", false),
     ("build", false),
     ("test_filter", false),
+    ("filter_kind", false),
 ];
 const RECEIPT_BUILD_FIELDS: Fields = &[("key", true), ("digest", true)];
 const HOST_FIELDS: Fields = &[("os", true), ("kernel", true), ("report_dir", true)];
@@ -398,10 +403,31 @@ pub fn receipt_cell_problems(
     );
     if let Some(filter) = entry.get("test_filter") {
         let narrowing = filter.as_json_string().is_some_and(|text| !is_blank(text));
-        if !narrowing || gate != "L1" {
+        let test_code = entry.get("filter_kind").and_then(Json::as_str) == Some("test-code");
+        let (gates, name, tiers): (&[&str], _, _) = if test_code {
+            (BUILD_GATES, "test-code test_filter", "L1, L2 or browser")
+        } else {
+            (&["L1"], "test_filter", "L1")
+        };
+        if !narrowing || !gates.iter().any(|known| gate == *known) {
             problems.push(Problem::coded(
                 &at("test_filter"),
-                format!("malformed-receipt: {label} carries a test_filter, which only a non-empty L1 narrowing may be"),
+                format!("malformed-receipt: {label} carries a {name}, which only a non-empty {tiers} narrowing may be"),
+            ));
+        }
+    }
+    if let Some(kind) = entry.get("filter_kind") {
+        problems.extend(member(
+            &format!("{label} filter_kind"),
+            Some(kind),
+            FILTER_KINDS,
+            "malformed-receipt",
+            &at("filter_kind"),
+        ));
+        if !entry.contains("test_filter") {
+            problems.push(Problem::coded(
+                &at("filter_kind"),
+                format!("malformed-receipt: {label} carries filter_kind and no test_filter"),
             ));
         }
     }
@@ -1004,8 +1030,9 @@ pub fn validate_observation(observation: &Json, environment: &Json, pointer: &st
     observation_problems(Some(observation), Some(environment), pointer).0
 }
 
-/// A cell's identity for retry purposes: `(package, gate, test_filter)`, a
-/// cell without a filter being the unfiltered cell.
+/// A cell's identity for retry purposes: `(package, gate, test_filter,
+/// filter_kind)`, a cell without a filter being the unfiltered cell and a
+/// filter without a kind a `test-input` one.
 fn retry_cell_key(observation: &Object) -> String {
     let cell = observation.get("cell").and_then(Json::as_object);
     let field = |name: &str| {
@@ -1013,8 +1040,12 @@ fn retry_cell_key(observation: &Object) -> String {
             .map(canonical)
             .unwrap_or_else(|| "\"\"".to_owned())
     };
+    let kind = cell
+        .filter(|cell| cell.contains("test_filter"))
+        .map(|cell| cell.get("filter_kind").map_or("\"test-input\"".to_owned(), canonical))
+        .unwrap_or_default();
     format!(
-        "{}\u{0}{}\u{0}{}",
+        "{}\u{0}{}\u{0}{}\u{0}{kind}",
         field("package"),
         field("gate"),
         field("test_filter")

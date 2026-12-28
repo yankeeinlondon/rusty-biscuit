@@ -211,8 +211,7 @@ impl Document for InboxManifest {
             require(GATES.contains(&cell.cell.gate.as_str()), &format!("{at}/cell/gate"), "must be a known gate");
             let inputs = InputDescriptor::from_segments(&cell.inputs.split('/').collect::<Vec<_>>());
             require(match inputs {
-                Some(InputDescriptor::Tree(tree) | InputDescriptor::Narrowed { tree, .. }) => tree == self.source.tree,
-                Some(InputDescriptor::Identity(_)) => true,
+                Some(inputs) => inputs.tree().is_none_or(|tree| *tree == self.source.tree),
                 None => false,
             }, &format!("{at}/inputs"), "must be an input descriptor of the tested tree or a gate-input identity");
             require(cell.expected_listing.as_ref().is_none_or(|listing| self.attachments.binary_search(listing).is_ok()), &format!("{at}/expected_listing"), "must name an exact attachment");

@@ -92,4 +92,23 @@ prompt as input reads a frozen copy under `tests/fixtures/frozen_prompts/`.
 your package lists it in `[package.metadata.ci.tests] source-inputs`, and the
 tests must still spell the path in one of the forms above.
 
+**A test of a Just recipe's text** goes in
+`tools/test-toolkit/tests/just_recipes/main.rs`. Read the recipe from
+`just --dump --dump-format json`, never from the file's text, and declare it so
+that unrelated edits of the file do not run it:
+
+```toml
+[[package.metadata.ci.tests.just-recipes]]
+path = "justfile"             # the file `just` is run on, not an imported one
+binary = "just_recipes"
+test = "just_commit_is_deterministic_under_ci"
+recipes = ["commit"]          # every recipe the test examines
+```
+
+Do not declare a test that searches the file as text, and keep a test that
+executes a recipe, or that also reads a workflow or Rust source, with the
+package that owns the behavior. If `path` cannot be compared (an imported file
+whose recipes call `just`), the planner's `every_declared_recipe_reader_is_current_and_comparable`
+fails: declare the root file that imports it.
+
 Rationale and evidence rules: [`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md).

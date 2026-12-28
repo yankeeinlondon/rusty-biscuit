@@ -6,17 +6,20 @@ use std::sync::Arc;
 
 use evidence_client::canonical::{Json, canonical};
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::recording::{recorded_retry_predecessor, tested_scope};
+use evidence_client::contracts::{AdapterOptions, adapt_receipt_with, parse_collection};
+use evidence_client::pending::PendingStore;
+use evidence_client::recording::{NativeFiles, Recorded, TestOutcome, publish, recorded_retry_predecessor, tested_scope};
+use evidence_client::recording::public_staging::PublicReports;
 use evidence_client::recording::staged::{
     ReceiptContext, ReceiptHost, RigRun, junit_counts, record_cells, rig_receipt, staged_records,
 };
-use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
+use evidence_client::{CellKey, CellState, EvidenceError, RepositoryContext, Scope, VerificationRequest};
 use serde_json::{Value, json};
 
 use crate::common::memory::MemoryStore;
 use crate::common::ready;
 use crate::recording::{
-    ENVIRONMENT, EmptyTree, HEAD, Observed, TREE, client, collection, dirs, id_of, lossless, observation, plan, record,
+    Dirs, ENVIRONMENT, EmptyTree, HEAD, Observed, TREE, client, collection, dirs, id_of, lossless, observation, plan, record,
     report_bytes, request,
 };
 
@@ -260,4 +263,87 @@ fn a_run_records_main_only_for_main_s_history_and_otherwise_its_named_branch() {
     }
     assert!(invalid(scope(None, None)).contains("origin/main does not resolve"));
     assert!(invalid(scope(Some(&elsewhere), None)).contains("origin/main does not reach it"));
+}
+
+// --- a whole push -----------------------------------------------------------
+
+/// What one real macOS push staged, reduced to a few packages. Its hook ran
+/// the archive-path guard, which stages results of `archive-portability`, a
+/// package no plan holds.
+const MACOS_PUSH: &str = include_str!("../../../tests/fixtures/macos-push/manifest.jsonl");
+const MACOS: &str = "macos-latest";
+
+/// The captured push recorded under `context`, and the plan rows it ran.
+pub(crate) struct RecordedPush {
+    _dirs: Dirs,
+    pub(crate) recorded: Recorded,
+    pub(crate) rows: Vec<Value>,
+}
+
+const PLANNED: [(&str, &str); 3] = [("change-detection", "L1"), ("darkmatter-cli", "L2"), ("repo-deps", "L1")];
+
+pub(crate) fn planned_row(package: &str, environment: &str, gate: &str) -> Value {
+    json!({"package": package, "environment": environment, "gate": gate, "reusable": true})
+}
+
+pub(crate) fn recorded_push(context: &RepositoryContext) -> RecordedPush {
+    let dirs = dirs();
+    dirs.write("manifest.jsonl", MACOS_PUSH.as_bytes());
+    for report in ["L1/change-detection.xml", "L1/ci-planner.xml", "L2/darkmatter-cli.xml", "L1/repo-deps.xml"] {
+        dirs.write(report, PASSING.as_bytes());
+    }
+    dirs.write("gate-backends.jsonl", br#"{"package":"darkmatter-cli","gate":"L2","backends":["tmux"]}"#);
+    dirs.write("backend-executions.jsonl", br#"{"backend":"tmux","decision":"run"}"#);
+    let rows: Vec<Value> = PLANNED.iter().map(|(package, gate)| planned_row(package, MACOS, gate)).collect();
+    let value = json!({"cells": rows});
+    let push_plan = plan(value.clone());
+
+    let (base, head, tree) = (ObjectId("a".repeat(40)), ObjectId(HEAD.to_owned()), ObjectId(TREE.to_owned()));
+    let plan_json = lossless(&value);
+    let receipt_context = ReceiptContext {
+        plan_value: &plan_json, plan: &push_plan, environment: MACOS, base: &base, head: &head, tree: &tree, completion: "complete",
+    };
+    let host = ReceiptHost { os: "MacOS".to_owned(), kernel: "Darwin 27.0.0".to_owned(), report_dir: dirs.run.display().to_string() };
+    let receipt = ready(record_cells(&EmptyTree, &receipt_context, &host, &dirs.run, None)).expect("a receipt of the whole push");
+    let adapted = adapt_receipt_with(&receipt, &PublicReports(dirs.run.clone()), &AdapterOptions::default()).expect("a collection");
+    let mut request = request(Scope::Main, push_plan, adapted.canonical.into_bytes(), &dirs.run);
+    request.context = context.clone();
+    let pending = PendingStore::open(&dirs.evidence, context).expect("a pending store");
+    let recorded = ready(evidence_client::recording::record(&request, &EmptyTree, &NativeFiles, &pending)).expect("the push is recorded");
+    RecordedPush { _dirs: dirs, recorded, rows }
+}
+
+#[test]
+fn a_push_with_results_outside_its_plan_records_the_planned_ones_and_names_the_rest() {
+    let RecordedPush { recorded, mut rows, _dirs } = recorded_push(&RepositoryContext::rusty_biscuit());
+    let planned = PLANNED;
+    let head = ObjectId(HEAD.to_owned());
+    let key = |package: &str, gate: &str| CellKey { package: package.into(), environment: MACOS.into(), gate: gate.into() };
+
+    let outside = [("archive-portability", "L1"), ("archive-portability", "L2"), ("archive-portability", "browser"), ("ci-planner", "L1")];
+    assert_eq!(recorded.outside_plan, outside.map(|(package, gate)| key(package, gate)));
+    assert_eq!(recorded.test, TestOutcome::Incomplete, "the outcome is the whole run's: the guard's cells have no report");
+    let manifest = recorded.bundle.manifest();
+    let targets: Vec<&CellKey> = manifest.targets.iter().map(|target| &target.cell).collect();
+    assert!(targets.iter().all(|cell| planned.contains(&(cell.package.as_str(), cell.gate.as_str()))), "{targets:?}");
+    let stored = parse_collection(&recorded.bundle.member(&manifest.collection).expect("the collection"), 1 << 20).expect("valid");
+    let mut kept: Vec<(&str, &str)> = stored.observations().iter().map(|observation| (observation.package(), observation.gate())).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, planned, "the stored collection has no result the plan cannot place");
+
+    // A later plan that does hold ci-planner finds nothing to reuse for it.
+    rows.push(planned_row("ci-planner", MACOS, "L1"));
+    rows.push(planned_row("repo-deps", ENVIRONMENT, "L1"));
+    let store = Arc::new(MemoryStore::new());
+    let client = client(store.clone());
+    ready(publish(&client, &recorded)).publication.expect("published");
+    assert!(store.keys().iter().all(|key| !key.contains("ci-planner") && !key.contains("archive-portability")), "{:?}", store.keys());
+    let verification = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, head, plan(json!({"cells": rows})))
+        .expect("a valid request");
+    let result = ready(client.evaluate(&verification)).expect("evaluates");
+    for decision in &result.decisions {
+        let recorded = decision.cell.environment == MACOS && decision.cell.package != "ci-planner";
+        let expected = if recorded { CellState::Accepted } else { CellState::Missing };
+        assert_eq!(decision.state, expected, "{decision:?}");
+    }
 }

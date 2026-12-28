@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use evidence_client::git_inputs::{
-    GitObjects, GixObjects, InputIdentity, Listing, ObjectId, PackageClosure, Unproved,
-    cell_input_paths, gate_global_inputs, gate_input_identity, ls_tree, policy, policy_digest,
+    CellInputs, GitObjects, GixObjects, InputIdentity, Listing, ObjectId, PackageClosure, Unproved,
+    gate_global_inputs, gate_input_identity, identity_v1, install_for_replay, ls_tree, path_identity, policy, policy_digest,
 };
 use serde_json::Value;
 
@@ -23,10 +23,35 @@ fn string_list(value: &Value) -> Vec<String> {
     items.as_array().expect("a list").iter().map(|item| item.as_str().expect("a string").to_owned()).collect()
 }
 
+/// The policy the corpus was recorded under.
+pub const POLICY_V1: &[u8] = include_bytes!("../../../tests/fixtures/policy/gate-input-policy-v1.json");
+
+/// `package`'s cell under `gate`, whose closure is `paths`.
+fn cell(package: &str, gate: &str, paths: &[&str]) -> CellInputs {
+    CellInputs {
+        package: package.to_owned(),
+        gate: gate.to_owned(),
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        planned: None,
+        whole_paths: Vec::new(),
+    }
+}
+
+/// Definitions of the CI recipes a fixture's own Just files leave out: a
+/// gate whose entry recipe is missing hashes every Just file whole.
+const OTHER_CI_RECIPES: &str = "\n_test_l2:\n    true\n\n_test_browser:\n    true\n\n_expected_manifest:\n    true\n\n_ensure-native-libs:\n    true\n";
+
+/// The hashed text of algorithm 2: its domain, then `lines`.
+fn digest_of(lines: &[&str]) -> InputIdentity {
+    let text = std::iter::once("gate-input/v2").chain(lines.iter().copied()).collect::<Vec<_>>().join("\n");
+    InputIdentity::Proved(biscuit_hash::sha256_hash_bytes(text.as_bytes()))
+}
+
 const IDENTITY_CASES: usize = 278;
 
 #[test]
 fn every_frozen_gate_input_identity_is_reproduced() {
+    install_for_replay(POLICY_V1);
     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
     let mut corpus = Corpus::new(root);
     let cases = corpus.cases("local_evidence.gate_input_identity");
@@ -39,7 +64,7 @@ fn every_frozen_gate_input_identity_is_reproduced() {
         let commit = repository.resolve(spelling).unwrap_or_else(|| panic!("{}: cannot resolve {spelling}", case["id"]));
         let paths = string_list(&corpus.value(&arguments["paths"]));
         let gate = arguments["gate"].as_str();
-        let identity = ready(gate_input_identity(&repository, &commit, &paths, gate)).expect("in-memory reads");
+        let identity = ready(identity_v1::gate_input_identity(&repository, &commit, &paths, gate)).expect("in-memory reads");
         let expected = InputIdentity::Proved(case["result"].as_str().expect("identity").to_owned());
         if identity != expected {
             failures.push(format!("{}: {identity:?} != {expected:?}", case["id"]));
@@ -50,6 +75,7 @@ fn every_frozen_gate_input_identity_is_reproduced() {
 
 #[test]
 fn every_frozen_gate_global_input_list_is_reproduced() {
+    install_for_replay(POLICY_V1);
     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
     let corpus = Corpus::new(root);
     let cases = corpus.cases("local_evidence.gate_global_inputs");
@@ -62,6 +88,7 @@ fn every_frozen_gate_global_input_list_is_reproduced() {
 
 #[test]
 fn every_frozen_cell_input_closure_is_reproduced() {
+    install_for_replay(POLICY_V1);
     let root = biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification");
     let corpus = Corpus::new(root);
     let cases = corpus.cases("local_evidence.cell_input_paths");
@@ -77,13 +104,16 @@ fn every_frozen_cell_input_closure_is_reproduced() {
             .map(|entry| PackageClosure {
                 package: entry["package"].as_str().expect("package").to_owned(),
                 input_paths: entry.get("input_paths").filter(|paths| !paths.is_null()).map(string_list),
+                refinement: None,
+                dependent_paths: Vec::new(),
+                selected_test_reads: None,
             })
             .collect();
         let package = arguments["package"].as_str().expect("package");
         let gate = arguments["gate"].as_str().expect("gate");
         let expected = (!case["result"].is_null()).then(|| string_list(&case["result"]));
         exact_tree_only += usize::from(expected.is_none());
-        assert_eq!(cell_input_paths(&packages, package, gate), expected, "{}", case["id"]);
+        assert_eq!(identity_v1::cell_input_paths(&packages, package, gate), expected, "{}", case["id"]);
     }
     assert_eq!(exact_tree_only, 1, "the corpus holds one undeclared closure");
 }
@@ -97,19 +127,19 @@ fn an_unavailable_object_leaves_the_identity_unproved() {
         .into_iter()
         .find(|case| case["arguments"]["gate"] == "L1")
         .expect("an L1 identity case");
-    let paths = string_list(&corpus.value(&case["arguments"]["paths"]));
+    let inputs = CellInputs { paths: string_list(&corpus.value(&case["arguments"]["paths"])), ..cell("any", "L1", &[]) };
     let mut repository = corpus.repository(&case);
     let commit = repository.resolve(case["arguments"]["ref"].as_str().expect("ref")).expect("commit");
     let tree = ready(repository.commit_tree(&commit)).expect("read").expect("root tree");
 
     let unknown = ObjectId("0".repeat(40));
     assert_eq!(
-        ready(gate_input_identity(&repository, &unknown, &paths, Some("L1"))).expect("read"),
+        ready(gate_input_identity(&repository, &unknown, &inputs)).expect("read"),
         InputIdentity::Unproved(Unproved::MissingObject(unknown)),
     );
     repository.objects.remove(&tree.0);
     assert_eq!(
-        ready(gate_input_identity(&repository, &commit, &paths, Some("L1"))).expect("read"),
+        ready(gate_input_identity(&repository, &commit, &inputs)).expect("read"),
         InputIdentity::Unproved(Unproved::MissingObject(tree)),
         "a missing tree is never an empty listing",
     );
@@ -285,7 +315,7 @@ fn a_mode_change_moves_the_identity_and_ancestry_follows_history() {
     let objects = fixture.objects();
     let (first, second, third) = (fixture.commit(":10"), fixture.commit(":11"), fixture.commit(":12"));
     let paths = vec!["pkg".to_owned(), "missing".to_owned()];
-    let identity = |commit: &ObjectId| ready(gate_input_identity(&objects, commit, &paths, None)).expect("gix reads");
+    let identity = |commit: &ObjectId| ready(path_identity(&objects, commit, &paths)).expect("gix reads");
 
     assert_eq!(
         lines(ready(ls_tree(&objects, &second, &["pkg", "missing"])).expect("gix reads")),
@@ -295,7 +325,7 @@ fn a_mode_change_moves_the_identity_and_ancestry_follows_history() {
     assert_ne!(before, identity(&second), "100644 -> 100755 is a different input");
     assert_eq!(identity(&second), identity(&third), "an unrelated file moves nothing");
     let listed = fixture.ls_tree(&first, &["pkg"]).join("\n");
-    assert_eq!(before, InputIdentity::Proved(biscuit_hash::sha256_hash_bytes(listed.as_bytes())));
+    assert_eq!(before, digest_of(&[&listed]));
 
     assert_eq!(ready(objects.is_ancestor(&first, &third)).expect("walk"), Some(true));
     assert_eq!(ready(objects.is_ancestor(&third, &first)).expect("walk"), Some(false));
@@ -304,8 +334,9 @@ fn a_mode_change_moves_the_identity_and_ancestry_follows_history() {
 
 #[test]
 fn recipes_reached_through_a_just_module_enter_the_identity() {
-    let justfile = "import 'just/devops.just'\n\nset shell := [\"bash\", \"-c\"]\n\n# a comment\npre-push:\n    just _unrelated\n";
-    let devops = "[private]\n_test package:\n    just _helper {{package}}\n\n_helper name: _dep\n    cargo nextest run -p {{name}}\n\n_dep:\n    echo dep\n\n_unrelated:\n    echo before\n";
+    let justfile = "import 'just/devops.just'\n\nset shell := [\"bash\", \"-c\"]\n\n# a comment\npre-push:\n    just _unrelated\n\n_lint:\n    cargo clippy\n";
+    let justfile = &format!("{justfile}{OTHER_CI_RECIPES}");
+    let devops = "[private]\n_test package:\n    just _helper \"{{package}}\"\n\n_helper name: _dep\n    cargo nextest run -p {{name}}\n\n_dep:\n    echo dep\n\n_unrelated:\n    echo before\n";
     let devops_edited_unreached = devops.replace("echo before", "echo after");
     let devops_edited_reached = devops.replace("echo dep", "echo changed");
     let nested = "_test:\n    echo a nested file is not a module\n";
@@ -322,27 +353,31 @@ fn recipes_reached_through_a_just_module_enter_the_identity() {
     .concat();
     let fixture = Fixture::new(stream.as_bytes());
     let objects = fixture.objects();
-    let paths = vec!["Cargo.toml".to_owned()];
     let identity = |mark: &str, gate: &str| {
-        ready(gate_input_identity(&objects, &fixture.commit(mark), &paths, Some(gate))).expect("gix reads")
+        ready(gate_input_identity(&objects, &fixture.commit(mark), &cell("any", gate, &["Cargo.toml"]))).expect("gix reads")
     };
 
-    // Module lines outside recipes first, in path order, then the closure of
-    // `_test` (via the `just _helper` call and the `_dep` dependency) plus the
-    // all-gates `_ensure-native-libs`, which nothing defines here.
-    let expected_text = [
-        "justfile: import 'just/devops.just'",
-        "justfile: set shell := [\"bash\", \"-c\"]",
-        "_dep: _dep:",
-        "_dep: echo dep",
-        "_helper: _helper name: _dep",
-        "_helper: cargo nextest run -p {{name}}",
-        "_test: [private]",
-        "_test: _test package:",
-        "_test: just _helper {{package}}",
-    ]
-    .join("\n");
-    assert_eq!(identity(":10", "L1"), InputIdentity::Proved(biscuit_hash::sha256_hash_bytes(expected_text.as_bytes())));
+    // `_test`'s closure (via the `just _helper` call and the `_dep`
+    // dependency) and the all-gates recipe; no comment, and no unreached one.
+    let expected = digest_of(&[
+        "just refined",
+        "setting shell: set shell := [\"bash\", \"-c\"]",
+        "recipe _dep: _dep:",
+        "recipe _dep:     echo dep",
+        "recipe _ensure-native-libs: _ensure-native-libs:",
+        "recipe _ensure-native-libs:     true",
+        "recipe _expected_manifest: _expected_manifest:",
+        "recipe _expected_manifest:     true",
+        "recipe _helper: _helper name: _dep",
+        "recipe _helper:     cargo nextest run -p {{name}}",
+        "recipe _test: _test package:",
+        "recipe _test:     just _helper \"{{package}}\"",
+        "recipe _test_browser: _test_browser:",
+        "recipe _test_browser:     true",
+        "recipe _test_l2: _test_l2:",
+        "recipe _test_l2:     true",
+    ]);
+    assert_eq!(identity(":10", "L1"), expected);
     assert_eq!(identity(":10", "L1"), identity(":11", "L1"), "a recipe CI never reaches moves nothing");
     assert_ne!(identity(":11", "L1"), identity(":12", "L1"), "a reached recipe in a module moves the test gates");
     assert_eq!(identity(":11", "lint"), identity(":12", "lint"), "the lint closure does not reach it");
@@ -356,6 +391,7 @@ fn recipes_reached_through_a_just_module_enter_the_identity() {
 #[test]
 fn each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it() {
     let justfile = "import 'just/devops.just'\nset shell := ['bash', '-cu']\n\n# CI's test gate\n_test pkg *args='':\n    cargo nextest run -p {{ pkg }} -E \"$(just _tier_filter sanity)\" {{ args }}\n\n_lint pkg:\n    cargo fmt --check -p {{ pkg }}\n    cargo clippy -p {{ pkg }} -- -D warnings\n\npre-push:\n    just ci-local --l2\n";
+    let justfile = &format!("{justfile}{OTHER_CI_RECIPES}");
     let devops = "_tier_filter tier:\n    echo 'test(/(^|::)level2_/)'\n\nnotify message:\n    echo {{ message }}\n";
     let cases: &[(&str, &str, String, &[&str])] = &[
         ("an unreached module recipe", "just/devops.just", devops.replace("echo {{ message }}", "say {{ message }}"), &[]),
@@ -373,9 +409,8 @@ fn each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it() {
     }
     let fixture = Fixture::new(stream.as_bytes());
     let objects = fixture.objects();
-    let paths = vec!["Cargo.toml".to_owned()];
     let identity = |mark: &str, gate: &str| {
-        ready(gate_input_identity(&objects, &fixture.commit(mark), &paths, Some(gate))).expect("gix reads")
+        ready(gate_input_identity(&objects, &fixture.commit(mark), &cell("any", gate, &["Cargo.toml"]))).expect("gix reads")
     };
 
     for (index, (label, _, _, expected)) in cases.iter().enumerate() {

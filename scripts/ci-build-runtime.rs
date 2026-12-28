@@ -170,6 +170,17 @@ fn dependencies(_: &Path, _: &[PathBuf], _: &mut BTreeMap<String, String>) -> Re
     bail!("runtime inspection is unsupported on this platform")
 }
 
+/// The LLD that rustc links with behind `cc`, where it does so by default.
+///
+/// GNU `ld` needs up to 5 GB for one `claudine-cli` test binary, and several
+/// link at once: more than a hosted runner's 16 GB, which kills the runner.
+fn bundled_lld(identity: &Identity, workspace: &Path) -> Result<Option<PathBuf>> {
+    if identity.target != "x86_64-unknown-linux-gnu" { return Ok(None); }
+    let sysroot = capture("rustc", &["--print".into(), "sysroot".into()], workspace)?;
+    let lld = Path::new(&sysroot).join("lib/rustlib").join(&identity.target).join("bin/gcc-ld/ld.lld");
+    Ok(lld.is_file().then_some(lld))
+}
+
 pub fn linker(identity: &Identity, workspace: &Path, env: &mut Vec<(String, OsString)>) -> Result<String> {
     #[allow(unused_mut)]
     let mut driver = identity.linker.clone();
@@ -180,14 +191,17 @@ pub fn linker(identity: &Identity, workspace: &Path, env: &mut Vec<(String, OsSt
         driver = tool.path().to_string_lossy().into_owned();
         env.extend(tool.env().into_iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.clone())));
     }
-    let program = if driver == "cc" {
-        capture("cc", &["-print-prog-name=ld".into()], workspace)?
-    } else { driver.clone() };
+    let bundled = if cfg!(target_os = "linux") && driver == "cc" { bundled_lld(identity, workspace)? } else { None };
+    let program = match &bundled {
+        Some(lld) => lld.to_string_lossy().into_owned(),
+        None if driver == "cc" => capture("cc", &["-print-prog-name=ld".into()], workspace)?,
+        None => driver.clone(),
+    };
     let mut flags: Vec<String> = identity.rustflags.split_whitespace().map(str::to_owned).collect();
     flags.push(format!("-Clinker={driver}"));
-    if cfg!(target_os = "linux") && driver == "cc" {
-        // Recent Rust GNU targets otherwise choose bundled LLD behind cc.
-        // Pin the system linker that this producer probes and records.
+    if cfg!(target_os = "linux") && driver == "cc" && bundled.is_none() {
+        // Without this, rustc could pick an LLD other than the system linker
+        // that is probed and recorded here.
         flags.push("-Clinker-features=-lld".into());
     }
     env.push(("CARGO_ENCODED_RUSTFLAGS".into(), OsString::from(flags.join("\x1f"))));

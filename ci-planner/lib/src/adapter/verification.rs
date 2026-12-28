@@ -260,7 +260,10 @@ pub struct BoundApply<'a> {
     /// The pristine selection's exact bytes.
     pub selection: &'a [u8],
     /// The selection's planning context, as the context file holds it.
-    pub context: &'a PlanningContext,
+    /// `None` for a selection started from stored lists
+    /// ([`crate::start`]), which has none: its own bytes, head, and event
+    /// stand in for the context's.
+    pub context: Option<&'a PlanningContext>,
     pub verification: &'a Verification,
     /// The scope the caller asked the verifier to read (`--scope`).
     pub scope: &'a Scope,
@@ -285,7 +288,7 @@ pub struct BoundApply<'a> {
 ///    repository, the selection's SHA-256, the context's head and tree, and
 ///    the requested scope;
 /// 3. [`verify_selection`] binds the result to the selection, the context's
-///    recomputed digest, and the selection's cell list (one decision per
+///    recomputed digest (without a context, the selection's), and the selection's cell list (one decision per
 ///    cell, in order) and checks the gate-input policy digest;
 /// 4. [`apply_evidence`] applies it.
 ///
@@ -310,18 +313,24 @@ pub fn apply_bound(input: &BoundApply<'_>) -> Result<Outcome> {
             generation.map_or_else(|| "absent".to_owned(), |generation| generation.to_string())
         )));
     }
-    let context = input.context;
-    check_plan_against_context(selection.plan(), context)?;
-    let context_digest = context
-        .sha256()
-        .map_err(|error| PlanError::Runtime(format!("the planning context is invalid: {error}")))?;
     let repository = RepositoryContext::rusty_biscuit();
-    if context.repository_id != repository.repository_id {
-        return Err(binding(format!(
-            "the planning context is for repository {}; evidence is read for {}",
-            context.repository_id, repository.repository_id
-        )));
-    }
+    let stated = |name: &str| selection.plan().as_object().and_then(|plan| plan.get(name)).and_then(Json::as_str).unwrap_or_default();
+    let (head, event, context_digest) = match input.context {
+        Some(context) => {
+            check_plan_against_context(selection.plan(), context)?;
+            let digest = context
+                .sha256()
+                .map_err(|error| PlanError::Runtime(format!("the planning context is invalid: {error}")))?;
+            if context.repository_id != repository.repository_id {
+                return Err(binding(format!(
+                    "the planning context is for repository {}; evidence is read for {}",
+                    context.repository_id, repository.repository_id
+                )));
+            }
+            (context.head.clone(), context.event.clone(), digest)
+        }
+        None => (ObjectId(stated("head").to_owned()), stated("event").to_owned(), selection.sha256().to_owned()),
+    };
     let verification = input.verification;
     if verification.repository != repository {
         return Err(binding(format!("the verification is for repository {}", verification.repository.full_name)));
@@ -333,10 +342,13 @@ pub fn apply_bound(input: &BoundApply<'_>) -> Result<Outcome> {
             selection.sha256()
         )));
     }
-    if verification.head != context.head {
-        return Err(binding(format!("the verification is of head {}, not the context's {}", verification.head.0, context.head.0)));
+    if verification.head != head {
+        let whose = if input.context.is_some() { "the context's" } else { "the selection's" };
+        return Err(binding(format!("the verification is of head {}, not {whose} {}", verification.head.0, head.0)));
     }
-    if verification.tree != context.tree {
+    if let Some(context) = input.context
+        && verification.tree != context.tree
+    {
         return Err(binding(format!("the verification is of tree {}, not the context's {}", verification.tree.0, context.tree.0)));
     }
     if verification.scope != *input.scope {
@@ -348,10 +360,10 @@ pub fn apply_bound(input: &BoundApply<'_>) -> Result<Outcome> {
     }
     let mut result = verification.result.clone();
     if input.overlay_failures {
-        if *input.scope != Scope::Main || !matches!(context.event.as_str(), "push" | "workflow_dispatch") {
+        if *input.scope != Scope::Main || !matches!(event.as_str(), "push" | "workflow_dispatch") {
             return Err(binding(format!(
                 "--overlay-failures needs a main-scope post-merge selection, not a {} plan read at {}",
-                context.event,
+                event,
                 input.scope.label()
             )));
         }
@@ -361,7 +373,7 @@ pub fn apply_bound(input: &BoundApply<'_>) -> Result<Outcome> {
         result.blocking_evidence.clear();
     }
     let verification_context =
-        VerificationContext { repository, scope: input.scope.clone(), head: context.head.clone(), context_digest };
+        VerificationContext { repository, scope: input.scope.clone(), head: head.clone(), context_digest };
     let decisions = verify_selection(&selection, &verification_context, &|_request| Ok(result.clone()))?;
     let mut outcome = apply_evidence(&selection, &verification_context, &decisions, input.today)?;
     if !input.resolved_plan {

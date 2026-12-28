@@ -447,6 +447,12 @@ run = hosted_observations.RunContext(
     run_id="100", attempt=1, workflow=".github/workflows/ci.yml",
     host_os="Linux", host_kernel="Linux 6.8.0-1017-azure",
 )
+# What the planner states for a cell with no declared inputs in no repository.
+hosted_identities = hosted_observations.Identities(
+    head=hosted_plan["head"],
+    plan_digest=schema.identity(schema.canonical(hosted_plan)),
+    cells={("alpha", "ubuntu-latest", "L1"): "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+)
 for outcome, failing in (("pass", ()), ("fail", ("broken_case",))):
     stage, completion_path = test_hosted_observations.HostedFixture.stage_cell(
         fixture, "alpha", "ubuntu-latest", failing=failing, completion=not failing,
@@ -454,7 +460,7 @@ for outcome, failing in (("pass", ()), ("fail", ("broken_case",))):
     envelope = hosted_observations.build_observation(
         hosted_plan, "alpha/ubuntu-latest/L1", stage,
         completion_path if not failing else None,
-        "failure" if failing else "success", run,
+        "failure" if failing else "success", run, hosted_identities,
     )
     collection_case(
         f"collection-hosted-{outcome}",
@@ -844,7 +850,14 @@ obs_case("v-cell-gate-input-identity-int-digits", "hook", [(("cell", "gate_input
 obs_case("v-cell-report-int", "hook", [(("cell", "report"), 1)])
 obs_case("v-cell-test-filter-l1", "hook", [(("cell", "test_filter"), "test(one)")])
 obs_case("v-cell-test-filter-blank", "hook", [(("cell", "test_filter"), "  ")])
-obs_case("v-cell-test-filter-l2", "hook", [(("cell", "gate"), "L2"), (("cell", "test_filter"), "test(one)")])
+for _kind in ("test-input", "test-code"):
+    for _gate in ("L1", "L2", "browser"):
+        obs_case(f"v-cell-test-filter-{_kind}-{_gate.lower()}", "hook",
+                 [(("cell", "gate"), _gate), (("cell", "test_filter"), "test(one)"), (("cell", "filter_kind"), _kind)])
+obs_case("v-cell-test-filter-test-code-lint", "hook",
+         [(("cell", "gate"), "lint"), (("cell", "test_filter"), "test(one)"), (("cell", "filter_kind"), "test-code")])
+obs_case("v-cell-filter-kind-unknown", "hook", [(("cell", "test_filter"), "test(one)"), (("cell", "filter_kind"), "test-docs")])
+obs_case("v-cell-filter-kind-alone", "hook", [(("cell", "filter_kind"), "test-code")])
 
 # Lists and members.
 obs_case("v-reports-null", "hook", [(("reports",), None)])
@@ -936,6 +949,10 @@ filtered = identified({**body("hook"), "cell": receipt_cell(test_filter="test(on
 validator_case("v-graph-retry-across-test-filter", "collection",
                collection(hook, observation_notes.with_retry_of(filtered, hook["observation_id"])),
                "A test_filter is part of the cell key.")
+compiled = identified({**body("hook"), "cell": receipt_cell(test_filter="test(one)", filter_kind="test-code")})
+validator_case("v-graph-retry-across-filter-kind", "collection",
+               collection(filtered, observation_notes.with_retry_of(compiled, filtered["observation_id"])),
+               "Why a cell was narrowed is part of the cell key.")
 validator_case("v-graph-retry-same-cell", "collection",
                collection(hook, observation_notes.with_retry_of(identified({**body("hook"), "features": ""}),
                                                                 hook["observation_id"])))

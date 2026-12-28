@@ -1,7 +1,9 @@
 //! Where and as whom the client reaches the bucket: the `EVIDENCE_R2_*`
 //! variables of a protected writer, the `EVIDENCE_R2_READ_*` variables of a
-//! read-only job, or a host's owner-restricted configuration file,
-//! `<home>/.rusty-biscuit/evidence-client/config.json`.
+//! read-only job, or a host's owner-restricted files under
+//! `<home>/.rusty-biscuit/evidence-client/`: the read-only `config.json`, and
+//! `writer.env`, which holds the writer variables of a host that stores its
+//! own results.
 //!
 //! Nothing here reads the process environment or finds the home directory:
 //! callers pass an environment lookup and a home. No ambient AWS credential
@@ -19,6 +21,9 @@ use crate::storage::r2::R2Settings;
 /// The configuration file's directory, below the home directory.
 pub const CONFIG_DIRECTORY: &str = ".rusty-biscuit/evidence-client";
 pub const CONFIG_FILE: &str = "config.json";
+/// The host's writer key: the [`WRITER_VARIABLES`] as `NAME=value` lines, the
+/// format `operator provision apply` writes.
+pub const WRITER_FILE: &str = "writer.env";
 
 /// A protected writer's variables: endpoint, bucket, access key ID, secret.
 pub const WRITER_VARIABLES: [&str; 4] = [
@@ -59,6 +64,8 @@ pub enum ConfigSource {
     WriterVariables,
     ReaderVariables,
     HostFile(PathBuf),
+    /// The host's [`WRITER_FILE`].
+    WriterFile(PathBuf),
 }
 
 /// A loaded configuration. `Debug` redacts the secret.
@@ -74,9 +81,14 @@ pub fn config_path(home: &Path) -> PathBuf {
     CONFIG_DIRECTORY.split('/').fold(home.to_path_buf(), |path, part| path.join(part)).join(CONFIG_FILE)
 }
 
+/// `<home>/.rusty-biscuit/evidence-client/writer.env`.
+pub fn writer_path(home: &Path) -> PathBuf {
+    config_path(home).with_file_name(WRITER_FILE)
+}
+
 /// The configuration to use: the writer variables when any is set, else
-/// the read-only variables when any is set, else the host file under
-/// `home`. `Ok(None)` when none of them exists.
+/// the read-only variables when any is set, else the host's `config.json`
+/// under `home`, else its `writer.env`. `Ok(None)` when none of them exists.
 ///
 /// # Errors
 ///
@@ -92,9 +104,10 @@ pub fn load(
     if let Some(config) = from_variables(env)? {
         return Ok(Some(config));
     }
-    match home {
-        Some(home) => from_file(&config_path(home)),
-        None => Ok(None),
+    let Some(home) = home else { return Ok(None) };
+    match from_file(&config_path(home))? {
+        Some(config) => Ok(Some(config)),
+        None => from_writer_file(&writer_path(home)),
     }
 }
 
@@ -134,6 +147,70 @@ pub fn writer(env: impl Fn(&str) -> Option<String>) -> Result<StorageConfig, Evi
     from_variables(env)?.filter(|config| config.access == Access::ReadWrite).ok_or_else(|| {
         EvidenceError::InvalidInput("a protected write requires the EVIDENCE_R2_* writer credential".to_owned())
     })
+}
+
+/// The writer key of a host that stores its own lists and results: the writer
+/// variables, else the host's `writer.env`. Protected operations use
+/// [`writer`], which never reads a file.
+///
+/// # Errors
+///
+/// `InvalidInput` naming what is missing and how to add it when this host
+/// holds no writer key, or when the read-only variables are set; otherwise as
+/// [`load`].
+pub fn direct_writer(env: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<StorageConfig, EvidenceError> {
+    match from_variables(env)? {
+        Some(config) if config.access == Access::ReadWrite => return Ok(config),
+        Some(_) => {
+            return Err(EvidenceError::InvalidInput(
+                "the read-only Cloudflare R2 key is set (EVIDENCE_R2_READ_*), which cannot store anything; unset it and \
+                 set EVIDENCE_R2_*"
+                    .to_owned(),
+            ));
+        }
+        None => {}
+    }
+    let path = home.map(writer_path);
+    if let Some(config) = path.as_deref().map(from_writer_file).transpose()?.flatten() {
+        return Ok(config);
+    }
+    let file = path.map_or_else(|| format!("~/{CONFIG_DIRECTORY}/{WRITER_FILE}"), |path| path.display().to_string());
+    Err(EvidenceError::InvalidInput(format!(
+        "this machine has no Cloudflare R2 writer key: {file} does not exist and EVIDENCE_R2_* is unset. Copy \
+         {CONFIG_DIRECTORY}/operations/secrets/{WRITER_FILE} from the home directory of the machine that ran \
+         `evidence-client operator provision apply` to {file}, readable by you alone"
+    )))
+}
+
+/// The writer key in the protected file `path`, or `None` when it is absent.
+fn from_writer_file(path: &Path) -> Result<Option<StorageConfig>, EvidenceError> {
+    let Some(bytes) = protected::read(path)? else { return Ok(None) };
+    let refuse = |why: String| EvidenceError::InvalidInput(format!("{}: {why}", path.display()));
+    let text = std::str::from_utf8(&bytes).map_err(|_| refuse("is not UTF-8".to_owned()))?;
+    let mut values: [Option<String>; 4] = Default::default();
+    for (number, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let slot = line
+            .split_once('=')
+            .and_then(|(name, value)| Some((WRITER_VARIABLES.iter().position(|known| *known == name)?, value)));
+        let Some((index, value)) = slot.filter(|(index, _)| values[*index].is_none()) else {
+            return Err(refuse(format!("line {} is not one EVIDENCE_R2_* value, each given once", number + 1)));
+        };
+        values[index] = Some(value.to_owned());
+    }
+    let lookup = |name: &str| WRITER_VARIABLES.iter().position(|known| *known == name).and_then(|index| values[index].clone());
+    let family = family(&lookup, &WRITER_VARIABLES).map_err(|error| match error {
+        EvidenceError::InvalidInput(why) => refuse(why),
+        other => other,
+    })?;
+    let [endpoint, bucket, access_key_id, secret_access_key] = family.ok_or_else(|| refuse("holds no EVIDENCE_R2_* values".to_owned()))?;
+    Ok(Some(StorageConfig {
+        settings: R2Settings { endpoint, bucket, access_key_id, secret_access_key },
+        access: Access::ReadWrite,
+        source: ConfigSource::WriterFile(path.to_path_buf()),
+    }))
 }
 
 /// A value rule; the error names the rule, never the value.

@@ -14,9 +14,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use evidence_client::canonical::load_strict;
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::CellKey;
+use evidence_client::plan_contract::REFINED_PLAN_SCHEMA_VERSIONS;
+use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
+use evidence_client::recording::RetryChain;
 use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, ProofWrites, Session, SmokeCode};
 use evidence_client::recording::observe;
 
@@ -62,7 +66,8 @@ pub(super) enum Capture {
     Smoke,
     /// A reusable selection bound before launch; the gates run in `root`, a
     /// private worktree of the outgoing HEAD.
-    Bound { root: PathBuf, session: Box<Session> },
+    /// `retries` are the recorded failures the run's results replace.
+    Bound { root: PathBuf, session: Box<Session>, retries: Vec<RetryChain> },
     /// A reusable selection that could not be isolated (`root` is `None`)
     /// or bound; publication is withheld, and `reason` says why.
     Unavailable { root: Option<PathBuf>, reason: String },
@@ -99,9 +104,9 @@ pub(super) fn prepare(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path,
         root.display()
     ));
     match begin(flow, review, plan, &root, staging) {
-        Ok(session) => {
+        Ok((session, retries)) => {
             flow.info(session.preflight().join("\n"));
-            Capture::Bound { root, session: Box::new(session) }
+            Capture::Bound { root, session: Box::new(session), retries }
         }
         Err(reason) => {
             flow.info(format!("capture: smoke: {reason}; nothing is published"));
@@ -110,7 +115,9 @@ pub(super) fn prepare(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path,
     }
 }
 
-fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path, staging: &Path) -> Result<Session, String> {
+fn begin(
+    flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path, staging: &Path,
+) -> Result<(Session, Vec<RetryChain>), String> {
     let bytes = std::fs::read(plan).map_err(|error| format!("cannot read the reviewed plan {}: {error}", plan.display()))?;
     let environment = flow.session.environment().ok_or("this host's operating system has no CI environment")?;
     let head = review.head.to_string();
@@ -123,20 +130,47 @@ fn begin(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &Path, root: &Path,
     if cells.is_empty() {
         return Err(format!("the reviewed plan leaves no {environment} cell for this host to run"));
     }
+    let retries = failures_to_replace(flow, review, &bytes, &cells)?;
     let request = BeginRequest {
         plan: bytes,
         cells,
+        native_environment: Some(environment.clone()),
         mode: ExecutionMode::Native,
         checkout: root.to_path_buf(),
         isolation: Isolation::DisposableCheckout,
-        predecessors: Vec::new(),
+        predecessors: retries.iter().map(|chain| chain.predecessor().to_owned()).collect(),
         filters,
         features: None,
         outputs: OUTPUTS.iter().map(|output| (*output).to_owned()).collect(),
         staging: staging.join(CAPTURE_DIRECTORY),
     };
     capture::begin(&request, flow.session.checkout_inspector(), flow.session.host_facts())
+        .map(|session| (session, retries))
         .map_err(|error| format!("the run could not be bound: {error}"))
+}
+
+/// The recorded failure each of `cells` had at this same commit. Without the
+/// link, a pass beside it would leave the entry open for good, so one that
+/// cannot be read back is reported.
+fn failures_to_replace(flow: &mut Flow<'_, '_>, review: &PushReview, plan: &[u8], cells: &[CellKey]) -> Result<Vec<RetryChain>, String> {
+    let Some(first) = review.first.as_ref().filter(|first| !first.failed_before.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let value = load_strict(plan, PLAN_SIZE_LIMIT).map_err(|problem| format!("the reviewed plan: {problem}"))?;
+    let plan = Plan::from_value(&value, "the reviewed plan").map_err(|error| error.to_string())?;
+    let tree = flow.session.tree_of(review.head).map_err(|error| error.to_string())?;
+    let (head, tree) = (ObjectId(review.head.to_string()), ObjectId(tree.to_string()));
+    let mut retries = Vec::new();
+    for (cell, results) in first.failed_before.iter().filter(|(cell, _)| cells.contains(cell)) {
+        match flow.bucket.failure_chain(&mut *flow.session, &first.scope, &plan, cell, &head, &tree, results) {
+            Ok(chain) => retries.extend(chain),
+            Err(error) => flow.say(Diagnostic::Advisory(format!(
+                "{}/{}/{} failed before and runs again, but its new result cannot replace the old one: {error}.",
+                cell.package, cell.environment, cell.gate
+            ))),
+        }
+    }
+    Ok(retries)
 }
 
 /// What the reviewed plan asks this host to run.
@@ -150,22 +184,44 @@ pub(super) struct Selected {
     pub(super) filters: BTreeMap<CellKey, String>,
 }
 
-/// The plan's head and the cells of `environment` this host runs: every
-/// cell left executing, and a whole-tier L1/L2 cell reused from a failure,
-/// which `just ci-local` reruns (it never reruns a narrowed one).
+/// The plan's head and the cells a host of `environment` runs, as
+/// `just ci-local` selects them: every executing cell of its own, an L1/L2
+/// cell reused from a failure, which is rerun, and, in a plan before version
+/// 14, which gives a `test-input` cell to one environment, another
+/// environment's executing one where the plan has no L1 cell of its own here.
+/// A cell whose maintenance checks prove only their own environment is not
+/// bound: its reader runs here as feedback.
 pub(super) fn selection(plan: &[u8], environment: &str) -> Result<Selected, String> {
     let plan: serde_json::Value = serde_json::from_slice(plan).map_err(|error| format!("the reviewed plan is not JSON: {error}"))?;
     let head = plan.get("head").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let text = |cell: &serde_json::Value, name: &str| cell.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let (mut cells, mut filters) = (Vec::new(), BTreeMap::new());
-    let planned = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten();
-    for cell in planned.filter(|cell| text(cell, "environment") == environment) {
+    let planned: Vec<&serde_json::Value> = plan.get("cells").and_then(serde_json::Value::as_array).into_iter().flatten().collect();
+    let own = |cell: &serde_json::Value| text(cell, "environment") == environment;
+    let version = plan.get("schema_version").and_then(serde_json::Value::as_u64);
+    let planned_everywhere = REFINED_PLAN_SCHEMA_VERSIONS.iter().any(|refined| version == Some(u64::from(*refined)));
+    for cell in &planned {
         let filter = text(cell, "test_filter");
-        let rerun = matches!(text(cell, "gate").as_str(), "L1" | "L2")
-            && filter.is_empty()
-            && text(cell, "execution") == "reuse"
-            && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
-        if text(cell, "execution") != "execute" && !rerun {
+        let gate = text(cell, "gate");
+        let executes = text(cell, "execution") == "execute";
+        let runs = if own(cell) {
+            let rerun = matches!(gate.as_str(), "L1" | "L2")
+                && text(cell, "execution") == "reuse"
+                && cell.pointer("/evidence/outcome").and_then(serde_json::Value::as_str) == Some("fail");
+            executes || rerun
+        } else {
+            let maintenance = cell.get("companions").and_then(serde_json::Value::as_array).into_iter().flatten()
+                .any(|companion| companion.get("maintenance").is_some_and(|value| !value.is_null()));
+            // A plan written before filters had kinds holds only `test-input` ones.
+            executes
+                && !planned_everywhere
+                && gate == "L1"
+                && !filter.is_empty()
+                && matches!(text(cell, "filter_kind").as_str(), "" | "test-input")
+                && !maintenance
+                && !planned.iter().any(|other| own(other) && text(other, "gate") == "L1" && text(other, "package") == text(cell, "package"))
+        };
+        if !runs {
             continue;
         }
         let key = CellKey { package: text(cell, "package"), environment: text(cell, "environment"), gate: text(cell, "gate") };
@@ -288,12 +344,14 @@ impl BuildFacts {
 /// `evidence_client::recording::observe` from the compiler, nextest
 /// version, and environment `just ci-local` recorded in [`BUILD_FACTS_FILE`],
 /// the Cargo configuration files the worktree's builds read, and the
-/// runner tools the bound cells need on this host.
+/// runner tools the bound cells need on this host. A host without nextest can
+/// still prove a lint, so its absence is recorded; `capture::finish` refuses a
+/// nextest result without the version.
 ///
 /// # Errors
 ///
-/// Why no facts can be recorded: the file is missing or incomplete, or (when
-/// proofs are written) a build setting cannot be established
+/// Why no facts can be recorded: the file is missing or lacks a compiler or
+/// build fact, or (when proofs are written) a build setting cannot be established
 /// (`observe::observe_build`).
 pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites) -> Result<(Tools, ActualBuild), String> {
     let facts = BuildFacts::read(reports)?;
@@ -310,7 +368,7 @@ pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites
     required.dedup();
     let provides: Vec<String> = PROVIDES.iter().map(|name| (*name).to_owned()).collect();
     let others = observe::observe_tools(&required, &provides, &[], checkout, &probe);
-    let tools = Tools { rust: Some(facts.field("rust")?), nextest: Some(facts.field("nextest")?), others };
+    let tools = Tools { rust: Some(facts.field("rust")?), nextest: facts.field("nextest").ok(), others };
     Ok((tools, build))
 }
 

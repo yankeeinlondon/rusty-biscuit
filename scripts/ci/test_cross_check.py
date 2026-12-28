@@ -122,7 +122,7 @@ elif sys.argv[1:2] == ['activation']:
         reason = {'active': 'enabled', 'refused': 'runtime-not-capable'}.get(
             state, 'pin-not-capable' if answers['authority'] == 'r2' else 'authority-' + answers['authority'])
         print(json.dumps({'state': state, 'reason': reason, 'detail': 'fixture decision',
-                          'authority': answers['authority'], 'plan_generation': 13 if active else 12,
+                          'authority': answers['authority'], 'plan_generation': 15 if active else 14,
                           'proof_writes': 'attempt-proof' if active else 'legacy',
                           'envelope_version': 2 if active else 1, 'credit': not refused, 'writes': not refused}))
 elif sys.argv[1:2] == ['retry-predecessor']:
@@ -499,6 +499,7 @@ class CrossCheckHarness(unittest.TestCase):
                 "BISCUIT_CI_PLANNER": str(real_planner or planner),
             })
             environment.pop("BISCUIT_TEST_NARROW", None)
+            environment.pop("BISCUIT_TEST_SELECTORS", None)
             environment.update(env or {})
             for other, (variable, name) in HOSTS.items():
                 environment[variable] = name
@@ -1104,6 +1105,30 @@ class CrossCheckShipTests(CrossCheckHarness):
         windows = self.ship("windows", env={"BISCUIT_TEST_NARROW": narrow})["remote"]
         self.assertIn(f"$env:BISCUIT_TEST_NARROW = '{narrow}'", windows)
         self.assertNothingContacted(self.ship("wsl", env={"BISCUIT_TEST_NARROW": "a\nb"}))
+
+    def test_a_narrowed_legs_selectors_reach_its_listing(self) -> None:
+        selectors = json.dumps([{"binary_id": "alpha::l1", "match": "exact", "test": "it's \"quoted\""}], separators=(",", ":"))
+        narrowed = {"BISCUIT_TEST_NARROW": "test(=reads_the_fixture)"}
+        remote = self.ship("linux", env={**narrowed, "BISCUIT_TEST_SELECTORS": selectors})["remote"]
+        (line,) = [line for line in remote.splitlines() if line.startswith("export BISCUIT_TEST_SELECTORS=")]
+        echoed = subprocess.run(["bash", "-c", f'{line}; printf %s "$BISCUIT_TEST_SELECTORS"'],
+                                check=True, capture_output=True, text=True).stdout
+        self.assertEqual(selectors, echoed, "the remote shell reads back exactly what the caller gave")
+        windows = self.ship("windows", env={**narrowed, "BISCUIT_TEST_SELECTORS": selectors})["remote"]
+        self.assertIn("$env:BISCUIT_TEST_SELECTORS = '" + selectors.replace("'", "''") + "'", windows)
+        self.assertNotIn("BISCUIT_TEST_SELECTORS", self.ship("linux", env=narrowed)["remote"])
+
+    def test_selectors_that_describe_no_filter_are_refused(self) -> None:
+        narrow = "test(=reads_the_fixture)"
+        for env in (
+            {"BISCUIT_TEST_SELECTORS": '[{"binary_id": "a", "match": "binary"}]'},
+            {"BISCUIT_TEST_NARROW": narrow, "BISCUIT_TEST_SELECTORS": "[]"},
+            {"BISCUIT_TEST_NARROW": narrow, "BISCUIT_TEST_SELECTORS": "{}"},
+            {"BISCUIT_TEST_NARROW": narrow, "BISCUIT_TEST_SELECTORS": "[1"},
+            {"BISCUIT_TEST_NARROW": narrow, "BISCUIT_TEST_SELECTORS": "[1] [2]"},
+        ):
+            with self.subTest(env):
+                self.assertNothingContacted(self.ship("linux", env=env))
 
     # -- the native escape hatch -------------------------------------------
 
@@ -1837,10 +1862,10 @@ class RigPublicationRunTests(CrossCheckHarness):
         (publish,) = self.client_calls(run, "publish-receipt")
         self.assertNotIn("--proof-writes", publish, "a client older than the flag still publishes")
 
-    def test_an_active_activation_plans_generation_13_and_writes_attempt_proofs(self) -> None:
+    def test_an_active_activation_plans_the_reporting_generation_and_writes_attempt_proofs(self) -> None:
         run = self.leg("wsl", client={"authority": "r2", "activation": "active", "predecessor": "obs-9"})
         self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-        self.assertEqual(["--plan-generation", "13"], self.planner_generation(run))
+        self.assertEqual(["--plan-generation", str(schema.REPORTING_PLAN_SCHEMA_VERSION)], self.planner_generation(run))
         (publish,) = self.client_calls(run, "publish-receipt")
         self.assertEqual("attempt-proof", publish[publish.index("--proof-writes") + 1])
         self.assertEqual("obs-9", publish[publish.index("--retry-of") + 1])

@@ -403,6 +403,8 @@ guide's "Author and verify a template"; internals:
 
 ## Add a template, a code, or a fact
 
+Choose the code by [Errors Are for Document Authors](errors.md#errors-are-for-document-authors).
+
 1. **Code.** Register it in `classification_table.rs` (an `optional { … }`
    child keeps its parent raisable, as `lifecycle/not-allowed` does for
    `resume` and `shell`) and list it in `catalog::ACTIVE_CLASSIFICATIONS`

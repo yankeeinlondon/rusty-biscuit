@@ -11,7 +11,8 @@
 #
 # `calc` keeps the binary fresh with this checkout's sources: it runs
 # `cargo build --locked` (a no-op when nothing changed) and executes the
-# workspace's debug binary.
+# optimized binary: planning a large change is several times slower
+# unoptimized, which outweighs the longer first build.
 #
 # `carried` needs no Cargo. It runs the first already-built binary that can
 # read the carried plan: `$CARGO_TARGET_DIR` (when set), then this checkout's
@@ -53,11 +54,14 @@ cargo_target_dir() {
 
 build() {
     command -v cargo > /dev/null 2>&1 || fail "cargo is not on PATH, so ci-planner cannot be built here"
-    (cd "${root}" && cargo build --quiet --locked -p ci-planner-cli --bin ci-planner) >&2 \
+    # A person watching sees Cargo's progress; a hook's or CI's log stays quiet.
+    local quiet=(--quiet)
+    [[ ! -t 2 ]] || quiet=()
+    (cd "${root}" && cargo build ${quiet[@]+"${quiet[@]}"} --release --locked -p ci-planner-cli --bin ci-planner) >&2 \
         || fail "cargo build -p ci-planner-cli failed"
     local directory
     directory="$(cargo_target_dir)" || exit 1
-    built="${directory}/debug/ci-planner${exe}"
+    built="${directory}/release/ci-planner${exe}"
     [[ -x "${built}" ]] || fail "the build left no executable at ${built}"
 }
 

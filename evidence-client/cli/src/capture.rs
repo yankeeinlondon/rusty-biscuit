@@ -77,6 +77,12 @@ pub struct BeginArgs {
     /// A selected cell as PACKAGE/ENVIRONMENT/GATE; repeat for each.
     #[arg(long = "cell", value_name = "CELL", required = true)]
     cells: Vec<String>,
+    /// The environment the run executes on, when it is not the cells': one
+    /// of `ubuntu-latest`, `macos-latest`, `windows-latest`, `wsl2-ubuntu`.
+    /// Admits only a `test-input` cell, and only when the plan has no cell
+    /// for its package and gate here.
+    #[arg(long, value_name = "ENVIRONMENT", value_parser = clap::builder::PossibleValuesParser::new(ENVIRONMENTS))]
+    native_environment: Option<String>,
     #[arg(long, value_enum)]
     mode: Mode,
     /// The absolute top level of the checkout the run reads.
@@ -259,6 +265,11 @@ fn cell_of(text: &str) -> Result<CellKey, EvidenceError> {
     }
 }
 
+/// `<package>/<environment>/<gate>`, as `--cell` takes it.
+pub(crate) fn spelled(cell: &CellKey) -> String {
+    format!("{}/{}/{}", cell.package, cell.environment, cell.gate)
+}
+
 fn strings(items: impl IntoIterator<Item = String>) -> Json {
     Json::Array(items.into_iter().map(|item| Json::string(&item)).collect())
 }
@@ -296,6 +307,7 @@ fn begin(args: &BeginArgs) -> Result<(), EvidenceError> {
     let request = BeginRequest {
         plan: read(&args.plan)?,
         cells,
+        native_environment: args.native_environment.clone(),
         mode: match args.mode {
             Mode::Native => ExecutionMode::Native,
             Mode::Archive => ExecutionMode::Archive,
@@ -450,6 +462,10 @@ async fn finish(args: &FinishArgs) -> Result<(), EvidenceError> {
     for line in &finished.unproved {
         eprintln!("capture: unproved: {line}");
     }
+    let outside_plan: Vec<String> = finished.outside_plan.iter().map(spelled).collect();
+    for cell in &outside_plan {
+        eprintln!("capture: not recorded: {cell} is evidence of no cell of the plan");
+    }
     let mut output = Object::new();
     output
         .insert("bundle", Json::string(finished.bundle.id()))
@@ -469,6 +485,7 @@ async fn finish(args: &FinishArgs) -> Result<(), EvidenceError> {
                 ProofWrites::AttemptProof => "attempt-proof",
             },
         )
+        .insert("outside_plan", strings(outside_plan))
         .insert("proofs", strings(finished.proofs.keys().cloned()))
         .insert("after", checks_json(&finished.after))
         .insert("smoke", strings(finished.smoke.iter().map(ToString::to_string)));

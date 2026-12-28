@@ -1,9 +1,8 @@
 //! L1: the public `evaluate` operation over a scripted object store.
 //!
-//! The store records every call, refuses listing (an evaluation reads by
-//! point lookup only), injects errors by key, and, while the evaluation is
-//! checking freshness, can rewrite an object's version or publish objects it
-//! withheld. Records are built through the public contracts, as a writer
+//! The store records every call, injects errors by key or listed prefix,
+//! and, while the evaluation is checking freshness (the second listing of a
+//! round), can rewrite an object's version or publish objects it withheld. Records are built through the public contracts, as a writer
 //! would publish them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,13 +45,14 @@ type Stored = (String, (Vec<u8>, u32));
 struct Script {
     objects: BTreeMap<String, (Vec<u8>, u32)>,
     errors: BTreeMap<String, fn(&str) -> EvidenceError>,
-    /// `head` calls that bump the key's version first, by key.
+    /// Freshness listings that bump the key's version first, by key.
     rewrites: BTreeMap<String, u32>,
-    /// Objects withheld until the first `head` of their trigger key, by
-    /// trigger: a writer publishing while the reader rechecks freshness.
+    /// Objects withheld until the first freshness listing of their trigger
+    /// key, by trigger: a writer publishing while the reader rechecks freshness.
     held: BTreeMap<String, Vec<Stored>>,
     gets: Vec<String>,
     heads: Vec<String>,
+    lists: Vec<String>,
 }
 
 #[derive(Default)]
@@ -69,13 +69,13 @@ impl ScriptedStore {
         self.0.lock().expect("lock").errors.insert(key.0.clone(), error);
     }
 
-    fn rewrite_on_head(&self, key: &ObjectKey, times: u32) {
+    fn rewrite_on_recheck(&self, key: &ObjectKey, times: u32) {
         self.0.lock().expect("lock").rewrites.insert(key.0.clone(), times);
     }
 
-    /// Withholds every object under `prefix` until the first `head` of
-    /// `trigger`, which publishes them before it answers.
-    fn hold_until_head(&self, trigger: &ObjectKey, prefix: &str) {
+    /// Withholds every object under `prefix` until the first freshness
+    /// listing that covers `trigger`, which publishes them before it answers.
+    fn hold_until_recheck(&self, trigger: &ObjectKey, prefix: &str) {
         let mut script = self.0.lock().expect("lock");
         let keys: Vec<String> = script.objects.keys().filter(|key| key.starts_with(prefix)).cloned().collect();
         assert!(!keys.is_empty(), "nothing under {prefix} to hold");
@@ -95,7 +95,7 @@ impl ScriptedStore {
 
     fn calls(&self) -> usize {
         let script = self.0.lock().expect("lock");
-        script.gets.len() + script.heads.len()
+        script.gets.len() + script.heads.len() + script.lists.len()
     }
 }
 
@@ -129,19 +129,33 @@ impl ObjectStore for ScriptedStore {
     async fn head(&self, key: &ObjectKey) -> Result<Option<ObjectMeta>, EvidenceError> {
         let mut script = self.0.lock().expect("lock");
         script.heads.push(key.0.clone());
-        if let Some(held) = script.held.remove(&key.0) {
-            script.objects.extend(held);
-        }
-        if let Some(remaining) = script.rewrites.get_mut(&key.0).filter(|remaining| **remaining > 0) {
-            *remaining -= 1;
-            if let Some((_, version)) = script.objects.get_mut(&key.0) {
-                *version += 1;
-            }
-        }
         Ok(script.objects.get(&key.0).map(|(bytes, version)| meta(&key.0, bytes, *version)))
     }
     async fn list_page(&self, prefix: &ObjectKey, _: Option<&str>) -> Result<ListPage, EvidenceError> {
-        panic!("evaluate listed {}; it must read by point lookup only", prefix.0)
+        let mut script = self.0.lock().expect("lock");
+        script.lists.push(prefix.0.clone());
+        if let Some(error) = script.errors.get(&prefix.0) {
+            return Err(error(&prefix.0));
+        }
+        let recheck = script.lists.iter().filter(|listed| **listed == prefix.0).count() % 2 == 0;
+        let Script { objects, rewrites, held, .. } = &mut *script;
+        if recheck {
+            held.retain(|trigger, withheld| {
+                let covered = trigger.starts_with(&prefix.0);
+                if covered {
+                    objects.append(&mut withheld.drain(..).collect());
+                }
+                !covered
+            });
+            for (key, remaining) in rewrites.iter_mut().filter(|(key, remaining)| **remaining > 0 && key.starts_with(&prefix.0)) {
+                *remaining -= 1;
+                if let Some((_, version)) = objects.get_mut(key) {
+                    *version += 1;
+                }
+            }
+        }
+        let listed = objects.iter().filter(|(key, _)| key.starts_with(&prefix.0));
+        Ok(ListPage { objects: listed.map(|(key, (bytes, version))| meta(key, bytes, *version)).collect(), continuation: None })
     }
     async fn put_create(&self, key: &ObjectKey, _: Bytes) -> Result<PutOutcome, EvidenceError> {
         panic!("evaluate wrote {}", key.0)
@@ -462,7 +476,7 @@ fn beta_collection(gate: &str, run: &str, filter: Option<&str>) -> Vec<u8> {
 // --- Tests -----------------------------------------------------------------
 
 #[test]
-fn a_published_pass_is_accepted_by_point_lookups_alone() {
+fn a_published_pass_reads_only_its_index_revision_and_report() {
     let world = world();
     let index = publish(&world, &Scope::Main, &cell("macos-latest"), &tree(), &[collection("macos-latest", "pass", "run1")], Report::Stored);
     let result = evaluate(&world, &request(Scope::Main, plan(""))).expect("evaluates");
@@ -557,7 +571,7 @@ fn a_blob_whose_bytes_are_not_its_digest_proves_nothing() {
 fn evidence_that_changes_while_read_is_evaluated_again() {
     let world = world();
     let index = publish(&world, &Scope::Main, &cell("macos-latest"), &tree(), &[collection("macos-latest", "pass", "run1")], Report::Stored);
-    world.store.rewrite_on_head(&index, 1);
+    world.store.rewrite_on_recheck(&index, 1);
     let result = evaluate(&world, &request(Scope::Main, plan(""))).expect("evaluates");
     assert_eq!(result.rounds, 2);
     assert_eq!(only(&result).state, CellState::Accepted);
@@ -568,7 +582,7 @@ fn evidence_that_changes_while_read_is_evaluated_again() {
 fn evidence_that_keeps_changing_is_unavailable_after_the_last_round() {
     let world = world();
     let index = publish(&world, &Scope::Main, &cell("macos-latest"), &tree(), &[collection("macos-latest", "pass", "run1")], Report::Stored);
-    world.store.rewrite_on_head(&index, FRESHNESS_ROUNDS);
+    world.store.rewrite_on_recheck(&index, FRESHNESS_ROUNDS);
     let error = evaluate(&world, &request(Scope::Main, plan(""))).expect_err("never settles");
     assert!(matches!(error, EvidenceError::Unavailable(_)), "{error:?}");
     let reads = world.store.gets().iter().filter(|key| **key == index.0).count();
@@ -625,13 +639,61 @@ fn a_narrowed_cell_probes_its_filter_in_every_environment() {
     let world = world();
     let result = evaluate(&world, &request(Scope::Main, plan("test(alpha::fast)"))).expect("evaluates");
     assert_eq!(only(&result).state, CellState::Missing);
-    let narrowed = InputDescriptor::narrowed("test(alpha::fast)", ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input("test(alpha::fast)"), ObjectId(TREE.to_owned()));
     let expected: BTreeSet<String> = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]
         .iter()
         .map(|environment| world.keys.cell_index(&Scope::Main, &cell(environment), &narrowed).expect("key").0)
         .collect();
-    let gets: BTreeSet<String> = world.store.gets().into_iter().collect();
-    assert_eq!(gets, expected, "a narrowed cell reads no whole-tier key and no legacy receipt");
+    let consulted: BTreeSet<String> = result.consulted.iter().map(|version| version.key.0.clone()).collect();
+    assert!(world.store.gets().is_empty(), "a key no listing holds is never fetched");
+    assert_eq!(consulted, expected, "a narrowed cell reads no whole-tier key and no legacy receipt");
+}
+
+/// The filter a host's own run carried: its own cell's when the plan has one
+/// that runs tests, else that of the changed-input cell it stood in for.
+#[test]
+fn a_hosts_run_carries_its_own_cells_filter_before_another_environments() {
+    let (input, code) = (crate::common::test_input("(binary_id(=alpha::l1))"), crate::common::test_code("(binary_id(=alpha::l1))"));
+    let on = |environment: &str, filter: Option<&evidence_client::contracts::TestFilter>| {
+        let mut row = json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true});
+        if let Some(filter) = filter {
+            row["test_filter"] = json!(filter.expression);
+            row["filter_kind"] = json!(filter.kind.as_str());
+        }
+        row
+    };
+    let mut checks_only = on("macos-latest", None);
+    checks_only["companions_only"] = json!(true);
+    checks_only["companions"] = json!([{"name": "test_schema.py"}]);
+    let here = |cells: Vec<Value>| {
+        let plan = Plan::from_value(&lossless(&crate::common::plan_sample(json!({"cells": cells}))), "plan.json").expect("a valid plan");
+        plan.test_filter_here(&cell("macos-latest")).cloned()
+    };
+    let linux = |filter| on("ubuntu-latest", Some(filter));
+    for (why, cells, expected) in [
+        ("no cell of its own", vec![linux(&input)], Some(&input)),
+        ("its own cell runs no tests", vec![linux(&input), checks_only], Some(&input)),
+        ("its own whole tier", vec![linux(&input), on("macos-latest", None)], None),
+        ("its own selected tests", vec![linux(&input), on("macos-latest", Some(&code))], Some(&code)),
+        ("another environment's changed code", vec![linux(&code)], None),
+        ("another package", vec![json!({"package": "beta", "environment": "ubuntu-latest", "gate": "L1", "reusable": true, "test_filter": input.expression})], None),
+    ] {
+        assert_eq!(here(cells).as_ref(), expected, "{why}");
+    }
+}
+
+#[test]
+fn a_test_code_cell_probes_only_its_own_environment() {
+    let world = world();
+    let filter = "(binary_id(=alpha::l1))";
+    let code = json!({"cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true,
+                                 "test_filter": filter, "filter_kind": "test-code"}]});
+    let plan = Plan::from_value(&lossless(&crate::common::plan_sample(code)), "plan.json").expect("a valid plan");
+    let result = evaluate(&world, &request(Scope::Main, plan)).expect("evaluates");
+    assert_eq!(only(&result).state, CellState::Missing);
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_code(filter), ObjectId(TREE.to_owned()));
+    let own = world.keys.cell_index(&Scope::Main, &cell("macos-latest"), &narrowed).expect("key").0;
+    assert_eq!(result.consulted.iter().map(|version| &version.key.0).collect::<Vec<_>>(), [&own]);
 }
 
 #[test]
@@ -676,7 +738,7 @@ fn a_failure_published_at_an_absent_pull_request_key_before_the_recheck_is_seen(
     let pr_index = publish(&world, &Scope::PullRequest(7), &cell("macos-latest"), &tree(), &[collection("macos-latest", "fail", "pr")], Report::Stored);
     // The failure's index and revision are written while the first round's
     // freshness recheck is running, after that round read the key as absent.
-    world.store.hold_until_head(&pr_index, "rb/prs/7/");
+    world.store.hold_until_recheck(&pr_index, "rb/prs/7/");
 
     let result = evaluate(&world, &request(Scope::PullRequest(7), plan(""))).expect("evaluates");
 
@@ -685,7 +747,7 @@ fn a_failure_published_at_an_absent_pull_request_key_before_the_recheck_is_seen(
     assert!(codes(decision).contains(&"conflicting-evidence"), "{decision:?}");
     assert_eq!(result.rounds, 2, "the change at an absent key reruns the evaluation");
     let pr_reads = world.store.gets().iter().filter(|key| **key == pr_index.0).count();
-    assert_eq!(pr_reads, 2, "read absent in round 1, present in round 2");
+    assert_eq!(pr_reads, 1, "not listed in round 1, read in round 2");
     let recorded = result.consulted.iter().find(|version| version.key == pr_index).expect("the PR key is consulted");
     assert!(recorded.etag.is_some(), "the result names the version it decided on: {recorded:?}");
 }
@@ -757,7 +819,7 @@ fn verified_blobs_are_cached_within_one_evaluation_only() {
 fn a_narrowed_pass_from_any_environment_credits_the_narrowed_cell() {
     let world = world();
     let filter = "test(alpha::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
     publish(&world, &Scope::Main, &cell("ubuntu-latest"), &narrowed, &[collection_with("ubuntu-latest", "pass", "linux", Some(filter))], Report::Stored);
 
     let result = evaluate(&world, &request(Scope::Main, plan(filter))).expect("evaluates");
@@ -769,14 +831,14 @@ fn a_narrowed_pass_from_any_environment_credits_the_narrowed_cell() {
 #[test]
 fn narrowed_evidence_never_credits_a_full_tier_cell() {
     let filter = "test(alpha::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
 
     // At its own key, a full-tier reader never looks.
     let world = world();
     let index = publish(&world, &Scope::Main, &cell("macos-latest"), &narrowed, &[collection_with("macos-latest", "pass", "n", Some(filter))], Report::Stored);
     let result = evaluate(&world, &request(Scope::Main, plan(""))).expect("evaluates");
     assert_eq!(only(&result).state, CellState::Missing, "{result:?}");
-    assert!(!world.store.gets().contains(&index.0));
+    assert!(!world.store.gets().contains(&index.0) && result.consulted.iter().all(|version| version.key != index));
 
     // Written under the whole tier's key by a writer that ignored the
     // contract, it is refused, never credited.
@@ -809,7 +871,7 @@ fn a_legacy_pass_never_hides_a_modern_failure() {
 fn a_legacy_probe_for_one_cell_leaves_modern_passes_of_its_environment_accepted() {
     let world = world();
     let filter = "test(beta::fast)";
-    let narrowed = InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()));
+    let narrowed = InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(TREE.to_owned()));
     publish(&world, &Scope::Main, &beta("L1"), &narrowed, &[beta_collection("L1", "n", Some(filter))], Report::Stored);
     publish(&world, &Scope::Main, &beta("L2"), &tree(), &[beta_collection("L2", "l2", None)], Report::Stored);
     // Nothing modern exists for alpha, so its L1 probes the receipt.

@@ -177,8 +177,9 @@
   ],
   "preflight_reason": "package-local change",
   "prohibited_cells": [],
+  "reductions": [],
   "reverse_dependencies": [],
-  "schema_version": 12,
+  "schema_version": 14,
   "skip_policy": {
     "content_hash": "aaaabbbbccccdddd",
     "entries": [],

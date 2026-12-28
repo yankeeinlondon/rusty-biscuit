@@ -940,7 +940,7 @@ impl<'s> Walker<'s> {
         let verb = action.call.as_deref().map_or_else(|| raw.trim(), |call| call.verb.as_str());
         if !declared(verb) {
             return refused(&LifecycleError::LifecycleActionPlacement {
-                source_path: std::path::PathBuf::new(),
+                source_path: std::path::PathBuf::new().into(),
                 property: action.path.to_string(),
                 action: verb.to_string(),
                 event: event.to_string(),

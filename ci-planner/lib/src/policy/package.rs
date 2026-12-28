@@ -18,6 +18,7 @@ use super::{display_path, truthy, validate_expiry};
 use crate::doc::{Json, Object, ObjectExt, key_text, strings};
 use crate::error::{PlanError, Result};
 use crate::host::{EntryKind, Workspace};
+use crate::inputs::recipes::declaration_problems;
 use crate::tables::{
     CI_FIELDS, CI_HOSTABLE_L2_BACKEND, CI_TEST_FIELDS, EXCLUSION_CLASSES, EXCLUSION_FIELDS, HOSTABLE_L2_SIDECARS,
     INCLUDE_PLACEHOLDERS, KNOWN_L2_BACKENDS, KNOWN_RUNNER_TOOLS, KNOWN_TIERS, SIDECAR_SCHEMA_VERSION, SIDECAR_TABLE,
@@ -297,6 +298,9 @@ pub fn validate_package_ci(
     validate_archive_includes(&label, tests.get("archive-includes").unwrap_or(&empty_list))?;
     validate_sidecars(&label, tests.get("sidecars").unwrap_or(&empty_list), workspace)?;
     validate_source_inputs(&label, tests.get("source-inputs").unwrap_or(&empty_list), workspace)?;
+    if let Some(declared) = tests.get("just-recipes") {
+        validate_just_recipes(&label, declared)?;
+    }
 
     let suites = string_list(tests.get("companion-suites").unwrap_or(&empty_list))
         .ok_or_else(|| runtime(format!("{label}.tests field 'companion-suites' must be a list of suite names")))?;
@@ -550,6 +554,22 @@ pub fn validate_source_inputs(label: &str, paths: &Json, workspace: &dyn Workspa
     Ok(())
 }
 
+/// Validates a package's `just-recipes`: a list of tables, each with exactly
+/// [`crate::inputs::recipes::DECLARATION_FIELDS`]. Whether the file, test, and recipes exist is not
+/// judged: an entry naming one that does not is stale, and selects as if it
+/// were not there ([`crate::inputs::recipes::compare`]).
+///
+/// # Errors
+///
+/// A runtime error naming every defect and its entry.
+pub fn validate_just_recipes(label: &str, value: &Json) -> Result<()> {
+    let problems = declaration_problems(value);
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(runtime(format!("{label}.tests field 'just-recipes' {}", problems.join("; "))))
+}
+
 /// Every workspace package's CI policy record, keyed by package name in
 /// `packages` order (`package_ci_policy`).
 ///
@@ -558,7 +578,8 @@ pub fn validate_source_inputs(label: &str, paths: &Json, workspace: &dyn Workspa
 /// `features`, `all_features`, `l1_include_slow`, `companion_suites`,
 /// `requires_toolchain`, `native`, `archive_includes`, `sidecars`,
 /// `source_inputs`, `unimplemented` (`null` when undeclared), the sorted
-/// `runner_tools`, and for a non-gating package its `exclusion`. Member
+/// `runner_tools`, `just_recipes` when declared, and for a non-gating package
+/// its `exclusion`. Member
 /// order is the reference's, which the plan's package records inherit.
 ///
 /// # Errors
@@ -620,6 +641,9 @@ pub fn package_ci_policy<'a>(
         let mut runner_tools = tests.get("runner-tools").and_then(string_list).unwrap_or_default();
         runner_tools.sort_unstable();
         record.insert("runner_tools", strings(runner_tools));
+        if let Some(declared) = tests.get("just-recipes") {
+            record.insert("just_recipes", declared.clone());
+        }
         if ci.get("gates") == Some(&Json::Bool(false)) {
             let mut exclusion = Object::new();
             exclusion.insert("exclusion_class", ci.get("exclusion-class").cloned().unwrap_or(Json::Null));

@@ -532,7 +532,7 @@ pub(crate) fn publish(world: &World, package: &str, environment: &str, at: u8, f
     }
     attachments.sort_by(|left, right| (&left.observation_id, left.original_reference.as_str()).cmp(&(&right.observation_id, right.original_reference.as_str())));
     let inputs = match filter {
-        Some(filter) => InputDescriptor::narrowed(filter, ObjectId(tree(at))),
+        Some(filter) => InputDescriptor::narrowed(&crate::common::test_input(filter), ObjectId(tree(at))),
         None => InputDescriptor::Tree(ObjectId(tree(at))),
     };
     let key = cell(package, environment);

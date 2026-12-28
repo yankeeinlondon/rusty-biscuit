@@ -97,8 +97,9 @@ sequenceDiagram
 Readiness answers one question: does every required cell of every candidate
 package have passing main evidence at the head? It uses only what it is
 given (the request, the plan bytes, and the store); it reads nothing from
-GitHub and lists nothing in the bucket. Each cell's record is fetched by a
-point lookup and verified on read.
+GitHub. It lists `main/`'s indexes to find each cell's record
+([how](qualification.md#how-evaluation-finds-evidence)), and every record is
+verified on read.
 
 Each cell gets one state; the worst state of a package's cells on an
 environment is that row's state.
@@ -121,8 +122,8 @@ The rules, each proven in `lib/tests/l1/release.rs`:
 - **An environment with no required cells is not ready.** A candidate with
   no plan cell on, say, `wsl2-ubuntu` gets a row with
   `no_required_cells: true`; the release did not prove that environment.
-- **Lint runs on Linux only.** A `lint` cell on another environment is
-  invalid input. A lint passes only through its command proof (status and
+- **Each planned lint needs its own proof.** Linux, macOS, and Windows each
+  have a `lint` cell, and one system's lint never stands for another's. A lint passes only through its command proof (status and
   completion artifacts) at the exact head.
 - **A dependent's compile proof stays inside its check cell.** A `check`
   cell that compiles unchanged consumers passes only with a command proof of

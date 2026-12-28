@@ -27,6 +27,11 @@ python3 scripts/ci/completion.py \
     --out "$RUNNER_TEMP/completion.json"
 ```
 
+`--command-only` certifies a lint's Clippy command alone, for a developer
+machine whose lint is recorded: the record lists only the ordinary companion
+suites that recorded success, and one that did not run or did not pass is left
+for the cell to run.
+
 ## Exit status
 
 `0` and the record at `--out` exactly when the cell is proven. `1` when the
@@ -37,6 +42,10 @@ stderr and leaves **no** record at `--out`, including one an earlier validation
 of the same path wrote, so `complete: true` cannot exist without the evidence
 behind it. Diagnostics the job publishes on the failure path (the status
 artifact, the JUnit reports) are untouched.
+
+`completion.py selectors` is a second, smaller question with no record: whether
+a listing holds every test a narrowed cell selected. `just ci-local` asks it
+before running such a cell.
 
 ## Notes
 
@@ -174,6 +183,28 @@ def cell_of(plan: Any, package: str, environment: str, gate: str) -> dict[str, A
     return cell
 
 
+def command_cell(cell: dict[str, Any], companions: dict[str, Any]) -> dict[str, Any]:
+    """The part of a lint `cell` one local Clippy run proves, as a cell of its
+    own: no maintenance check, and only the suites `companions` says passed.
+
+    ## Errors
+
+    Refuses a cell that runs no Clippy.
+    """
+    label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
+    if cell["gate"] != "lint" or cell.get("companions_only") is True:
+        raise refuse("completion-cell-unknown", f"{label} runs no Clippy, which is all --command-only certifies")
+    passed = [
+        suite
+        for suite in cell.get("companions", [])
+        if "maintenance" not in suite
+        and isinstance(companions, dict)
+        and isinstance(companions.get(suite["name"]), dict)
+        and companions[suite["name"]].get("outcome") == "success"
+    ]
+    return {**cell, "companions": passed}
+
+
 def package_of(plan: dict[str, Any], package: str) -> dict[str, Any]:
     for record in plan.get("packages", []):
         if isinstance(record, dict) and record.get("package") == package:
@@ -215,8 +246,8 @@ def selection_problems(selection: Any, cell: dict[str, Any]) -> list[str]:
         stripped = without_narrowing(expression, narrow)
         if stripped is None:
             problems.append(
-                "completion-manifest-selection: the cell is narrowed to the tests "
-                "that read its changed inputs, and the listing did not select with "
+                "completion-manifest-selection: the cell is narrowed to selected "
+                "tests, and the listing did not select with "
                 f"'(<tier expression>) & ({narrow})'"
             )
             return problems
@@ -247,6 +278,12 @@ def selection_problems(selection: Any, cell: dict[str, Any]) -> list[str]:
             f"{selection['profile']!r}, the plan's cell {profile!r}"
         )
 
+    if selection.get("selectors") != cell.get("selectors"):
+        problems.append(
+            "completion-manifest-selection: the listing recorded selectors "
+            f"{selection.get('selectors')!r}, the plan's cell {cell.get('selectors')!r}"
+        )
+
     # S2's first condition: `--run-ignored` flips ignored tests to `matches`,
     # so the manifest's three identity sets would no longer mean what they say.
     if "--run-ignored" in str(selection["test_args"]):
@@ -257,8 +294,44 @@ def selection_problems(selection: Any, cell: dict[str, Any]) -> list[str]:
     return problems
 
 
+def selector_problems(listing: dict[str, Any], selectors: list[dict[str, Any]]) -> list[str]:
+    """Every planned selector the listing selected no test for.
+
+    One filter is the union of all of them, so nextest's own `--no-tests=fail`
+    is satisfied by any single match: a test renamed since the plan was made
+    would go unrun beside the others that still match.
+    """
+    tests = set(listing["tests"])
+    ignored = set(listing["ignored"])
+    binaries = listing.get("binaries")
+    if not isinstance(binaries, list):
+        return [
+            "completion-manifest-provenance: the cell is narrowed and the listing "
+            "names no 'binaries', so its selectors cannot be checked"
+        ]
+    problems = []
+    for selector in selectors:
+        binary, match, name = selector["binary_id"], selector["match"], selector.get("test")
+        identity = f"{binary}::{name}"
+        if match == "binary":
+            found, what = True, f"any test of {binary}"
+        elif match == "exact":
+            found, what = identity in tests, identity
+        else:
+            found = identity in tests or any(test.startswith(f"{identity}::") for test in tests)
+            what = f"{identity} or a case of it"
+        if found and binary in binaries:
+            continue
+        why = " (it is #[ignore]d on this target)" if identity in ignored else ""
+        problems.append(
+            f"completion-selector-unmatched: the plan selected {what} and the listing "
+            f"selects no such test{why}; the tests that did match do not stand in for it"
+        )
+    return problems
+
+
 def without_narrowing(expression: str, narrow: str) -> str | None:
-    """`expression` with a planned test-input narrowing removed, or `None`.
+    """`expression` with a planned narrowing removed, or `None`.
 
     The narrowing is the one the plan scheduled, applied the one way
     `_tier_filter` applies it: `(<tier expression>) & (<narrow>)`, possibly
@@ -526,6 +599,8 @@ def manifest_problems(
             for name, required in schema.EXPECTED_PACKAGE_FIELDS.items()
             if required and (not isinstance(listing, dict) or name not in listing)
         ]
+        if not problems and cell.get("selectors"):
+            problems += selector_problems(listing, cell["selectors"])
     return problems
 
 
@@ -1043,10 +1118,18 @@ def backend_problems(cell: dict[str, Any], proofs: Any) -> list[str]:
     told to require. An absent document, an absent backend, and
     `proven: false` are the same verdict here — nothing proves the backend
     drove a test.
+
+    A narrowed cell runs selected tests, and the plan cannot know which
+    backends those drive. There an entry with no executed test is accepted:
+    the producer's `backend-proof verify --narrowed` has already failed the
+    gate if a selected test asked for the backend and did not get it.
     """
+    narrowed = bool(cell.get("test_filter"))
     problems = []
     for backend in required_backends(cell):
         proof = proofs.get(backend) if isinstance(proofs, dict) else None
+        if narrowed and isinstance(proof, dict) and proof.get("proven") is False:
+            continue
         if not isinstance(proof, dict) or proof.get("proven") is not True:
             problems.append(
                 f"completion-backend-unproven: the {backend} backend is required of "
@@ -1069,6 +1152,7 @@ def completion_record(
     reports: list[str],
     run: str,
     attempt: int,
+    proofs: dict[str, Any],
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
         "schema_version": schema.COMPLETION_RECORD_SCHEMA_VERSION,
@@ -1090,7 +1174,9 @@ def completion_record(
     companions = sorted(entry["name"] for entry in cell.get("companions", []))
     if companions:
         record["companions"] = companions
-    backends = sorted(required_backends(cell))
+    backends = sorted(
+        backend for backend in required_backends(cell) if proofs[backend]["proven"] is True
+    )
     if backends:
         record["backends"] = backends
     return record
@@ -1110,6 +1196,13 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
     package_name, environment, gate = split_cell(args.cell)
     cell = cell_of(plan, package_name, environment, gate)
     package = package_of(plan, package_name)
+    companions = (
+        read_json(args.companions, "completion-companion-incomplete", "the companion results")
+        if args.companions is not None and args.companions.is_file()
+        else {}
+    )
+    if args.command_only:
+        cell = command_cell(cell, companions)
 
     manifest: dict[str, Any] | None = None
     problems: list[str] = []
@@ -1146,11 +1239,6 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
             manifest["packages"][package_name], observed, cell, plan, today
         )
 
-    companions = (
-        read_json(args.companions, "completion-companion-incomplete", "the companion results")
-        if args.companions is not None and args.companions.is_file()
-        else {}
-    )
     proofs = (
         read_json(args.backend_proofs, "completion-backend-unproven", "the backend proofs")
         if args.backend_proofs is not None and args.backend_proofs.is_file()
@@ -1169,7 +1257,7 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
         raise Refused(problems)
 
     record = completion_record(
-        cell, package, plan, manifest, reports, args.run, args.attempt
+        cell, package, plan, manifest, reports, args.run, args.attempt, proofs
     )
     structural = schema.validate_completion_record(record)
     if structural:
@@ -1192,6 +1280,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--attempt", type=int, default=1)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
+        "--command-only",
+        action="store_true",
+        help="certify a lint's Clippy command and the companions that passed, not the whole cell",
+    )
+    parser.add_argument(
         "--root",
         type=Path,
         default=Path("."),
@@ -1200,7 +1293,36 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def check_selectors(argv: list[str]) -> int:
+    """`completion.py selectors`: whether a listing holds every selected test.
+
+    For a local run, which has no completion record to be refused: the caller
+    asks before it runs the gate. Exits 0, 1 naming each unmatched selector,
+    or 2 when an input cannot be read.
+    """
+    parser = argparse.ArgumentParser(prog="completion.py selectors", description=check_selectors.__doc__)
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--expected-manifest", type=Path, required=True)
+    parser.add_argument("--selectors", required=True, help="the cell's `selectors`, as JSON")
+    args = parser.parse_args(argv)
+    try:
+        manifest = read_json(args.expected_manifest, "completion-manifest-unreadable", "the expected-test manifest")
+        problems = selector_problems(manifest["packages"][args.package], json.loads(args.selectors))
+    except Refused as error:
+        print("\n".join(error.problems), file=sys.stderr)
+        return 2
+    except (KeyError, TypeError, ValueError) as error:
+        print(f"completion-manifest-unreadable: {args.expected_manifest}: {error!r}", file=sys.stderr)
+        return 2
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["selectors"]:
+        return check_selectors(argv[1:])
     args = parse_args(argv)
     try:
         record = validate(args)

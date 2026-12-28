@@ -94,7 +94,10 @@
 # A test filter never makes a run qualify unless it is the planner's own
 # narrowing: `BISCUIT_TEST_NARROW` (a planned cell's `test_filter`) is
 # forwarded to every leg like the L1 recipe reads it, and the capture records
-# it as the run's filter. Forwarded nextest arguments are recorded as a filter
+# it as the run's filter. `BISCUIT_TEST_SELECTORS` (the same cell's
+# `selectors`, a JSON array) goes with it into the expected-test listing. The
+# plan resolved here covers the whole workspace and narrows nothing, so a
+# narrowed leg is feedback: its result matches no cell of that plan. Forwarded nextest arguments are recorded as a filter
 # no plan names, so a run that uses them is smoke.
 #
 # The remote run never reads the developer's `~/.config`. On the WSL guest
@@ -217,9 +220,11 @@ shell_args() {
 }
 
 powershell_args() {
-    local arg
+    # Held in a variable: Bash 3.2 (macOS) keeps the backslashes of an escaped
+    # quote in a replacement.
+    local arg quote="'"
     for arg in "$@"; do
-        arg="${arg//\'/\'\'}"
+        arg="${arg//${quote}/${quote}${quote}}"
         printf "'%s' " "$arg"
     done
 }
@@ -335,6 +340,19 @@ narrow="${BISCUIT_TEST_NARROW:-}"
 if [[ "${narrow}" == *$'\n'* || "${narrow}" == *$'\r'* ]]; then
     echo "cross-check: BISCUIT_TEST_NARROW must be one line" >&2
     exit 2
+fi
+# The narrowed cell's selectors, which the remote listing records.
+selectors="${BISCUIT_TEST_SELECTORS:-}"
+if [[ -n "${selectors}" ]]; then
+    if [[ -z "${narrow}" ]]; then
+        echo "cross-check: BISCUIT_TEST_SELECTORS needs the BISCUIT_TEST_NARROW filter it describes" >&2
+        exit 2
+    fi
+    if ! selectors="$(jq -ce 'select(type == "array" and length > 0)' <<< "${selectors}" 2> /dev/null)" \
+        || [[ "${selectors}" == *$'\n'* ]]; then
+        echo "cross-check: BISCUIT_TEST_SELECTORS must be one non-empty JSON array" >&2
+        exit 2
+    fi
 fi
 # What the capture records as the run's filter: the narrowing, or the
 # forwarded nextest arguments, which no plan names.
@@ -463,7 +481,7 @@ feature_args=()
 EVIDENCE_AUTHORITY="paused"
 PROOF_WRITES="legacy"
 EVIDENCE_WRITES="false"
-PLAN_GENERATION="12"
+PLAN_GENERATION="14"
 ACTIVATION_SUMMARY="refused (client-unavailable): the activation decision could not be read"
 generation_args=()
 if ((captured)); then
@@ -484,7 +502,7 @@ except Exception:
     fi
     echo "evidence generations: ${ACTIVATION_SUMMARY}"
     # The planner's default generation is passed as no flag at all.
-    [[ "${PLAN_GENERATION}" != "12" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
+    [[ "${PLAN_GENERATION}" != "14" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
     # Through the local launcher, which builds this checkout's `ci-planner`
     # first: the plan is calculated on this host only, and no rig needs one.
     if ! bash scripts/ci/ci-planner.sh calc select --all --resolved-plan \
@@ -587,6 +605,7 @@ export PYTHONDONTWRITEBYTECODE=1
 ${required_backends:+export BISCUIT_TEST_REQUIRED_BACKENDS='${required_backends}'}
 ${min_free_gib:+export BISCUIT_BUILD_MIN_FREE_GIB='${min_free_gib}'}
 ${narrow:+export BISCUIT_TEST_NARROW=$(printf '%q' "${narrow}")}
+${selectors:+export BISCUIT_TEST_SELECTORS=$(printf '%q' "${selectors}")}
 lock="\$base/.cross-check.lock"
 bundle="\$base/cross-check-${run_id}.bundle"
 plan="\$base/cross-check-${run_id}-plan.json"
@@ -1323,6 +1342,7 @@ run_windows() {
 ${required_backends:+\$env:BISCUIT_TEST_REQUIRED_BACKENDS = '${required_backends}'}
 ${min_free_gib:+\$env:BISCUIT_BUILD_MIN_FREE_GIB = '${min_free_gib}'}
 ${narrow:+\$env:BISCUIT_TEST_NARROW = $(powershell_args "${narrow}")}
+${selectors:+\$env:BISCUIT_TEST_SELECTORS = $(powershell_args "${selectors}")}
 \$lock = "\$base\\.cross-check.lock"
 \$bundle = "\$base\\cross-check-${run_id}.bundle"
 \$plan = "\$base\\cross-check-${run_id}-plan.json"

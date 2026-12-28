@@ -158,7 +158,7 @@ fn class(keys: &Keys, key: &ObjectKey, relative: &str) -> String {
         "runs" if relative.starts_with("runs/anchor-certifications/") => "anchor_certifications".to_owned(),
         "runs" if relative.split('/').nth(3) == Some("audit") => "run_audits".to_owned(),
         "runs" => "run_records".to_owned(),
-        "revisions" | "maintenance" | "promotions" | "anchors" | "control" | "plans" | "legacy" | "release-results" => {
+        "revisions" | "maintenance" | "promotions" | "anchors" | "complete" | "control" | "plans" | "legacy" | "release-results" => {
             first.replace('-', "_")
         }
         _ => "other".to_owned(),

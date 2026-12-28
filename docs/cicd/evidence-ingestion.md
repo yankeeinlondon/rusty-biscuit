@@ -4,15 +4,19 @@ Use **Continuous integration → Run workflow** on `main` to recover a lost
 run. The default `recheck` mode recovers retained evidence and executes what
 remains unproved on Linux, Windows, and WSL2. macOS is not planned after a
 merge: a developer's Mac proves it for the pull request. Choose `full` to execute
-the full gated workspace at the selected revision.
+the full gated workspace on those three systems at the selected revision.
+
+> Everything below describes the `r2`
+> [evidence authority](../topics/ci-cd.md#the-evidence-authority). Today it is
+> `notes`: a push or re-check starts nothing and fails, and only `mode: full`
+> runs.
 
 ## Follow a merge through CI
 
 A push to `main` and a main re-check are **scoped requests**: each tests
-`main` as it is when the run starts, and owes whatever coverage each
-environment still lacks at that commit. This is what one attempt of a
-scoped request does, from the queue to each environment's anchor (`N` is
-the attempt number):
+`main` as it is when the run starts, and starts whatever is still
+[open](../../evidence-client/docs/open-work.md) there. This is what one attempt
+of a scoped request does (`N` is the attempt number):
 
 ```mermaid
 flowchart TD
@@ -22,9 +26,8 @@ flowchart TD
     Admit --> Snapshot
     subgraph Snapshot["Evidence snapshot"]
         Recover["Recover recent runs' artifacts"] --> Inbox["Ingest landed inbox submissions"]
-        Inbox --> Promote["Promote merged pull requests' evidence"]
-        Promote --> Anchors["Read each environment's anchor"]
-        Anchors --> Verify["Verifier: reusable passes,<br/>known failures, inherited-cell probe"]
+        Inbox --> Promote["Promote landed pull requests' results,<br/>move past what is finished"]
+        Promote --> Open["Read the landed lists:<br/>which entries are open?"]
     end
     Snapshot --> Plan["One resolved plan:<br/>ci-resolved-plan-N"]
     Plan --> Fan["Fan-out: builds and area cells"]
@@ -32,11 +35,7 @@ flowchart TD
     Fan --> Slices["Area slices: ci-results-AREA-N<br/>with coverage-proof.json"]
     Slices --> Record["post-merge-record, advisory:<br/>ci-post-merge-record-N"]
     Slices --> Ingest["evidence-ingest: ingest the attempt"]
-    Ingest --> Certify["certify: validate the attempt,<br/>then judge each environment alone"]
-    Certify --> Linux[("ubuntu-latest anchor")]
-    Certify --> Mac[("macos-latest anchor")]
-    Certify --> Win[("windows-latest anchor")]
-    Certify --> Wsl[("wsl2-ubuntu anchor")]
+    Ingest --> Certify["certify: validate the attempt"]
     Certify -- "scoped_request=true" --> Release["release-publication.yml"]
 ```
 
@@ -53,19 +52,14 @@ flowchart TD
   the newest completed runs' artifacts that ingestion has not recorded,
   through the same validator `evidence-ingest.yml` uses, so the proof of a
   replaced or interrupted request is reused rather than run again. It then
-  ingests landed inbox submissions and promotes merged pull requests'
-  evidence into `main/` at the admitted head. The planner reads each
-  environment's durable coverage anchor and selects the changes since that
-  anchor. A missing or unusable anchor selects the full gated scope for
-  that environment. The verifier then says which selected cells already
-  have a qualifying pass, and whether newer evidence reopens a cell the
-  anchor would otherwise lend.
+  ingests landed inbox submissions and runs `evidence-client open-work
+  advance`, which promotes the landed pull requests' results into `main/` and
+  moves each system past what is finished. The `scope` job reads the lists that
+  landed and starts the entries no qualifying pass closes. A list that is
+  missing or cannot be read stops the run before any test.
 - **Plan.** One resolved plan per attempt, uploaded as
-  `ci-resolved-plan-<attempt>`, is what every later job reads. When a
-  verified failure has no passing retry, the plan (version 10 or 11) keeps
-  its failure in the area's audit with state `known-failure` and omits the
-  corresponding producer. An unordered conflict or unavailable proof
-  remains scheduled.
+  `ci-resolved-plan-<attempt>`, is what every later job reads. A test that
+  failed before is in it and runs again.
 - **Fan-out and slices.** Builds and area cells run as the plan says. Each
   area's audit uploads its **slice**, `ci-results-<area>-<attempt>`: the
   result document, a `coverage-proof.json` saying which of the area's cells
@@ -75,20 +69,12 @@ flowchart TD
 - **Record, ingestion, and certification.** The advisory run record
   ([read the run record](#read-the-run-record)) writes what the attempt
   observed. When the run completes, `evidence-ingest.yml` ingests its
-  evidence and then [certifies each environment](#certify-each-environment)
-  on its own, so one environment's anchor can move while another's stays.
-- **Shared selection.** A push run whose activation writes also uploads its
-  pristine selection, the plan before any evidence was applied, as
-  `ci-pristine-selection-<attempt>`. `hosted ingest` verifies it against the
-  run and publishes it as a shared selection, and the ingestion summary
-  lists it under **Shared selections**. A re-check uploads none, and a pull
-  request's upload is refused
-  ([who publishes selections](../../ci-planner/docs/operations.md#which-callers-look-up-and-publish)).
+  evidence and [validates the attempt](#certify-each-environment), which is
+  what lets the release step run.
 
-Under `notes` or `paused` nothing is certified: every environment is
-planned in full (`policy-uncertified`) and no anchor moves. The notes path
-still verifies Git-note evidence per cell and reuses it. Historical
-scheduled runs remain readable: ingestion and recovery still accept an
+Under `notes` and `paused` a scoped request starts nothing and its `scope` job
+fails; only `mode: full` runs. Nothing is ingested, and each run keeps its
+artifacts. Historical scheduled runs remain readable: ingestion and recovery still accept an
 archived `schedule` run, and an ingestion dispatch records its audit-only
 context with `evidence-client anchors historical`. That context explains
 what the run scheduled under its committed policy and grants no covered
@@ -149,6 +135,14 @@ for that operation. The report includes older pending submissions and their
 byte totals. See [public inbox operation](../../evidence-client/docs/inbox.md).
 
 ## Certify each environment
+
+The `certify` job does one useful thing today: it validates the attempt, and
+the release step depends on that. It moves no anchor. A plan of
+[open work](../../evidence-client/docs/open-work.md) (its `coverage_anchors`
+rows have the reason `open-work`) holds only what was owed, so every environment
+is `blocked`, and no `ci.yml` run makes any other plan for `main`. What is said
+below about advancing an anchor applies only to a plan made from one with
+`ci-planner select --anchors`.
 
 Certification decides whether an environment's **coverage anchor** (its
 last certified commit, described in
@@ -251,7 +245,7 @@ blocks included, so an ordinary failing push does not turn ingestion red.
 It is 1 for an attempt that is not a validated scoped request, 7 when
 GitHub, Git, or storage could not answer or an environment's anchor write
 failed, and 2 for a usage error. The full command reference is
-[`anchors certify`](../../evidence-client/docs/cli.md#anchors-and-reuse).
+[`anchors certify`](../../evidence-client/docs/cli.md#anchors).
 
 ### Why one environment cannot hold back another
 
@@ -479,12 +473,9 @@ out.
 For publication recovery, dispatch **Release publication** on `main` with
 the full `expected-main` commit. See [releasing a version](../releases.md).
 
-A shared selection that was not published costs the next pull request one
-calculation and nothing else, so it never needs urgent recovery. A
-selection-only inbox submission that failed to publish stays in the inbox
-and is retried by the next drain. A push run's selection is published again
-when that run's ingestion is replayed (**Evidence ingestion** with
-`source_run_id` and `source_attempt`) while its artifact has not expired. A
+A shared selection that was not published costs nothing: no `ci.yml` run looks
+one up or uploads one. A selection-only inbox submission that failed to publish
+stays in the inbox and is retried by the next drain. A
 `conflicted` outcome is not a failure to retry; see
 [conflicts](../../ci-planner/docs/operations.md#conflicts-find-and-repair).
 
@@ -510,7 +501,7 @@ flowchart LR
     Reread --> Retain[Keep a moved or unavailable ref]
 ```
 
-For a dry run on a development host, start with `just ci-local --plan`.
+For a dry run on a development host, start with `just test-evidence`.
 Eligible inbox submissions can qualify before protected ingestion writes
 them into R2. If proof expired or is unreachable, the cell is scheduled.
 Under `r2` the preview also follows the

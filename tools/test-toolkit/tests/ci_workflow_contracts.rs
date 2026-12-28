@@ -420,7 +420,7 @@ fn justfile_corpus(root: &str) -> Vec<String> {
 /// `just init` owns the kache host setup end to end through `_ensure-kache`'s
 /// ordered sequence — probe, install, store placement, user config write,
 /// daemon lifecycle, activation LAST — under the failure contract pinned in
-/// `kache_recipe_contracts.rs`. What stays structural here: the repository
+/// `just_recipes`. What stays structural here: the repository
 /// tracks no rustc wrapper (a qualifying host's activation lives in its own
 /// `$CARGO_HOME/config.toml`, written only by that sequence), the installer
 /// stays an explicit recipe targeting latest (the floor is a check, not a
@@ -767,12 +767,10 @@ fn the_reusable_workflow_invokes_the_canonical_recipes() {
 
 /// Open Question 1, ruled Option B (2026-09-12): a changed package's unchanged
 /// direct reverse dependencies are compiled as a second step of its own check
-/// cell, on `ubuntu-latest` only, with the planner's explicit arguments. The
-/// consumer gets no job of its own; the planner's environment constant and the
-/// step's condition must spell the same label, or the planner would give a
-/// package a cell whose compile step never runs.
+/// cell, on every environment that has one, with the planner's explicit
+/// arguments. The consumer gets no job of its own.
 #[test]
-fn unchanged_dependents_are_compiled_inside_the_changed_packages_linux_check() {
+fn unchanged_dependents_are_compiled_inside_the_changed_packages_check() {
     // The seam travels on the PLAN, so the reader is what must name it — a
     // workflow input would be a second place to keep it aligned.
     let reader = read("scripts/ci/cell_contract.py");
@@ -815,20 +813,9 @@ fn unchanged_dependents_are_compiled_inside_the_changed_packages_linux_check() {
         condition.contains("steps.cell.outputs.dependents_check_args != ''"),
         "the step must skip when the planner attributed no dependent: {condition}"
     );
-    // The ubuntu-only rule is spelled twice — once by the planner, once here —
-    // and both spellings must be the same literal.
-    let planner = planner_tables();
-    let constant = planner
-        .lines()
-        .find_map(|line| line.strip_prefix("pub const DEPENDENTS_ENVIRONMENT: &str = "))
-        .expect("the planner must define DEPENDENTS_ENVIRONMENT")
-        .trim()
-        .trim_end_matches(';')
-        .trim_matches('"');
-    assert_eq!(constant, "ubuntu-latest");
     assert!(
-        condition.contains(&format!("matrix.environment == '{constant}'")),
-        "the step condition must name the planner's dependents environment: {condition}"
+        !condition.contains("matrix.environment"),
+        "every planned check compiles its dependents: {condition}"
     );
 
     // The status fold names what was compiled and which half broke.
@@ -3149,8 +3136,14 @@ fn run_notes_group(suite: &Path, sources: &[PathBuf], group: &str) {
     for source in sources {
         assert!(source.is_file(), "{} must exist", source.display());
     }
+    // A Node built without TypeScript support accepts the flag and fails only
+    // when it loads a `.ts` file, so the probe loads one.
+    let probe_dir = tempfile::tempdir().expect("a probe directory");
+    let probe_file = probe_dir.path().join("probe.ts");
+    std::fs::write(&probe_file, "const probe: number = 1;\n").expect("the probe is written");
     let usable = Command::new("node")
-        .args(["--experimental-strip-types", "-e", ""])
+        .arg("--experimental-strip-types")
+        .arg(&probe_file)
         .output()
         .is_ok_and(|probe| probe.status.success());
     if !usable {
@@ -4132,6 +4125,7 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
             "Download this cell's build status",
             "Provision the WSL2 guest",
             "Census the Windows host before extraction",
+            "Download this run's Linux evidence client",
             "Install the evidence client in the guest",
             "Begin this cell's attempt capture in the guest",
             "Collect guest diagnostics",
@@ -4970,12 +4964,11 @@ fn every_top_level_job_is_either_folded_by_ci_gate_or_the_advisory_report() {
     let mut headers = jobs(&ci)
         .iter()
         .map(|block| block.lines().next().unwrap_or("").trim().trim_end_matches(':').to_owned())
-        // The observation publisher runs beside the gate and is checked by its
-        // own contract. Promotion writes evidence for the post-merge plan;
+        // Promotion writes evidence for the post-merge plan;
         // publication never gates a merge, and a failed promotion is seen
         // through the plan that scope still resolves.
         .filter(|name| {
-            !["ci-gate", "ci-reporting", "post-merge-record", "publish-observations", "promote"]
+            !["ci-gate", "ci-reporting", "post-merge-record", "promote"]
                 .contains(&name.as_str())
         })
         .collect::<Vec<_>>();
@@ -5015,7 +5008,7 @@ fn release_comparison_tools_come_from_the_trusted_main_build() {
     assert!(compare.contains(r#""$client" release comparison --event "$EVENT""#));
     assert!(!compare.contains("release_path.py"), "the comparison is the Rust command");
 
-    let plan = executable_lines(&scope_step("Calculate package and area scope"));
+    let plan = executable_lines(&scope_step("Choose the tests to start"));
     assert!(plan.contains(r#"planner="${BISCUIT_CI_PLANNER:-}""#), "the classified path plans with the pinned planner");
     assert!(!plan.contains("affected_scope.py"), "no Python planner runs on the classified path");
     let pin = scope_step("Checkout the trusted planner pin");
@@ -5079,7 +5072,7 @@ fn release_comparison_credentials_stay_on_their_steps() {
         .filter(|step| step.contains("EVIDENCE_R2_READ_"))
         .map(|step| step_name(step))
         .collect();
-    assert_eq!(readers, ["Verify the release comparison", "Calculate package and area scope"]);
+    assert_eq!(readers, ["Verify the release comparison", "Choose the tests to start"]);
     let guard = executable_lines(&named_job("ci.yml", "release-guard"));
     assert!(!guard.contains("secrets."), "the Release guard holds no secret");
     for job in [executable_lines(&scope), guard] {
@@ -5252,56 +5245,18 @@ fn release_guard_verdict_and_summary_follow_the_projection() {
     }
 }
 
-/// A push may leave out Linux, and only Linux, when its pull request's run
-/// already tested this exact tree on this exact base (`reuse_validation.py`),
-/// and only on the Git-note path, where every push environment is otherwise
-/// planned in full. A re-check, a full dispatch, and every request on the R2
-/// path plan their own scope. Only an ordinary pull request looks up a shared
-/// selection; the scope receipt it once consulted is retired.
+/// No run of a pull request stands in for work after the merge: what a merge
+/// owes is decided by the stored lists and results alone.
 #[test]
-fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments() {
+fn no_pull_request_run_excuses_work_after_the_merge() {
     let validation = named_job("ci.yml", "validation");
-    assert!(
-        !executable_lines(&validation).contains("reuse_validation.py")
-            && !executable_lines(&validation).contains("pull-requests:"),
-        "admission reads no pull request"
-    );
-    let ci = workflow("ci.yml");
-    let scope_steps = steps(&named_job("ci.yml", "scope"));
-    let reuse = step_with_id(&scope_steps, "reuse").expect("the reuse step");
-    assert_eq!(1, executable_lines(&ci).matches("reuse_validation.py check").count());
-    assert_eq!(
-        step_guard(reuse).as_deref(),
-        Some("github.event_name == 'push' && needs.validation.outputs.authority == 'notes'")
-    );
-    assert!(reuse.contains("continue-on-error: true"), "a check that fails only costs the reuse");
-    assert!(reuse.contains("timeout-minutes: 12") && reuse.contains("check --wait-minutes 10"));
-
-    let plan = step_with_id(&scope_steps, "scope").expect("the planning step");
-    assert!(plan.contains(
-        "PULL_REQUEST_PROOF: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.proof || '' }}"
-    ));
-    let position = |id: &str| scope_steps.iter().position(|step| step_with_id(std::slice::from_ref(step), id).is_some());
-    assert!(position("reuse") < position("scope"), "the proof is read before planning");
-    let plan = executable_lines(plan);
-    assert_eq!(1, executable_lines(&ci).matches("--proven-event").count());
-    let narrowed = plan.find("event_args+=(--proven-event pull_request)").expect("the narrowing");
-    let guard = &plan[plan[..narrowed].rfind("\n          if ").expect("a guard")..narrowed];
-    for condition in [
-        r#""$MODE" == "push""#,
-        r#""$anchors_reason" == "policy-uncertified""#,
-        r#""$AUTHORITY" == "notes""#,
-        r#""${EVIDENCE_CREDIT:-}" == "true""#,
-        r#""${PULL_REQUEST_PROOF:-}" =~ ^[0-9a-f]{64}$"#,
-    ] {
-        assert!(guard.contains(condition), "the narrowing needs `{condition}`: {guard}");
+    assert!(!executable_lines(&validation).contains("pull-requests:"), "admission reads no pull request");
+    for file in workflow_files() {
+        let source = executable_lines(&workflow(&file));
+        for retired in ["reuse_validation.py", "ci-validation.json", "--proven-event", "--whole-run-proof", "--full-recovery-anchors"] {
+            assert!(!source.contains(retired), "{file} must not carry the retired `{retired}`");
+        }
     }
-
-    let receipt = step_with_id(&scope_steps, "receipt").expect("the receipt step");
-    assert_eq!(step_guard(receipt).as_deref(), Some("github.event_name == 'pull_request'"));
-    let upload = step_named(&scope_steps, "Upload the tested pull request tree").expect("the receipt upload");
-    assert_eq!(step_guard(upload).as_deref(), Some("github.event_name == 'pull_request'"));
-    assert!(position("plan_published") < position("receipt"), "a run that planned nothing records nothing");
 
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
@@ -5316,29 +5271,15 @@ fn a_pull_requests_run_excuses_only_a_note_path_push_and_only_its_environments()
             "{workflow_file} must not consult the retired scope receipt"
         );
     }
-    // A shared selection is looked up once, for a pull request alone: a
-    // scoped request (planned as `push`) and a full dispatch always
-    // calculate their own.
-    let command = "evidence-client plan candidates --context";
-    assert_eq!(1, scope.matches(command).count());
-    let lookup = scope.find(command).expect("the shared-selection lookup");
-    let guard_start = scope[..lookup].rfind("\n          if ").expect("the lookup is guarded");
-    let guard = &scope[guard_start..lookup];
-    assert!(
-        guard.contains(r#""$EVENT_NAME" == "pull_request""#) && guard.contains(r#""$AUTHORITY" == "r2""#),
-        "only a pull request on r2 looks up a shared selection: {guard}"
-    );
+    // The stored list is the selection, so nothing looks up a shared one.
+    assert!(!scope.contains("evidence-client plan candidates"));
 
     let gate = job_block("ci.yml", "  ci-gate:");
     assert!(
         gate.contains("      - validation\n") && gate.contains("if: always()"),
         "the required gate folds admission, so a refused admission blocks"
     );
-    // The suite is owned by a package like every other; no workflow job runs one.
-    assert!(
-        suite_registry().contains_key("test_reuse_validation.py"),
-        "the reuse suite must be registered to an owning package"
-    );
+    // Every suite is owned by a package; no workflow job runs one.
     for job in ["  preflight:", "  ci-gate:"] {
         assert!(
             !job_block("ci.yml", job).contains("scripts/ci/test_"),
@@ -5824,50 +5765,6 @@ fn the_bootstrap_report_names_cancellation_instead_of_denying_a_failure() {
     }
 }
 
-// --- shared recipes must stay usable from a runner ---------------------------
-
-#[test]
-fn just_commit_is_deterministic_under_ci() {
-    let justfile = fs::read_to_string(repo_root().join("justfile"))
-        .expect("read the root justfile")
-        .replace("\r\n", "\n");
-    let recipe: String = justfile
-        .lines()
-        .skip_while(|line| !line.starts_with("commit *args="))
-        .take_while(|line| {
-            line.starts_with("commit *args=") || line.is_empty() || line.starts_with(' ')
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        recipe.starts_with("commit *args="),
-        "root justfile must define a `commit` recipe"
-    );
-
-    let ci_branch = recipe
-        .find(r#"if [[ -n "${CI:-}" ]]; then"#)
-        .expect("`just commit` must branch on CI");
-    let ci_exit = recipe[ci_branch..]
-        .find("exit 0")
-        .expect("the CI branch must return before the interactive flow");
-    let ci_path = &recipe[ci_branch..ci_branch + ci_exit];
-
-    assert!(
-        ci_path.contains("git commit -m"),
-        "the CI branch must perform a plain git commit"
-    );
-    for interactive in ["claudine", "_speak", "COMMIT_MODEL"] {
-        assert!(
-            !ci_path.contains(interactive),
-            "the CI branch must not reach `{interactive}` — no LLM, audio, or network on a runner"
-        );
-    }
-    assert!(
-        recipe.contains("{{ quote(args) }}"),
-        "the CI message must be shell-quoted rather than interpolated raw"
-    );
-}
-
 // --- a PR that schedules no run at all ----------------------------------------
 
 /// A conflicted PR must be reported, not merely fail to schedule anything.
@@ -5991,13 +5888,11 @@ fn ci_recheck_and_full_dispatch_have_distinct_admission() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     let full = scope.find(r#"if [[ "$MODE" == "full" ]]; then"#).expect("the full branch");
     let all = scope.find("scope_args=(--all)").expect("a full dispatch selects everything");
-    let scoped = scope
-        .find(r#"elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then"#)
-        .expect("the scoped branch");
-    assert!(full < all && all < scoped, "full selects `--all` before the scoped branch");
+    let diff = scope.find("git diff --name-status").expect("a pull request on notes selects from its diff");
+    assert!(full < all && all < diff, "only a full dispatch selects `--all`");
     assert!(!scope.contains("DISPATCH_MODE"), "scope routes on the admitted mode alone");
     let promote = executable_lines(&named_job("ci.yml", "promote"));
-    assert!(promote.find("evidence-client inbox ingest").unwrap() < promote.find("evidence-client promote").unwrap());
+    assert!(promote.find("evidence-client inbox ingest").unwrap() < promote.find("evidence-client open-work advance").unwrap());
 }
 
 /// The admission's request-mode step, run for real: each event maps to one
@@ -7704,6 +7599,44 @@ fn skippable_jobs_with_expression_names() -> Vec<String> {
     offenders
 }
 
+/// Every tier's cell runs through the same steps of `_package-ci.yml`, so the
+/// one wiring here narrows L1, L2, and browser cells alike.
+#[test]
+fn both_producers_list_capture_and_run_the_planned_selection() {
+    let filter = "${{ steps.cell.outputs.test_filter }}";
+    let selectors = "${{ steps.cell.outputs.selectors }}";
+    let wsl = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    let native = steps(&job_block("_package-ci.yml", "  test:"));
+    let step = |steps: &[String], name: &str| {
+        step_named(steps, name).unwrap_or_else(|| panic!("a producer must define `{name}`")).clone()
+    };
+    let list = step_env(&step(&native, "List this cell's expected tests"));
+    assert!(list.contains(&("BISCUIT_TEST_NARROW".to_owned(), filter.to_owned())), "{list:?}");
+    assert!(list.contains(&("BISCUIT_TEST_SELECTORS".to_owned(), selectors.to_owned())), "{list:?}");
+    let capture = step_env(&step(&native, "Begin this cell's attempt capture"));
+    assert!(capture.contains(&("TEST_FILTER".to_owned(), filter.to_owned())), "{capture:?}");
+    let run = step_env(&step(&native, "Run planned tests"));
+    assert!(run.contains(&("BISCUIT_TEST_NARROW".to_owned(), filter.to_owned())), "{run:?}");
+    let guest_list = step(&wsl, "List this cell's expected tests");
+    assert!(step_script(&guest_list).contains(&format!("export BISCUIT_TEST_SELECTORS='{selectors}'")));
+}
+
+/// A narrowed L2 run asks `backend-proof` only about the backends its selected
+/// tests use, and no recipe leaves the filter in its tests' environment, where
+/// a nested `just _test` would narrow itself to it.
+#[test]
+fn each_tier_recipe_consumes_its_filter_and_fails_on_an_empty_selection() {
+    let devops = read("just/devops.just");
+    for recipe in ["_test", "_test_l2", "_test_browser"] {
+        let start = devops.find(&format!("\n{recipe} pkg")).unwrap_or_else(|| panic!("just/devops.just must define `{recipe}`"));
+        let body = &devops[start + 1..];
+        let body = &body[..body.find("\n# ").unwrap_or(body.len())];
+        assert!(body.contains("no_tests=fail"), "`{recipe}` must fail a narrowed run that selects nothing");
+        assert!(body.contains("unset BISCUIT_TEST_NARROW"), "`{recipe}` must not hand its filter to the tests");
+        assert_eq!(body.contains("--narrowed"), recipe == "_test_l2", "{recipe}");
+    }
+}
+
 /// AC10.
 #[test]
 fn no_skippable_job_is_labelled_with_an_unresolved_expression() {
@@ -7792,7 +7725,6 @@ const NAMING_CONTRACT: [WorkflowNaming; 4] = [
             ("area-drift", Some("Verify package area mapping")),
             ("permission-scope", Some("Report permission changes")),
             ("ci-gate", Some("ci-gate")),
-            ("publish-observations", Some("Publish test observations")),
             ("ci-reporting", Some("Report CI results (advisory)")),
             ("post-merge-record", Some("Record post-merge observations (advisory)")),
         ],
@@ -8360,8 +8292,7 @@ fn the_verdict_consumers_are_rewired_when_the_job_goes() {
 // every area coverage audit must read the plan, policy, and baseline.
 // ---------------------------------------------------------------------------
 
-/// Spec §5: `reuse_validation.py` and `ci-infra-retry.yml` key on the `ci`
-/// run's conclusion, which after the migration is also what branch protection
+/// Spec §5: `ci-infra-retry.yml` keys on the `ci` run's conclusion, which after the migration is also what branch protection
 /// folds. Publication no longer does: `release-plz.yml` is a dispatch-only dry
 /// run, and the release job is reached through `evidence-ingest.yml`, which
 /// runs whatever the run concluded because release authorization reads the
@@ -8388,18 +8319,6 @@ fn every_downstream_consumer_reads_the_same_ci_run_conclusion() {
     assert!(
         source.contains("github.event.workflow_run.conclusion"),
         "{file}: must read the run conclusion, not a named check"
-    );
-    let reuse = read("scripts/ci/reuse_validation.py");
-    assert!(
-        reuse.contains(r#"run.get("status") != "completed""#)
-            && reuse.contains(r#"run.get("conclusion") != "success""#),
-        "reuse_validation must accept only a completed, successful run; a \
-         failure, a cancellation, or an in-flight run must fall back to \
-         normal CI"
-    );
-    assert!(
-        reuse.contains(r#"run.get("path") == ".github/workflows/ci.yml""#),
-        "reuse_validation must pin the run to this repository's ci.yml"
     );
 }
 
@@ -8727,8 +8646,8 @@ fn the_resolved_plan_is_uploaded_for_review() {
         .clone();
     assert!(
         upload.contains("name: ${{ steps.names.outputs.plan_artifact }}")
-            && upload.contains("path: resolved-plan.json"),
-        "the resolved plan must be uploaded for the rollup and for reviewers"
+            && upload.contains("path: |\n            resolved-plan.json\n            gate-input-identities.json\n"),
+        "the resolved plan must be uploaded for the rollup and for reviewers, with its identities beside it"
     );
     // A scoped request binds the plan and policy names to the attempt that
     // planned it; every other event keeps the historical names.
@@ -8987,7 +8906,6 @@ fn the_ci_documentation_states_the_implemented_behavior() {
         ("docs/topics/ci-cd.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
         ("docs/topics/ci-cd.md", "ACCEPTED GAP"),
         ("docs/topics/ci-cd.md", "compile_coverage_from"),
-        ("CLAUDE.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
         ("CLAUDE.md", "Area groups, package identifies"),
         (".claude/skills/rust-devops/ci-cd.md", "ACCEPTED GAP"),
         (".claude/skills/os/ci-evidence.md", "BISCUIT_CI_CONSTRAINTS_DIR"),
@@ -9999,7 +9917,7 @@ fn the_owner_leg_is_one_job_across_macos_linux_and_windows() {
 /// open — and only on Windows, which is where nothing else in this plan had
 /// run until now.
 #[test]
-fn an_archive_consumer_hands_native_programs_native_paths() {
+fn an_archive_consumer_takes_its_workspace_spelling_from_verification() {
     for (header, id) in [("  test:", "gate"), ("  test:", "expected")] {
         let job = job_block("_package-ci.yml", header);
         let job_steps = steps(&job);
@@ -10017,45 +9935,6 @@ fn an_archive_consumer_hands_native_programs_native_paths() {
             );
         }
     }
-    let devops = read("just/devops.just");
-    let verify = devops
-        .split("_ci_build_verify dir artifact environment plan=\"\":")
-        .nth(1)
-        .expect("`_ci_build_verify` exists");
-    // Limit the inspection to the recipe itself: the next recipe's text must
-    // not satisfy an assertion about this one.
-    let verify = verify
-        .split("\n_")
-        .next()
-        .expect("the recipe has a body");
-    let verifier_ran = verify
-        .find("\"${tool}\" \"${verify_args[@]}\"")
-        .expect("`_ci_build_verify` runs the verifier");
-    let output_block = verify
-        .find(">>\"${GITHUB_OUTPUT}\"")
-        .expect("`_ci_build_verify` writes its outputs");
-    let key_helper = verify
-        .find("echo \"key_helper=${tool}\"")
-        .expect("`_ci_build_verify` must report the verified tool as `key_helper`");
-    assert!(
-        verifier_ran < key_helper && key_helper < output_block,
-        "`key_helper` must be reported only after the verifier succeeded, inside the \
-         `$GITHUB_OUTPUT` block"
-    );
-    for normalized in [
-        "dir=\"$(just _native_path '{{ dir }}')\"",
-        "workspace=\"$(just _native_path \"$PWD\")\"",
-    ] {
-        assert!(
-            verify.contains(normalized),
-            "`_ci_build_verify` must normalize its paths: expected `{normalized}`"
-        );
-    }
-    assert!(
-        devops.contains("cygpath -m --"),
-        "`_native_path` answers the drive-qualified, forward-slash spelling — the one \
-         form both MSYS and Win32 accept, and the one with no verbatim prefix"
-    );
 }
 
 /// The Windows consumer finds its verified tools under their own file names.
@@ -10573,13 +10452,11 @@ fn top_level_job_ids(file: &str) -> Vec<String> {
 /// that may widen the repository's committed permissions. `ci-tooling` and
 /// `biscuit-tui-captured-stdout` retired into their owners' package cells and
 /// the advisory `summary` became `ci-reporting`; `build` and `area-drift`
-/// arrived with the single-OS-compile fix; `publish-observations`, which
-/// turns post-merge hosted cell observations into notes, sits outside the
-/// gate's fold; `promote` (R2 path) copies merged pull requests' evidence
-/// into `main` before a post-merge plan, also outside the fold. The nightly
+/// arrived with the single-OS-compile fix; `promote` (R2 path) copies merged pull requests' evidence
+/// into `main` before a post-merge plan, outside the gate's fold. The nightly
 /// `certify-nightly` retired with the CI schedule. The advisory
 /// `post-merge-record` writes a scoped request's run record.
-const TARGET_CI_JOBS: [&str; 13] = [
+const TARGET_CI_JOBS: [&str; 12] = [
     "validation",
     "promote",
     "scope",
@@ -10589,7 +10466,6 @@ const TARGET_CI_JOBS: [&str; 13] = [
     "area-ci",
     "area-drift",
     "permission-scope",
-    "publish-observations",
     "ci-gate",
     "ci-reporting",
     "post-merge-record",
@@ -11430,59 +11306,104 @@ fn named_job(file: &str, id: &str) -> String {
     job_block(file, &format!("  {id}:"))
 }
 
-/// Both scoped modes plan as the `push` event from a zero base, each
-/// environment from its own coverage anchor; a failed anchor read, or any
-/// authority but `r2`, plans every push environment in full through the same
-/// anchored path with a coded reason. No push's own diff and no single base.
+/// Only the stored lists say what a merge owes, so a scoped request under any
+/// authority but `r2` stops before a planner runs, and no route plans the push.
 #[test]
-fn the_scoped_request_plans_from_per_environment_anchors_and_never_a_single_base() {
-    let ci = workflow("ci.yml");
-    let scope = executable_lines(&named_job("ci.yml", "scope"));
-    let branch = scope
-        .find(r#"elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then"#)
-        .expect("the scoped branch");
-    let end = branch
-        + scope[branch..]
-            .find(r#"base="$PR_BASE""#)
-            .expect("the pull-request branch follows the scoped one");
-    let scoped = &scope[branch..end];
-    let mut at = 0;
-    for line in [
-        "planner_event=push",
-        r#"base="0000000000000000000000000000000000000000""#,
-        r#"head="$PUSH_HEAD""#,
-        r#"if [[ "$AUTHORITY" == "r2" ]]; then"#,
-        "if evidence-client anchors read --event push > coverage-anchors.json; then",
-        "scope_args=(--anchors coverage-anchors.json)",
-        "anchors_reason=api-failure",
-        "anchors_reason=policy-uncertified",
-        r#"scope_args=(--full-recovery-anchors "$anchors_reason")"#,
-    ] {
-        let found = scoped[at..]
-            .find(line)
-            .unwrap_or_else(|| panic!("the scoped branch must carry, in order, `{line}`:\n{scoped}"));
-        at += found + line.len();
-    }
+fn a_scoped_request_without_the_bucket_starts_nothing() {
+    let (_, selected, rest) = scope_routes();
+    let refusal = rest
+        .find(r#"if [[ "$AUTHORITY" == "notes" && ( "$MODE" == "push" || "$MODE" == "recheck" ) ]]; then"#)
+        .expect("the refusal");
+    let planner = rest.find(r#"planner="${BISCUIT_CI_PLANNER:-}""#).expect("the planner");
+    assert!(refusal < planner && rest[refusal..planner].contains("exit 1"), "it stops before the planner is even found");
+    assert!(!selected.contains(r#""$MODE" == "push""#) && !selected.contains("recheck"), "no push is planned:\n{selected}");
+}
+
+/// The scope step's two routes (starting stored lists, and selecting from the
+/// checkout), then everything outside both.
+fn scope_routes() -> (String, String, String) {
+    let run = step_script(&scope_step("Choose the tests to start"));
+    let started = run.find("start_stored_lists() {").expect("the stored-list route");
+    let selected = run.find("select_from_checkout() {").expect("the planning route");
+    let end = run.find("\nif [[ \"$AUTHORITY\" == \"r2\" && \"$MODE\"").expect("the choice of route") + 1;
+    (run[started..selected].to_owned(), run[selected..end].to_owned(), run[..started].to_owned() + &run[end..])
+}
+
+/// Under the bucket authority GitHub reads the stored lists and computes no
+/// selection: a planner selection is reachable only for `mode: full` and, on the
+/// Git-note path, for a pull request, and nothing the promotion does plans.
+#[test]
+fn the_bucket_authority_starts_stored_lists_and_selects_nothing() {
+    let (started, selected, rest) = scope_routes();
     assert!(
-        !scoped.contains("git diff") && !scoped.contains("diff_scope.py"),
-        "a scoped plan takes no file list from the push's own diff"
+        rest.contains(
+            "if [[ \"$AUTHORITY\" == \"r2\" && \"$MODE\" != \"full\" ]]; then\n  start_stored_lists\nelse\n  select_from_checkout\nfi"
+        ),
+        "the authority and the mode alone pick the route:\n{rest}"
     );
-    assert!(scope.contains(r#"event_args=(--event "$planner_event")"#));
-    for stale in ["nightly-base", "nightly_base", "nightly-anchors"] {
-        assert!(
-            !executable_lines(&ci).contains(stale),
-            "ci.yml must not call the retired lookup `{stale}`"
-        );
+    for planning in ["\"$planner\" resolve", "\"$planner\" context", "--all)", "cargo metadata", "diff_scope.py"] {
+        assert!(!started.contains(planning) && !rest.contains(planning), "`{planning}` is outside the planning route");
+    }
+    assert!(selected.contains("\"$planner\" resolve") && selected.contains("scope_args=(--all)"));
+    assert!(started.contains("bash scripts/ci/start-list.sh \"${request[@]}\" --repo \"$GITHUB_WORKSPACE\" \"${release_args[@]}\""));
+
+    let script = read("scripts/ci/start-list.sh");
+    let script = executable_lines(&script);
+    for planning in [" select ", " resolve ", " context ", "--all ", "anchors read", "--overlay-failures"] {
+        assert!(!script.contains(planning), "start-list.sh must not run `{planning}`");
+    }
+    let promote = executable_lines(&named_job("ci.yml", "promote"));
+    for planning in ["BISCUIT_CI_PLANNER", "setup-ci-planner", " select ", "plan-generation"] {
+        assert!(!promote.contains(planning), "the promote job plans nothing (`{planning}`)");
     }
 }
 
-/// The evidence verifier runs for every request but a full dispatch. A scoped
-/// request always overlays the verifier's failures and blocking dispositions
-/// (none included): on r2 through the bound `apply --overlay-failures`, on
-/// notes through the note verifier's typed blocking list. A pull request
-/// passes neither.
+/// While the authority is paused nothing vouches for a list or a result, so
+/// every request but a full dispatch stops before a planner runs, and starts
+/// nothing rather than everything.
+#[cfg(unix)]
 #[test]
-fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
+fn a_paused_authority_starts_nothing_but_a_full_dispatch() {
+    let (_, _, rest) = scope_routes();
+    let guard = rest.split("# The planner set up above").next().expect("the guard precedes the planner");
+    for (authority, mode, refused) in [
+        ("paused", "pull_request", true),
+        ("paused", "push", true),
+        ("", "recheck", true),
+        ("unheard-of", "push", true),
+        ("paused", "full", false),
+        ("r2", "push", false),
+        ("notes", "pull_request", false),
+    ] {
+        let output = std::process::Command::new("bash")
+            .args(["-c", guard])
+            .env("AUTHORITY", authority)
+            .env("MODE", mode)
+            .output()
+            .expect("bash runs");
+        assert_eq!(output.status.code(), Some(i32::from(refused)), "{authority:?} {mode}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).contains("no test is started"), refused);
+    }
+}
+
+/// While no client release is pinned, `preflight` builds the client the
+/// package jobs capture with, and only when they capture.
+#[test]
+fn preflight_builds_the_unpinned_client_only_for_jobs_that_record_proof() {
+    let preflight = steps(&named_job("ci.yml", "preflight"));
+    let build = step_named(&preflight, "Build the evidence client for the package jobs").expect("the shared build");
+    assert!(build.contains("uses: ./.github/actions/setup-evidence-client") && build.contains("share: \"true\""));
+    assert_eq!(
+        step_guard(build).expect("a guard"),
+        "needs.scope.outputs.evidence_writes == 'true' && needs.scope.outputs.evidence_proof == 'attempt-proof' && \
+         hashFiles('.github/ci/evidence-client-pin.json') == ''"
+    );
+}
+
+/// The Git-note verifier runs for a pull request and never for a full dispatch.
+/// Its result is overlaid only when it accepted or refused something.
+#[test]
+fn the_evidence_verifier_runs_for_pull_requests_and_skips_full_dispatch() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
         scope.contains(r#"if [[ "$MODE" != "full" ]]; then"#),
@@ -11492,24 +11413,17 @@ fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
         !scope.contains(r#""$EVENT_NAME" != "schedule""#) && !scope.contains("--failure-decision"),
         "no schedule exclusion, and the typed overlay replaced the failure decision"
     );
-    assert!(
-        scope.contains(
-            "overlay=(apply --selection resolved-plan.json --context context.json\n                \
-             --verification evidence-decision.json --scope \"$scope_label\")\n              \
-             if (( scoped )); then\n                overlay+=(--overlay-failures)"
-        ),
-        "on r2 the bound overlay carries the decision's failures for a scoped request alone"
+    assert!(!scope.contains("blocking-evidence"), "no merge asks the note verifier what to run again");
+    assert_eq!(
+        0,
+        scope.matches("--overlay-failures").count(),
+        "a failed cell of a landed list is open and runs again, so no failure is overlaid"
     );
     assert!(
-        scope.contains("if (( scoped )); then\n                notes_blocking=(--blocking-evidence blocking-evidence.json)"),
-        "on notes a scoped request asks the note verifier for the same list"
-    );
-    assert_eq!(1, scope.matches("--overlay-failures").count(), "only the scoped r2 overlay applies failures");
-    assert!(
-        scope.contains(r#"elif [[ "$AUTHORITY" == "r2" ]] || (( ${#notes_blocking[@]} )) || "#)
-            && scope.contains(r#"--accepted-cells accepted-cells.json
-                "${notes_blocking[@]}""#),
-        "an armed overlay always runs, even with nothing accepted"
+        scope.contains(r#"elif [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]]"#)
+            && scope.contains("jq -e 'type == \"array\" and length > 0' evidence-rejections.json")
+            && scope.contains("overlay=(apply --selection resolved-plan.json --accepted-cells accepted-cells.json"),
+        "a verification that saw no evidence leaves the selection as it was"
     );
 }
 
@@ -11549,8 +11463,6 @@ fn no_ci_job_certifies_coverage_from_git_notes() {
     let ci = executable_lines(&workflow("ci.yml"));
     for retired in [
         "certify-nightly",
-        "reuse_validation.py certify",
-        "reuse_validation.py nightly-anchors",
         "nightly-anchors.json",
         "coverage_environments",
     ] {
@@ -11585,9 +11497,9 @@ fn no_ci_job_certifies_coverage_from_git_notes() {
         "no certification or scope job may hold `checks: write`"
     );
     assert_eq!(
-        vec!["publish-observations".to_owned()],
+        Vec::<String>::new(),
         jobs_containing("ci.yml", "contents: write"),
-        "only the Git-note observation publisher may hold `contents: write`"
+        "no ci.yml job may write to the repository"
     );
 }
 
@@ -11989,66 +11901,47 @@ fn every_node_capable_capture_declares_the_workspace_install_directories() {
     );
 }
 
+/// Producers have no planner, so the scope job computes
+/// every recorded identity: from the plan as the evidence overlay left it, and
+/// before the upload that hands both files on. A failure there loses the
+/// observations and never the plan.
 #[test]
-fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
-    let publisher = named_job("ci.yml", "publish-observations");
-    let body = executable_lines(&publisher);
+fn the_scope_job_supplies_every_recorded_gate_input_identity() {
+    let scope = steps(&named_job("ci.yml", "scope"));
+    let position = |name: &str| {
+        scope.iter().position(|step| step_name(step) == name).unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
+    };
+    let write = position("Write the plan's gate-input identities");
+    assert!(position("Choose the tests to start") < write && write < position("Upload the resolved execution plan"));
+    let step = executable_lines(&scope[write]);
     for required in [
-        "always()",
-        "(needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck')",
-        "needs.validation.outputs.authority == 'notes'",
-        "needs.scope.result == 'success'",
-        "needs: [validation, scope, area-ci]",
-        "ref: ${{ needs.scope.outputs.head }}",
-        "scripts/ci/hosted_observations.py publish",
-        r#"--run-id "$GITHUB_RUN_ID""#,
+        "if: steps.activation.outputs.evidence_writes == 'true'",
+        "continue-on-error: true",
+        "hosted_observations.py identities",
+        "--plan resolved-plan.json",
+        "--out gate-input-identities.json",
     ] {
-        assert!(body.contains(required), "publish-observations must carry `{required}`");
+        assert!(step.contains(required), "the identities step must carry `{required}`");
     }
-    assert_eq!(
-        vec![
-            ("contents".to_owned(), "write".to_owned()),
-            ("actions".to_owned(), "read".to_owned()),
-        ],
-        job_permissions(&publisher),
-        "the publisher writes refs (notes) and reads artifacts, nothing else"
-    );
-    assert!(
-        !body.contains("continue-on-error") && !body.contains("|| true"),
-        "a publication that fails must fail the run visibly"
-    );
-    assert!(
-        !body.contains("pull_request") && !body.contains("github.head_ref"),
-        "no pull-request value reaches the job that holds the write token"
-    );
-
-    let gate = executable_lines(&named_job("ci.yml", "ci-gate"));
-    assert!(
-        !gate.contains("publish-observations"),
-        "ci-gate stays a policy-free fold and must not wait on, or fold, the publisher"
-    );
-    let report = executable_lines(&named_job("ci.yml", "ci-reporting"));
-    assert!(
-        !report.contains("publish-observations"),
-        "the advisory report does not wait on the publisher"
-    );
-    assert_eq!(
-        vec!["publish-observations".to_owned()],
-        jobs_containing("ci.yml", "contents: write"),
-        "no other ci.yml job holds a write token"
-    );
+    for (file, plan) in [("_package-ci.yml", "ci-artifacts/ci-resolved-plan"), ("_wsl-ci.yml", "ci-resolved-plan")] {
+        let emit = format!(
+            "hosted_observations.py emit \\\n            --plan {plan}/resolved-plan.json \\\n            --identities {plan}/gate-input-identities.json \\\n"
+        );
+        assert!(executable_lines(&workflow(file)).contains(&emit), "{file}: the recorder reads the scope job's identities");
+    }
 }
 
 /// A run whose publication never happened leaves its finished cells as
 /// artifacts. On the R2 path the next scoped request's protected `promote`
 /// ingests the newest completed runs before it promotes; the scope job
-/// recovers nothing itself, and the Git-note publisher pushes only its own
-/// run's observations. Recovery adds no write credential anywhere.
+/// recovers nothing itself. Recovery adds no write credential anywhere.
 #[test]
 fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_credential() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
-        !scope.contains("hosted_observations.py") && !scope.contains("hosted ingest"),
+        !scope.contains("hosted_observations.py publish")
+            && !scope.contains("hosted_observations.py emit")
+            && !scope.contains("hosted ingest"),
         "the scope job reads evidence and writes nothing, recovered or not"
     );
 
@@ -12063,20 +11956,10 @@ fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_cre
         "promotion recovers a bounded window, validated against the admitted head"
     );
 
-    let publisher = named_job("ci.yml", "publish-observations");
-    let publishing: Vec<String> = steps(&publisher)
-        .into_iter()
-        .filter(|step| step.contains("hosted_observations.py publish"))
-        .collect();
-    assert_eq!(1, publishing.len(), "the Git-note publisher has one publication step");
-    assert!(
-        publishing[0].contains(r#"--run-id "$GITHUB_RUN_ID""#) && !publishing[0].contains("--recent"),
-        "the Git-note publisher publishes this run's observations only"
-    );
     assert_eq!(
-        vec!["publish-observations".to_owned()],
+        Vec::<String>::new(),
         jobs_containing("ci.yml", "contents: write"),
-        "recovery adds no write credential anywhere else"
+        "recovery adds no write credential anywhere"
     );
 }
 
@@ -14063,10 +13946,10 @@ fn the_certify_step_routes_the_clients_exit_and_keeps_its_verdict() {
 }
 
 /// The scoped lane's order inside `ci.yml`: admission reads `main`'s tip, then
-/// `promote` recovers recent runs and promotes merged pull requests' evidence
-/// on both scoped modes, then `scope` reads the push anchors, then it plans.
+/// `promote` recovers recent runs and advances what the landed lists no longer
+/// owe on both scoped modes, then `scope` starts what is still open.
 #[test]
-fn the_scoped_lane_admits_then_promotes_then_reads_anchors_then_plans() {
+fn the_scoped_lane_admits_then_promotes_then_starts_open_work() {
     let validation = named_job("ci.yml", "validation");
     let admit = step_with_id(&steps(&validation), "admit")
         .expect("validation admits the tested head")
@@ -14098,30 +13981,19 @@ fn the_scoped_lane_admits_then_promotes_then_reads_anchors_then_plans() {
         .find(r#"evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" --recent 20"#)
         .expect("bounded recovery of completed runs' artifacts");
     let inbox = promote.find("evidence-client inbox ingest").expect("inbox ingestion");
-    let promotion = promote.find("evidence-client promote").expect("promotion");
+    let promotion = promote
+        .find(r#"evidence-client open-work advance --head "$HEAD" --event push --repo ."#)
+        .expect("promotion of the landed lists");
     assert!(ingest < inbox && inbox < promotion, "recovery, then inbox, then promotion");
-    // Promotion requests the full candidate inventory, apart from the plan.
-    assert!(promote.contains("--plan-out promotion-plan.json"));
 
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(scope.contains("needs: [validation, promote]"), "the plan waits for promotion");
-    let branch = scope
-        .find(r#"elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then"#)
-        .expect("the scoped branch");
-    let anchors = scope
-        .find("evidence-client anchors read --event push > coverage-anchors.json")
-        .expect("the R2 plan reads the push anchors");
-    let context = scope
-        .find(r#""$planner" context --context-out context.json"#)
-        .expect("the scope job builds the planning context");
-    let plan = scope
-        .find(r#""$planner" resolve "${resolve_args[@]}""#)
-        .expect("the scope job plans");
+    let (started, _, _) = scope_routes();
+    let heads = started.find("git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*'").expect("the landed heads");
     assert!(
-        branch < anchors && anchors < context && context < plan,
-        "anchors are read before the planner builds its context and resolves"
+        started.contains(r#"request=(push --head "$PUSH_HEAD")"#) && heads < started.find("start-list.sh").unwrap(),
+        "both scoped modes start main's open entries at the admitted head:\n{started}"
     );
-    assert!(!scope.contains("--event \"$EVENT_NAME\" > coverage-anchors.json"));
 }
 
 /// The post-merge queue: pushes to `main` and the nightly share one group and
@@ -14155,7 +14027,7 @@ fn ci_gate_folds_no_evidence_publication() {
         ["validation", "scope", "preflight", "build", "area-ci", "area-drift", "permission-scope", "release-guard"],
         "ci-gate includes the dedicated Release PR guard"
     );
-    for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release-publication"] {
+    for forbidden in ["promote", "certify", "evidence-client", "release-publication"] {
         assert!(!gate.contains(forbidden), "ci-gate must not reference `{forbidden}`");
     }
 }
@@ -14419,7 +14291,7 @@ fn scope_steps() -> (Vec<String>, usize, usize) {
             .unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
     };
     let activation = position("Decide the evidence generations");
-    let plan = position("Calculate package and area scope");
+    let plan = position("Choose the tests to start");
     (scope, activation, plan)
 }
 
@@ -14441,7 +14313,7 @@ fn the_scope_job_decides_activation_once_before_planning() {
             && run.contains(r#"--authority "$AUTHORITY" "${pin_args[@]}" --github-output "$GITHUB_OUTPUT""#),
         "the decision reads main's pin, never the head's, and publishes step outputs:\n{run}"
     );
-    // Once per job that resolves a plan: `promote` plans before `scope` exists
+    // Once per job that writes or credits: `promote` runs before `scope` exists
     // and makes the same decision itself.
     let reads = |text: &str| text.matches("evidence_client.py activation").count() + text.matches("evidence-client activation").count();
     assert_eq!(1, reads(&executable_lines(&named_job("ci.yml", "scope"))), "the scope job reads the decision once");
@@ -14468,9 +14340,9 @@ fn the_scope_job_decides_activation_once_before_planning() {
     );
 }
 
-/// Generation 13 reaches every planner command (context, resolve, and the
-/// overlay) only through the activation output; otherwise no flag is passed
-/// at all.
+/// Every planner command (context, resolve, and the overlay) is asked for the
+/// one generation `plan-generation.sh` derives from the activation output and
+/// what the installed planner can write.
 #[test]
 fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     let (scope, _, plan) = scope_steps();
@@ -14479,10 +14351,10 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     assert_eq!(
         1,
         calculate.matches("--plan-generation").count(),
-        "the flag is spelled once, in the activation-guarded assignment:\n{calculate}"
+        "the flag is spelled once, in the assignment from the activation:\n{calculate}"
     );
     assert!(calculate.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
+        "plan_generation=\"$(bash scripts/ci/plan-generation.sh \"$planner\" \"${PLAN_GENERATION:-}\")\"\n          generation_args=(--plan-generation \"$plan_generation\")"
     ));
     for reader in [
         r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
@@ -14490,20 +14362,18 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     ] {
         assert!(calculate.contains(reader), "`{reader}` must take the activation's generation");
     }
-    // Context and resolve both read the shared request, so the context the
-    // lookup is keyed on and the selection resolved against it name one
+    // Context and resolve both read the shared request, so they name one
     // generation.
-    for command in [r#""$planner" context --context-out context.json "${request_args[@]}""#, r#"--status-out resolution.json "${request_args[@]}")"#] {
+    for command in [r#""$planner" context --context-out context.json "${request_args[@]}""#, r#""$planner" resolve --context context.json --plan-out resolved-plan.json "${request_args[@]}""#] {
         assert!(calculate.contains(command), "`{command}` must read the shared request");
     }
     assert!(!calculate.contains("local_evidence.py scope-verify"), "the retired receipt check is gone");
 }
 
-/// The promotion plan is resolved before the scope job runs, so `promote`
-/// makes the same activation decision itself and takes the generation only
-/// from it; an empty output plans the previous generation.
+/// `promote` runs before the scope job, so it makes the activation decision
+/// itself, as the scope job does.
 #[test]
-fn the_promotion_plan_takes_its_generation_from_the_activation() {
+fn promotion_decides_the_activation_before_it_advances() {
     let promote = steps(&named_job("ci.yml", "promote"));
     let position = |name: &str| {
         promote
@@ -14512,43 +14382,31 @@ fn the_promotion_plan_takes_its_generation_from_the_activation() {
             .unwrap_or_else(|| panic!("the promote job must have the `{name}` step"))
     };
     let decide = position("Decide the evidence generations");
-    let plan = position("Promote merged pull requests' evidence into main");
-    assert!(decide < plan, "the decision precedes the promotion plan");
+    assert!(decide < position("Record what the landed lists no longer owe"));
     let activation = executable_lines(&promote[decide]);
     assert!(activation.contains("id: activation") && activation.contains("continue-on-error: true"));
     assert!(activation.contains(
         "python3 scripts/ci/evidence_client.py activation \\\n            --authority r2 \"${pin_args[@]}\" --github-output \"$GITHUB_OUTPUT\""
     ));
     assert!(activation.contains("git show 'origin/main:.github/ci/evidence-client-pin.json'"));
-    let promotion = executable_lines(&promote[plan]);
-    assert!(promotion.contains("PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}"));
-    assert_eq!(1, promotion.matches("--plan-generation").count(), "{promotion}");
-    assert!(promotion.contains(
-        "if [[ \"${PLAN_GENERATION:-}\" == \"13\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
-    ));
-    assert!(promotion.contains(r#""$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}""#));
-    assert!(!promotion.contains("affected_scope.py"), "the promotion plan comes from the pinned planner");
-    let setup = position("Set up the pinned CI planner");
-    assert!(setup < plan && promote[setup].contains("uses: ./.github/actions/setup-ci-planner"));
 }
 
-/// A refused activation credits nothing: no verifier runs, and the existing
-/// conservative path (nothing reused, a warning) reports why.
+/// A refused activation credits nothing: no verifier runs on either route, and
+/// the existing conservative path (nothing reused, a warning) reports why.
 #[test]
 fn refused_evidence_credit_runs_no_verifier() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
     let guard = calculate
-        .find("if [[ \"${EVIDENCE_CREDIT:-}\" != \"true\" ]]; then\n              :\n            elif [[ \"$AUTHORITY\" == \"r2\" ]]; then")
-        .expect("the credit refusal is the verifier chain's first branch");
-    for verifier in ["evidence-client verify", "local_evidence.py verify --cells"] {
-        assert!(guard < calculate.find(verifier).unwrap(), "`{verifier}` is behind the credit guard");
-    }
+        .find("if [[ \"${EVIDENCE_CREDIT:-}\" == \"true\" ]]; then")
+        .expect("the note verifier is behind the credit guard");
+    assert!(guard < calculate.find("local_evidence.py verify --cells").unwrap());
     assert!(calculate.contains(r#"evidence_failure="evidence credit refused: ${ACTIVATION_REASON:-activation-unread}""#));
     assert!(calculate.contains("EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}"));
+    assert!(calculate.contains(r#"--credit "${EVIDENCE_CREDIT:-false}""#), "the stored-list route is told the decision");
 }
 
-/// The advisory rides on the r2 verification of a generation 13 plan, is
+/// The advisory rides on the r2 verification of a reporting-generation plan, is
 /// uploaded by its own best-effort step, and the overlay takes the client's
 /// whole decision, which the planner binds to the selection, never a raw
 /// accepted list.
@@ -14556,18 +14414,24 @@ fn refused_evidence_credit_runs_no_verifier() {
 fn the_evidence_advisory_is_a_separate_best_effort_upload() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
-    assert!(calculate.contains(
-        "if jq -e '.schema_version == 13' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
+    let started = read("scripts/ci/start-list.sh");
+    assert!(started.contains(
+        "if jq -e '.schema_version == 15' resolved-plan.json > /dev/null; then\n            advisory_args=(--advisory evidence-advisory.json)"
     ));
     assert!(
-        calculate.contains("--verification evidence-decision.json --scope \"$scope_label\")")
-            && !calculate.contains("jq '.accepted'")
+        started.contains("--verification evidence-decision.json \\\n                --scope \"prs/${pull_request}\"")
+            && !started.contains("jq '.accepted'")
             && !calculate.contains("dispatch-acceptances"),
         "the overlay takes the client's bound decision, never the raw accepted list"
     );
     assert!(calculate.contains(r#"echo "advisory_unavailable=${advisory_unavailable}""#));
-    for code in ["authority-${AUTHORITY}", "full-run", "credit-refused", "plan-generation-", "verifier-failed"] {
-        assert!(calculate.contains(&format!("advisory_unavailable=\"{code}")), "the scope job names `{code}`");
+    for (text, codes) in [
+        (&calculate, &["authority-${AUTHORITY}", "full-run"][..]),
+        (&started, &["open-work", "credit-refused", "plan-generation-", "verifier-failed", "advisory-unwritten"]),
+    ] {
+        for code in codes {
+            assert!(text.contains(&format!("advisory_unavailable=\"{code}")), "the scope job names `{code}`");
+        }
     }
     let upload = scope
         .iter()
@@ -14583,6 +14447,59 @@ fn the_evidence_advisory_is_a_separate_best_effort_upload() {
         assert!(upload.contains(setting), "the advisory upload must set `{setting}`:\n{upload}");
     }
     assert!(!upload.contains("        if:"), "the upload runs whenever the scope step did");
+}
+
+/// The comparison of candidate selections is advisory by construction: it
+/// describes a plan that is already published, can fail without failing the
+/// scope job, and has one reader, which no job waits for.
+#[test]
+fn candidate_selections_are_described_after_the_plan_and_read_only_by_the_report() {
+    let (scope, _, _) = scope_steps();
+    let position = |name: &str| {
+        scope.iter().position(|step| step_name(step) == name).unwrap_or_else(|| panic!("the scope job has `{name}`"))
+    };
+    let (describe, upload) = (position("Describe the candidate selections"), position("Upload the candidate selections"));
+    assert!(position("Upload the resolved execution plan") < describe && describe < upload);
+    for at in [describe, upload] {
+        assert!(scope[at].contains("\n        continue-on-error: true\n"), "{}", scope[at]);
+        assert_eq!(step_guard(&scope[at]).as_deref(), Some("github.event_name == 'pull_request'"));
+        assert!(!scope[at].contains("\n        id:"), "no output can carry it to another step or job:\n{}", scope[at]);
+    }
+    assert!(scope[describe].contains("\n        timeout-minutes: 4\n"), "{}", scope[describe]);
+    let run = executable_lines(&scope[describe]);
+    assert!(run.contains("select --candidate-out candidate-selection.json --candidate-plan resolved-plan.json"), "{run}");
+    for kept in ["GITHUB_OUTPUT", "GITHUB_ENV", "secrets.", "--plan-out"] {
+        assert!(!run.contains(kept), "the step must not use `{kept}`:\n{run}");
+    }
+    // The report names these to its reader: `the_named_artifact_is_the_one_the_workflow_uploads` in `repo-deps`.
+    for setting in ["name: ci-candidate-selection", "path: candidate-selection.json", "if-no-files-found: ignore", "retention-days: 3"] {
+        assert!(scope[upload].contains(setting), "the upload sets `{setting}`:\n{}", scope[upload]);
+    }
+
+    let report = named_job("ci.yml", "ci-reporting");
+    assert!(report.contains("\n    continue-on-error: true\n"), "the report cannot fail the run");
+    let report_steps = steps(&report);
+    let named = |name: &str| report_steps.iter().find(|step| step_name(step) == name).expect(name).clone();
+    let download = named("Download the candidate selections");
+    assert!(download.contains("continue-on-error: true") && download.contains("name: ci-candidate-selection"));
+    let render = named("Render the run report");
+    assert!(render.contains("--candidate-selection ci-artifacts/ci-candidate-selection/candidate-selection.json"), "{render}");
+    assert!(render.contains(r#"--plan-sha256 "$plan_sha256""#) && render.contains(r#""${candidates[@]}""#), "{render}");
+
+    let gate = executable_lines(&named_job("ci.yml", "ci-gate"));
+    assert!(!gate.contains("ci-reporting") && !gate.contains("candidate"), "the merge gate knows nothing of it:\n{gate}");
+    let all: Vec<(String, String)> = fs::read_dir(repo_root().join(".github/workflows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".yml"))
+        .flat_map(|file| jobs(&workflow(&file)).into_iter().map(|job| (file.clone(), executable_lines(&job))).collect::<Vec<_>>())
+        .collect();
+    let readers: Vec<String> = all
+        .iter()
+        .filter(|(_, job)| job.contains("candidate-selection"))
+        .map(|(file, job)| format!("{file} {}", job_id(job)))
+        .collect();
+    assert_eq!(readers, ["ci.yml scope", "ci.yml ci-reporting"]);
 }
 
 /// `evidence-proof` flows from the scope job's activation output through every
@@ -15114,7 +15031,7 @@ fn the_scope_job_marks_a_run_whose_writes_were_withheld_before_its_plan() {
 }
 
 /// The trusted writers in `ci.yml` (promotion with its recovery and inbox
-/// ingestion, and the Git-note publisher) write only when their decision
+/// ingestion) write only when their decision
 /// permits writes; an empty output from a failed decision writes nothing.
 #[test]
 fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
@@ -15126,7 +15043,7 @@ fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
     let writers = [
         "Recover earlier runs' unpublished evidence",
         "Ingest inbox evidence before promotion",
-        "Promote merged pull requests' evidence into main",
+        "Record what the landed lists no longer owe",
     ];
     for writer in writers {
         let at = promote.iter().position(|step| step_name(step) == writer).unwrap_or_else(|| panic!("promotion has `{writer}`"));
@@ -15154,14 +15071,6 @@ fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
         .into_iter()
         .collect();
         assert!(guard.evaluate(&permitted).truthy(), "`{writer}` still writes when permitted");
-    }
-    let publisher = steps(&named_job("ci.yml", "publish-observations"));
-    let publish = step_named(&publisher, "Publish this run's observations").expect("the Git-note publisher");
-    let guard = step_if_guard(publish);
-    for (output, permitted) in activation_write_outputs() {
-        let facts: BTreeMap<String, GuardValue> =
-            [("needs.scope.outputs.evidence_writes".to_owned(), output.clone())].into_iter().collect();
-        assert_eq!(guard.evaluate(&facts).truthy(), permitted, "the publisher follows the decision ({output:?})");
     }
 }
 
@@ -15939,16 +15848,11 @@ fn every_planner_run_installs_a_trusted_planner_or_uses_the_launcher() {
                 );
             } else if executable.contains("uses: ./.github/actions/setup-ci-planner") {
                 // The job's own checkout is `main`: the protected release job
-                // checks out the default branch, and `promote` runs only on the
-                // scoped modes, whose admitted head is `main`'s tip.
+                // checks out the default branch.
                 match (file.as_str(), id.as_str()) {
                     ("release-publication.yml", "publish") => assert!(
                         executable.contains("ref: ${{ github.event.repository.default_branch }}"),
                         "the release job installs the planner from its default-branch checkout"
-                    ),
-                    ("ci.yml", "promote") => assert!(
-                        job_condition(&job).contains("needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck'"),
-                        "promote installs from its checkout only on the modes that admit main's tip"
                     ),
                     _ => panic!(
                         "{file} `{id}` installs the planner from its own checkout; install it from a \
@@ -15977,7 +15881,6 @@ fn every_planner_run_installs_a_trusted_planner_or_uses_the_launcher() {
         [
             "area-drift.yml:sniff-area-drift",
             "ci.yml:area-drift",
-            "ci.yml:promote",
             "ci.yml:scope",
             "evidence-client-bootstrap.yml:verify",
             "release-publication.yml:publish",
@@ -16008,34 +15911,17 @@ fn no_native_windows_job_installs_the_prebuilt_planner() {
             );
         }
     }
-    assert_eq!(installs, 3, "the scope, promote, and release jobs install the pinned planner");
+    assert_eq!(installs, 2, "the scope and release jobs install the pinned planner");
     let action = read(".github/actions/setup-ci-planner/action.yml");
     assert!(!action.contains("windows-latest"), "the setup action declares no Windows asset");
 }
 
-/// The trusted run's selection handoff leaves only a `push` run on r2 whose
-/// writes are allowed: a re-check, a pull request, and a full dispatch upload
-/// no `ci-pristine-selection-` artifact.
+/// A commit's list is stored by the machine that pushed it, so no run hands a
+/// selection of its own to ingestion.
 #[test]
-fn the_scope_job_hands_over_its_pristine_selection_only_on_push() {
-    let calculate = executable_lines(&scope_step("Calculate package and area scope"));
-    let handoff = calculate.find("pristine_selection=true").expect("the handoff decision");
-    let guard = calculate[..handoff].rfind("\n          if ").expect("the handoff is guarded");
-    assert_eq!(
-        calculate[guard..].lines().nth(1).map(str::trim),
-        Some(
-            r#"if [[ "$MODE" == "push" && "$AUTHORITY" == "r2" && "${EVIDENCE_WRITES:-}" == "true" && -s selection-claim.json ]]; then"#
-        ),
-        "only a push on r2 with writes hands over its selection"
-    );
-    assert_eq!(1, calculate.matches("pristine_selection=true").count());
-    let upload = scope_step("Upload the pristine selection");
-    assert_eq!(step_condition(&upload), "steps.scope.outputs.pristine_selection == 'true'");
-    assert!(upload.contains("name: ci-pristine-selection-${{ github.run_attempt }}"));
-    assert!(upload.contains("continue-on-error: true"), "a failed handoff never fails the plan");
+fn no_run_hands_over_a_selection_of_its_own() {
     for file in workflow_files() {
-        let uploads = executable_lines(&workflow(&file)).matches("name: ci-pristine-selection-").count();
-        assert_eq!(uploads, usize::from(file == "ci.yml"), "{file}: the scope job is the one uploader");
+        assert!(!executable_lines(&workflow(&file)).contains("name: ci-pristine-selection-"), "{file} uploads a selection");
     }
 }
 

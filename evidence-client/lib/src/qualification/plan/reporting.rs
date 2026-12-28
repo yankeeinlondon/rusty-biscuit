@@ -1,4 +1,4 @@
-//! The reporting arrays of versions 11 and 13 (and historical 9): the pre-reuse requirements
+//! The reporting arrays of versions 11, 13, and 15 (and historical 9): the pre-reuse requirements
 //! across the reporting view and the selected fresh-output guards.
 //!
 //! `scripts/ci/schema.py::validate_resolved_plan` owns the whole contract
@@ -15,12 +15,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{PlannedCell, problem, required_string, string, strings};
+use super::{PlannedCell, problem, read_filter, required_string, string, strings};
 use crate::canonical::{Json, Object, Problem, canonical, child_pointer, identity, index_pointer};
-use crate::contracts::{ENVIRONMENTS, GATES};
+use crate::contracts::{ENVIRONMENTS, FilterKind, GATES, TestFilter};
 use crate::keys::CellKey;
 
-/// `schema.REPORTING_PLAN_FIELDS`: required in versions 13, 11, and 9, absent in every other.
+/// `schema.REPORTING_PLAN_FIELDS`: required in versions 9, 11, 13, and 15, absent in every other.
 pub const REPORTING_FIELDS: &[&str] = &["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// `schema.BUILD_GATES`.
@@ -44,6 +44,8 @@ const COVERAGE_FIELDS: Fields = &[
     ("gap", true),
     ("profile", false),
     ("test_filter", false),
+    ("filter_kind", false),
+    ("selectors", false),
     ("backends", false),
     ("dependents", false),
     ("companions_only", false),
@@ -121,7 +123,7 @@ pub struct Coverage {
     pub companions: Vec<String>,
     pub gap: Option<CoverageGap>,
     pub profile: Option<String>,
-    pub test_filter: Option<String>,
+    pub test_filter: Option<TestFilter>,
     pub backends: Option<Vec<String>>,
     pub dependents: Option<Vec<String>>,
     pub companions_only: bool,
@@ -185,7 +187,7 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer("", name),
-                &format!("a version {generation} plan cannot carry it; only versions 9, 11, and 13 define it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9, 11, 13, and 15 define it"),
             );
         }
     }
@@ -194,7 +196,7 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer(&index_pointer("/packages", index), "reporting_only"),
-                &format!("a version {generation} plan cannot carry it; only versions 9, 11, and 13 define it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9, 11, 13, and 15 define it"),
             );
         }
     }
@@ -335,7 +337,7 @@ fn required_array<'a>(root: &'a Object, name: &str, problems: &mut Vec<Problem>)
     let at = child_pointer("", name);
     match root.get(name) {
         None => {
-            problem(problems, &at, "is required in a version 9, 11, or 13 plan; an empty list states none");
+            problem(problems, &at, "is required in a version 9, 11, 13, or 15 plan; an empty list states none");
             None
         }
         Some(value) => match value.as_array() {
@@ -537,18 +539,18 @@ fn read_coverage(
             present
         })
     });
-    let test_filter = optional(object, pointer, "test_filter", problems, |value, at, problems| {
-        if gate != "L1" {
-            problem(problems, at, "only an L1 row narrows its tests");
+    let test_filter = read_filter(object, pointer, problems);
+    if let Some(Some(filter)) = &test_filter {
+        let at = child_pointer(pointer, "test_filter");
+        match filter.kind {
+            FilterKind::TestInput if gate != "L1" => problem(problems, &at, "only an L1 row runs the tests that read a file"),
+            FilterKind::TestCode if !TEST_GATES.contains(&gate) => problem(problems, &at, "only an L1, L2 or browser row narrows its tests"),
+            _ => {}
         }
-        string(value, at, problems).filter(|filter| {
-            let present = !filter.trim().is_empty();
-            if !present {
-                problem(problems, at, "must be a non-empty filterset");
-            }
-            present
-        })
-    });
+        if filter.expression.trim().is_empty() {
+            problem(problems, &at, "must be a non-empty filterset");
+        }
+    }
     let backends = optional(object, pointer, "backends", problems, sorted_strings);
     let dependents = optional(object, pointer, "dependents", problems, sorted_strings);
     let companions_only = match object.get("companions_only") {

@@ -10,6 +10,7 @@
 //! See `evidence-client/docs/overview.md` for the module map and the order in
 //! which the operations become available.
 
+pub mod actions_api;
 pub mod activation;
 pub mod anchors;
 pub mod canonical;
@@ -27,6 +28,7 @@ pub mod inbox_transport;
 pub mod inspection;
 pub mod keys;
 pub mod migration;
+pub mod open_work;
 pub mod operator;
 pub mod pending;
 pub mod plan_contract;
@@ -37,7 +39,6 @@ pub mod qualification;
 pub mod recording;
 pub mod release;
 pub mod retention;
-pub mod reuse;
 pub mod run_records;
 pub mod storage;
 

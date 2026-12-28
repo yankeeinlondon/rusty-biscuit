@@ -4,9 +4,10 @@
 //! wrappers over the library's release API. The document shapes and exit
 //! codes are in `evidence-client/docs/release.md`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use clap::{Args, Subcommand, ValueEnum};
 use evidence_client::contracts::Document;
@@ -15,11 +16,15 @@ use evidence_client::release::comparison::{
     Comparison, ComparisonEvent, ComparisonRequest, ComparisonServices, GitFetch, TokioPause, compare,
 };
 use evidence_client::keys::Keys;
+use evidence_client::plan_contract::PolicyDate;
+use evidence_client::plan_contract::transport::CommitPlan;
+use evidence_client::plan_publication::publish_commit_plan;
 use evidence_client::release::{
     DistributionProof, PreparedPublication, ProofState, PublicationRecord, ReadinessReport, RecordedState,
     Reconciliation, ReleaseCellState, ReleaseProposal, ReleaseRequest,
 };
-use evidence_client::{EvidenceError, RepositoryContext};
+use evidence_client::storage::plans::get_commit_plan;
+use evidence_client::{Clock, EvidenceError, RepositoryContext, SystemClock};
 use renderable::tree::{ColumnAlign, RenderNode};
 
 use crate::forge::GitHubForge;
@@ -148,6 +153,22 @@ pub enum PlanCommand {
         #[command(flatten)]
         output: OutputArgs,
     },
+    /// Store the one list of tests of the commit it plans, with this
+    /// machine's writer key. A different list for the same commit is refused.
+    Publish {
+        file: PathBuf,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Write the list of tests stored for a commit to a file.
+    Fetch {
+        #[arg(long, value_name = "SHA")]
+        commit: String,
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
     /// Collect every shared selection for a planning context into the
     /// lookup snapshot file `ci-planner resolve --candidates` reads.
     Candidates(crate::plan_candidates::CandidatesArgs),
@@ -261,6 +282,8 @@ pub fn release(command: &ReleaseCommand) -> ExitCode {
 pub fn plan(command: &PlanCommand) -> ExitCode {
     let (file, output) = match command {
         PlanCommand::Put { file, output } => (file, output),
+        PlanCommand::Publish { file, output } => return publish_plan(file, output),
+        PlanCommand::Fetch { commit, out, output } => return fetch_plan(commit, out, output),
         PlanCommand::Candidates(args) => return crate::plan_candidates::candidates(args),
     };
     run(output, async {
@@ -273,6 +296,39 @@ pub fn plan(command: &PlanCommand) -> ExitCode {
         let data = serde_json::json!({"sha256": sha256, "bytes": bytes.len(), "key": key.0});
         let prose = vec![paragraph(vec![strong("Stored plan "), RenderNode::text(format!("{} ({} bytes)", key.0, bytes.len()))])];
         Ok((Rendered { data, prose }, 0))
+    })
+}
+
+fn list_output(record: &CommitPlan, action: &str, detail: String) -> Rendered {
+    let data = serde_json::json!({"commit": record.head.0, "sha256": record.plan_sha256, "recorded_at": record.recorded_at});
+    Rendered { data, prose: vec![paragraph(vec![strong(action), RenderNode::text(detail)])] }
+}
+
+fn publish_plan(file: &Path, output: &OutputArgs) -> ExitCode {
+    run(output, async {
+        let bytes = read(file)?;
+        crate::support::refuse_paused("plan publish").await?;
+        let today = PolicyDate::parse(&crate::support::today()).expect("today is a date");
+        let now = SystemClock.now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let keys = Keys::new(&RepositoryContext::rusty_biscuit());
+        let record = publish_commit_plan(&crate::support::writer_store()?, &keys, &bytes, today, now).await?;
+        let detail = format!("the list of commit {}", record.head.0);
+        Ok((list_output(&record, "Stored ", detail), 0))
+    })
+}
+
+fn fetch_plan(commit: &str, out: &Path, output: &OutputArgs) -> ExitCode {
+    run(output, async {
+        let keys = Keys::new(&RepositoryContext::rusty_biscuit());
+        let found = get_commit_plan(&store()?, &keys, &ObjectId(commit.to_owned())).await?;
+        let Some((record, bytes)) = found else {
+            return Err(EvidenceError::Missing(format!(
+                "list of tests for commit {commit}: nothing can be started without one; check out {commit} and run `just store-list`, then run this workflow again"
+            )));
+        };
+        std::fs::write(out, bytes).map_err(|error| EvidenceError::Unavailable(format!("writing {}: {error}", out.display())))?;
+        let detail = format!("the list of commit {commit} to {}", out.display());
+        Ok((list_output(&record, "Wrote ", detail), 0))
     })
 }
 

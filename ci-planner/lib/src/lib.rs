@@ -21,10 +21,12 @@
 //! | [`maintenance`] | maintenance-script registrations: exact triggers, gates, environments, cases, bound inputs |
 //! | [`selection`] | `calculate_scope`: cells, scheduling, post-merge anchors, release readiness, build records |
 //! | [`apply`] | applying verified evidence and blocking dispositions to a carried plan |
+//! | [`start`] | the part of stored lists one event starts: a pull request's own systems, or what `main` still owes |
 //! | [`decisions`] | validated selections and verifier decisions bound to them |
 //! | [`context`] | planning contexts: the lookup key, the implementation and policy digests, approval state, selection claims |
 //! | [`adapter`] | the context, resolve, and bound-apply steps a workflow runs as separate commands |
 //! | [`admission`] | lookup admission of published and open-submission selections, named misses, [`resolve_selection`] |
+//! | [`notes`] | `notes-helper`: gate-input identities for the Git-note scripts |
 //! | [`tables`] | the reference's module constants and suite registry |
 //! | [`projection`] | rows, preflight, owner matrix, slices, job estimate, the legacy scope document |
 
@@ -40,10 +42,12 @@ pub mod error;
 pub mod host;
 pub mod inputs;
 pub mod maintenance;
+pub mod notes;
 pub mod policy;
 pub mod projection;
 pub mod request;
 pub mod selection;
+pub mod start;
 pub mod tables;
 
 pub use admission::{Admission, Miss, Resolution, admit, resolve_selection};

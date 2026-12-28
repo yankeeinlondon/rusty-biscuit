@@ -37,18 +37,22 @@ let request = RecordingRequest {
     scope,             // main, a pull request, or a branch
     source,            // the source repository, ref, head, and tree
     plan,              // the plan the run executed
-    collection,        // the producer's bytes, unchanged
+    collection,        // the producer's bytes
     run_root,          // absolute; relative report paths resolve against it
 };
 let recorded = recording::record(&request, &git, &NativeFiles, &pending).await?;
 println!("tests: {:?}, bundle {}", recorded.test, recorded.bundle.id());
+for cell in &recorded.outside_plan {
+    eprintln!("not recorded: {cell:?}");
+}
 ```
 
 Recording does this, in order, and stages nothing until every step passes:
 
 1. Checks the request: the collection is valid, its head and tree are the
-   source's, every cell it names is in the plan, the run root is absolute,
-   and a branch scope is the digest of the source branch.
+   source's, the run root is absolute, and a branch scope is the digest of
+   the source branch. Results of cells the plan does not hold are then
+   [left out](#results-outside-the-plan).
 2. Works out each cell's input keys with the same function the reader uses to
    look evidence up, so a recording is always stored where a later lookup
    probes. A cell gets one record under its exact tree and, when its gate
@@ -64,11 +68,43 @@ root and may not leave it; an absolute path for this host is read as is; an
 absolute path native to another operating system (for example `C:\...` on
 Linux) is never translated and is recorded as unavailable.
 
+### Results outside the plan
+
+A run can produce results its plan never asked for. Every macOS push does:
+the pre-push hook's archive-path guard stages results of a package named
+`archive-portability`, which no plan holds. Such a result does not fail the
+recording, and it is not stored:
+
+- The plan is what says which inputs a result proves (a closure, or a test
+  filter), and those inputs are its storage key. Without a planned cell there
+  is no truthful key, and recording never invents one.
+- The bundle's collection is written again without those observations, in
+  canonical JSON; the others keep their bytes and IDs. No record, index, or
+  report of a left-out result exists anywhere, so it can never satisfy a
+  cell, now or under a later plan. When every result is planned, the
+  collection is stored exactly as the producer wrote it.
+- `Recorded::outside_plan` (and `Finished::outside_plan` of a
+  [capture](cli.md#capture-begin-and-capture-finish)) names each left-out
+  cell, sorted. The CLI prints them on stderr and as `outside_plan` in its
+  JSON line.
+
+For example, a push that ran `sniff/macos-latest/L1` under a plan holding
+only that cell stores one record and reports
+`archive-portability/macos-latest/L1`, `…/L2`, and `…/browser`.
+
+A result of a *planned* cell gets no such leniency: a test filter the plan
+does not name, or a planned cell the capture session did not bind, still
+refuses the whole recording. A run whose every result is outside the plan
+stages a bundle with no targets, and storing it is refused
+because it holds nothing.
+
 ### Test outcome and publication outcome are separate
 
 A run's **test outcome** (`Passed`, `Failed`, or `Incomplete`) is fixed when
 it is recorded. Publishing is a second, advisory step whose result never
-changes the test outcome:
+changes the test outcome. It describes the whole run, results
+[outside the plan](#results-outside-the-plan) included, so a failure there
+is still a failed run:
 
 ```rust,ignore
 let outcome = recording::publish(&client, &recorded).await;
@@ -80,12 +116,15 @@ let outcome = recording::publish(&client, &recorded).await;
 So a passing run on a host that cannot reach the bucket is still a passing
 run; its evidence waits on disk.
 
-Hosts and rigs hold no bucket writer. When the authority is `r2`, the
-pre-push hook and `publish-receipt` publish a bundle by **submitting** it
-to the public Git inbox, and protected ingestion appends it later (see
-[inbox.md](inbox.md)). A submission that fails to push leaves the bundle
-pending and is reported as local only, never as published; see
-[a failed push and its retry](inbox.md#a-failed-push-and-its-retry).
+When the authority is `r2`, `publish-receipt` stores the bundle **directly**
+in the bucket with this machine's [writer key](#the-writer-key-of-a-host), so
+its results can be read as soon as the command ends. A machine without the
+key, or a write that fails, leaves the bundle pending and is reported as
+local only, never as published. Retry it with
+`evidence-client publish-bundle --bundle <id>`.
+
+The pre-push hook stores its bundle the same way. There a failed write is not
+advisory: the push is refused, and the bundle waits for the same retry command.
 
 ## From a staged hook run to a collection
 
@@ -257,9 +296,10 @@ hook are the producers that use this today (see [hosted.md](hosted.md) and
 
 ### Local commands
 
-A host that runs a lint or check inside a capture session records it with
-`capture::local_command`. The observation's run is the capture session
-itself, never a CI workflow run:
+A developer's machine can prove a lint, so CI need not run Clippy again. A host
+that runs a lint or check inside a capture session records it with
+`capture::local_command`. The observation's run is the capture session itself,
+never a CI workflow run:
 
 ```text
 run = { workflow: "local:capture", run_id: <session ID>, attempt: 1 }
@@ -284,12 +324,45 @@ let request = FinishRequest { commands: vec![local.capture], /* ... */ };
 ```
 
 The status must record `success` or `failure`; a pass needs the completion
-record. The observation cites the public projections of both under the
+record. Record a failed lint too: it stops an older pass from being used. The observation cites the public projections of both under the
 hosted artifact names (`status-{package}-{gate}-{environment}/status.json`,
 `completion-{package}-{gate}-{environment}/completion.json`), so several
 commands of one capture never collide in the run root. A `CommandCapture`
 whose `build` is set is proved with that build instead of the run's test
 build, which is how one capture holds both its test and its lint proofs.
+
+**Each system lints for itself.** Bind the lint or check cell of this host's own
+environment. A macOS lint proves `alpha/macos-latest/lint` and nothing on
+Linux. WSL2 has no lint or check cell, because Linux's answers for it.
+
+**A lint whose checks did not all pass.** A lint cell can carry *companion
+suites*, such as a frontend's own linter. `completion.py --command-only` lists
+only the ones that passed here, and CI then runs just the others.
+
+**Where the hook puts them.** The [evidence authority](cutover.md) decides:
+
+| Authority | What the pre-push hook records | Where |
+| --- | --- | --- |
+| `notes` | lints | the commit's Git note, beside any test results |
+| `r2`, proofs enabled | lints and checks | the bundle it stores |
+| `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is stored, and it credits no cell |
+
+**A lint without a test.** A command observation needs no test receipt. The
+hook records what the run staged:
+
+| The run staged | What is recorded |
+| --- | --- |
+| tests and a lint | both together |
+| a lint alone, because prior evidence covers every test | the lint: a version-4 note with an empty `observations` list, or a bundle with an empty collection |
+| tests the recorder refuses, and a lint | the lint, as above; the hook reports that the tests are not recorded |
+| tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is stored |
+| the results of a lint cell's maintenance check, and no lint | nothing |
+
+No row invents a test result. A receipt without a cell is invalid, so a run
+without tests writes no receipt at all. A host without `cargo-nextest` can
+record a lint, but not a nextest result, whose proof names the version. To
+record the lint of a run again without its tests, call `capture::finish` a
+second time on the same session with `collection: None`.
 
 `capture::local_companions` turns the companion results a run wrote
 (`companion_suites.py --out`) into one `CompanionOutcome` per planned suite
@@ -369,10 +442,25 @@ groups, and its proof stays valid because it names the original group.
 Compaction keeps a retained retry's predecessor in every group that holds
 it, with its attachments and proof.
 
-The rig leg of `just cross-check` is the producer that does this. A hook run
-binds no predecessors, and a command observation retries only within its
-own run (a hosted re-run attempt), so `finish` refuses a command retry of
-anything outside its own capture.
+The rig leg of `just cross-check` and the pre-push hook do this. The hook
+names no predecessor itself: the review's decision lists the results that still
+block a cell, and `recording::recorded_failure_chain` returns the one that
+failed at this same commit, with its chain. It returns `None` for a failure of an
+earlier commit, which ancestry already orders. `RetryChain::link_collection` and
+`RetryChain::link_command` then write the link into what the run recorded.
+
+**Lints and checks** retry the same way. A record keeps their results by run, and
+a `retry_of` link resolves anywhere in the record, so the retry's record holds
+the earlier run beside the new one:
+
+```text
+alpha/macos-latest/lint
+  run capture-1:  c1 (fail)
+  run capture-2:  c2 (pass, retry_of c1)   -> the lint has passed
+```
+
+`finish` refuses a lint or check whose `retry_of` names a result that is neither
+of its own run nor the predecessor of a carried chain of the same cell.
 
 ## Capturing a run
 
@@ -416,6 +504,7 @@ let session = capture::begin(&BeginRequest {
     checkout: snapshot_dir,           // absolute top level of the checkout the run reads
     isolation: Isolation::PrivateSnapshot,
     predecessors: Vec::new(),         // observation IDs this attempt retries
+    native_environment: None,         // where the run executes, when not the cells' environment
     filters: BTreeMap::new(),         // each narrowed cell's test filter; absent: the whole tier
     features: None,                   // Cargo feature arguments overriding the plan's
     outputs: vec!["target".into()],   // where ignored build output is expected
@@ -443,6 +532,36 @@ filters: BTreeMap::from([(beta_l1, "test(=reads_the_fixture)".to_owned())]),
 Binding `alpha_l1` to that filter as well, or leaving `beta_l1` out, makes
 the run smoke with `filter-mismatch` naming that cell, and its proof states
 what ran, so the verifier refuses it with `execution-filter`.
+
+The caller gives only the filter's text. Why the tests were selected (the
+filter's kind) is read from the plan, so a producer cannot record the wrong
+reason.
+
+#### Running another environment's cell
+
+A result is recorded under the environment it ran on. Usually that is the
+cell's own. The exception is a plan of version 10 to 13, whose one Linux cell
+narrowed to the tests that read a changed file may run on any host. A
+macOS host that does so names the planned cell and says where it is:
+
+```rust,ignore
+cells: vec![alpha_l1_on_ubuntu],                  // the planned cell the result may satisfy
+native_environment: Some("macos-latest".into()),  // --native-environment macos-latest
+```
+
+The session and the record then say `alpha/macos-latest/L1` with the filter,
+which is what happened. A later lookup for `alpha/ubuntu-latest/L1` finds that
+record, because such a plan looks a `test-input` filter up in all four
+environments.
+
+`begin` refuses the request, and writes nothing, when the result could satisfy
+nothing or would be mistaken for something else:
+
+| The planned cell | Why it is refused |
+| --- | --- |
+| is a whole tier, narrowed to changed test code, or in a plan of version 14 or later | only its own environment can prove it |
+| also carries maintenance checks | those prove only the environment they ran in |
+| has a counterpart: the plan already has this package and gate on the named environment | that cell decides what a run here is; bind it instead |
 
 `begin` writes nothing until the request is valid. It refuses (as
 `InvalidInput`, exit 2 on the command line) a cell the plan does not hold,
@@ -574,7 +693,8 @@ or a tree the session did not bind, a test observation that retries an
 observation neither of this run nor named in `predecessors`, a carried
 retry chain it did not bind (see
 [Recording a retry of an earlier run](#recording-a-retry-of-an-earlier-run)),
-and a command observation that retries one outside its own run. It runs
+and a command observation that retries one neither of its own run nor of a
+carried chain. It runs
 the after check, then copies each report, expected listing, completion
 record, companion report, and command status or completion the run cites
 from the run root into `members/` in staging. The copy is read back and
@@ -619,8 +739,8 @@ any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
 completed with every after check passing and every observation proved, so
 an attempt with any `finished.unproved` line is never reported reusable. Its
-staged record carries no proof for that observation, which a version-11 or
-version-13 plan leaves unproved (`execution-unproved`): a run whose listing step failed
+staged record carries no proof for that observation, which a reporting
+plan (version 11, 13, or 15) leaves unproved (`execution-unproved`): a run whose listing step failed
 never earns reuse, however its checkout was isolated.
 
 ### Observing the execution
@@ -809,10 +929,12 @@ Variables come first. Each family is all four values or none:
 
 Empty variables are unset. A partially populated family, two populated
 families, or an invalid value produces an error naming the field.
-Protected commands require the complete writer family.
+Protected commands (promotion, retention, releases, ingestion) require the
+complete writer family and never read a file.
 
 Without variables, the host file
-`<home>/.rusty-biscuit/evidence-client/config.json` is read:
+`<home>/.rusty-biscuit/evidence-client/config.json` is read, and without that
+one the host's [writer key](#the-writer-key-of-a-host):
 
 ```json
 {
@@ -826,7 +948,7 @@ Without variables, the host file
 }
 ```
 
-Host files require `access: read-only`. The endpoint must be `https://` with
+`config.json` requires `access: read-only`. The endpoint must be `https://` with
 an optional port and no path. No file and no variables is no configuration
 (`Ok(None)`), not an error.
 
@@ -846,6 +968,27 @@ The file holds a secret, so it is refused unless only its owner can read it:
 An insecure file is an `InvalidInput` error saying what is wrong with it
 (for example its mode) without quoting any of its contents. A configuration's
 `Debug` output redacts the secret.
+
+### The writer key of a host
+
+A machine that stores its own results or lists of tests holds the bucket's
+writer key in `<home>/.rusty-biscuit/evidence-client/writer.env`: the four
+`EVIDENCE_R2_*` variables above as `NAME=value` lines, each once. Blank lines
+and lines starting with `#` are ignored. This is the file
+`evidence-client operator provision apply` writes, so adding the key to a
+machine is a copy:
+
+```sh
+cd ~/.rusty-biscuit/evidence-client
+cp operations/secrets/writer.env writer.env                       # the machine that provisioned
+scp writer.env build-linux:.rusty-biscuit/evidence-client/writer.env   # another machine
+ssh build-linux chmod 600 .rusty-biscuit/evidence-client/writer.env
+```
+
+It is protected by the same rules as `config.json`. `config::direct_writer`
+finds the key: the writer variables, else this file. Only direct writes use
+it (`publish-receipt`, `publish-bundle`, `plan publish`, and `open-work start-at`). When it is
+missing, the error names the file, the variables, and where to copy it from.
 
 ## Planned
 

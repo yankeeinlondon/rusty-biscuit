@@ -31,16 +31,11 @@ fn publishing(fixture: Evidence) -> Evidence {
     fixture
 }
 
-/// The review compared HEAD with `base`, and its selection went nowhere: the
-/// fixture's remote is not this repository, so the planning context is
-/// anonymous, and no scope note is written.
+/// The review compared HEAD with `base` and wrote no scope note.
 #[track_caller]
 fn assert_reviewed_against(run: &Run, fixture: &Evidence, base: git2::Oid) {
     let head = short(fixture.head());
     run.assert_says(&format!("Comparison base for {head}: {}", short(base)));
-    run.assert_says(&format!(
-        "No selection is submitted for {head}: its planning context is unpublishable (anonymous)."
-    ));
     fixture.assert_no_scope_note();
 }
 
@@ -149,6 +144,18 @@ fn printed_path(run: &Run, prefix: &str) -> PathBuf {
 //   real evidence helpers ([`Evidence::record_evidence`]), which
 //   `seeded_evidence_is_what_a_hook_push_records` pins to a hook push.
 
+/// [`relabel`]ed `plan`, with its lint cells given to `environment`: a host
+/// runs only the lints its plan gives it.
+fn with_own_lints(plan: &str, environment: &str) -> String {
+    let mut plan: Value = serde_json::from_str(&relabel(plan)).unwrap();
+    for cell in plan["cells"].as_array_mut().unwrap() {
+        if cell["gate"] == "lint" {
+            cell["environment"] = json!(environment);
+        }
+    }
+    plan.to_string()
+}
+
 /// `plan` with `package`'s L1 cell on `environment` as the hook's overlay
 /// leaves a cell that verified prior evidence covers: reused from the
 /// passing local evidence of `commit`, with its build pruned.
@@ -205,6 +212,7 @@ fn as_the_recipe_reads(plan: &Value, package: &str, environment: &str) -> Value 
         "commit": cell["evidence"]["evidence"]["commit"],
         "build": cell["build"],
         "test_filter": cell["test_filter"],
+        "filter_kind": cell["filter_kind"],
     })
 }
 
@@ -232,9 +240,10 @@ fn the_real_recipe_stages_the_modeled_outcome_of_a_fed_plan(
             .unwrap()
             .join("just/ci-local.just"),
     );
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    ));
+    let plan = with_own_lints(
+        include_str!("../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"),
+        fixture.environment,
+    );
     fixture.recipe_just(alpha, beta);
     fixture.add_stub("python3", fixture.interpreter_stub(&[]));
 
@@ -273,9 +282,10 @@ fn the_real_recipe_skips_a_cell_its_plan_reuses() {
     );
     let commit = "5f36f201bf45384d2889e34be0c22ce91b8fdc6a";
     let plan = reused(
-        &relabel(include_str!(
-            "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-        )),
+        &with_own_lints(
+            include_str!("../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"),
+            fixture.environment,
+        ),
         "alpha",
         fixture.environment,
         commit,
@@ -476,6 +486,33 @@ fn a_docs_only_follow_up_skips_the_cells_prior_evidence_covers() {
     run.assert_says("Running pre-push validation from the reviewed plan");
     run.assert_says(&format!("gate-inputs-changed: beta/{}/L1", fixture.environment));
     assert_reuses_alpha_from(&fixture, head_a);
+}
+
+/// The review narrows a package whose only change is test code, and states
+/// each package's refined inputs, as the plan CI calculates for the same
+/// commits does.
+#[test]
+fn a_review_narrows_a_test_only_change_as_ci_does() {
+    let fixture = Evidence::new();
+    fixture.follow_up("pkg/beta/tests/extra.rs", "#[test]\nfn extra() {\n    assert!(true);\n}\n");
+    fixture.capture_gate();
+
+    let run = fixture.push_feature(Some("strict"));
+
+    run.assert_exit(0);
+    let fed = fixture.fed_plan();
+    let l1 = |package: &str| {
+        let cells = fed["cells"].as_array().unwrap();
+        cells.iter().find(|cell| cell["package"] == package && cell["gate"] == "L1").unwrap_or_else(|| panic!("{fed:#}"))
+    };
+    let narrowed = l1("beta");
+    assert_eq!(narrowed["filter_kind"], json!("test-code"), "{narrowed:#}");
+    // The fixture's `src/lib.rs` is not Rust, so the search is not complete.
+    assert_eq!(narrowed["selectors"], json!([{"binary_id": "beta::extra", "match": "binary"}]), "{narrowed:#}");
+    assert!(l1("alpha").get("test_filter").is_none(), "alpha changed its source");
+    for package in fed["packages"].as_array().unwrap() {
+        assert!(package["input_exclusions"].is_array(), "{package:#}");
+    }
 }
 
 /// The plan the gates were fed reuses alpha's L1 cell from `commit`'s
@@ -1265,19 +1302,7 @@ fn a_branch_creating_push_records_the_remote_main_tip_and_says_so() {
     run.assert_says("provisional: no open pull request");
     run.assert_says("a pull request opened against main before main advances will run this plan");
     assert_reviewed_against(&run, &fixture, fixture.main);
-    // The selection is decided before the gates run, whatever they then do.
-    let scope = run
-        .stderr
-        .find("No selection is submitted for")
-        .expect("the selection's fate is told");
-    let validation = run
-        .stderr
-        .find(&format!("Published 1 {} cell(s)", fixture.environment))
-        .expect("validation published");
-    assert!(
-        scope < validation,
-        "the selection was decided after the validation receipt:\n{run}"
-    );
+    run.assert_says(&format!("Published 1 {} cell(s)", fixture.environment));
 }
 
 /// A dirty checkout is planned from its committed tree, in a temporary
@@ -1324,8 +1349,6 @@ fn a_committed_change_masked_by_an_unstaged_revert_is_still_reviewed() {
     run.assert_says(fixture.environment);
     run.assert_says(PROHIBITION_REASON);
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
-    // Constraints are decided before the selection's fate.
-    run.assert_silent_on("No selection is submitted");
     fixture.assert_no_scope_note();
     run.assert_says("temporary worktree");
     fixture.assert_no_leftover_worktree();
@@ -1786,7 +1809,6 @@ fn a_termination_during_the_review_removes_its_temporary_worktree() {
         process_gone(planner_pid)
     });
     fixture.assert_no_leftover_worktree();
-    run.assert_silent_on("No selection is submitted");
     fixture.assert_no_scope_note();
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
 }

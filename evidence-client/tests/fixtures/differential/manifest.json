@@ -23,64 +23,6 @@
   },
   "generator": "evidence-client/tests/fixtures/differential/capture.py",
   "main_tip": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
-  "merges": [
-    {
-      "before": "c26823f69310efb3ef13ad6d9ffa92da6dda7e2f",
-      "head": "3e2b57cab6c8a92ee41fff33afd8950597fab274",
-      "head_tree": "238a6dc16eefd5f2243d32dd32a5cd56a32336d8",
-      "merge": "0a20877cc2167088a63d108a74cc61215df9ced9",
-      "number": 148,
-      "tree": "238a6dc16eefd5f2243d32dd32a5cd56a32336d8"
-    },
-    {
-      "before": "0a20877cc2167088a63d108a74cc61215df9ced9",
-      "head": "8428f83ff93c02bdc79c9f7452e67183b85b88d4",
-      "head_tree": "fa13d4298c72f81f03c0848b5370bc371fa335e7",
-      "merge": "4a63603c712c8a889153848f87d7e0ca90c6a8ee",
-      "number": 149,
-      "tree": "fa13d4298c72f81f03c0848b5370bc371fa335e7"
-    },
-    {
-      "before": "4a63603c712c8a889153848f87d7e0ca90c6a8ee",
-      "head": "74af5da596572a96a5c83ceab7b6d14f0d965b6c",
-      "head_tree": "cfbd0e0bb99845094ef53711b71e51927202fc86",
-      "merge": "54b52594210688fa8f4789e97fab54ba428b4896",
-      "number": 150,
-      "tree": "cfbd0e0bb99845094ef53711b71e51927202fc86"
-    },
-    {
-      "before": "54b52594210688fa8f4789e97fab54ba428b4896",
-      "head": "9fb0034b7f03868169d1fe1524f2344f313fbe34",
-      "head_tree": "94237f49633998e0da4a90ea24b7acf3672fd8ba",
-      "merge": "54f1569d99b54b00acaf4a3a845e0b0ed3733b37",
-      "number": 151,
-      "tree": "94237f49633998e0da4a90ea24b7acf3672fd8ba"
-    },
-    {
-      "before": "a816f14473c1a63737c79aeaf414222bb0a83706",
-      "head": "a3643f022f304b89379f4ca83e2f7da461b1f285",
-      "head_tree": "6c1ee06e7aee363481f0b1b9e0a208ae6f0fc12a",
-      "merge": "8d7d5608479b0977d71071799abb0b720e3d4b98",
-      "number": 146,
-      "tree": "6c1ee06e7aee363481f0b1b9e0a208ae6f0fc12a"
-    },
-    {
-      "before": "8d7d5608479b0977d71071799abb0b720e3d4b98",
-      "head": "c058043a4cde21db7a82d34a2c455c3b386e1f77",
-      "head_tree": "50a0ebf086a66a522fd057afab27b905809a31c7",
-      "merge": "c26823f69310efb3ef13ad6d9ffa92da6dda7e2f",
-      "number": 147,
-      "tree": "50a0ebf086a66a522fd057afab27b905809a31c7"
-    },
-    {
-      "before": "54f1569d99b54b00acaf4a3a845e0b0ed3733b37",
-      "head": "dccf382b704a7ca3386ab933f1d03cd1c3f5f62c",
-      "head_tree": "5dc14f624fa4951d54672f3cd35d7649e6598981",
-      "merge": "ffd10072203630f0e68f5b9e809dffc78be5c55e",
-      "number": 152,
-      "tree": "5dc14f624fa4951d54672f3cd35d7649e6598981"
-    }
-  ],
   "note_tips": {
     "refs/notes/ci-local/macos-latest": "98c62c132505c92cae169d8f9e5779affc20ccff",
     "refs/notes/ci-local/windows-latest": "eb0e1f042ddd1220302fc9824cb6782e845c3514",

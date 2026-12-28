@@ -131,7 +131,7 @@ mod selections {
 
     #[test]
     fn an_unreadable_generation_is_refused_before_any_field() {
-        let text = String::from_utf8(DARKMATTER.to_vec()).unwrap().replace("\"schema_version\":10", "\"schema_version\":14");
+        let text = String::from_utf8(DARKMATTER.to_vec()).unwrap().replace("\"schema_version\":10", "\"schema_version\":16");
         assert!(refusal(validate_selection(text.as_bytes(), today())).contains("schema-version"));
     }
 
@@ -284,7 +284,7 @@ mod binding {
     #[test]
     fn decisions_transplanted_to_another_selection_are_refused() {
         let darkmatter = selection(DARKMATTER);
-        let other = selection(include_bytes!("../../../tests/fixtures/reference/cases/push-darkmatter-proven/plan.json"));
+        let other = selection(include_bytes!("../../../tests/fixtures/reference/cases/pr-docs-hook/plan.json"));
         let decisions = verify_selection(&darkmatter, &context(), &accepting(&[])).unwrap();
         let message = refusal(apply_evidence(&other, &context(), &decisions, today()));
         assert!(message.contains("verified against selection 9adaefaf"), "{message}");

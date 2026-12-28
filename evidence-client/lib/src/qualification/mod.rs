@@ -4,8 +4,8 @@
 //! [`decide`] is the storage-independent entry point: given a
 //! [`VerificationRequest`], the candidate documents a caller found, Git, and
 //! report availability, it returns exactly one [`CellDecision`] per
-//! requested cell. `EvidenceClient::evaluate` finds the candidates with R2
-//! point lookups and calls it. See `evidence-client/docs/qualification.md`.
+//! requested cell. `EvidenceClient::evaluate` finds the candidates in R2
+//! and calls it. See `evidence-client/docs/qualification.md`.
 
 mod advisory;
 mod commands;
@@ -21,9 +21,8 @@ mod resolve;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::canonical::python::repr_string;
-use crate::canonical::{Json, JsonString, Object};
-use crate::contracts::{CommandGroup, ExecutionMode};
+use crate::canonical::{Json, Object};
+use crate::contracts::{CommandGroup, CommandRecord, ExecutionMode, spell};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
@@ -37,10 +36,12 @@ pub use decision::{
 };
 pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, VerifiedInbox, persist_inbox};
 
+pub(crate) use lineage::with_retry_of;
 pub use lineage::{merge_observations, retry_predecessor};
 pub(crate) use lineage::HostedRun;
 pub use lookup::{FRESHNESS_ROUNDS, ObservedCells, RetainedRecord, VerifiedBytes, evaluate_sources, input_descriptors};
 pub(crate) use lookup::{evaluate, observe};
+use execution::ARCHIVE_PATH_GUARD;
 pub(crate) use execution::feature_list;
 pub use maintenance::{MAINTENANCE_IDENTITY_DOMAIN, maintenance_gate_identity};
 pub use plan::{
@@ -225,6 +226,9 @@ pub struct CellDecision {
     pub reasons: Vec<String>,
     /// For an accepted cell, the entry `verify_cells` returns (for a check
     /// covered by its L1, `ci_planner::selection::cells::check_evidence`'s entry).
+    /// For a missing lint cell whose Clippy is proved, the entry of that
+    /// partial credit: its `outcome` is [`COMMAND_PASS`] and
+    /// `remaining_companions` names what the cell still executes.
     pub evidence: Option<Object>,
     /// For a cell evidence requires to execute, why.
     pub blocker: Option<String>,
@@ -451,9 +455,9 @@ pub async fn decide(
 /// Rust under [`CommandPolicy::Scheduling`]: a direct, fully proven command
 /// pass is accepted; a check falls back to its package's passing, per-cell,
 /// whole-tier L1 on the same environment only when that L1 compiled
-/// natively and no direct check failure or conflict survives; a check that
-/// compiles dependents and any cell owing the `archive-path-guard`
-/// companion always execute. Every reporting requirement no dispatch cell
+/// natively and no direct check failure or conflict survives, and never for
+/// a check that compiles dependents. A plan marks a cell it always executes
+/// not reusable. Every reporting requirement no dispatch cell
 /// covers is decided too, and reported only in
 /// [`VerificationResult::outcomes`].
 ///
@@ -534,7 +538,7 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
         .cells()
         .iter()
         .map(|cell| match commands.decided.get(cell) {
-            Some(command) => command_decision(request, cell, &resolution, command, commands),
+            Some(command) => command_decision(request.plan(), cell, &resolution, command, commands),
             None => decision(request, cell, &resolution),
         })
         .collect();
@@ -545,23 +549,13 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
     let mut blocking_evidence = resolution.blocking_evidence;
     for (cell, command) in &commands.decided {
         rejections.extend(command.reasons.iter().filter(|reason| !rejections.contains(reason)).cloned().collect::<Vec<_>>());
-        if command.failed || command.conflict {
-            let (kind, reason) = if command.conflict {
-                conflicts.insert(cell.clone());
-                (BlockingKind::Conflict, "passing and failing command results for its inputs that nothing orders")
-            } else {
-                failures.insert(cell.clone());
-                (BlockingKind::Failure, "a qualifying command failure that no passing retry supersedes")
+        if let Some((kind, reason)) = command_blocker(command) {
+            match kind {
+                BlockingKind::Conflict => conflicts.insert(cell.clone()),
+                BlockingKind::Failure => failures.insert(cell.clone()),
             };
             blocked.insert(cell.clone(), reason.to_owned());
-            // A survivor without a locator names no source, so it is not cited.
-            let references = command.survivors.iter().filter_map(|identifier| {
-                commands.candidates.locators.get(identifier).map(|(source, _)| EvidenceReference {
-                    identifier: identifier.clone(),
-                    source: source.clone(),
-                })
-            });
-            match BlockingEvidence::new(kind, reason.to_owned(), references) {
+            match blocking_command(command, commands.candidates) {
                 Some(evidence) => blocking_evidence.insert(cell.clone(), evidence),
                 None => blocking_evidence.remove(cell),
             };
@@ -660,28 +654,95 @@ fn owes_archive_path_guard(planned: &PlannedCell) -> bool {
     planned.companions.iter().any(|companion| companion.name == ARCHIVE_PATH_GUARD)
 }
 
-/// The companion that scans every eligible Rust file for baked-in archive paths.
-const ARCHIVE_PATH_GUARD: &str = "archive-path-guard";
+/// Why `command` requires its cell to execute, when it does.
+fn command_blocker(command: &CommandDecision) -> Option<(BlockingKind, &'static str)> {
+    if command.conflict {
+        Some((BlockingKind::Conflict, "passing and failing command results for its inputs that nothing orders"))
+    } else {
+        command.failed.then_some((BlockingKind::Failure, "a qualifying command failure that no passing retry supersedes"))
+    }
+}
+
+/// [`command_blocker`] with the evidence it rests on. A survivor without a
+/// locator names no source, so it is not cited.
+fn blocking_command(command: &CommandDecision, candidates: &CommandCandidates) -> Option<BlockingEvidence> {
+    let (kind, reason) = command_blocker(command)?;
+    let references = command.survivors.iter().filter_map(|identifier| {
+        candidates
+            .locators
+            .get(identifier)
+            .map(|(source, _)| EvidenceReference { identifier: identifier.clone(), source: source.clone() })
+    });
+    BlockingEvidence::new(kind, reason.to_owned(), references)
+}
+
+/// The `outcome` of a lint credit that leaves companion suites to execute.
+/// It is not `pass`, so a reader that knows only whole-cell evidence runs the
+/// cell in full.
+pub const COMMAND_PASS: &str = "command-pass";
+
+/// One lint cell of `plan` at `head`, decided from `records`: the command
+/// records a caller read, each with the locator it was read from. This is the
+/// decision [`decide_with`] makes for a reporting plan's lint cell, with the
+/// evidence that blocks the cell when some does, for a caller whose evidence
+/// is Git notes.
+///
+/// # Errors
+///
+/// `InvalidInput` when `cell` is not a lint cell of `plan`, a record is not
+/// a valid group, or `head` is not a commit `git` holds.
+pub async fn decide_lint(
+    plan: &Plan,
+    head: &ObjectId,
+    cell: &CellKey,
+    records: &[(CommandRecord, String)],
+    git: &dyn GitObjects,
+) -> Result<(CellDecision, Option<BlockingEvidence>), EvidenceError> {
+    if cell.gate != "lint" {
+        return Err(EvidenceError::InvalidInput(format!("{} is not a lint cell", label(cell))));
+    }
+    let mut candidates = CommandCandidates::default();
+    let groups = candidates.groups.entry(cell.clone()).or_default();
+    for (record, locator) in records {
+        let observation = &record.observation;
+        let group = CommandGroup::new(vec![observation.clone()]).map_err(|error| error.into_input_error("a command record"))?;
+        if groups.contains(&group) {
+            continue;
+        }
+        groups.push(group);
+        let id = observation.id().to_owned();
+        let member = |reference: &str| record.members.get(reference).map(|text| text.clone().into_bytes());
+        let body = observation.body();
+        candidates.artifacts.insert(id.clone(), CommandArtifacts {
+            status: member(&body.status.reference),
+            completion: body.completion.as_ref().and_then(|completion| member(&completion.reference)),
+            proof: Some(record.proof.clone()),
+            supplemental: record.members.iter().map(|(name, text)| (name.clone(), text.clone().into_bytes())).collect(),
+        });
+        candidates.locators.insert(id, (locator.clone(), None));
+    }
+    let command =
+        resolve_command_proofs(plan, head, cell, &candidates.groups[cell], &candidates.artifacts, git, CommandPolicy::Scheduling)
+            .await?;
+    let tree = git.commit_tree(head).await?;
+    let commands = Commands { decided: BTreeMap::new(), candidates: &candidates, tree };
+    let blocking = blocking_command(&command, &candidates);
+    Ok((command_decision(plan, cell, &Resolution::default(), &command, &commands), blocking))
+}
 
 /// A reporting plan's lint or check cell, decided from its direct command
 /// resolution and, for a check, its L1.
 fn command_decision(
-    request: &VerificationRequest,
+    plan: &Plan,
     cell: &CellKey,
     resolution: &Resolution,
     command: &CommandDecision,
     commands: &Commands<'_>,
 ) -> CellDecision {
-    let planned = request.plan().cell(cell).expect("a request names only plan cells");
+    let planned = plan.cell(cell).expect("a request names only plan cells");
     let label = label(cell);
     let mut reasons = command.reasons.clone();
-    let blocker = (command.failed || command.conflict).then(|| {
-        if command.conflict {
-            "passing and failing command results for its inputs that nothing orders".to_owned()
-        } else {
-            "a qualifying command failure that no passing retry supersedes".to_owned()
-        }
-    });
+    let blocker = command_blocker(command).map(|(_, reason)| reason.to_owned());
     let candidates: Vec<String> = commands
         .candidates
         .groups
@@ -695,7 +756,7 @@ fn command_decision(
         let state = if blocker.is_some() { CellState::Rejected } else { CellState::Missing };
         CellDecision { cell: cell.clone(), state, reasons, evidence: None, blocker, candidates: candidates.clone() }
     };
-    if owes_archive_path_guard(planned) {
+    if cell.gate == "check" && owes_archive_path_guard(planned) {
         return refuse(
             reasons,
             Some(format!(
@@ -704,7 +765,7 @@ fn command_decision(
             blocker,
         );
     }
-    if cell.gate == "check" && !planned.dependents.is_empty() {
+    if cell.gate == "check" && !planned.dependents.is_empty() && !planned.reusable {
         return refuse(
             reasons,
             Some(format!(
@@ -717,9 +778,30 @@ fn command_decision(
     if blocker.is_some() {
         return refuse(reasons, None, blocker);
     }
+    if cell.gate == "lint" && planned.companions_only && (!planned.reusable || !command.remaining_companions.is_empty()) {
+        return refuse(
+            reasons,
+            Some(format!(
+                "not-reusable: {label} runs only its companion suites, and no recorded run proves them all; it executes"
+            )),
+            None,
+        );
+    }
     if command.state == CellState::Accepted
         && let Some(observation) = &command.observation
     {
+        if !command.remaining_companions.is_empty() {
+            let names = &command.remaining_companions;
+            reasons.push(format!(
+                "partial-lint: {label}'s Clippy is proved, and it still executes companion suite(s) {}, which its evidence does not prove",
+                names.join(", ")
+            ));
+            let mut evidence = command_evidence(cell, observation, commands);
+            evidence
+                .insert("outcome", COMMAND_PASS)
+                .insert("remaining_companions", Json::Array(names.iter().map(|name| Json::string(name)).collect()));
+            return CellDecision { cell: cell.clone(), state: CellState::Missing, reasons, evidence: Some(evidence), blocker: None, candidates };
+        }
         return CellDecision {
             cell: cell.clone(),
             state: CellState::Accepted,
@@ -732,8 +814,15 @@ fn command_decision(
     if cell.gate == "lint" {
         return refuse(reasons, Some(format!("missing-receipt: {label} has no qualifying passing command evidence")), None);
     }
+    if !planned.dependents.is_empty() {
+        reasons.push(format!(
+            "check-not-covered: {label} also compiles unchanged dependent(s) {}, which no L1 builds",
+            planned.dependents.join(", ")
+        ));
+        return refuse(reasons, None, None);
+    }
     let l1 = CellKey { gate: "L1".to_owned(), ..cell.clone() };
-    if let Some(reason) = companion_only_l1(request.plan(), &l1, &label) {
+    if let Some(reason) = companion_only_l1(plan, &l1, &label) {
         reasons.push(reason);
         return refuse(reasons, None, None);
     }
@@ -960,15 +1049,19 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
         };
     };
     // `ci_planner::selection::cells::cell_evidence`: a narrowed cell and its evidence name
-    // the same tests on the exact tree; whole-tier evidence never stands in
-    // for a narrowed cell, nor narrowed evidence for a whole tier.
+    // the same tests, on the exact tree where the plan's generation requires
+    // it; whole-tier evidence never stands in for a narrowed cell, nor
+    // narrowed evidence for a whole tier.
     match (&planned.test_filter, &accepted.test_filter) {
-        (Some(wanted), found) if found.as_ref() != Some(wanted) || accepted.origin != "local" => {
+        (Some(wanted), found)
+            if found.as_ref() != Some(wanted)
+                || (accepted.origin != "local" && !planned.selected_tests_qualify_by_inputs()) =>
+        {
             return refuse(
                 format!(
                     "narrowed-mismatch: {label} is narrowed to {}, and evidence of another \
                      selection does not stand in for it",
-                    repr_string(&JsonString::from(wanted.as_str()))
+                    spell(Some(wanted))
                 ),
                 CellState::Rejected,
             );

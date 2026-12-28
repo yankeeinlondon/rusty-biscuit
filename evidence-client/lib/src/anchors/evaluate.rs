@@ -51,6 +51,7 @@ use crate::contracts::{
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
+use crate::plan_contract::fields::OPEN_WORK_REASON;
 use crate::plan_contract::coverage::{ComponentDigests, entry_components, proven_components, read_component_coverage};
 use crate::hosted::{self, ArtifactFacts, IngestFailure, RunArtifacts, RunFacts, status_artifact};
 use crate::keys::{CellKey, Scope};
@@ -289,7 +290,7 @@ fn producer_status(bytes: &[u8], source: &str, cell: &CellKey) -> Result<Produce
     if package != cell.package || job != cell.gate {
         return Err(format!("{source}: names {package} {job}, not the cell {}/{}", cell.package, cell.gate));
     }
-    if cell.gate != "lint" && text(object, "", "environment")? != cell.environment {
+    if text(object, "", "environment")? != cell.environment {
         return Err(format!("{source}: /environment: is not {}", cell.environment));
     }
     let build = match object.get("build") {
@@ -941,6 +942,12 @@ impl EvidenceClient {
                 )]);
             }
         };
+        if row.get("reason").and_then(Json::as_str) == Some(OPEN_WORK_REASON) {
+            return blocked(vec![located(
+                environment,
+                format_args!("the plan started only what main still owed; that is no whole-environment proof of its head"),
+            )]);
+        }
         let row = match read_row(row, environment) {
             Ok(row) => row,
             Err(reason) => return blocked(vec![reason]),

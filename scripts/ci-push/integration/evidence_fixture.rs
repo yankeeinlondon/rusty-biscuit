@@ -490,10 +490,11 @@ impl Evidence {
 
     fn assemble(root: TempDir, repo: PathBuf, origin: PathBuf, main: git2::Oid, python: PathBuf) -> Self {
         let environment = host_environment();
-        let tools = Fixture::new(&["just", "gh", "sniff", "cargo"], json!({}));
+        let tools = Fixture::new(&["just", "gh", "sniff", "cargo", "ci-planner"], json!({}));
         let mut behaviors = Map::new();
         behaviors.insert("just".into(), json!({ "exit": 0 }));
         behaviors.insert("gh".into(), json!({ "stdout": "[]" }));
+        behaviors.insert("ci-planner".into(), json!({ "notes_helper": true, "exit": 99 }));
         behaviors.insert(
             "sniff".into(),
             json!({ "stdout": sniff_os_json(environment) }),
@@ -777,6 +778,8 @@ impl Evidence {
             .env("BISCUIT_CI_EVIDENCE_DIR", &self.evidence)
             .env("BISCUIT_CI_CONSTRAINTS_DIR", &self.constraints)
             .env("BISCUIT_CI_TARGET_DIR", self.root().join("target"))
+            // The planner `local_evidence.py` asks for gate-input identities.
+            .env("BISCUIT_CI_PLANNER", self.tools.tool("ci-planner"))
             .env(RECIPE_PLANNER_LOG, self.recipe_planner_log_path());
         command
     }
@@ -989,7 +992,7 @@ impl Evidence {
         // test has no built `ci-planner`, so the stand-in logs the call,
         // refuses anything but the projection of a fed plan, and projects
         // with a `ci-push-test-tool` copy that links the planner library.
-        self.add_stub("ci-planner", json!({ "project_plan": true }));
+        self.set_tool("ci-planner", json!({ "project_plan": true, "notes_helper": true }));
         let planner = self.tools.tool("ci-planner");
         write(
             &harness,
@@ -1497,6 +1500,32 @@ impl ci_planner::host::Tools for MetadataTools {
 
     fn run(&self, root: &Path, program: &str, args: &[String]) -> Result<ci_planner::host::Output, ci_planner::PlanError> {
         repo_deps::ci_push::HookTools.run(root, program, args)
+    }
+
+    fn refined_inputs(
+        &self,
+        root: &Path,
+        commit: &str,
+        package: &str,
+        input_paths: &[String],
+    ) -> Result<Option<evidence_client::git_inputs::routes::Refinement>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.refined_inputs(root, commit, package, input_paths)
+    }
+
+    fn source_tree(
+        &self,
+        root: &Path,
+        revision: ci_planner::host::Revision<'_>,
+    ) -> Result<Option<ci_planner::host::SourceTree>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.source_tree(root, revision)
+    }
+
+    fn files(
+        &self,
+        root: &Path,
+        revision: ci_planner::host::Revision<'_>,
+    ) -> Result<Option<evidence_client::git_inputs::routes::GitTreeView<'static>>, ci_planner::PlanError> {
+        repo_deps::ci_push::HookTools.files(root, revision)
     }
 
     /// The fixture environment `ci-push` runs in: only its home is set.

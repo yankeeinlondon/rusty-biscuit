@@ -15,11 +15,14 @@
 //! 1. validate the mode, the selection, and the complete update list;
 //! 2. review every context of every branch update ([`review`]), each planned
 //!    in process by `ci_planner` ([`PushSession::select_scope`]);
-//! 3. submit HEAD's pristine selection to the evidence inbox (advisory);
+//! 3. under `r2`, store the one list of tests of every pushed commit that has
+//!    none yet; a list that cannot be stored blocks the push;
 //! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`: a run of
 //!    the reviewed plan in a private worktree of HEAD, bound by a capture
-//!    before launch ([`capture`]), and any other run as smoke in the checkout;
-//! 5. decide and publish the validation receipt ([`evidence`]).
+//!    before launch ([`capture`]), and any other run as smoke in the checkout.
+//!    A list this host has nothing left to run of starts no gate;
+//! 5. decide and publish the validation receipt ([`evidence`]); under `r2`,
+//!    results that cannot be stored block the push.
 //!
 //! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
 //! before the review, and decides how steps 2, 3, and 5 reuse and publish
@@ -27,8 +30,11 @@
 //! or through the in-process evidence client (`r2`). The activation read
 //! with it from the same main commit selects the plan generation and the
 //! cell-record generation, and refuses credit and new writes when main's pin
-//! enables generations this build does not write. Only `r2` submits a
-//! selection.
+//! enables generations this build does not write.
+//!
+//! Under `r2` a pushed commit has one list of tests, the same for every
+//! system. The first push of the commit computes it for all of them and every
+//! later reader, this hook included, reads the stored one ([`review`]).
 
 mod bucket;
 mod capture;
@@ -40,6 +46,7 @@ pub mod git;
 mod host;
 mod json;
 mod mode;
+mod open_entries;
 mod planner;
 pub mod process;
 pub mod python;
@@ -52,6 +59,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
+use evidence_client::keys::Scope;
 use evidence_client::recording::capture::{CheckoutInspector, HostFacts};
 use gix::ObjectId;
 
@@ -61,11 +69,12 @@ pub use documents::{
     parse_constraint_plan, parse_constraint_record, parse_pull_requests, parse_resolved_plan,
 };
 pub use bucket::{Authority, EvidenceStore};
-pub use evidence::{SelectionPublication, SelectionSubmission, Validation, ci_environment, short};
+pub use evidence::{Validation, ci_environment, short};
 pub use host::HostServices;
 pub use mode::{ModeError, ModeSetting, PushMode, SelectionError, parse_selection};
+pub use open_entries::{OpenEntriesRequest, run_open_entries};
 pub use planner::HookTools;
-pub use review::{ContextReview, ReviewStatus, TreeSource};
+pub use review::{CommitList, ContextReview, ReviewStatus, TreeSource};
 pub use updates::{InputError, RefUpdate, SkipReason, TriggerEvent, parse_updates};
 
 use git::{GitError, HeadIdentity, RemoteTipError};
@@ -192,16 +201,11 @@ pub trait PushSession {
         &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
         store: &EvidenceStore, request: &evidence_client::VerificationRequest,
     ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError>;
-    /// Submit one validated staged proof bundle through the push's remote.
-    fn submit_evidence(
-        &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
-        bundle: &evidence_client::pending::PendingBundle,
-    ) -> Result<String, evidence_client::EvidenceError>;
-    /// Submit a selection-only inbox submission through the push's remote;
-    /// returns its `ref@commit`.
-    fn submit_selection(
-        &mut self, runtime: &tokio::runtime::Runtime, remote: &str, submission: &SelectionSubmission,
-    ) -> Result<String, evidence_client::EvidenceError>;
+    /// The bucket under this host's writer key
+    /// (`evidence_client::config::direct_writer`), where a push stores its
+    /// lists and results. Called at most once per push that succeeds, inside
+    /// the runtime the store's calls run on.
+    fn evidence_writer(&mut self) -> Result<std::sync::Arc<dyn evidence_client::ObjectStore>, evidence_client::EvidenceError>;
     /// The developer checkout's committed objects, which evidence is
     /// evaluated and recorded against.
     fn evidence_git(&mut self) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError>;
@@ -317,7 +321,7 @@ impl fmt::Display for WithholdReason {
                 "the local run wrote no plan, so what it ran cannot be tied to the outgoing tree"
             }
             WithholdReason::EmptyManifest => {
-                "the run staged no L1/L2 report and no maintenance check result: every recordable cell was already covered by prior evidence, or none was planned for this host"
+                "the run staged no test report, maintenance check result, lint, or check to record: prior evidence already covered every such cell, or none was planned for this host"
             }
             WithholdReason::Incomplete => {
                 "a process outside the gates still held their output when they ended, so the run is not known to be complete"
@@ -360,24 +364,32 @@ pub enum BlockReason {
     Constraint { update: String, refusals: Vec<String> },
     /// The hook or a gate was interrupted; nothing is published.
     Interrupted { exit_code: u8 },
+    /// The list of tests of a pushed commit, or the results of the run,
+    /// could not be stored. Exit status 1.
+    NotStored { problem: String },
     /// `strict` and a gate failed with an ordinary status.
     GateFailed { exit_code: u8 },
+    /// A run of main's open entries was refused, failed, or stored nothing.
+    OpenEntries { exit_code: u8, problem: String },
 }
 
 impl BlockReason {
     /// What to do about a constraint refusal.
-    pub const CONSTRAINT_ADVICE: &'static str = "Review the resolved plan with 'just ci-local --plan'. Reuse qualifying evidence for that environment, or remove the constraint file once the restriction no longer applies — never work around it by pushing with --no-verify.";
+    pub const CONSTRAINT_ADVICE: &'static str = "Review the resolved plan with 'just test-evidence'. Reuse qualifying evidence for that environment, or remove the constraint file once the restriction no longer applies — never work around it by pushing with --no-verify.";
 
     fn exit_code(&self) -> u8 {
         match self {
             BlockReason::Review { .. } => 2,
-            BlockReason::Interrupted { exit_code } | BlockReason::GateFailed { exit_code } => {
+            BlockReason::Interrupted { exit_code }
+            | BlockReason::GateFailed { exit_code }
+            | BlockReason::OpenEntries { exit_code, .. } => {
                 *exit_code
             }
             BlockReason::InvalidMode(_)
             | BlockReason::InvalidSelection(_)
             | BlockReason::MalformedInput(_)
-            | BlockReason::Constraint { .. } => 1,
+            | BlockReason::Constraint { .. }
+            | BlockReason::NotStored { .. } => 1,
         }
     }
 }
@@ -406,6 +418,10 @@ impl fmt::Display for BlockReason {
                 }
                 write!(formatter, "\n{}", Self::CONSTRAINT_ADVICE)
             }
+            BlockReason::NotStored { problem } => write!(
+                formatter,
+                "{problem}\nGitHub reads which tests a commit needs, and which already passed, from Cloudflare R2, so a push does not go out without them."
+            ),
             BlockReason::Interrupted { exit_code } => write!(
                 formatter,
                 "pre-push interrupted (exit {exit_code}); no validation receipt is published"
@@ -414,6 +430,7 @@ impl fmt::Display for BlockReason {
                 formatter,
                 "pre-push validation failed (exit {exit_code}) in strict mode. To bypass this hook, use 'git push --no-verify'."
             ),
+            BlockReason::OpenEntries { problem, .. } => write!(formatter, "open-entries: {problem}"),
         }
     }
 }
@@ -432,11 +449,16 @@ pub enum Diagnostic {
     /// Output a helper wrote to stderr, or the planner's diagnostics, relayed
     /// after it finished.
     HelperOutput(String),
-    /// A failure that leaves the push's outcome unchanged: selection or
-    /// validation publication, or cleanup of a temporary tree.
+    /// A failure that does not itself decide the push's outcome: validation
+    /// publication, or cleanup of a temporary tree.
     Advisory(String),
     /// Auto mode found no update that starts a CI run, so no gate runs.
     NoGateRuns,
+    /// Every test of the commit's list that this host can run has passed, so
+    /// no gate runs.
+    NothingLeftToRun,
+    /// `main` owes no entry that this host's environment runs, so no gate runs.
+    NothingOpenHere { environment: String },
     /// No validation receipt is published, and why.
     Withheld(WithholdReason),
     /// `warn` let an ordinary gate failure through.
@@ -463,12 +485,20 @@ impl fmt::Display for Diagnostic {
             Diagnostic::NoGateRuns => formatter.write_str(
                 "No gate runs: this push starts no CI run (it updates neither main nor a branch with an open pull request).\nTo test before opening a pull request, use 'just pr' or set RUSTY_BISCUIT_PRE_PUSH=strict.",
             ),
+            Diagnostic::NothingLeftToRun => formatter.write_str(
+                "Every test on this commit's list that this machine can run has already passed, so nothing runs.",
+            ),
+            Diagnostic::NothingOpenHere { environment } => write!(
+                formatter,
+                "main owes no entry that this machine ({environment}) runs, so nothing runs."
+            ),
             Diagnostic::Withheld(reason) => write!(formatter, "No validation receipt: {reason}."),
             Diagnostic::WarnedFailure { exit_code } => write!(
                 formatter,
                 "Pre-push validation failed (exit {exit_code}).\nContinuing push in warn mode. To bypass this hook entirely, use 'git push --no-verify'."
             ),
             Diagnostic::GatesPassed => formatter.write_str("Pre-push validation passed."),
+            Diagnostic::Blocked(reason @ BlockReason::OpenEntries { .. }) => reason.fmt(formatter),
             Diagnostic::Blocked(reason) => write!(formatter, "Push blocked: {reason}"),
         }
     }
@@ -504,7 +534,9 @@ pub struct PushOutcome {
     pub updates: Vec<RefUpdate>,
     /// Every context reviewed or attempted, in review order.
     pub reviews: Vec<ContextReview>,
-    pub selection: SelectionPublication,
+    /// The list of tests of every pushed commit, once each is stored; empty
+    /// unless the bucket is the authority.
+    pub lists: Vec<CommitList>,
     pub gates: Option<GateRun>,
     /// `None` when no gate ran.
     pub validation: Option<Validation>,
@@ -518,7 +550,7 @@ impl PushOutcome {
             mode: None,
             updates: Vec::new(),
             reviews: Vec::new(),
-            selection: SelectionPublication::NotRecorded,
+            lists: Vec::new(),
             gates: None,
             validation: None,
             diagnostics: Vec::new(),
@@ -621,6 +653,7 @@ fn reviewed_push(
         session,
         report: Report { outcome },
         bucket,
+        purpose: Purpose::Push,
     };
 
     let review = match review::review_push(
@@ -637,8 +670,7 @@ fn reviewed_push(
         }
     };
 
-    evidence::publish_selection(&mut flow, &request.remote_name, &review);
-    if let Err(reason) = flow.interruption() {
+    if let Err(reason) = review::store_lists(&mut flow, &review).and_then(|()| flow.interruption()) {
         flow.block(reason);
         return Ok(());
     }
@@ -653,11 +685,28 @@ fn reviewed_push(
     if mode == PushMode::ScopeOnly {
         return Ok(());
     }
-    let (gates, capture) = run_gates(&mut flow, mode, selection, &review, staging.path())?;
+    if selection.is_empty() && !review.initial_dirty && nothing_left_to_run(&mut flow, &review) {
+        flow.say(Diagnostic::NothingLeftToRun);
+        return Ok(());
+    }
+    run_and_publish(&mut flow, &request.remote_name, mode, selection, &review, staging)
+}
+
+/// Runs the gates of the reviewed plan, stores what they proved, and reports
+/// the outcome.
+fn run_and_publish(
+    flow: &mut Flow<'_, '_>,
+    remote_name: &str,
+    mode: PushMode,
+    selection: &[String],
+    review: &review::PushReview,
+    staging: tempfile::TempDir,
+) -> anyhow::Result<()> {
+    let (gates, capture) = run_gates(flow, mode, selection, review, staging.path())?;
     let retained = evidence::publish_validation(
-        &mut flow,
-        &request.remote_name,
-        &review,
+        flow,
+        remote_name,
+        review,
         &gates,
         &capture,
         staging.path(),
@@ -674,8 +723,28 @@ fn reviewed_push(
             kept.join(evidence::REPORTS_DIRECTORY).display()
         )));
     }
-    finish(&mut flow, &gates);
+    let validation = flow.report.outcome.validation.as_ref();
+    let unstored = match flow.purpose {
+        Purpose::Push => validation.filter(|_| review.keeps_lists).and_then(|validation| validation.unstored("push again")),
+        Purpose::OpenEntries => validation.and_then(open_entries::unstored),
+    };
+    finish(flow, &gates, unstored);
     Ok(())
+}
+
+/// Whether HEAD's list, with everything already proven applied, leaves this
+/// host no entry to run.
+fn nothing_left_to_run(flow: &mut Flow<'_, '_>, review: &review::PushReview) -> bool {
+    let Some(first) = review.first.as_ref().filter(|_| review.keeps_lists) else {
+        return false;
+    };
+    let Some(environment) = flow.session.environment() else {
+        return false;
+    };
+    std::fs::read(&first.review_plan)
+        .map_err(|error| error.to_string())
+        .and_then(|plan| capture::selection(&plan, &environment))
+        .is_ok_and(|selected| selected.cells.is_empty())
 }
 
 /// The session plus the outcome being reported, threaded through every step.
@@ -684,6 +753,15 @@ struct Flow<'s, 'o> {
     report: Report<'o>,
     /// The evidence authority and activation, read once for the whole push.
     bucket: bucket::Bucket,
+    purpose: Purpose,
+}
+
+/// What a flow runs the gates for, which decides its wording and whether a
+/// result that was not stored is a failure.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Push,
+    OpenEntries,
 }
 
 impl Flow<'_, '_> {
@@ -697,6 +775,10 @@ impl Flow<'_, '_> {
     }
 
     fn block(&mut self, reason: BlockReason) {
+        let reason = match self.purpose {
+            Purpose::Push => reason,
+            Purpose::OpenEntries => open_entries::reworded(reason),
+        };
         let session = &mut *self.session;
         self.report.block(&mut |d| session.emit(d), reason);
     }
@@ -802,7 +884,7 @@ fn run_gates(
     // unreadable HEAD or status counts as changed.
     let head_now = flow.session.head().map(|head| head.commit).ok();
     let dirty_now = flow.session.is_dirty().unwrap_or(true);
-    let comparison = review.first.as_ref().filter(|first| !first.base.is_null());
+    let comparison = review.first.as_ref().filter(|first| !first.base.is_null() || first.scope == Scope::Main);
     let plan_in = if !selection.is_empty() {
         flow.info(format!(
             "Running pre-push validation for: {}\n(RUSTY_BISCUIT_PRE_PUSH_AREAS narrows the local gates; nothing is published)",
@@ -818,6 +900,12 @@ fn run_gates(
     } else if dirty_now {
         flow.info("Running pre-push validation for source-changed packages, replanned from the working tree\n(the checkout changed after the review, or its status cannot be read, so the reviewed plan is not this tree's; nothing is published)");
         None
+    } else if let Some(first) = comparison.filter(|first| first.scope == Scope::Main) {
+        flow.info(format!(
+            "Running main's open entries of this machine at {}\n(an entry whose newest result is a failure runs again)",
+            short(review.head)
+        ));
+        Some(first.review_plan.clone())
     } else if let Some(first) = comparison {
         flow.info(format!(
             "Running pre-push validation from the reviewed plan of {} (base {})\n(cells that qualifying prior evidence already covers are skipped; a cell whose newest evidence is a failure is rerun)",
@@ -833,8 +921,15 @@ fn run_gates(
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
     }
 
-    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes && flow.bucket.activation().writes() {
-        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
+    // A Git note carries lint commands and no other proof; a bucket bundle
+    // cites the listings and companion results too.
+    let staged = match flow.bucket.authority() {
+        Authority::Notes => Some("commands"),
+        _ if flow.bucket.activation().writes() => Some("1"),
+        _ => None,
+    };
+    if let Some(staged) = staged.filter(|_| plan_in.is_some()) {
+        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), staged.into()));
     }
 
     // Only a run of the reviewed plan can earn reuse, so only it is
@@ -899,9 +994,9 @@ fn run_gates(
 }
 
 /// The exit status and final words once the gates ended and evidence was
-/// decided. An interruption blocks in every mode; `warn` lets only an
-/// ordinary failure through.
-fn finish(flow: &mut Flow<'_, '_>, run: &GateRun) {
+/// decided. An interruption and `unstored` results block in every mode;
+/// `warn` lets only an ordinary failure through.
+fn finish(flow: &mut Flow<'_, '_>, run: &GateRun, unstored: Option<String>) {
     if run.interrupted || flow.session.cancelled().is_some() {
         let exit_code = flow
             .session
@@ -917,11 +1012,20 @@ fn finish(flow: &mut Flow<'_, '_>, run: &GateRun) {
         return;
     }
     match run.exit_code {
-        Some(0) => flow.say(Diagnostic::GatesPassed),
+        Some(0) => match unstored {
+            Some(problem) => flow.block(BlockReason::NotStored { problem }),
+            None if flow.purpose == Purpose::OpenEntries => {
+                flow.info("Every open entry that ran on this machine passed, and its result is stored on main.");
+            }
+            None => flow.say(Diagnostic::GatesPassed),
+        },
         code => {
             let exit_code = code.map_or(1, |code| code.clamp(1, 127) as u8);
             if run.mode == PushMode::Warn {
                 flow.say(Diagnostic::WarnedFailure { exit_code });
+                if let Some(problem) = unstored {
+                    flow.block(BlockReason::NotStored { problem });
+                }
             } else {
                 flow.block(BlockReason::GateFailed { exit_code });
             }

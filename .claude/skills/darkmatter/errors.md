@@ -7,6 +7,7 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 
 ## Contents
 
+- Errors Are for Document Authors
 - Body Contract: Vec<Prose>
 - Escape User-Supplied Tokens
 - SourceContext for File-Origin Errors
@@ -31,6 +32,28 @@ still request typed native reports through the `BlockError` trait from
 structural rules below so that rendered errors are consistently rich,
 actionable, and visually reviewable. The author-facing layout is
 `darkmatter/docs/errors/README.md`.
+
+## Errors Are for Document Authors
+
+This rule covers every error Darkmatter or Claudine raises. The reader is a
+Markdown author who handles it in a lifecycle `failure` event through `err.*`
+and knows nothing of the implementation.
+
+- **Give each kind of failure a specific registered code**, with typed facts in
+  `err.detail`. Free text carries only what varies beneath those, such as a
+  quoted parser message.
+- **Never let a new error reach a catch-all.** An unclassified error is reported
+  as `internal/bug`, which tells the author nothing they can act on.
+  `composition.failed` is a legacy internal code; do not raise it for new errors.
+- **Test it from the author's seat:** they must be able to single the error out
+  with `when: "err.code == '…'"`, adding an `err.detail` token if needed, and
+  never by matching message text.
+- **Finish the author's side in the same change:** check that DMLS completes and
+  validates the code and its detail, and add an example of the usual way to
+  handle it to `docs/errors/`.
+
+To register a code, follow
+[Add a template, a code, or a fact](user-events.md#add-a-template-a-code-or-a-fact).
 
 ## Body Contract: `Vec<Prose>`
 

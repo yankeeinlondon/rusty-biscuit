@@ -137,7 +137,12 @@ impl CommandObservation {
         Json::Object(object)
     }
 
-    pub(crate) fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+    /// Reads the observation at `pointer`.
+    ///
+    /// # Errors
+    ///
+    /// Every located problem, a wrong `observation_id` included.
+    pub fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
         let mut fields =
             header(value, "command_observation", pointer).map_err(|error| match error {
                 DocumentError::Incompatible {

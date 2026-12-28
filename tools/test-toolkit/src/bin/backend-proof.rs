@@ -15,6 +15,7 @@
 //! just test-l2 <area>                       # tests append evidence
 //! backend-proof verify                      # after the nextest run
 //! backend-proof verify --required tmux,wezterm --stage-dir /tmp/reports
+//! backend-proof verify --narrowed           # after a run of selected tests
 //! ```
 //!
 //! ## Notes
@@ -28,6 +29,11 @@
 //! alike, and not at all when nothing is required: an unproven backend is
 //! recorded as `proven: false`, which is a different fact from silence.
 //!
+//! `verify --narrowed` is for a run of selected tests. Which backends those
+//! tests drive is not known when the run is planned, so a required backend with
+//! no record at all passes there (its verdict stays `proven: false`); one a
+//! selected test asked for and did not get still fails.
+//!
 //! Exit codes: `0` proved (or nothing required), `1` a required backend is
 //! unproven, `2` bad configuration, unreadable evidence, or an unwritable
 //! verdict document.
@@ -40,7 +46,8 @@ use clap::{Parser, Subcommand};
 use test_toolkit::{
     BACKEND_EXECUTIONS_FILE, BACKEND_PROOFS_FILE, BISCUIT_TEST_REQUIRED_BACKENDS, Backend,
     clear_backend_evidence, decision_counts, parse_required_backends, read_backend_executions,
-    required_backends, stage_dir, unproven_backends, write_backend_proofs,
+    required_backends, stage_dir, unproven_backends, unproven_backends_asked_for,
+    write_backend_proofs,
 };
 
 /// Exit code for "a required backend produced no executed test".
@@ -63,7 +70,18 @@ enum Command {
     /// Delete stale execution evidence and the previous verdict. Run before the tier.
     Reset(CommonArgs),
     /// Fail unless every required backend has at least one executed test.
-    Verify(CommonArgs),
+    Verify(VerifyArgs),
+}
+
+#[derive(clap::Args)]
+struct VerifyArgs {
+    #[command(flatten)]
+    common: CommonArgs,
+
+    /// The run was narrowed to some of the tier's tests: a required backend no
+    /// selected test asked for is reported, not refused.
+    #[arg(long)]
+    narrowed: bool,
 }
 
 #[derive(clap::Args)]
@@ -125,7 +143,7 @@ fn reset(args: &CommonArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn verify(args: &CommonArgs) -> ExitCode {
+fn verify(VerifyArgs { common: args, narrowed }: &VerifyArgs) -> ExitCode {
     let required = match args.required() {
         Ok(required) => required,
         Err(message) => {
@@ -168,7 +186,14 @@ fn verify(args: &CommonArgs) -> ExitCode {
         Err(err) => eprintln!("backend-proof: could not write {}: {err}", proofs.display()),
     }
 
-    let unproven = unproven_backends(&required, &records);
+    let mut unproven = unproven_backends(&required, &records);
+    if *narrowed {
+        let owed = unproven_backends_asked_for(&required, &records);
+        for backend in unproven.difference(&owed) {
+            println!("backend-proof: no selected test uses {}; the narrowed run owes it nothing", backend.as_str());
+        }
+        unproven = owed;
+    }
     if unproven.is_empty() {
         return if written.is_ok() {
             ExitCode::SUCCESS

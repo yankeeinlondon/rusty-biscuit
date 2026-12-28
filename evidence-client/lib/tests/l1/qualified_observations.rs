@@ -433,7 +433,7 @@ fn narrowed_proof_qualifies_only_on_the_exact_tree() {
     assert_eq!(cell_observations.qualified.len(), 1, "{cell_observations:?}");
     let qualified = find(cell_observations, &id(&head));
     assert!(qualified.narrowed && qualified.exact_tree, "{qualified:?}");
-    assert_eq!(qualified.test_filter.as_deref(), Some(FILTER));
+    assert_eq!(qualified.test_filter, Some(crate::common::test_input(FILTER)));
     assert_eq!(qualified.origin, "local");
     assert!(
         resolution.rejections.iter().any(|rejection| rejection.message.starts_with("gate-inputs-changed:")),
@@ -521,8 +521,9 @@ fn an_index_swapped_between_reads_is_read_again_and_never_returned_stale() {
         None
     };
 
+    // The index is rewritten after the round's first listing found it.
     let key = index.0.clone();
-    world.store.hook(Op::Head, &index.0, 1, move |objects| rewrite(objects, &key));
+    world.store.hook(Op::Get, &index.0, 1, move |objects| rewrite(objects, &key));
     let observed = observe(&world, &request, &[]).expect("a stable second round");
     assert_eq!(observed.result.rounds, 2);
     let version = world.store.with(|objects| objects.etag(&index.0));
@@ -530,7 +531,7 @@ fn an_index_swapped_between_reads_is_read_again_and_never_returned_stale() {
     assert_eq!(consulted.etag, version, "the rechecked version is the one returned");
 
     let key = index.0.clone();
-    world.store.hook(Op::Head, &index.0, u32::MAX, move |objects| rewrite(objects, &key));
+    world.store.hook(Op::Get, &index.0, u32::MAX, move |objects| rewrite(objects, &key));
     let churn = observe(&world, &request, &[]);
     assert!(matches!(churn, Err(EvidenceError::Unavailable(_))), "{churn:?}");
 }
@@ -607,7 +608,7 @@ fn only_main_reads_and_main_index_keys_are_observed() {
         let refused = observe(&world, &request, std::slice::from_ref(&key));
         assert!(matches!(refused, Err(EvidenceError::InvalidInput(_))), "{}: {refused:?}", key.0);
     }
-    assert_eq!(world.store.count(Op::Get) + world.store.count(Op::Head), 0, "refused before any read");
+    assert_eq!(world.store.calls().len(), 0, "refused before any read");
 }
 
 #[test]

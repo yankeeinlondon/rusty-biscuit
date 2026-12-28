@@ -280,7 +280,7 @@ impl CompositionError {
             Self::LifecycleInvalidDuration { source_path, property, event, source } => {
                 darkmatter::markdown::compose::report_diagnostics::error_diagnostics(
                     &darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration {
-                        source_path: source_path.clone(), property: property.clone(), event: event.clone(), source: source.clone(),
+                        source_path: source_path.clone().into(), property: property.clone(), event: event.clone(), source: source.clone(),
                     })
             }
             Self::SequenceDeclarationLoad { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),

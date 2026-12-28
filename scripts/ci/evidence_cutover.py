@@ -395,6 +395,8 @@ def operate(args: argparse.Namespace) -> None:
 
             probe = hosted_observations.gh_probe(REPO)
             accepted, rejected = local_evidence.verify_cells(str(plan_path), ZERO, head, report_probe=probe)
+            # The migration imports no command record, so R2 holds no lint.
+            accepted = [cell for cell in accepted if cell["gate"] != "lint"]
             blocked = [dict(zip(("package", "environment", "gate"), cell))
                        for cell in local_evidence.blocking_evidence(read(plan_path), head, report_probe=probe)]
             rust = strict(command("evidence-client", "verify", "--migration-comparison", "--plan",

@@ -186,9 +186,9 @@ impl BaseTree {
             bytes.push(b'/');
         }
         bytes.extend_from_slice(name.as_bytes());
-        let read_error = |source| ChangeRequestError::BaseRead { path: String::from_utf8_lossy(&bytes).into_owned(), source };
+        let read_error = |source| ChangeRequestError::BaseRead { path: String::from_utf8_lossy(&bytes).into_owned(), source: Box::new(source) };
         let git_path = GitPath::new(bytes.clone()).map_err(read_error)?;
-        self.snapshot.entry_kind(&git_path).map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })
+        self.snapshot.entry_kind(&git_path).map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source: Box::new(source) })
     }
 }
 
@@ -455,7 +455,7 @@ impl<'a> Capture<'a> {
             // base held a regular file; its blob is never read.
             let kind = snapshot
                 .entry_kind(git_path)
-                .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })?;
+                .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source: Box::new(source) })?;
             if !matches!(kind, Some(CommittedPathKind::File { .. })) {
                 return Ok(None);
             }
@@ -488,7 +488,7 @@ impl<'a> Capture<'a> {
             let kind = match self.snapshot {
                 Some(snapshot) => snapshot
                     .entry_kind(git_path)
-                    .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source })?,
+                    .map_err(|source| ChangeRequestError::BaseRead { path: git_path.escaped(), source: Box::new(source) })?,
                 None => None,
             };
             // A gitlink drops the path whichever scope it is in.
@@ -540,7 +540,7 @@ impl<'a> Capture<'a> {
         count_base_source_read();
         let entry = snapshot.read_git_path(git_path).map_err(|source| ChangeRequestError::BaseRead {
             path: git_path.escaped(),
-            source,
+            source: Box::new(source),
         })?;
         Ok(match entry {
             CommittedEntry::Blob { bytes, .. } => Some(BaseSide::Blob {

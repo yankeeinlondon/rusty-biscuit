@@ -3,8 +3,9 @@
 This page is for whoever keeps CI planning healthy. It explains how a
 calculated selection is looked up, reused, and published, why a lookup can
 miss and what each miss costs, how to find and repair a conflict, how stored
-selections are swept, what each caller does with selections, and how the
-planner binary that hosted CI runs is pinned, updated, and recovered.
+selections are swept, what each caller does with selections, how the
+planner binary that hosted CI runs is pinned, updated, and recovered, and how
+to read and review the report's candidate selections.
 
 For the library calls and command flags behind each step, see
 [Reusing a selection](plan-reuse.md). For the install step itself, see
@@ -67,19 +68,21 @@ hand (or by `gh workflow run`) rather than by a push or pull request.
 | --- | --- |
 | Understand why a run calculated instead of reusing | [When a lookup misses](#when-a-lookup-misses) |
 | Find and repair a conflict | [Conflicts](#conflicts-find-and-repair) |
+| See what a change to the planner does to a real pull request | [Replay a real change](./overview.md#replay-a-real-change) |
 | Check what a sweep did with stored selections | [How stored selections are swept](#how-stored-selections-are-swept) |
-| Know what a push publishes in each hook mode | [What the pre-push hook does with selections](#what-the-pre-push-hook-does-with-selections) |
+| Know what a push stores | [What the pre-push hook does with selections](#what-the-pre-push-hook-does-with-selections) |
 | Know which runs look up or publish | [Which callers look up and publish](#which-callers-look-up-and-publish) |
 | Pin, update, or roll back the hosted planner | [The pinned planner](#the-pinned-planner) |
+| Read or review the run report's candidate selections | [Candidate selections](#candidate-selections) |
 
 ## How an ordinary lookup flows
 
-The flow below is one scope job under the `r2` authority, followed by what
-protected ingestion does with a selection a producer hands over. The lookup
-branch runs on pull requests; the handoff branch runs for the producers (a
-push run on `main`, or the pre-push hook), never for a pull request's own
-run. Every arrow that can fail falls back to calculating, never to running
-less.
+The flow below is what the planner and evidence client commands do when a
+caller shares selections, followed by what protected ingestion does with a
+selection a producer hands over. No CI job or recipe looks up a shared
+selection or hands one over today
+([which callers do what](#which-callers-look-up-and-publish)). Every arrow that
+can fail falls back to calculating, never to running less.
 
 ```mermaid
 flowchart TD
@@ -94,7 +97,7 @@ flowchart TD
     Verify --> Apply["ci-planner apply --verification<br/>bound evidence decisions"]
     Apply --> Bans["Local bans<br/>developer hosts only"]
     Bans --> Project["Projection: rows and dispatch"]
-    Calculate -.->|pristine selection and claim| Handoff["Selection handoff:<br/>push-run artifact or hook inbox submission"]
+    Calculate -.->|pristine selection and claim| Handoff["Selection handoff:<br/>push-run artifact"]
     Handoff --> Ingest["Protected ingestion"]
     Ingest --> Record{"Lookup record<br/>for this key?"}
     Record -->|none| Publish["Publish the lookup record"]
@@ -132,10 +135,9 @@ Step by step:
    creates the lookup record only if none exists. A disagreeing selection
    leaves the first record in place and writes the conflict marker.
 
-The pre-push hook does the same in process, except that it skips step 2: it
-never looks anything up, so every selection it plans is a calculation
-([why](#which-callers-look-up-and-publish)). Its handoff is a selection-only
-inbox submission.
+The pre-push hook plans in process and shares nothing by planning context: it
+stores its selection as the commit's
+[list of tests](#what-the-pre-push-hook-does-with-selections).
 
 ## The stored selection and the runnable plan
 
@@ -185,6 +187,17 @@ The planner reports the miss in three places:
 - the scope job's summary, whose scope-source row ends with
   `selection calculated (<detail>)` or `selection reused from <source>`.
 
+When that line ends with `it is not shared (analysis-unavailable)`, the search
+for affected tests did not finish and
+[ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows)
+was planned. The line before it says why. Usually nothing is wrong with the
+plan, and the run only does more than it had to. The exception is a line that
+begins `not every package that compiles a changed file is known`: Git could not
+supply a commit's files, so a package that
+[compiles a changed file from another directory](docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+may be missing. Fetch the base commit and plan again. If either repeats, look at
+the scope job's duration, or at whether its checkout has the base commit.
+
 Every code, what it means, and the order the planner checks them in is in
 [Miss reasons](plan-reuse.md#miss-reasons). Most misses are normal and need
 nothing from you:
@@ -192,29 +205,13 @@ nothing from you:
 | Code | Normal? | What to do |
 | --- | --- | --- |
 | `unpublishable` | yes: the request never shares | nothing |
-| `post-merge-fresh` | yes: every push and re-check calculates | nothing |
-| `absent` | yes, usually: no producer published for this key yet | if it is constant, see [Why hook selections can miss](#why-hook-selections-can-miss) |
+| `post-merge-fresh` | yes: a `push` or `recheck` request always calculates | nothing |
+| `absent` | yes: a pull request's selection has no producer, since the hook stores its list by commit | none |
 | `stale-policy` | yes: an approval or exclusion changed since the record was made | nothing; the next publication for a new head is current |
 | `unavailable` | yes, when rare: a source could not be read | if it repeats, check the bucket read credential and the inbox listing ([evidence operations](../../evidence-client/docs/operations.md)) |
 | `invalid` | no: a candidate failed a check | read the `detail`; a damaged or missing object under `rb/plans/` is swept or replaced by the next publication |
 | `disagreement` | no: candidates for one key name different selections | treat as a conflict ([below](#conflicts-find-and-repair)) |
 | `conflict` | no: the key is fenced by a marker | [repair the cause](#conflicts-find-and-repair) |
-
-### Why hook selections can miss
-
-The key binds the planner's **implementation digest**: a hash of the
-planner's own sources, compiled into the binary. Hosted CI runs the pinned
-release; the pre-push hook links the planner built from the developer's
-checkout. A selection the hook submits is only found by CI when the two were
-built from the same planner sources. After a planner source change lands on
-`main` and before the pin moves to a release containing it, hook
-submissions and CI use different keys, and every pull request lookup is
-`absent`. That costs a calculation per run and nothing else.
-
-To compare, read `implementation_sha256` from both sides: the pin's
-`compatibility` member holds the pinned one, and on a developer host
-`bash scripts/ci/ci-planner.sh calc compatibility --json` builds the same
-planner sources the hook links and prints theirs.
 
 ## Conflicts: find and repair
 
@@ -309,83 +306,35 @@ The full rules, with examples, are in
 
 ## What the pre-push hook does with selections
 
-The hook (`ci-push`) reviews every branch update a push carries and
-calculates each one's selection in process. After a successful review, and
-before any gate runs, it submits **HEAD's pristine selection** as a
-selection-only inbox submission, in every mode:
-
-| `RUSTY_BISCUIT_PRE_PUSH` | Selection submission | Then |
-| --- | --- | --- |
-| `auto` (default) | submitted | `strict` when the push starts a CI run, otherwise stops |
-| `strict` | submitted | runs the gates and blocks on failure |
-| `warn` | submitted | runs the gates; an ordinary test failure does not block |
-| `scope-only` (and the deprecated `off`) | submitted | stops: no gate runs and no outcome is published |
-
-In `scope-only` the selection-only submission is the push's whole
-contribution: it carries no test outcome and proves nothing by itself, but
-it lets the pull request's scope job reuse the selection instead of
-calculating it.
-
-The hook **withholds** the submission, and prints one line saying why
-(`No selection is submitted for <head>: <reason>.`), when:
-
-- the evidence authority is `notes` or `paused`;
-- the authority is `r2` but the activation decision does not write;
-- the planning context is unpublishable, which for the hook means the remote
-  is not this repository on GitHub (`anonymous`);
-- the selection's claim cannot be built;
-- the checkout was planned in place and changed while it was planned (an
-  edit may have reached the selection), for example
-  `the checkout changed while it was planned (the checkout has uncommitted changes)`;
-- the host's operating system has no CI environment.
-
-Nothing is submitted when the review is blocked (the push is refused), or
-when the push does not update a branch to the checkout's HEAD. When a push
-has several contexts (for example, one per open pull request), only the
-first context's selection is submitted, and CI calculates the others.
-
-A failed submission is advisory: the hook prints
-`Selection SUBMISSION failed for …; CI will calculate scope itself.` and the
-push continues.
-
-The hook does not look up selections. Every context it plans is a push
-event's, which always calculates (`post-merge-fresh`), and looking up would
-need the verified inbox batch that only its evidence evaluation builds.
+Under the `r2` authority the hook (`ci-push`) gives each pushed commit one stored
+[list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit): this
+planner's selection for all four systems, before any result is credited. It is
+stored under the commit, in every hook mode, before any test runs. It is not a
+shared selection: nothing looks it up by planning context, and the hook submits
+nothing to the inbox.
 
 ## Which callers look up and publish
 
 | Caller | Looks up? | Publishes? | Notes |
 | --- | --- | --- | --- |
-| Pull request scope job (`ci.yml`) | yes, under `r2` with evidence credit | no | a pull request's own run never supplies a shared selection |
-| Push to `main` scope job | no (`post-merge-fresh`) | yes, under `r2` when the activation writes | uploads `ci-pristine-selection-<attempt>`; `hosted ingest` publishes it as the `workflow_run` producer |
-| Re-check dispatch (`mode: recheck`) | no (`post-merge-fresh`) | no | see below |
-| Full dispatch (`mode: full`) | no (`unpublishable`) | no | validates the revision without reuse |
-| Pre-push hook | no | yes, via the inbox, as above | `inbox ingest` publishes it as the `inbox_submission` producer |
-| `just ci-seed` | no | no | proves evidence, not selections |
+| Pull request scope job (`ci.yml`) | by commit only | no | under `r2`, starts the entries of the commit's stored list; under `notes`, calculates and applies the Git-note evidence |
+| Push to `main`, and re-check dispatch (`mode: recheck`) | by commit only | no | under `r2`, starts `main`'s open entries from the landed lists; under `notes` or `paused`, fails and starts no test |
+| Full dispatch (`mode: full`) | no (`unpublishable`) | no | selects the whole workspace from the checkout and reuses nothing |
+| Pre-push hook | by commit only | by commit only, as above | reads the commit's list, or stores a new one |
+| `just ci-seed` | by commit only | no | see below |
 | `just ci-local`, `just cross-check` | no | no | plan locally through `scripts/ci/ci-planner.sh` |
 | Release publication | no (`release`) | no | release requests never share |
 
-**Re-checks do not upload their selection.** A re-check is a
-`workflow_dispatch` that plans as a `push`. Protected ingestion admits a
-run's selection only when the claim's event equals the run's event, so the
-scope job hands over a selection only in `push` mode. A re-check still
-calculates, verifies, and runs exactly like a push.
+**`just ci-seed`** runs `main`'s
+[open entries](../../evidence-client/docs/open-work.md) for the operating
+system it is on. It selects nothing itself: the landed lists say what `main`
+still owes. Each result it stores leaves the next push or re-check less to
+start
+([running them](../../docs/topics/ci-cd.md#run-mains-open-entries-on-this-machine)).
 
-**`just ci-seed`** plans with an explicit selection, `ci-planner select
---all --environment windows-latest --environment wsl2-ubuntu`, built from
-the local checkout. That request has no planning context, so it neither
-looks up nor publishes. What it publishes is Level 1 **evidence** from the
-test rigs, which the next push or re-check reuses through its verify step
-([seeding](../../docs/topics/ci-cd.md#seed-windows-and-wsl2-level-1-proof)).
-
-Selections reach the bucket at two points: the inbox drain that runs after
-every completed CI run (`evidence-ingest.yml`), and the inbox ingestion at
-the start of every post-merge run's promotion job. A selection-only
-submission is published as soon as it is verified; it does not wait for its
-commit to land on `main`. A failed publication leaves the inbox ref for the
-next drain; a run's handoff can be replayed by dispatching **Evidence
-ingestion** with `source_run_id` and `source_attempt` while the run's
-artifact has not expired
+A selection-only inbox submission is published as soon as the inbox drain
+(`evidence-ingest.yml`) has verified it; it does not wait for its commit to
+land on `main`. A failed publication leaves the inbox ref for the next drain
 ([recovery](../../docs/cicd/evidence-ingestion.md#recover-publication-or-retention)).
 
 ## The pinned planner
@@ -475,8 +424,6 @@ What changes once it lands:
   selections are published;
 - selections published under the old digest are never found again, and the
   sweep ages their lookups out;
-- hook submissions match CI again only for checkouts whose planner sources
-  equal the new release's ([why](#why-hook-selections-can-miss)).
 
 A planner source change on `main` does not move the pin by itself; hosted
 CI keeps planning with the pinned release until the pin is regenerated.
@@ -496,3 +443,194 @@ correct for it. Because the scope job installs `main`'s pin, the repairing
 pull request's own scope job fails until the repair is on `main`; how such a
 change reaches `main` is decided by the repository's branch protection, not
 by the CI code.
+
+## Candidate selections
+
+When a pull request changes code that ships, CI runs every test of the changed
+package. The planner can also search for the tests that *use* the changed code,
+and one day a pull request might run only those. This section is about finding
+out whether that would be safe. Today the search result, the **candidate
+selection**, is only compared with what the full run found. It never decides
+what runs, and no failure in it can fail a run.
+
+```mermaid
+flowchart LR
+    plan[Resolved plan is published] --> full[Every test of the<br/>changed package runs]
+    plan --> search[The scope job searches<br/>for tests that use the change]
+    search --> doc[ci-candidate-selection<br/>artifact]
+    full --> report[Run report]
+    doc --> report
+    ledger[candidate-misses.toml<br/>reviewed misses] --> report
+```
+
+### Read the report
+
+A pull request's run report (the `Report CI results (advisory)` job's
+summary) ends with a **Candidate selections (advisory)** section. It has two
+parts: what the search proposes, and how that compares with what failed.
+
+**Proposed selections** says which tests would run if only the proposed ones
+did. It is there for every run, including one where every test passed or a
+build failed, because it comes from the search alone. For example, a pull
+request edits `half()` in a package `alpha`:
+
+| package | tier | environments | tests the search named | what would run after widening | why |
+| --- | --- | --- | --- | --- | --- |
+| alpha | L1 | macos-latest, ubuntu-latest | `alpha::l1` `cases::halves` | every test in `alpha`<br>`alpha::l1` `cases::halves` | every L1 test of alpha: no test of it was found that uses \`half\` (alpha/lib/src/lib.rs:8)<br>tests of alpha::l1 use \`half\` (alpha/lib/src/lib.rs:8) |
+| alpha | L2 | macos-latest, ubuntu-latest | no test | every L2 test (whole tier) | the whole L2 tier: no test of it was found that uses \`half\` (alpha/lib/src/lib.rs:8), and no L2 test of alpha is certain to run in every environment |
+| alpha | browser | macos-latest, ubuntu-latest | no test | no test | no change was found to reach this tier |
+
+Read a test as its test binary followed by its name: `alpha::l1`
+`cases::halves` is the test `cases::halves` in the package's `l1` test
+binary, and `alpha` alone is the library's own unit tests.
+
+**Widening** is the safety margin. When the search cannot follow part of a
+change, the proposal grows from single tests to a whole test binary, or to
+every test of the tier. The last column says why, widest first. A change to a
+manifest, `Cargo.lock`, or a shipped file that is not Rust always proposes the
+whole tier. So does an edit no test was found for. A proposal with too many
+tests for one test filter names their whole binaries instead, and says so.
+
+The lines above the table name each package that could not be searched, with
+the reason (the search has 120 seconds for the whole change), and each package
+whose search was limited. A package that could not be searched has no row. The
+sentence before the table names the revision and the plan the proposals are
+for, and the artifact that holds all of them: a cell lists 10 tests and the
+table 40 rows before the rest become a count. When no shipped code changed,
+one sentence says so and both parts are absent.
+
+**Compared with this run's failures** puts each failed test of a changed
+package in one state:
+
+| State | What it says about running fewer tests |
+| --- | --- |
+| inside candidates | the search named the test, so it would have run |
+| caught by widening | the search did not name it, but the planner would have added it because the search could not account for everything |
+| possible miss | it would not have run; nobody has said yet whether the change caused the failure |
+| confirmed miss | a possible miss that a review attributed to the change |
+| not comparable | there is no result to compare: a test report is missing, a build failed, a test left no result, the environment cannot run the tier, or this run reused the cell |
+
+For example, suppose three tests fail after the edit to `half()`:
+
+```text
+| possible miss      | alpha/ubuntu-latest/L1 | alpha::l1::other::fails    | not reviewed |
+| caught by widening | alpha/ubuntu-latest/L1 | alpha::tests::unit         |              |
+| inside candidates  | alpha/ubuntu-latest/L1 | alpha::l1::cases::halves   |              |
+```
+
+Only the first needs attention.
+
+A run with no failed test is evidence too, but weak evidence: it shows only
+that nothing was missed because nothing failed.
+
+### Review a possible miss
+
+A possible miss is a question: did this change cause the failure? A flaky test
+or a broken runner is not a miss.
+
+1. Read the failure in the run, and check whether the test passes on the base
+   commit.
+2. If the change caused it, find what the search could not see. Common causes
+   are a call through a trait object, a value registered at run time, or a call
+   made only inside a macro.
+3. Add an entry to `.github/ci/candidate-misses.toml`:
+
+   ```toml
+   schema_version = 1
+
+   [[miss]]
+   run = "31000000000"
+   package = "alpha"
+   environment = "ubuntu-latest"
+   gate = "L1"
+   binary = "alpha::l1"
+   test = "other::fails"
+   cause = "half() is called through a trait object"
+   attributed = true
+   ```
+
+   `run` is the number in the run's URL. `binary` is the part of the failed
+   test's name before the test's own path. Set `attributed = false` when the
+   change did not cause the failure: the report then keeps the test a possible
+   miss and shows your cause, so nobody reviews it again.
+
+Every field is required. If the file cannot be read, the report prints the
+problem and marks nothing as confirmed; the other states are unaffected. An
+entry that matches nothing in a run is ignored.
+
+The report reads the file from the commit it tested, so an entry added later
+does not change an old report. To see the effect, render the report again
+while the run's artifacts exist (3 days):
+
+```sh
+gh run download 31000000000 --dir run     # one directory per artifact
+plan=run/ci-resolved-plan/resolved-plan.json
+cargo run -p repo-deps --no-default-features --bin ci-rollup -- summarize \
+  --plan "$plan" --plan-sha256 "$(shasum -a 256 "$plan" | cut -d' ' -f1)" \
+  --candidate-selection run/ci-candidate-selection/candidate-selection.json \
+  --results run/ci-results-alpha/ci-results-alpha.json   # repeat for each area
+```
+
+`--candidate-misses FILE` reads another ledger than the committed one.
+
+### Search a change yourself
+
+Add `--candidate-out` to any pull-request selection:
+
+```sh
+bash scripts/ci/ci-planner.sh calc select --candidate-out candidate-selection.json \
+  --base "$(git merge-base origin/main HEAD)" --head "$(git rev-parse HEAD)" \
+  --event pull_request --plan-out plan.json -- alpha/src/lib.rs
+```
+
+The plan, its digest, and the command's output are the same with and without
+the option. List every changed path: a difference that is not listed makes
+every package `unavailable`. To describe a plan you already have instead of
+selecting again, pass it as `--candidate-plan plan.json` with the same base,
+head, and paths; the scope job does this, so that the document names the plan
+the run dispatched.
+
+The document lists, for each package whose shipped code changed:
+
+| Field | Meaning |
+| --- | --- |
+| `unavailable` | why the package could not be searched; the other fields are then absent |
+| `binaries` | every test binary the package has |
+| `search_limits` | what the search could not follow |
+| `tiers[].gate`, `tiers[].environments` | the plan's cells the proposal is for |
+| `tiers[].candidates` | the tests the search named |
+| `tiers[].whole_tier`, `tiers[].selection` | what would run after widening: every test of the tier, or these |
+| `tiers[].reasons` | why each part was chosen, the widest first: whole tiers, then whole binaries, then single tests. The first 12 are listed and the rest counted |
+
+`plan_sha256` and `head` tie the document to one plan. The report refuses a
+document that names another.
+
+### What a proposal to run fewer tests must show
+
+Do not let a candidate selection decide what runs because the report has been
+quiet for a while. A proposal to do so must answer these three questions with
+recorded evidence.
+
+1. **How are silent gaps found?** The dangerous error is a search that finds
+   nothing and reports no limit, because it looks like an answer. It has
+   happened: for commit `5a62dca7d`, the search for a new function in
+   `simplified-schema` reached no test and reported no limit. Widening now runs
+   the whole test binary that compiles such a function, but that guards only
+   the binaries that compile the file, not integration tests that call it
+   through the library. Waiting for an unlucky failure is too slow a way to
+   find the rest. Show a method that looks for them, such as breaking changed
+   functions on purpose and checking that every test that then fails was
+   selected, and report how many it found.
+2. **How are callers in other packages counted?** The search stops at the
+   changed package, and the comparison covers only that package's own tests. A
+   pull request does not run the tests of unchanged dependents either, so a
+   break there appears in neither. Show how often a change breaks a dependent's
+   tests, and which run catches it.
+3. **How are macOS failures covered?** The push that merges a change
+   restores the Linux tests its pull request left out, and runs Windows and
+   WSL2. No macOS cell runs there. A macOS-only failure in a test
+   the pull request left out would be seen by nobody. Show what runs those
+   tests on macOS, and when.
+
+State the number of runs, packages, and failures behind each answer, and how
+many cells were not comparable: a cell without results supports neither side.

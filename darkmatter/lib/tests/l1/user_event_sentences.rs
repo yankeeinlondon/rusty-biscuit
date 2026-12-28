@@ -198,7 +198,7 @@ fn a_default_refused_more_than_once_sends_a_list_of_typed_refusals() {
     let refused = |refusals: Vec<(String, Option<KeywordFault>)>| {
         let message = refusals.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("; ");
         darkmatter::user_events::document_schema::schema_facts(&SchemaError::InvalidDefault {
-            path: simplified_schema::PropertyPath::parse("n").unwrap(), pointer: "/properties/n/default".into(), message, refusals,
+            path: Box::new(simplified_schema::PropertyPath::parse("n").unwrap()), pointer: "/properties/n/default".into(), message, refusals,
         })
     };
     let keyword = ("1e30 is too large".to_string(), Some(KeywordFault::IntegerMagnitude));

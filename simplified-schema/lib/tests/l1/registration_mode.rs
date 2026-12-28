@@ -44,7 +44,7 @@ fn envelope(text: &str) -> TriggerEnvelope {
 #[track_caller]
 fn refusal(text: &str) -> (Option<String>, TriggerMatchRule) {
     match parse_trigger_envelope_from_str(text) {
-        Err(SchemaError::TriggerMatch { field, rule, .. }) => (field, rule),
+        Err(SchemaError::TriggerMatch { field, rule, .. }) => (field, *rule),
         other => panic!("expected a trigger refusal for {text:?}, got {other:?}"),
     }
 }

@@ -231,21 +231,19 @@ def activation(
             raise EvidenceClientError(f"evidence-client activation {problem}")
         return document
     except EvidenceClientError as error:
-        return unavailable_activation(str(error), authority, pin)
+        return unavailable_activation(str(error), authority)
 
 
-def unavailable_activation(detail: str, authority: str | None, pin: str | Path | None) -> dict[str, Any]:
+def unavailable_activation(detail: str, authority: str | None) -> dict[str, Any]:
     """The decision when no binary answered: `legacy` only where the rule needs none.
 
-    The rule answers `legacy` before it reads the runtime for `notes`, for
-    `paused`, and for `r2` when the caller names no pin (main commits none,
-    or it was not read). Everywhere else (`r2` with main's pin, or no stated
-    authority, so the binary would have read main itself) whether main
-    enabled the attempt-proof generations is unknown, so the decision is
-    `refused`: the work runs and earns no credit, and nothing new is written.
+    The rule answers `legacy` before it reads the runtime for `notes` and
+    `paused`. Everywhere else what the client may read and write is unknown,
+    so the decision is `refused`: the work runs and earns no credit, and
+    nothing new is written.
     """
     stated = authority if authority in AUTHORITIES else None
-    legacy = stated in ("notes", "paused") or (stated == "r2" and pin is None)
+    legacy = stated in ("notes", "paused")
     return {"state": "legacy" if legacy else "refused", "reason": "client-unavailable", "detail": detail,
             "authority": stated or "paused", "plan_generation": schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "proof_writes": "legacy", "envelope_version": 1, "credit": legacy, "writes": legacy}
@@ -262,8 +260,7 @@ def scope_activation(
     Off `r2` the decision's first rule answers `legacy` whatever the pin says,
     and the scope job installs no client there, so that answer is stated
     without launching one. On `r2` it is [`activation`], including its
-    `client-unavailable` fallback, which refuses credit and writes when
-    main's pin was supplied.
+    `client-unavailable` fallback, which refuses credit and writes.
     """
     if authority not in AUTHORITIES:
         raise ValueError(f"unknown authority {authority!r}")

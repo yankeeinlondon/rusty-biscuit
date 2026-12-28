@@ -25,11 +25,23 @@ fixtures are rewritten in the same change.
 `hosted-cell/` is a single hosted cell's observation, completion record,
 expected listing, and JUnit report, kept as an input fixture.
 
+`macos-push/` is the staging manifest of one real macOS push, reduced to a
+few packages. It includes the `archive-portability` results the hook's
+archive-path guard stages for a package no plan holds
+([recording.md](recording.md#results-outside-the-plan)).
+
 `hosted/emit/` holds two hosted cells (a pass with its completion record, a
 failure without one) and the envelope `hosted_observations.py emit` wrote for
 each; the `hosted` tests require `hosted emit` to write the same bytes.
 Regenerate them with
 `python3 -I evidence-client/tests/fixtures/hosted/capture_emit.py`.
+
+`just/` holds Just files and what `just --dump` reported for each: a copy of
+this repository's `justfile` and `just/*.just`, and one small file per syntax
+form. The `just_recipes` tests compare the library's own parser with the
+reports, so they need no `just`. After editing a file there, rewrite the
+reports with `python3 -I evidence-client/tests/fixtures/just/capture.py`.
+[input-routes.md](input-routes.md#what-a-recipe-runs) explains the parser.
 
 ## Checking for drift
 
@@ -41,7 +53,8 @@ just fixtures-check    # from evidence-client/
 
 A difference means the Python's behavior changed. Either the change is
 intended, and the corpus is regenerated in the same change, or it is a
-regression. The generators need a POSIX host with Python 3 and Git; the
+regression. The generators need a POSIX host with Python 3 and Git, and the Just reports
+need `just`; the
 qualification generator takes a few minutes because it runs five test
 suites, and the differential replay about two minutes.
 

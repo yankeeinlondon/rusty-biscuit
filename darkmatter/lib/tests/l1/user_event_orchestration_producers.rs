@@ -201,43 +201,43 @@ fn inner_message(error: &LifecycleError) -> &str {
 fn every_lifecycle_grammar_variant_supplies_only_its_claimed_facts() {
     let doc = PathBuf::from("doc.md");
     let cases = [
-        (LifecycleError::LifecycleInvalid { property: "success".into(), message: "unknown field `speek`".into(), source_file: doc.clone(),
+        (LifecycleError::LifecycleInvalid { property: "success".into(), message: "unknown field `speek`".into(), source_file: doc.clone().into(),
             unknown_field: Some("speek".into()), expected_fields: vec!["say".into(), "info".into()], fault: ShapeFault::of(ShapeRule::LoopType) }, "lifecycle/unknown", "unknown_field"),
         (LifecycleError::LifecycleInvalid { property: "loop".into(), message: "`loop` must be an object, got string".into(),
-            source_file: doc.clone(), unknown_field: None, expected_fields: Vec::new(), fault: ShapeFault::of(ShapeRule::LoopType).actual_type("string") }, "lifecycle/invalid-value", "invalid_property"),
+            source_file: doc.clone().into(), unknown_field: None, expected_fields: Vec::new(), fault: ShapeFault::of(ShapeRule::LoopType).actual_type("string") }, "lifecycle/invalid-value", "invalid_property"),
         (LifecycleError::LifecycleSayConflict("success[0]".into()), "lifecycle/conflict", "say_conflict"),
         (LifecycleError::LifecycleUnknownEffect("success[0].effect".into(), "boing".into()), "lifecycle/unknown", "unknown_effect"),
-        (LifecycleError::LifecycleUnknownVerb { source_path: doc.clone(), property: "start[0].seet".into(), verb: "seet".into(),
+        (LifecycleError::LifecycleUnknownVerb { source_path: doc.clone().into(), property: "start[0].seet".into(), verb: "seet".into(),
             rewrite: "; did you mean `set`?".into() }, "lifecycle/unknown", "unknown_verb"),
-        (LifecycleError::RemovedGrammar { source_path: doc.clone(), path: "start.stack".into(), removed: "stack".into(),
+        (LifecycleError::RemovedGrammar { source_path: doc.clone().into(), path: "start.stack".into(), removed: "stack".into(),
             replacement: "write the event as an ordered list of actions".into(), rule: RemovedRule::Stack, action: None }, "lifecycle/removed", "removed_grammar"),
-        (LifecycleError::LifecycleStackInvalidShape { source_path: doc.clone(), property: "start[0].then".into(),
+        (LifecycleError::LifecycleStackInvalidShape { source_path: doc.clone().into(), property: "start[0].then".into(),
             message: "an empty explicit branch".into(), fault: ShapeFault::of(ShapeRule::BranchEmpty).name("then") }, "lifecycle/invalid-type", "stack_invalid_shape"),
-        (LifecycleError::LifecycleActionInvalidShortForm { source_path: doc.clone(), property: "start[0]".into(), raw: String::new(),
+        (LifecycleError::LifecycleActionInvalidShortForm { source_path: doc.clone().into(), property: "start[0]".into(), raw: String::new(),
             message: "action cannot be empty".into() }, "lifecycle/invalid-value", "empty_action"),
-        (LifecycleError::LifecycleActionInvalidLongForm { source_path: doc.clone(), property: "start[0].shell".into(),
+        (LifecycleError::LifecycleActionInvalidLongForm { source_path: doc.clone().into(), property: "start[0].shell".into(),
             action: "shell".into(), message: "unknown parameter `cmd`".into(), fault: ShapeFault::of(ShapeRule::UnknownParameter).names(["cmd"]), source: None }, "lifecycle/invalid-type", "action_invalid_long_form"),
-        (LifecycleError::LifecycleObjectDataThroughInterpolationPositional { source_path: doc.clone(), property: "start[0].info".into(),
+        (LifecycleError::LifecycleObjectDataThroughInterpolationPositional { source_path: doc.clone().into(), property: "start[0].info".into(),
             verb: "info".into() }, "lifecycle/invalid-type", "object_data_positional"),
-        (LifecycleError::LifecycleObjectDataThroughInterpolationParameter { source_path: doc.clone(), property: "start[0].notify".into(),
+        (LifecycleError::LifecycleObjectDataThroughInterpolationParameter { source_path: doc.clone().into(), property: "start[0].notify".into(),
             verb: "notify".into(), param: "text".into() }, "lifecycle/invalid-type", "object_data_parameter"),
-        (LifecycleError::LifecycleSetPositionalRemoved { source_path: doc.clone(), property: "start[0]".into(), path: "set".into() },
+        (LifecycleError::LifecycleSetPositionalRemoved { source_path: doc.clone().into(), property: "start[0]".into(), path: "set".into() },
             "lifecycle/removed", "set_positional_removed"),
-        (LifecycleError::LifecycleSetNotMapping { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
+        (LifecycleError::LifecycleSetNotMapping { source_path: doc.clone().into(), property: "start[0]".into(), path: "set".into(),
             actual: "number".into() }, "lifecycle/invalid-type", "set_not_mapping"),
-        (LifecycleError::LifecycleSetInvalidKey { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
+        (LifecycleError::LifecycleSetInvalidKey { source_path: doc.clone().into(), property: "start[0]".into(), path: "set".into(),
             key: String::new(), message: "destination keys must not be empty".into() }, "lifecycle/invalid-value", "set_empty_key"),
-        (LifecycleError::LifecycleSetInvalidKey { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
+        (LifecycleError::LifecycleSetInvalidKey { source_path: doc.clone().into(), property: "start[0]".into(), path: "set".into(),
             key: "{{ name }}".into(), message: "destination keys must be literal".into() }, "lifecycle/invalid-value", "set_dynamic_key"),
-        (LifecycleError::LifecycleWithNotMapping { source_path: doc.clone(), property: "failure[0].retry".into(), path: "with".into(),
+        (LifecycleError::LifecycleWithNotMapping { source_path: doc.clone().into(), property: "failure[0].retry".into(), path: "with".into(),
             actual: "string".into() }, "lifecycle/invalid-type", "with_not_mapping"),
-        (LifecycleError::LifecycleWithWholeMapping { source_path: doc.clone(), property: "failure[0].retry".into(), path: "with".into(),
+        (LifecycleError::LifecycleWithWholeMapping { source_path: doc.clone().into(), property: "failure[0].retry".into(), path: "with".into(),
             raw: "{{ payload }}".into() }, "lifecycle/invalid-value", "with_whole_mapping"),
-        (LifecycleError::LifecycleWithDynamicKey { source_path: doc.clone(), property: "failure[0].retry".into(), path: "with".into(),
+        (LifecycleError::LifecycleWithDynamicKey { source_path: doc.clone().into(), property: "failure[0].retry".into(), path: "with".into(),
             key: "{{ name }}".into() }, "lifecycle/invalid-value", "with_dynamic_key"),
-        (LifecycleError::LifecycleRenamedEvent { source_path: doc.clone(), authored: "composed".into(), replacement: "start".into() },
+        (LifecycleError::LifecycleRenamedEvent { source_path: doc.clone().into(), authored: "composed".into(), replacement: "start".into() },
             "lifecycle/removed", "renamed_event"),
-        (LifecycleError::LifecycleMultipleLifecycleActions { source_path: doc.clone(), property: "start[0]".into() },
+        (LifecycleError::LifecycleMultipleLifecycleActions { source_path: doc.clone().into(), property: "start[0]".into() },
             "lifecycle/conflict", "multiple_flow_controls"),
     ];
     for (error, code, reason) in cases {
@@ -251,25 +251,25 @@ fn grammar_facts_name_the_authored_operands() {
     let doc = PathBuf::from("doc.md");
     let detail = |error: LifecycleError| grammar(&error).facts().detail().clone();
 
-    let unknown = detail(LifecycleError::LifecycleUnknownVerb { source_path: doc.clone(), property: "start[0].seet".into(),
+    let unknown = detail(LifecycleError::LifecycleUnknownVerb { source_path: doc.clone().into(), property: "start[0].seet".into(),
         verb: "seet".into(), rewrite: String::new() });
     assert_eq!((unknown["action"].as_str(), unknown["suggestion"].as_str()), (Some("seet"), Some("set")));
 
-    let field = detail(LifecycleError::LifecycleInvalid { property: "success".into(), message: String::new(), source_file: doc.clone(),
+    let field = detail(LifecycleError::LifecycleInvalid { property: "success".into(), message: String::new(), source_file: doc.clone().into(),
         unknown_field: Some("speek".into()), expected_fields: vec!["say".into()], fault: ShapeFault::of(ShapeRule::LoopType) });
     assert_eq!((field["name"].clone(), field["expected"].clone()), (json!("speek"), json!(["say"])));
 
-    let set = detail(LifecycleError::LifecycleSetNotMapping { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
+    let set = detail(LifecycleError::LifecycleSetNotMapping { source_path: doc.clone().into(), property: "start[0]".into(), path: "set".into(),
         actual: "number".into() });
     assert_eq!((set["property"].as_str(), set["actual_type"].as_str()), (Some("start[0].set"), Some("number")));
 
-    let renamed = grammar(&LifecycleError::LifecycleRenamedEvent { source_path: doc.clone(), authored: "composed".into(),
+    let renamed = grammar(&LifecycleError::LifecycleRenamedEvent { source_path: doc.clone().into(), authored: "composed".into(),
         replacement: "start".into() });
     let event = rendered(&renamed);
     assert_eq!(event.title(), "Removed Lifecycle Syntax: composed");
     assert!(event.message().contains("`start:`"), "{}", event.message());
 
-    let object = rendered(&grammar(&LifecycleError::LifecycleObjectDataThroughInterpolationPositional { source_path: doc,
+    let object = rendered(&grammar(&LifecycleError::LifecycleObjectDataThroughInterpolationPositional { source_path: doc.into(),
         property: "start[0].info".into(), verb: "info".into() }));
     assert!(object.message().contains("`{{ … }}`"), "the escape stays literal: {}", object.message());
 }

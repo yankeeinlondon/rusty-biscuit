@@ -64,11 +64,11 @@ Each is an async method on `&EvidenceClient`.
 
 ## How evaluation decides a cell
 
-`evaluate` reads the bucket by point lookups only, never by listing. For
-each requested cell it reads the cell index under each input key (the
-head's exact tree, and its gate-input identity when the plan declares a
-closure), then the record revision the index names, then the blobs a pass
-rests on. A pull-request reader reads `main/`, its own `prs/{number}/`, and
+`evaluate` lists each scope's cell indexes once and matches them against the
+keys the request needs: each cell's index under each input key (the head's
+exact tree, and its gate-input identity when the plan declares a closure).
+For the ones that exist it reads the record revision the index names, then
+the blobs a pass rests on, a bounded number at a time. A pull-request reader reads `main/`, its own `prs/{number}/`, and
 its branch's prefix, and collects everything before deciding, so its own
 failures are never hidden by a pass on main.
 
@@ -79,16 +79,17 @@ pass/failure pair refuses the cell. A pass that carries an attempt proof
 must also show it ran the way the plan requires: a clean, isolated checkout,
 the environment's OS, architecture, and build settings, and a native run or
 a verified archive as the environment admits. The plan's policy then
-applies: a check that compiles unchanged dependents always runs; in a
-version 11 or 13 plan a lint or check is skipped through its own proven
+applies: before version 15 a check that compiles unchanged dependents always runs; in a
+reporting plan (version 11, 13, or 15) a lint or check is skipped through its own proven
 command run, and any other check also through its package's native L1; in a
-version 10 or 12 plan lint and a cell running an ordinary companion suite
-always run, and a check is skipped only through its passing L1. Finally every version read is checked
+plan of version 10 or 12 lint and a cell running an ordinary companion suite
+always run, and a check is skipped only through its passing L1; version 14 is
+the same except that a recorded lint can satisfy its lint cells. Finally the scopes are listed
 again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid
 flowchart TD
-    request[VerificationRequest] --> lookups[Point lookups: index, revision, blobs]
+    request[VerificationRequest] --> lookups[List indexes; read matching records and blobs]
     lookups --> resolve[Resolver: qualify, supersede, conflict]
     resolve --> policy[Plan policy: reusable, check through L1, narrowed]
     policy --> legacy{Environment still without a pass?}
@@ -130,7 +131,7 @@ Commands whose callers already depend on other codes, such as
 `evidence_client::contracts` lists every document generation the client
 accepts. The existing ones (collection 3, receipt 2 with legacy receipt 1,
 scope receipt 1 (retired: advertised as history, read by no command), certification 2 with 1 still read, expected listing 2, completion 1, resolved
-plan 10 through 13 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
+plan 10 through 15 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
 and `scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree.
 The documents introduced for R2 storage started at version 1; the
 attempt-proof generations moved the cell record, the inbox submission, and
@@ -146,10 +147,12 @@ Which generations a caller writes is the
 | --- | --- | --- |
 | `contracts` | document generations; original-generation validators, the receipt adapter, and proof checks; the versioned R2 documents (cell records, command observations, attachments, cell indexes, main pointers, attachment manifests); the other R2 documents (**planned**) ([contracts.md](contracts.md)) | partial |
 | `canonical` | the strict JSON loader, canonical JSON bytes, and SHA-256 identities ([contracts.md](contracts.md#loading-json)) | built |
-| `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
+| `git_inputs` | committed-input identity and its refinement, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
+| `git_inputs::routes`, `git_inputs::just` | which Cargo targets compile a file at a commit, and which Just recipes, settings, and variables a gate runs ([input-routes.md](input-routes.md)); the CI planner's use of routes for selection is **planned** | built |
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
-| `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s point lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
+| `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
 | `plan_contract` | the resolved-plan wire contract shared with the CI planner, and plan transport: the planning context, selection claims, lookup records, conflict markers, and the planner compatibility report ([plan-transport.md](plan-transport.md)) | built |
+| `open_work` | what `main` still owes, derived from the lists that landed ([open-work.md](open-work.md)) | built |
 | `plan_publication` | collecting shared-selection candidates from the bucket and the open inbox, and the protected publication of a selection with conflict marking ([storage.md](storage.md#shared-selections)) | built |
 | `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), the append protocol, and `meter::ReadMeter`, a write-refusing store that counts reads ([storage.md](storage.md)) | built |
 | `recording`, `pending` | turning a finished run, a staged hook run, or lint/check command results into a bundle retained on local disk before upload, capture sessions and their attempt proofs (`capture begin`/`finish`), the execution facts a run observed (`recording::observe`, `capture observe`), and replay ([recording.md](recording.md)); producer JSONL is **planned** | built |
@@ -159,7 +162,7 @@ Which generations a caller writes is the
 | `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
 | `release` | readiness, publication authorization, publication results, the release App's immutable draft provenance, and the read-only release comparison ([release.md](release.md)) | built |
-| `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
+| `actions_api` | the injected GitHub REST reads of anchor certification ([anchors.md](anchors.md)) | built |
 | `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
 | `failure_reports` | discovery of a `main` head's run attempts and plans, reconciliation of verified evidence into findings, the strict JUnit and slow-threshold readers, and inert rendering of the report files, the proposal and delivery state documents, and delivery to a draft pull request and comment per environment through `github::GitHubReportForge` ([failure-reports.md](failure-reports.md#delivery)) | built |
 | `migration` | the evidence authority every caller reads, the resumable import of Git-note evidence with its journal, and the rollback export ([cutover.md](cutover.md)) | built |

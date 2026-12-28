@@ -46,8 +46,6 @@ pub struct SelectRequest {
     pub constraints: Option<String>,
     /// `--anchors FILE`, as bytes.
     pub anchors: Option<Vec<u8>>,
-    /// `--full-recovery-anchors REASON`.
-    pub full_recovery_anchors: Option<String>,
     /// `--release-comparison FILE`, as bytes, with `--release-guard`
     /// ([`readers::read_release_comparison`]).
     pub release_comparison: Option<Vec<u8>>,
@@ -61,8 +59,6 @@ pub struct SelectRequest {
     pub event: Option<String>,
     /// `--all-environments` (the `ci:all-os` label).
     pub all_environments: bool,
-    /// `--proven-event`.
-    pub proven_event: Option<String>,
     /// `--environment`, repeatable, in argument order.
     pub environments: Vec<String>,
     /// Changed repository-relative paths, in argument order.
@@ -123,6 +119,9 @@ pub struct Outcome {
     /// sorted by package: the snapshot a selection claim carries. Only
     /// [`crate::select`] fills it; it is in neither the plan nor stdout.
     pub exclusion_expiries: Vec<evidence_client::plan_contract::transport::ExclusionExpiry>,
+    /// Why this selection may not be shared although its request may be:
+    /// something the request does not bind decided it.
+    pub withheld: Option<crate::context::Unpublishable>,
 }
 
 impl SelectRequest {
@@ -279,7 +278,6 @@ const OPTIONS: &[OptionSpec] = &[
     spec("--constraints", Arity::Value, true, true, false),
     spec("--evidence-rejections", Arity::Value, true, false, true),
     spec("--anchors", Arity::Value, true, true, false),
-    spec("--full-recovery-anchors", Arity::Value, true, true, false),
     spec("--artifact-repo", Arity::Value, true, false, false),
     spec("--repo", Arity::Value, true, true, false),
     spec("--release-comparison", Arity::Value, true, true, false),
@@ -288,7 +286,6 @@ const OPTIONS: &[OptionSpec] = &[
     spec("--head", Arity::Value, true, true, false),
     spec("--event", Arity::Value, true, true, false),
     spec("--all-environments", Arity::Flag, true, true, false),
-    spec("--proven-event", Arity::Value, true, true, false),
     spec("--environment", Arity::Append, true, true, false),
     spec("--deleted", Arity::Append, true, true, false),
     spec("--renamed-from", Arity::Append, true, true, false),
@@ -354,8 +351,8 @@ impl Namespace {
 /// 2. Options are parsed as argparse parses them: `--flag value` or
 ///    `--flag=value`, `--` ends options, the first run of positional
 ///    arguments is the file list and any later run is unrecognized, and a
-///    `--event`, `--proven-event`, `--accepted-environment`, or
-///    `--plan-generation` outside its choices is refused at once.
+///    `--event`, `--accepted-environment`, or `--plan-generation`
+///    outside its choices is refused at once.
 /// 3. The combination checks run ([`readers::check_flags`]) in the
 ///    reference's order.
 /// 4. Files are read, and the ones `main` validates before any planning
@@ -408,13 +405,11 @@ pub fn parse_legacy_argv(
         constraints: namespace.truthy("--constraints").is_some(),
         evidence_rejections: namespace.truthy("--evidence-rejections").is_some(),
         anchors: namespace.truthy("--anchors").is_some(),
-        full_recovery_anchors: namespace.value("--full-recovery-anchors"),
         artifact_repo: namespace.truthy("--artifact-repo").is_some(),
         release_comparison: namespace.truthy("--release-comparison").is_some(),
         release_guard: namespace.truthy("--release-guard").is_some(),
         event: namespace.truthy("--event").is_some(),
         all_environments: namespace.flag("--all-environments"),
-        proven_event: namespace.truthy("--proven-event").is_some(),
         environment: namespace.list("--environment"),
         deleted: !namespace.list("--deleted").is_empty(),
         renamed_from: !namespace.list("--renamed-from").is_empty(),
@@ -505,14 +500,12 @@ pub fn parse_legacy_argv(
             prohibitions,
             constraints,
             anchors,
-            full_recovery_anchors: text("--full-recovery-anchors"),
             release_comparison,
             release_guard: namespace.truthy("--release-guard").map(str::to_owned),
             base: namespace.value("--base").unwrap_or(crate::NULL_OID).to_owned(),
             head: namespace.value("--head").unwrap_or(crate::NULL_OID).to_owned(),
             event: text("--event"),
             all_environments: flags.all_environments,
-            proven_event: text("--proven-event"),
             environments: namespace.list("--environment").to_vec(),
             files: namespace.files.clone(),
             deleted: namespace.list("--deleted").to_vec(),
@@ -700,7 +693,7 @@ fn check_choice(option: &str, value: &str) -> Result<()> {
         )))
     };
     match option {
-        "--event" | "--proven-event" if !EVENT_NAMES.contains(&value) => invalid(listed(EVENT_NAMES)),
+        "--event" if !EVENT_NAMES.contains(&value) => invalid(listed(EVENT_NAMES)),
         "--accepted-environment" if !ENVIRONMENTS.contains(&value) => invalid(listed(ENVIRONMENTS)),
         "--plan-generation" => {
             let Some(number) = parse_python_int(value) else {

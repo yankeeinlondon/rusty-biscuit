@@ -67,8 +67,11 @@ Operator commands read two environment variables and nothing else:
 | `CLOUDFLARE_ACCOUNT_ID` | the account ID |
 | `CLOUDFLARE_API_TOKEN` | a management API token |
 
-Create the management token in the dashboard (**My Profile → API Tokens** or
-the account's **API Tokens** page) with these account permissions:
+Create the management token on the account's own **API Tokens** page in the
+Cloudflare dashboard (**Manage Account → Account API Tokens**), which makes
+an account token. A token from **My Profile → API Tokens** is a user token:
+it belongs to a person, and `preflight` and `apply` refuse it whatever its
+permissions are. Give the account token these account permissions:
 `Workers R2 Storage: Edit` (bucket, domains, lifecycle),
 `Account API Tokens: Edit` (create and list tokens), and
 `Account Analytics: Read` (usage). Keep it out of shell history, for example
@@ -199,6 +202,12 @@ client refuses it otherwise (see [Recording](recording.md#configuring-the-bucket
 Delete the copy in `secrets/` once it is installed. To retire a host,
 revoke its token in the dashboard; the next `inspect` reports it `missing`
 only if you name that host again.
+
+A host that pushes commits or runs `just cross-check` also stores results, so
+it needs the writer key: see
+[the writer key of a host](recording.md#the-writer-key-of-a-host). So does a
+host that runs `just ci-seed`
+([run what `main` owes on your own machine](open-work.md#run-what-main-owes-on-your-own-machine)).
 
 ## Set the GitHub environments and secrets
 

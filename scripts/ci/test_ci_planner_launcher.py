@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""`scripts/ci/ci-planner.sh`: which `ci-planner` binary each mode runs.
+"""`scripts/ci/ci-planner.sh`: which `ci-planner` binary each mode runs, and
+`scripts/ci/plan-generation.sh`: which plan generation it is asked for.
 
 Each test copies the launcher into a scratch tree, so its "checkout" is that
 tree and its `target/` holds only the fake binaries the test puts there. A
@@ -65,10 +66,10 @@ class LauncherTests(unittest.TestCase):
 
     def cargo_shim(self, *, builds: bool) -> None:
         """A `cargo` that logs each call; with `builds`, `cargo build` leaves
-        a fake debug binary and `cargo metadata` names the target directory,
+        a fake release binary and `cargo metadata` names the target directory,
         and otherwise every call fails."""
         if builds:
-            built = self.target / "debug/ci-planner"
+            built = self.target / "release/ci-planner"
             metadata = json.dumps({"target_directory": str(self.target)})
             body = f"""
 case "$1" in
@@ -129,7 +130,7 @@ esac
         result = self.run_launcher("carried", "project", "--plan", str(self.plan))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue(result.stdout.startswith("built project"), result.stdout)
-        self.assertIn("build --quiet --locked -p ci-planner-cli --bin ci-planner", self.cargo_calls())
+        self.assertIn("build --quiet --release --locked -p ci-planner-cli --bin ci-planner", self.cargo_calls())
 
     def test_the_override_is_honored_in_both_modes_and_never_built(self) -> None:
         override = fake_planner(self.root / "elsewhere/ci-planner", "override", [10])
@@ -149,13 +150,13 @@ esac
         self.assertIn("cannot read plan schema_version 10", result.stderr)
 
     def test_calc_builds_with_cargo_then_runs_the_built_binary(self) -> None:
-        fake_planner(self.target / "release/ci-planner", "release", [10])
+        fake_planner(self.target / "debug/ci-planner", "debug", [10])
         self.cargo_shim(builds=True)
         result = self.run_launcher("calc", "select", "--all", "--resolved-plan")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("built select --all --resolved-plan", result.stdout.strip())
         calls = self.cargo_calls()
-        self.assertEqual("build --quiet --locked -p ci-planner-cli --bin ci-planner", calls[0])
+        self.assertEqual("build --quiet --release --locked -p ci-planner-cli --bin ci-planner", calls[0])
         self.assertTrue(any(call.startswith("metadata") for call in calls), calls)
 
     def test_a_planner_on_path_is_never_used(self) -> None:
@@ -168,6 +169,43 @@ esac
         result = self.run_launcher("select", "--all")
         self.assertEqual(2, result.returncode)
         self.assertIn("usage: ci-planner.sh calc|carried", result.stderr)
+
+
+class PlanGenerationTests(unittest.TestCase):
+    """`plan-generation.sh`: the generation a hosted job asks its planner for."""
+
+    SCRIPT = LAUNCHER.with_name("plan-generation.sh")
+
+    def ask(self, writes: list[int], *wanted: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            planner = _executable(
+                Path(directory) / "ci-planner",
+                f"#!/usr/bin/env bash\n[[ \"$*\" == 'compatibility --json' ]] && echo '{json.dumps({'plan_write': writes})}'\n",
+            )
+            return subprocess.run(
+                ["bash", str(self.SCRIPT), str(planner), *wanted], capture_output=True, text=True, timeout=30
+            )
+
+    def test_a_planner_that_writes_the_wanted_generation_is_asked_for_it(self) -> None:
+        for wanted, answer in ((("14",), "14"), (("15",), "15"), ((), "14"), (("",), "14")):
+            with self.subTest(wanted=wanted):
+                self.assertEqual(answer, self.ask([14, 15], *wanted).stdout.strip())
+
+    def test_an_older_planner_is_asked_for_the_generation_before(self) -> None:
+        for wanted, answer in (("14", "12"), ("15", "13"), ("", "12")):
+            with self.subTest(wanted=wanted):
+                self.assertEqual(answer, self.ask([12, 13], wanted).stdout.strip())
+
+    def test_an_older_activation_keeps_its_own_generation(self) -> None:
+        for wanted in ("12", "13"):
+            self.assertEqual(wanted, self.ask([14, 15], wanted).stdout.strip())
+
+    def test_any_other_generation_is_refused(self) -> None:
+        for wanted in ("11", "16", "x"):
+            with self.subTest(wanted=wanted):
+                result = self.ask([14, 15], wanted)
+                self.assertEqual((2, ""), (result.returncode, result.stdout))
+                self.assertIn(wanted, result.stderr)
 
 
 if __name__ == "__main__":

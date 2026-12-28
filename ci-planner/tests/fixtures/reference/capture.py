@@ -391,22 +391,16 @@ def case_table() -> list[dict[str, Any]]:
             "diff": (feat_base, feat, "file"),
         },
         {
-            "name": "push-darkmatter-proven",
-            "description": "the darkmatter fix pushed after its pull request proved it: Linux and macOS "
-                           "are proven, Windows and WSL2 execute, Linux stays only as WSL2's archive "
-                           "producer, and no Linux dependents check is planned",
-            "tree": ("real", dm), "base": dm_base,
-            "argv": ["--repo", "{root}", *plan_out, "--base", dm_base, "--head", dm, "--event", "push",
-                     "--proven-event", "pull_request", "--arguments-file", "{out}/arguments"],
-            "diff": (dm_base, dm, "file"),
-        },
-        {
             "name": "post-merge-full-recovery",
             "description": "`ci.yml`'s post-merge plan when the anchors cannot be read: every push "
                            "environment in full (api-failure), with the evidence authority paused",
             "tree": ("real", tip), "base": NULL, "authority": "paused",
             "argv": ["--repo", "{root}", *plan_out, "--base", NULL, "--head", tip, "--event", "push",
-                     "--full-recovery-anchors", "api-failure"],
+                     "--anchors", "{out}/anchors.json"],
+            "files": {"anchors.json": lambda context: dump({"schema_version": 1, "anchors": [
+                {"environment": environment, "mode": "full", "anchor": None, "reason": "api-failure",
+                 "source": {"kind": "none", "run_id": None, "head": None}, "covered_cells": None}
+                for environment in ["macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu"]]})},
         },
         {
             "name": "post-merge-certified-anchor",
@@ -514,19 +508,9 @@ def case_table() -> list[dict[str, Any]]:
                  "source": {"kind": "none", "run_id": None, "head": None}, "covered_cells": None}] * 2})},
         },
         {
-            "name": "a816f1447-proven-push",
-            "description": "the a816f1447 regression, repaired: a changed library with an unchanged direct "
-                           "consumer and no example or bench target, on a push its pull request proved. "
-                           "No Linux dependents check; Windows and WSL2 execute; Linux is WSL2's "
-                           "archive-only producer",
-            "tree": ("synthetic", None),
-            "argv": ["--repo", "{root}", *plan_out, "--base", "{base}", "--head", "{head}", "--event",
-                     "push", "--proven-event", "pull_request", "--arguments-file", "{out}/arguments"],
-            "diff": ("{base}", "{head}", "file"),
-        },
-        {
             "name": "a816f1447-unproven-push",
-            "description": "the same push without pull-request proof: exactly one Linux check cell "
+            "description": "the a816f1447 regression: a changed library with an unchanged direct "
+                           "consumer and no example or bench target, on a push: exactly one Linux check cell "
                            "compiles the unchanged consumer",
             "tree": ("synthetic", None),
             "argv": ["--repo", "{root}", *plan_out, "--base", "{base}", "--head", "{head}", "--event",

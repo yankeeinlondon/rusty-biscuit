@@ -480,7 +480,7 @@ impl LocalBytes for Quiet {
 }
 
 #[test]
-fn evaluation_through_the_real_adapter_never_lists() {
+fn evaluation_through_the_real_adapter_lists_each_scope_and_fetches_no_absent_index() {
     let context = RepositoryContext::rusty_biscuit();
     let plan = json!({"schema_version": 10, "cells": [
         {"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true},
@@ -493,6 +493,14 @@ fn evaluation_through_the_real_adapter_never_lists() {
     for scope in [Scope::Main, Scope::PullRequest(7), branch] {
         let rig = rig();
         rig.fake.fallback(Reply::error(404, "NoSuchKey"));
+        let scopes = match scope {
+            Scope::Main => 1,
+            Scope::Branch { .. } => 2,
+            Scope::PullRequest(_) => 3,
+        };
+        let empty = || std::iter::repeat_n(list_page(&[], false, None), scopes);
+        // Each scope, the one legacy receipt, then each scope again.
+        rig.fake.reply(empty().chain([Reply::error(404, "NoSuchKey")]).chain(empty()));
         let store = Arc::new(rig.store);
         let services = Services {
             store: store.clone(),
@@ -509,15 +517,14 @@ fn evaluation_through_the_real_adapter_never_lists() {
 
         assert!(result.decisions.iter().all(|decision| decision.state == CellState::Missing), "{scope:?}: {result:?}");
         let counts = store.requests();
-        assert_eq!(counts.calls.list, 0, "{scope:?}");
-        assert!(counts.calls.get > 0, "{scope:?}");
+        assert_eq!(counts.calls.list, 2 * scopes as u64, "{scope:?}");
+        assert_eq!((counts.calls.get, counts.calls.head), (1, 1), "{scope:?}: only the legacy receipt is asked for by key");
         assert!(
             result.consulted.iter().any(|version| version.key.0.contains("/legacy/")),
             "{scope:?}: the missing full-tier cell probed its legacy receipt"
         );
         let requests = rig.fake.requests();
         assert!(requests.iter().all(|request| matches!(request.method.as_str(), "GET" | "HEAD")), "{requests:#?}");
-        assert!(requests.iter().all(|request| !request.query.contains("list-type")), "{requests:#?}");
     }
 }
 

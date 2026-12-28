@@ -234,7 +234,7 @@ fn scenario_testing(tested: &str) -> Scenario {
             ("observation-alpha-L1-ubuntu-latest".to_owned(), members(&[("observation.json", &envelope(&plan, &l1_completion, tested))])),
             ("junit-alpha-L1-ubuntu-latest".to_owned(), members(&[("L1/alpha.xml", REPORT.as_bytes()), ("expected-L1.json", EXPECTED.as_bytes())])),
             ("completion-alpha-L1-ubuntu-latest".to_owned(), members(&[("completion.json", &l1_completion)])),
-            ("status-alpha-lint".to_owned(), members(&[("status.json", &status)])),
+            ("status-alpha-lint-ubuntu-latest".to_owned(), members(&[("status.json", &status)])),
             ("completion-alpha-lint-ubuntu-latest".to_owned(), members(&[("completion.json", &completion_at(tested, "lint", &[]))])),
         ],
         listing: Box::new(|_, _| {}),
@@ -587,7 +587,7 @@ fn a_lint_status_that_does_not_bind_its_cell_is_rejected_and_the_rest_still_pass
     let mut broken = scenario();
     broken.artifacts[4].1[0].1 = serde_json::to_vec(&json!({"package": "beta", "job": "lint", "environment": "ubuntu-latest", "result": "success"})).expect("status");
     let collected = rejected(&broken);
-    assert!(collected.rejected[0].starts_with("status-alpha-lint"), "{:?}", collected.rejected);
+    assert!(collected.rejected[0].starts_with("status-alpha-lint-ubuntu-latest"), "{:?}", collected.rejected);
     assert_eq!(observations(&collected), 1);
     assert!(collected.groups[0].commands.is_empty());
 }
@@ -981,7 +981,7 @@ fn audit_receipt_retains_failed_build_and_runner_loss_without_reports() {
 fn historical_schedule_context_requires_its_committed_policy_and_no_certification() {
     use evidence_client::anchors::historical_anchors;
     use evidence_client::git_inputs::TreeEntry;
-    use evidence_client::reuse::ActionsApi;
+    use evidence_client::actions_api::ActionsApi;
 
     struct HistoricalGit { policy: bool }
     #[async_trait]
@@ -1108,8 +1108,8 @@ fn emit_refuses_a_proof_that_does_not_supplement_its_envelope() {
     assert!(refused(|proof| proof.binding.head = "e".repeat(40)).contains("/binding"));
     assert!(refused(|proof| proof.execution.tools.nextest = None).contains("nextest"));
     assert!(refused(|proof| {
-        proof.coverage.references[0].name = "status-alpha-lint/status.json".to_owned();
-        proof.coverage.selection = evidence_client::contracts::Selection::Tests { filter: None, listing: "status-alpha-lint/status.json".to_owned() };
+        proof.coverage.references[0].name = "status-alpha-lint-ubuntu-latest/status.json".to_owned();
+        proof.coverage.selection = evidence_client::contracts::Selection::Tests { filter: None, listing: "status-alpha-lint-ubuntu-latest/status.json".to_owned() };
     }).contains("not a member of this cell's artifacts"));
     assert!(refused(|proof| proof.coverage.references[0].bytes += 1).contains("absent or differ"));
 }
@@ -1257,6 +1257,7 @@ impl Attempt {
         std::fs::create_dir_all(temp.path().join("checkout")).expect("checkout");
         let request = BeginRequest {
             plan: proof_plan(),
+            native_environment: None,
             cells: vec![CellKey { package: "alpha".into(), environment: environment.into(), gate: gate.into() }],
             mode,
             checkout: temp.path().join("checkout"),
@@ -1401,7 +1402,7 @@ fn decided_in(store: Arc<MemoryStore>, environment: &str, plan: &[u8]) -> (CellS
 fn captured_bundle(run: &str) -> Arc<MemoryStore> {
     let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
     let plan = parsed_plan(&proof_plan());
-    let identity = ready(evidence_client::recording::staged::cell_identity(&EmptyTree, &plan, &ObjectId(HEAD.to_owned()), "alpha", "L1"))
+    let identity = ready(evidence_client::recording::staged::cell_identity(&EmptyTree, &plan, None, &ObjectId(HEAD.to_owned()), "alpha", "L1"))
         .expect("the plan's identity");
     let root = attempt.path("run");
     std::fs::create_dir_all(&root).expect("run root");
@@ -1588,6 +1589,7 @@ impl CompanionAttempt {
         let key = CellKey { package: "alpha".into(), environment: environment.into(), gate: "L1".into() };
         let request = BeginRequest {
             plan: companion_plan(),
+            native_environment: None,
             cells: vec![key.clone()],
             mode: ExecutionMode::Native,
             checkout: temp.path().join("checkout"),
@@ -1798,7 +1800,7 @@ fn a_bash_only_proof_still_binds_its_checkout_and_selection() {
         ("ubuntu-latest", "execution-checkout", |proof| proof.checkout.after.tracked = Check::Fail),
         ("ubuntu-latest", "execution-filter", |proof| {
             if let evidence_client::contracts::Selection::Tests { filter, .. } = &mut proof.coverage.selection {
-                *filter = Some("test(=one)".into());
+                *filter = Some(crate::common::test_input("test(=one)"));
             }
         }),
     ]);
@@ -2011,7 +2013,7 @@ fn lint_run(status: &[u8], proof: Option<&[u8]>) -> Scenario {
     let mut scenario = on_branch(scenario(), "push", "main");
     scenario.artifacts.retain(|(name, _)| !name.ends_with("-L1-ubuntu-latest"));
     let failed = serde_json::from_slice::<Value>(status).expect("status")["result"] == "failure";
-    let artifact = scenario.artifacts.iter_mut().find(|(name, _)| name == "status-alpha-lint").expect("status artifact");
+    let artifact = scenario.artifacts.iter_mut().find(|(name, _)| name == "status-alpha-lint-ubuntu-latest").expect("status artifact");
     artifact.1 = vec![("status.json".to_owned(), status.to_vec())];
     if failed {
         scenario.artifacts.retain(|(name, _)| name != "completion-alpha-lint-ubuntu-latest");
@@ -2035,7 +2037,7 @@ fn a_command_proof_travels_in_its_own_artifact_and_is_stored_with_its_command() 
     assert!(matches!(&held.binding.original, OriginalContext::Run(run) if run.run_id == RUN.to_string()), "a command proof keeps its run");
     assert_eq!(
         (held.coverage.companions.len(), held.coverage.companions[0].outcome.as_str(), held.coverage.references[0].name.as_str()),
-        (1, "pass", "status-alpha-lint/status.json"),
+        (1, "pass", "status-alpha-lint-ubuntu-latest/status.json"),
         "the companion outcome is the status writer's, cited by its member"
     );
     let record = stored_record(&publish(&collected), "ubuntu-latest", "lint");
@@ -2070,7 +2072,7 @@ fn a_command_proof_from_another_run_or_with_a_tampered_member_is_rejected() {
     tampered["companions"]["ui-suite"]["duration_s"] = json!(2.0);
     let collected = collect_main(&lint_run(&serde_json::to_vec(&tampered).expect("JSON"), Some(&proof)));
     assert!(
-        collected.rejected.iter().any(|reason| reason.contains("status-alpha-lint/status.json is absent or differs from the attempt proof")),
+        collected.rejected.iter().any(|reason| reason.contains("status-alpha-lint-ubuntu-latest/status.json is absent or differs from the attempt proof")),
         "{:?}",
         collected.rejected
     );
@@ -2103,7 +2105,7 @@ fn bound_status(result: &str, attempt: u64, plan: &[u8]) -> Members {
     let status = serde_json::to_vec(&json!({"package": "alpha", "job": "lint", "environment": "ubuntu-latest", "result": result})).expect("status");
     let binding = json!({
         "kind": "ci_artifact_binding", "schema_version": 1, "run_id": RUN, "source_attempt": attempt,
-        "admitted_head": HEAD, "plan_sha256": biscuit_hash::sha256_hash_bytes(plan), "artifact": "status-alpha-lint",
+        "admitted_head": HEAD, "plan_sha256": biscuit_hash::sha256_hash_bytes(plan), "artifact": "status-alpha-lint-ubuntu-latest",
         "area": null, "producer_job_id": LINT_JOB + attempt, "members": {"status.json": biscuit_hash::sha256_hash_bytes(&status)},
     });
     vec![("status.json".to_owned(), status), ("binding.json".to_owned(), serde_json::to_vec(&binding).expect("binding"))]
@@ -2126,7 +2128,7 @@ fn uploads_of(attempt: u64, environment: &str, lint: &str, plan: &[u8]) -> Vec<(
         (format!("observation-alpha-L1-{environment}"), owned(&[("observation.json", &envelope)])),
         (format!("junit-alpha-L1-{environment}"), owned(&[("L1/alpha.xml", report.as_bytes()), ("expected-L1.json", EXPECTED.as_bytes())])),
         (format!("completion-alpha-L1-{environment}"), owned(&[("completion.json", &l1)])),
-        ("status-alpha-lint".to_owned(), bound_status(lint, attempt, plan)),
+        ("status-alpha-lint-ubuntu-latest".to_owned(), bound_status(lint, attempt, plan)),
     ];
     if lint == "success" {
         uploads.push(("completion-alpha-lint-ubuntu-latest".to_owned(), owned(&[("completion.json", &record_of("ubuntu-latest", "lint", attempt))])));
@@ -2258,17 +2260,17 @@ fn uploads_no_verified_identity_tells_apart_are_refused_never_chosen() {
     // Two statuses bound to attempt 2, or statuses bound to no attempt (a
     // run from before every event bound its statuses), leave the command
     // unread.
-    let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "status-alpha-lint"), None).expect("collected");
-    assert!(rejection(&collected, "status-alpha-lint").contains("2 of its 2 uploads are attributed to attempt 2"));
+    let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "status-alpha-lint-ubuntu-latest"), None).expect("collected");
+    assert!(rejection(&collected, "status-alpha-lint-ubuntu-latest").contains("2 of its 2 uploads are attributed to attempt 2"));
     assert_eq!(attempts_read(&collected), (vec![2], vec![]));
     let mut unbound = rerun("ubuntu-latest", &["status-"], lint);
     for (name, members) in &mut unbound.artifacts {
-        if name == "status-alpha-lint" {
+        if name == "status-alpha-lint-ubuntu-latest" {
             members.retain(|(member, _)| member != "binding.json");
         }
     }
     let collected = collect(&unbound, None).expect("collected");
-    assert!(rejection(&collected, "status-alpha-lint").contains("an upload holds no binding.json"), "{:?}", collected.rejected);
+    assert!(rejection(&collected, "status-alpha-lint-ubuntu-latest").contains("an upload holds no binding.json"), "{:?}", collected.rejected);
     assert_eq!(attempts_read(&collected), (vec![2], vec![]));
 
     let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "completion-alpha-lint-ubuntu-latest"), None).expect("collected");
@@ -2407,7 +2409,7 @@ fn a_repeated_unsuffixed_plan_no_binding_of_the_attempt_tells_apart_is_refused()
     let attempt_two = unbound.artifacts.iter().rposition(|(name, _)| name == "ci-resolved-plan").expect("attempt 2's plan");
     unbound.artifacts[attempt_two].1[0].1 = pretty;
     for (name, members) in &mut unbound.artifacts {
-        if name == "status-alpha-lint" {
+        if name == "status-alpha-lint-ubuntu-latest" {
             members.retain(|(member, _)| member != "binding.json");
         }
     }

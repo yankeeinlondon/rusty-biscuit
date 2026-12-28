@@ -12,12 +12,12 @@ mod inbox;
 
 mod maintenance;
 mod migration;
+mod open_work;
 mod operator;
 mod plan_candidates;
 mod producers;
 mod readers;
 mod release;
-mod reuse_actions;
 mod support;
 
 use std::process::ExitCode;
@@ -60,9 +60,9 @@ enum Command {
     /// Coverage anchors.
     #[command(subcommand)]
     Anchors(maintenance::AnchorsCommand),
-    /// Whole-run reuse of a pull request's CI run by its merge push.
+    /// The tests `main` still owes, from the lists of what landed.
     #[command(subcommand)]
-    Reuse(maintenance::ReuseCommand),
+    OpenWork(open_work::Command),
     /// Retention classification and sweeps.
     #[command(subcommand)]
     Retention(maintenance::RetentionCommand),
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
         Command::Maintenance(command) => maintenance::dispatch(&command),
         Command::Migration(command) => migration::dispatch(&command),
         Command::Anchors(command) => maintenance::anchors(&command),
-        Command::Reuse(command) => maintenance::reuse(&command),
+        Command::OpenWork(command) => open_work::dispatch(&command),
         Command::Retention(command) => maintenance::retention(&command),
         Command::Release(command) => release::release(&command),
         Command::Plan(command) => release::plan(&command),

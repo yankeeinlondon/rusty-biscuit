@@ -8,14 +8,16 @@
 //! The same module reads the selection lookup records
 //! (`rb/plans/context/sha256/<context>.json`) and conflict markers
 //! (`rb/plans/conflicts/sha256/<context>.json`) of
-//! [`crate::plan_contract::transport`].
+//! [`crate::plan_contract::transport`], and the lists of pushed commits
+//! (`rb/plans/commits/<commit>.json`).
 
 use bytes::Bytes;
 
 use crate::contracts::Document;
 use crate::error::EvidenceError;
+use crate::git_inputs::ObjectId;
 use crate::keys::Keys;
-use crate::plan_contract::transport::{LOOKUP_SIZE_LIMIT, PlanConflict, PlanEnvelope};
+use crate::plan_contract::transport::{CommitPlan, LOOKUP_SIZE_LIMIT, PlanConflict, PlanEnvelope};
 use crate::qualification::PLAN_SIZE_LIMIT;
 use crate::retention::scan::put_content_named;
 use crate::storage::{ETag, ObjectStore};
@@ -57,6 +59,46 @@ pub async fn get_plan(store: &dyn ObjectStore, keys: &Keys, sha256: &str) -> Res
         return Err(EvidenceError::Integrity(format!("{}: the stored plan does not hash to its name", key.0)));
     }
     Ok(Some(bytes))
+}
+
+/// The record of the list stored for `commit`, or `Ok(None)` when that commit
+/// has none.
+///
+/// # Errors
+///
+/// `Malformed` or `IncompatibleVersion` for a stored record that does not
+/// validate; `Integrity` when it names another commit; the store's own errors.
+pub async fn get_commit_record(
+    store: &dyn ObjectStore, keys: &Keys, commit: &ObjectId,
+) -> Result<Option<CommitPlan>, EvidenceError> {
+    let key = keys.commit_plan(&commit.0)?;
+    let Some(body) = store.get(&key, CommitPlan::MAX_BYTES as u64).await? else {
+        return Ok(None);
+    };
+    let record = CommitPlan::load(&body.bytes().await?).map_err(|error| error.into_stored_error(&key.0))?;
+    if record.head != *commit {
+        return Err(EvidenceError::Integrity(format!("{}: the record names another commit", key.0)));
+    }
+    Ok(Some(record))
+}
+
+/// The list stored for `commit` and its record, or `Ok(None)` when that
+/// commit has none.
+///
+/// # Errors
+///
+/// As [`get_commit_record`] and [`get_plan`]; `Missing` when the record's
+/// list is absent.
+pub async fn get_commit_plan(
+    store: &dyn ObjectStore, keys: &Keys, commit: &ObjectId,
+) -> Result<Option<(CommitPlan, Vec<u8>)>, EvidenceError> {
+    let Some(record) = get_commit_record(store, keys, commit).await? else {
+        return Ok(None);
+    };
+    match get_plan(store, keys, &record.plan_sha256).await? {
+        Some(bytes) => Ok(Some((record, bytes))),
+        None => Err(EvidenceError::Missing(keys.plan(&record.plan_sha256)?.0)),
+    }
 }
 
 /// The lookup record stored for `context_sha256`, verified to be a valid

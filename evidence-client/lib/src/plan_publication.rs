@@ -8,6 +8,8 @@
 //! - [`publish_selection`] stores the bytes first, then creates the lookup
 //!   record only if absent. A disagreeing selection for the same context
 //!   leaves the lookup intact and records the immutable conflict marker.
+//! - [`publish_commit_plan`] stores the one list of tests of a pushed commit;
+//!   a second, different list for the commit is an error.
 //! - [`collect_candidates`] gathers the published lookup, the conflict
 //!   marker, and eligible open submissions into a
 //!   [`LookupSnapshot`] for admission, which the planner performs.
@@ -30,13 +32,14 @@ use crate::hosted::{
 use crate::keys::{Keys, RepositoryContext};
 use crate::pending::MemberRef;
 use crate::plan_contract::transport::{
-    Candidate, CandidateSource, ConflictingSelection, LookupSnapshot, PlanConflict, PlanEnvelope, Producer, ProducerKind,
+    Candidate, CandidateSource, CommitPlan, ConflictingSelection, LookupSnapshot, PlanConflict, PlanEnvelope, Producer, ProducerKind,
     SelectionClaim,
 };
-use crate::plan_contract::{READABLE_PLAN_SCHEMA_VERSIONS, canonical_plan, load_plan, validate_resolved_plan};
+use crate::plan_contract::{PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, canonical_plan, load_plan, validate_resolved_plan};
 use crate::provenance::InboxForge;
 use crate::qualification::{PLAN_SIZE_LIMIT, VerifiedInbox};
-use crate::storage::plans::{get_conflict, get_lookup, get_plan, put_plan};
+use crate::retention::reverify_plan;
+use crate::storage::plans::{get_commit_record, get_conflict, get_lookup, get_plan, put_plan};
 use crate::storage::{ObjectStore, PutOutcome};
 
 /// The events of a `main` run whose pristine selection may be shared: the
@@ -62,14 +65,7 @@ pub fn check_selection(claim: &SelectionClaim, selection: &[u8]) -> Result<(), E
     if MemberRef::of(selection) != (MemberRef { sha256: claim.selection_sha256.clone(), bytes: claim.selection_bytes }) {
         return Err(invalid("the selection bytes do not have the claim's selection_sha256 and selection_bytes"));
     }
-    let plan = load_plan(selection, READABLE_PLAN_SCHEMA_VERSIONS).map_err(|problem| invalid(format!("selection: {problem}")))?;
-    if canonical_plan(&plan).as_bytes() != selection {
-        return Err(invalid("selection: the bytes are not the resolved plan's canonical text"));
-    }
-    let problems = validate_resolved_plan(&plan, claim.policy_evaluated_on, false);
-    if !problems.is_empty() {
-        return Err(invalid(format!("selection: {}", problems.join("; "))));
-    }
+    let plan = checked_plan(selection, claim.policy_evaluated_on)?;
     let root = plan.as_object().expect("a loaded plan is an object");
     if root.get("schema_version").and_then(Json::as_u64) != Some(u64::from(claim.context.resolved_plan_version)) {
         return Err(invalid("selection: the plan is not the claim's resolved_plan_version"));
@@ -78,6 +74,67 @@ pub fn check_selection(claim: &SelectionClaim, selection: &[u8]) -> Result<(), E
         return Err(invalid("selection: the plan's head is not the claim's head"));
     }
     Ok(())
+}
+
+/// `selection` as a resolved plan of a readable generation that is in its
+/// canonical text and valid on `today`.
+fn checked_plan(selection: &[u8], today: PolicyDate) -> Result<Json, EvidenceError> {
+    let plan = load_plan(selection, READABLE_PLAN_SCHEMA_VERSIONS).map_err(|problem| invalid(format!("selection: {problem}")))?;
+    if canonical_plan(&plan).as_bytes() != selection {
+        return Err(invalid("selection: the bytes are not the resolved plan's canonical text"));
+    }
+    let problems = validate_resolved_plan(&plan, today, false);
+    if !problems.is_empty() {
+        return Err(invalid(format!("selection: {}", problems.join("; "))));
+    }
+    Ok(plan)
+}
+
+/// Store `plan`, the one list of tests of the commit it plans, and return its
+/// record. The list is stored before the record that names it. Storing the
+/// same list again returns the record already there.
+///
+/// The list must be the planner's own, before any cell was marked as already
+/// proven: what is proven changes while the commit's list does not.
+///
+/// # Errors
+///
+/// `InvalidInput` for bytes that are not such a list, valid on `today`;
+/// `Integrity`, naming both lists, when the commit already has a different
+/// one, which stays; `Unavailable` when the write cannot be read back; the
+/// store's own errors.
+pub async fn publish_commit_plan(
+    store: &dyn ObjectStore, keys: &Keys, plan: &[u8], today: PolicyDate, now_secs: u64,
+) -> Result<CommitPlan, EvidenceError> {
+    let document = checked_plan(plan, today)?;
+    let root = document.as_object().expect("a loaded plan is an object");
+    if root.get("accepted_evidence").is_none_or(|accepted| !matches!(accepted, Json::Array(found) if found.is_empty())) {
+        return Err(invalid("the list already credits earlier results; store the list the planner computed before any result was reused"));
+    }
+    let head = root.get("head").and_then(Json::as_str).expect("a valid plan names its head");
+    let head = ObjectId(head.to_owned());
+    let key = keys.commit_plan(&head.0)?;
+    let plan_sha256 = put_plan(store, keys, plan).await?;
+    let record = CommitPlan { head: head.clone(), plan_sha256: plan_sha256.clone(), recorded_at: now_secs };
+    let text = record.to_canonical().map_err(|error| error.into_input_error(&key.0))?;
+    match store.put_create(&key, Bytes::from(text)).await {
+        // A lost response may have committed: decide from what is stored.
+        Ok(PutOutcome::Written(_) | PutOutcome::ConditionFailed) | Err(EvidenceError::Unavailable(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let stored = get_commit_record(store, keys, &head).await?.ok_or_else(|| {
+        EvidenceError::Unavailable(format!("{}: the write was refused or lost and no record is readable there", key.0))
+    })?;
+    if stored.plan_sha256 != plan_sha256 {
+        return Err(EvidenceError::Integrity(format!(
+            "{}: commit {} already has list {}, and this one is {plan_sha256}; a commit has one list, so the stored one stays",
+            key.0, head.0, stored.plan_sha256
+        )));
+    }
+    // A sweep may have deleted the bytes as unreferenced before the record
+    // that now cites them was written.
+    reverify_plan(store, keys, &plan_sha256, plan).await?;
+    Ok(stored)
 }
 
 /// What a durable publication established.

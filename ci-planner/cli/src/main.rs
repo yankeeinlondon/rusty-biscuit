@@ -1,7 +1,9 @@
 //! `ci-planner`: the command-line front end of the `ci-planner` library.
 //!
 //! Stdout carries exactly one JSON document per successful run, printed as
-//! the retired Python planner printed it; every diagnostic goes to stderr. A refused
+//! the retired Python planner printed it (`notes-helper` prints one per
+//! request, and `select --candidate-plan`
+//! nothing, instead); every diagnostic goes to stderr. A refused
 //! request (a flag combination or argument the parser rejects) exits 2, and
 //! any other failure (an unreadable or invalid input, a tool failure) exits 1,
 //! as the reference's `SystemExit` and `RuntimeError` did.
@@ -16,8 +18,11 @@ use clap::{Parser, Subcommand};
 
 use ci_planner::PlanError;
 use ci_planner::adapter::{self, BoundApply, ContextFlags, SplitArgs};
-use ci_planner::host::{FsWorkspace, ProcessTools};
+use ci_planner::doc::{Json, ObjectExt};
+use ci_planner::host::{FsWorkspace, ProcessTools, Workspace};
 use ci_planner::request::{FsInputs, Invocation, Request, Surface, parse_legacy_argv, wants_help};
+use ci_planner::start::{Release, start_list, start_open_work, record_release};
+use ci_planner::selection::test_code::shipped::{CANDIDATE_BUDGET, candidate_selection};
 use evidence_client::contracts::Document;
 use evidence_client::plan_contract::transport::{PlannerCompatibility, PlanningContext};
 use evidence_client::plan_contract::{
@@ -61,6 +66,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<String>,
     },
+    /// Write what one event starts of the lists already stored, computing no
+    /// selection.
+    Start(StartArgs),
     /// Validate an already-resolved plan and print its workflow projection.
     Project {
         /// The resolved plan to project.
@@ -73,12 +81,51 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         plan_out: Option<String>,
     },
+    /// Answer gate-input identity requests, one JSON object per stdin line,
+    /// until stdin ends.
+    NotesHelper {
+        /// The repository to read (default: the current directory).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<String>,
+    },
     /// Print the compatibility report an install check pins against.
     Compatibility {
         /// Print the report as JSON (the only format).
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("stored").required(true).args(["list", "open_work"])))]
+struct StartArgs {
+    /// The stored list of a pull request's head (`evidence-client plan fetch`).
+    #[arg(long, value_name = "FILE", requires = "event")]
+    list: Option<String>,
+    /// The event whose environments of --list start.
+    #[arg(long, value_name = "EVENT", value_parser = ["pull_request"], conflicts_with = "open_work")]
+    event: Option<String>,
+    /// Start every environment of --list, not only the event's.
+    #[arg(long, requires = "list")]
+    all_environments: bool,
+    /// What main still owes (`evidence-client open-work read`), started as a push.
+    #[arg(long, value_name = "FILE")]
+    open_work: Option<String>,
+    /// The checkout of the head the plan is for (default: the current directory).
+    #[arg(long, value_name = "DIR")]
+    repo: Option<String>,
+    /// Trusted release comparison document to record; selects nothing.
+    #[arg(long, value_name = "FILE", requires = "release_guard")]
+    release_comparison: Option<String>,
+    /// Trusted release-guard executable.
+    #[arg(long, value_name = "PATH", requires = "release_comparison")]
+    release_guard: Option<String>,
+    /// Print the resolved plan instead of the legacy scope document.
+    #[arg(long)]
+    resolved_plan: bool,
+    /// Also write the canonical resolved plan here.
+    #[arg(long, value_name = "FILE")]
+    plan_out: Option<String>,
 }
 
 const SELECT_USAGE: &str = "usage: ci-planner select [OPTIONS] [--] [FILES]...";
@@ -108,18 +155,20 @@ Options:
   --all-environments             plan every environment regardless of --event (ci:all-os)
   --environment NAME             plan exactly this environment; repeatable; requires --all
                                  and --resolved-plan
-  --proven-event EVENT           an event whose run already validated this tree; excludes
-                                 --anchors
   --anchors FILE                 per-environment comparison anchors
-  --full-recovery-anchors REASON plan one full-scope fallback per scheduled environment
   --release-packages-file FILE   resolve a release-readiness plan for these candidates
   --release-comparison FILE      trusted release comparison document (with --release-guard)
   --release-guard PATH           trusted release-guard executable
   --constraints DIR              execution-constraint store; forbidden environments are
                                  resolved to prohibited cells
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      resolved plan generation to write: 12 (default), 13, 10, or 11
+  --plan-generation VERSION      resolved plan generation to write: 14 (default), 15, or 10 to 13
   --plan-out FILE                also write the canonical resolved plan here
+  --candidate-out FILE           also write the tests a pull request's change to shipped code
+                                 reaches (a candidate-selection document). Advisory: the plan
+                                 is the same with it, and a failure to write it is a warning
+  --candidate-plan FILE          with --candidate-out: describe FILE, the plan this request
+                                 already resolved to, and select and print nothing
   --arguments-file FILE          read the diff's NUL-delimited argument tail from FILE
   --deleted PATH                 a path the diff reports as removed; repeatable
   --renamed-from PATH            the old name of a renamed path; repeatable
@@ -130,11 +179,12 @@ const APPLY_HELP: &str = "\
 Apply verified evidence to a carried selection, reading no checkout.
 
 usage: ci-planner apply --selection FILE [--context FILE] [OPTIONS]
-       ci-planner apply --selection FILE --context FILE --verification FILE --scope SCOPE [OPTIONS]
+       ci-planner apply --selection FILE [--context FILE] --verification FILE --scope SCOPE [OPTIONS]
 
 With --verification the evidence is bound: the planner checks that the
 `evidence-client verify` decision is for this selection's bytes, the
-context's head and tree, the requested scope, and the selection's cells in
+context's head and tree (without --context, the selection's own head), the
+requested scope, and the selection's cells in
 order, under the current gate-input policy, before reusing any cell. It
 cannot be combined with --accepted-cells, --accepted-environment,
 --evidence-rejections, --failure-decision, or --blocking-evidence, which the
@@ -143,8 +193,8 @@ verification supplies.
 Options:
   --selection FILE               the carried resolved plan (required)
   --context FILE                 the selection's planning context (a ci_planning_context
-                                 document); a selection that contradicts it is refused;
-                                 required with --verification
+                                 document); a selection that contradicts it is refused. A
+                                 selection `start` wrote has none
   --verification FILE            the `evidence-client verify --output json` decision
   --scope SCOPE                  the scope the decision was read at: main, prs/<N>, or
                                  branches/<digest> (required with --verification)
@@ -157,7 +207,7 @@ Options:
   --failure-decision FILE        verified post-merge failures of this exact plan's decision
   --blocking-evidence FILE       the verifier's sorted blocking dispositions
   --resolved-plan                print the resolved plan instead of the legacy document
-  --plan-generation VERSION      the generation the carried plan must be: 10, 11, 12, or 13
+  --plan-generation VERSION      the generation the carried plan must be: 10 to 15
   --plan-out FILE                also write the canonical resolved plan here
   -h, --help                     print this help
 ";
@@ -168,7 +218,8 @@ Write the planning context of a selection request and print its lookup key.
 usage: ci-planner context --repository-id N --integration-ref REF --context-out FILE
                           [SELECT OPTIONS] [--] [FILES]...
 
-Takes every `select` option except --plan-out. The head's tree and the
+Takes every `select` option except --plan-out and the --candidate options. The
+head's tree and the
 committed diff are read from --repo's object database; a change list that is
 not the committed diff makes the request unpublishable (partial-paths), and so
 does a checkout that is not the clean committed tree of --head
@@ -180,8 +231,6 @@ Options:
   --repository-id N              the forge's numeric repository ID (required)
   --integration-ref REF          the full ref the change targets, refs/heads/<name> (required)
   --request-mode MODE            an admitted manual request's mode: recheck or full
-  --whole-run-proof SHA256       digest of the verified whole-run proof; given exactly
-                                 when --proven-event is
   --partial-paths                the change list is a partial list (never published)
   --context-out FILE             where to write the ci_planning_context document (required)
   -h, --help                     print this help
@@ -193,9 +242,9 @@ Reuse an admitted selection or calculate one.
 usage: ci-planner resolve --repository-id N --integration-ref REF --context FILE
                           --plan-out FILE [OPTIONS] [--] [FILES]...
 
-Takes every `select` option and the context options of `ci-planner context`
-(--repository-id, --integration-ref, --request-mode, --whole-run-proof,
---partial-paths), which must give the context in --context exactly. Stdout is
+Takes every `select` option but the --candidate ones, and the context options of `ci-planner context`
+(--repository-id, --integration-ref, --request-mode, --partial-paths), which
+must give the context in --context exactly. Stdout is
 what `select` prints for the same request; --plan-out receives the pristine
 selection. One line on stderr says whether the selection was reused (and from
 where) or calculated (and the miss reason). A checkout that is not the clean
@@ -221,13 +270,15 @@ fn main() -> ExitCode {
         Command::Apply { args } if wants_help(&args) => return help(APPLY_HELP),
         Command::Context { args } if wants_help(&args) => return help(CONTEXT_HELP),
         Command::Resolve { args } if wants_help(&args) => return help(RESOLVE_HELP),
-        Command::Select { args } => (run_request(&args, Surface::Select), SELECT_USAGE),
+        Command::Select { args } => (run_select(&args), SELECT_USAGE),
         Command::Apply { args } => (run_apply(&args), APPLY_USAGE),
         Command::Context { args } => (run_context(&args), CONTEXT_USAGE),
         Command::Resolve { args } => (run_resolve(&args), RESOLVE_USAGE),
+        Command::Start(args) => (run_start(&args), "usage: ci-planner start (--list FILE --event EVENT | --open-work FILE) [OPTIONS]"),
         Command::Project { plan, resolved_plan, plan_out } => {
             (project(&plan, resolved_plan, plan_out.as_deref()), "usage: ci-planner project --plan FILE")
         }
+        Command::NotesHelper { repo } => (notes_helper(repo.as_deref()), "usage: ci-planner notes-helper [--repo DIR]"),
         Command::Compatibility { json } => (compatibility(json), "usage: ci-planner compatibility --json"),
     };
     match result {
@@ -244,15 +295,53 @@ fn help(text: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `select`: the plan, then the document describing it when one is asked for,
+/// or that document alone for a plan already in hand.
+fn run_select(args: &[String]) -> Result<(), PlanError> {
+    let split = adapter::split_options(args, &[adapter::CANDIDATE_OPTIONS])?;
+    let out = split.value("--candidate-out");
+    let Some(plan_path) = split.value("--candidate-plan") else {
+        return run_request(&split.rest, Surface::Select, out);
+    };
+    let out = out.ok_or_else(|| PlanError::usage("argument --candidate-plan: requires --candidate-out"))?;
+    if mentions(&split.rest, "--plan-out") {
+        return Err(PlanError::usage("argument --plan-out: not allowed with argument --candidate-plan"));
+    }
+    let Invocation { repo, request, .. } =
+        parse_legacy_argv(&split.rest, Surface::Select, policy_date::today_utc(), &FsInputs)?;
+    let Request::Select(request) = request else {
+        return Err(PlanError::runtime("the select options parsed as an apply request"));
+    };
+    let plan = load_plan(&read_file(plan_path)?, READABLE_PLAN_SCHEMA_VERSIONS)
+        .map_err(|problem| PlanError::runtime(format!("{plan_path}: {problem}")))?;
+    let stated = |name: &str| plan.as_object().and_then(|plan| plan.str_of(name)).unwrap_or_default();
+    for (name, asked) in [("base", &request.base), ("head", &request.head)] {
+        if stated(name) != asked {
+            return Err(PlanError::runtime(format!("{plan_path}: /{name}: is {}, not the request's {asked}", stated(name))));
+        }
+    }
+    write_candidates(out, &request, &plan, &checkout_root(repo.as_deref())?)
+}
+
+fn write_candidates(out: &str, request: &ci_planner::SelectRequest, plan: &Json, root: &Path) -> Result<(), PlanError> {
+    let plan = plan.as_object().ok_or_else(|| PlanError::runtime("the resolved plan is not an object"))?;
+    let text = candidate_selection(request, plan, root, &ProcessTools, CANDIDATE_BUDGET);
+    output::write_text(out, "the candidate selection", &text)
+}
+
 /// `select` and `apply`: one parse, one library call, the plan file, then
-/// stdout, in the reference's order.
-fn run_request(args: &[String], surface: Surface) -> Result<(), PlanError> {
+/// stdout, in the reference's order. The document `candidate_out` asks for
+/// comes last, so nothing about it can keep the plan from being published.
+fn run_request(args: &[String], surface: Surface, candidate_out: Option<&str>) -> Result<(), PlanError> {
     let today = policy_date::today_utc();
     let Invocation { repo, plan_out, context, request } = parse_legacy_argv(args, surface, today, &FsInputs)?;
+    let mut described = None;
     let outcome = match request {
         Request::Select(request) => {
             let workspace = FsWorkspace::new(checkout_root(repo.as_deref())?);
-            ci_planner::select(&request, &workspace, &ProcessTools)?
+            let outcome = ci_planner::select(&request, &workspace, &ProcessTools)?;
+            described = candidate_out.map(|out| (out, request, workspace));
+            outcome
         }
         Request::Apply(request) => {
             if let Some(path) = context.as_deref() {
@@ -267,7 +356,13 @@ fn run_request(args: &[String], surface: Surface) -> Result<(), PlanError> {
     if let Some(path) = plan_out.as_deref() {
         output::write_plan(path, &outcome.plan)?;
     }
-    output::print_document(&outcome.stdout)
+    output::print_document(&outcome.stdout)?;
+    if let Some((out, request, workspace)) = described
+        && let Err(error) = write_candidates(out, &request, &outcome.plan, workspace.root())
+    {
+        eprintln!("ci-planner: warning: {error}");
+    }
+    Ok(())
 }
 
 /// `apply`: the bound path with `--verification`, otherwise the legacy
@@ -278,15 +373,12 @@ fn run_apply(args: &[String]) -> Result<(), PlanError> {
         if split.any_of(adapter::BOUND_APPLY_OPTIONS) {
             return Err(PlanError::usage("argument --scope/--overlay-failures: requires --verification"));
         }
-        return run_request(args, Surface::Apply);
+        return run_request(args, Surface::Apply, None);
     };
     for name in ["--accepted-cells", "--accepted-environment", "--evidence-rejections", "--failure-decision", "--blocking-evidence"] {
         if mentions(&split.rest, name) {
             return Err(PlanError::usage(format!("argument {name}: not allowed with argument --verification")));
         }
-    }
-    if !mentions(&split.rest, "--context") {
-        return Err(PlanError::usage("argument --verification: requires --context"));
     }
     let label = required(&split, "--scope")?;
     let scope = adapter::parse_scope(label).ok_or_else(|| {
@@ -294,14 +386,16 @@ fn run_apply(args: &[String]) -> Result<(), PlanError> {
     })?;
     let today = policy_date::today_utc();
     let Invocation { plan_out, context, request, .. } = parse_legacy_argv(&split.rest, Surface::Apply, today, &FsInputs)?;
-    let (Request::Apply(request), Some(context_path)) = (request, context) else {
-        return Err(PlanError::usage("argument --verification: requires --selection and --context"));
+    let Request::Apply(request) = request else {
+        return Err(PlanError::usage("argument --verification: requires --selection"));
     };
-    let context = adapter::read_context_file(&context_path, &read_file(&context_path)?)?;
+    let context = context
+        .map(|path| adapter::read_context_file(&path, &read_file(&path)?))
+        .transpose()?;
     let verification = adapter::read_verification(verification_path, &read_file(verification_path)?)?;
     let outcome = adapter::apply_bound(&BoundApply {
         selection: &request.plan,
-        context: &context,
+        context: context.as_ref(),
         verification: &verification,
         scope: &scope,
         overlay_failures: split.flag("--overlay-failures"),
@@ -382,7 +476,9 @@ fn report_departure(request: &ci_planner::SelectRequest, facts: &adapter::Commit
 
 /// The `select` request in `split`'s remaining arguments: the checkout, the
 /// request, and `--plan-out`.
-fn parse_select(split: &SplitArgs) -> Result<(PathBuf, ci_planner::SelectRequest, Option<String>), PlanError> {
+fn parse_select(
+    split: &SplitArgs,
+) -> Result<(PathBuf, ci_planner::SelectRequest, Option<String>), PlanError> {
     let Invocation { repo, plan_out, request, .. } =
         parse_legacy_argv(&split.rest, Surface::Select, policy_date::today_utc(), &FsInputs)?;
     let Request::Select(request) = request else {
@@ -434,6 +530,36 @@ fn check_context(path: &str, selection: &[u8]) -> Result<(), PlanError> {
         .map_err(|error| PlanError::runtime(format!("{path}: {error}")))
 }
 
+/// `start`: the plan of a stored list's event, or of what `main` owes.
+fn run_start(args: &StartArgs) -> Result<(), PlanError> {
+    let today = policy_date::today_utc();
+    let comparison = args.release_comparison.as_deref().map(read_file).transpose()?;
+    let release = comparison.as_deref().zip(args.release_guard.as_deref()).map(|(comparison, guard)| Release { comparison, guard });
+    let workspace = || Ok::<_, PlanError>(FsWorkspace::new(checkout_root(args.repo.as_deref())?));
+    let outcome = match (&args.list, &args.open_work) {
+        (Some(path), _) => {
+            let stored = read_file(path)?;
+            let event = args.event.as_deref().unwrap_or_default();
+            let started = start_list(&stored, event, args.all_environments, today, args.resolved_plan)?;
+            match release {
+                Some(release) => record_release(started, release, &workspace()?, &ProcessTools, today, args.resolved_plan)?,
+                None => started,
+            }
+        }
+        (None, Some(path)) => {
+            start_open_work(path, &read_file(path)?, release, &workspace()?, &ProcessTools, today, args.resolved_plan)?
+        }
+        (None, None) => return Err(PlanError::usage("one of --list and --open-work is required")),
+    };
+    for line in &outcome.diagnostics {
+        eprintln!("{line}");
+    }
+    if let Some(path) = args.plan_out.as_deref() {
+        output::write_plan(path, &outcome.plan)?;
+    }
+    output::print_document(&outcome.stdout)
+}
+
 fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<(), PlanError> {
     let bytes = std::fs::read(path).map_err(|error| {
         PlanError::runtime(ci_planner::selection::readers::os_error(&error, path))
@@ -445,6 +571,10 @@ fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<()
         output::write_plan(out, &outcome.plan)?;
     }
     output::print_document(if resolved_plan { &outcome.plan } else { &outcome.stdout })
+}
+
+fn notes_helper(repo: Option<&str>) -> Result<(), PlanError> {
+    ci_planner::notes::serve(&checkout_root(repo)?, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 /// The `ci_planner_compatibility` version-1 report a pinned install is

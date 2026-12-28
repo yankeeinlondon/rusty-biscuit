@@ -426,3 +426,20 @@ fn inbox_submit_refuses_when_authority_is_unavailable() {
     assert!(stderr(&output).contains("inbox submit refused: the evidence authority is paused"), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn direct_writes_refuse_when_authority_is_unavailable_and_a_fetch_without_a_store_writes_no_file() {
+    let host = Host::new();
+    let bundle = host.run(&["publish-bundle", "--bundle", &"a".repeat(64)]);
+    assert!(stderr(&bundle).contains("publish-bundle refused: the evidence authority is paused"), "{}", stderr(&bundle));
+    let list = host.path("plan.json");
+    write(&list, "{}");
+    let published = host.run(&["plan", "publish", &list.display().to_string()]);
+    assert!(stderr(&published).contains("plan publish refused: the evidence authority is paused"), "{}", stderr(&published));
+
+    let out = host.path("fetched.json");
+    let fetched = host.run(&["plan", "fetch", "--commit", &host.head, "--out", &out.display().to_string()]);
+    assert_eq!(fetched.status.code(), Some(2));
+    assert!(stderr(&fetched).contains("no evidence store is configured"), "{}", stderr(&fetched));
+    assert!(!out.exists());
+}

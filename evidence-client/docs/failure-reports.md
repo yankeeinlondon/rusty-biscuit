@@ -179,8 +179,10 @@ order, a pass does not hide a failure; the two are `conflicting`.
 What can resolve what:
 
 - A **whole-tier** pass resolves any failure in its cell. A **narrowed**
-  pass resolves only the tests its filter names exactly
-  (`test(=tests::broken)`, or a union of such terms); every other finding in
+  pass resolves only the tests its filter names: exactly
+  (`test(=tests::broken)`, or a union of such terms), or through the plan's
+  selectors (one test, a test and its generated cases, or a whole test
+  binary). Any other filter resolves nothing. Every other finding in
   the cell stays open, and a narrowed pass never proves the cell.
 - A test the cell's whole-tier expected listing no longer names is
   `no-longer-applicable`, whether its finding was failing or slow. So is a

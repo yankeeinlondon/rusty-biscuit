@@ -7,7 +7,7 @@ use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::hosted::{ArtifactFacts, RunArtifacts, RunFacts, list_artifacts};
 use crate::keys::RepositoryContext;
-use crate::reuse::ActionsApi;
+use crate::actions_api::ActionsApi;
 
 use super::{EnvironmentPolicy, JOBS_MAX_PAGES, JOBS_PAGE_SIZE, WORKFLOW_PATH, legacy_audits_passed};
 

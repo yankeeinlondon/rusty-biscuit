@@ -62,37 +62,43 @@ pub struct RunnerTool {
     /// Used only where the environment provisions Node and pnpm
     /// (`capabilities.node_pnpm`), as the planner's `requires_node` is.
     pub node_pnpm: bool,
+    /// The only environment that provisions it, where that is not all of them.
+    pub only_on: Option<&'static str>,
 }
 
 const TEST_GATES: &[&str] = &["L1", "L2", "browser"];
 
 /// Each tool's gates are where `_package-ci.yml` provisions it.
 const RUNNER_TOOLS: &[RunnerTool] = &[
-    RunnerTool { name: "ai-provider-stubs", kind: ToolKind::Capability, gates: TEST_GATES, node_pnpm: false },
-    RunnerTool { name: "l2-serial", kind: ToolKind::Capability, gates: &["L2"], node_pnpm: false },
+    RunnerTool { name: "ai-provider-stubs", kind: ToolKind::Capability, gates: TEST_GATES, node_pnpm: false, only_on: None },
+    RunnerTool { name: "l2-serial", kind: ToolKind::Capability, gates: &["L2"], node_pnpm: false, only_on: None },
     RunnerTool {
         name: "neovim",
         kind: ToolKind::Executable { program: Some("nvim"), major: None },
         gates: &["L2"],
         node_pnpm: false,
+        only_on: None,
     },
     RunnerTool {
         name: "node-22",
         kind: ToolKind::Executable { program: Some("node"), major: Some(22) },
         gates: &["L1", "L2", "browser", "lint"],
         node_pnpm: true,
+        only_on: None,
     },
     RunnerTool {
         name: "pnpm-10",
         kind: ToolKind::Executable { program: Some("pnpm"), major: Some(10) },
         gates: &["L1", "L2", "browser", "lint"],
         node_pnpm: true,
+        only_on: None,
     },
     RunnerTool {
         name: "zed-extension",
         kind: ToolKind::Executable { program: None, major: None },
         gates: &["lint"],
         node_pnpm: false,
+        only_on: Some("ubuntu-latest"),
     },
 ];
 
@@ -107,17 +113,24 @@ pub fn runner_tool(name: &str) -> Option<&'static RunnerTool> {
 /// environment, and [`BROWSER`] for a browser cell. A declared name this
 /// client does not know is kept, so the verifier refuses it by name.
 ///
-/// Only a reporting plan states runner tools (its requirement rows); an
-/// older plan's attempt is asked for the browser alone.
+/// A reporting plan states them in its requirement rows. For a lint, the
+/// other generation that credits one ([`crate::qualification::PlanGeneration::credits_lint`])
+/// states them on the package; any other attempt is asked for the browser
+/// alone.
 pub fn required_tools(plan: &Plan, cell: &CellKey, environment: &str) -> Vec<String> {
     let node_pnpm = plan.execution_contract(environment).is_ok_and(|contract| contract.node_pnpm);
     let mut names: BTreeSet<String> = plan
-        .requirement(cell)
+        .requirement(plan.satisfied_by(cell).map_or(cell, |planned| &planned.cell))
         .map(|row| row.coverage.runner_tools.as_slice())
+        .or_else(|| (cell.gate == "lint" && plan.generation().credits_lint()).then(|| plan.runner_tools(&cell.package)))
         .unwrap_or_default()
         .iter()
         .filter(|name| {
-            runner_tool(name).is_none_or(|tool| tool.gates.contains(&cell.gate.as_str()) && (!tool.node_pnpm || node_pnpm))
+            runner_tool(name).is_none_or(|tool| {
+                tool.gates.contains(&cell.gate.as_str())
+                    && (!tool.node_pnpm || node_pnpm)
+                    && tool.only_on.is_none_or(|only| only == environment)
+            })
         })
         .cloned()
         .collect();

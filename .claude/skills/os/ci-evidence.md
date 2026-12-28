@@ -3,20 +3,18 @@
 Part of the `os` skill; [SKILL.md](SKILL.md) is the index.
 
 Load before pushing work whose OS coverage you want to reuse or restrict. The
-reuse rule and execution-ban store are in the repo root `CLAUDE.md` ("Evidence
-Reuse and Execution Constraints"); the full contract (receipts, push modes,
-what the hook reviews, `scope-only`, `--no-verify`) is the `rust-devops`
-skill's [ci-cd.md](../rust-devops/ci-cd.md). Read it before choosing a push
-mode. This page covers only what differs per OS.
+full contract (receipts, push modes, what the hook reviews, `scope-only`,
+`--no-verify`) is the `rust-devops` skill's
+[ci-cd.md](../rust-devops/ci-cd.md). Read it before choosing a push mode. This
+page covers what differs per OS, and [execution bans](#execution-bans).
 
 ## Evidence counts for the environment it ran in
 
 Which reader decides depends on the evidence authority
 (`python3 scripts/ci/evidence_client.py authority`) and the activation
 (`python3 scripts/ci/evidence_client.py activation`: `legacy`, `refused`, or
-`active`). As of 2026-11-21 `main` has no authority file (so the authority
-is `paused`) and no client pin, so the activation is `legacy` and nothing is
-reused.
+`active`). Today `main` commits `notes`, so the activation is `legacy`; run the
+two commands rather than trusting this line.
 
 - **Under `notes`** the hook names its environment with `sniff os --json`
   (macOS, Linux, native Windows, or WSL2) and publishes per-`{package, gate}`
@@ -28,7 +26,7 @@ reused.
   - a WSL2 receipt for one package does not hide an earlier one for another;
   - a macOS receipt alone **never** suppresses WSL2 or Windows.
 - **Once the activation is `active`** (authority `r2` and a pin on `main`
-  advertising resolved-plan 11 and the attempt-proof generations), a pass
+  advertising resolved-plan 15 and the attempt-proof generations), a pass
   counts for the environment its attempt proof shows it ran in, whichever
   host produced it: a developer machine, a rig, or a hosted runner. The
   verifier compares the proof's Sniff platform, execution mode, build
@@ -65,9 +63,9 @@ reused.
   not a later attempt of the same hosted run, neither commit descends from
   the other) make the cell execute. A hosted rerun attempt's result outranks
   the earlier attempt's of the same run and commit.
-- The one cross-environment exception is a narrowed test-input cell: an
-  exact-tree run carrying the same filter satisfies it from any host, though
-  the attempt must still meet the contract of the environment it ran on.
+- No result crosses environments. Linux, macOS, and Windows each lint, compile,
+  and test for themselves. The one shared answer: Linux's `lint` and `check`
+  cells also cover WSL2, whose guest has no compiler.
 - The hook records no browser proof, so browser cells always come from CI.
   Its `lint` and `check` commands and the cell's companion suites are
   recorded with the capture; a bound capture's private worktree has no
@@ -82,7 +80,6 @@ reused.
   runs `just _expected_manifest` and `just _test` in the standing clone
   (PowerShell on native Windows) after `git clean -fdxq -e /target`, so no
   ignored leftover of an earlier run is an input; on WSL2 it is always smoke.
-  `just ci-seed` under `r2` runs Windows legs native and WSL2 legs archive.
 - **Capture.** Each captured leg builds the tested revision's own
   `evidence-client` on the host (one extra build per leg) and runs `capture
   begin` there twice, before and after the tests. The developer's host judges
@@ -128,7 +125,8 @@ reused.
   Under `r2` the leg carries the recorded predecessor into its own
   collection, so only a rig or hook predecessor whose reports are stored can
   be retried this way; a hosted failure is retried by re-running its job.
-- `just ci-seed` proves post-merge CI's Windows and WSL2 cells ahead of it.
+- `just ci-seed` is not a rig leg: run on Linux or native Windows, it finishes
+  that machine's share of what `main` still owes. WSL2 needs `cross-check --os wsl`.
 
 ## Where the reports live
 
@@ -139,7 +137,7 @@ reused.
 - On that host, `just ci-evidence` maps the SHA directories to branches,
   subjects, results, and durations (`--json` adds paths). Never rename those
   directories: published receipts name them.
-- A post-merge `hosted` observation's report is the producer run's
+- A `hosted` observation's report is the producer run's
   `junit-<package>-<gate>-<environment>` artifact. Its pass counts only while
   that artifact is retrievable and matches; once it expires, the cell runs
   again. A pass in one environment survives a later unrelated failure, so a
@@ -154,24 +152,19 @@ reused.
   `BISCUIT_CI_CONSTRAINTS_DIR` overrides that location.
 - The store's `<home>` is Python's `Path.home()`, which is `USERPROFILE` on
   native Windows. A test that relocates it sets both `HOME` and `USERPROFILE`.
-- If `just ci-local --plan` still schedules a banned cell, explain the gap
+- If `just test-evidence` still schedules a banned cell, explain the gap
   before pushing; automatic jobs are not exempt.
 
-## Post-merge anchors
+## What a merge still owes
 
-Post-merge CI anchors each environment separately, to the newest scoped
-post-merge attempt (a push or re-check) whose certification proved *that*
-environment. `evidence-ingest.yml` certifies each environment on its own and
-never from `ci-gate`, so a Windows failure does not hold back WSL2 or the
-reverse; a failed shared Linux archive build blocks WSL2, which consumes it.
-A cancelled attempt and the notes path advance nothing.
+Under `r2`, a push to `main` or a re-check starts every entry of the landed
+lists that no qualifying pass closes, for Linux, native Windows, and WSL2. Each
+system is worked out on its own, so a Windows failure does not hold back WSL2 or
+the reverse; a failed shared Linux archive build leaves the WSL2 entries that
+consume it open. The rules are in
+[what main still owes](../../../evidence-client/docs/open-work.md).
 
-- History from when the former nightly ran WSL2 alone is never native Windows proof;
-  without a qualifying anchor, Windows runs the full gated workspace.
-- A legacy (pre-certification) anchor inherits no cell; a certified one
-  inherits a cell only under an unchanged coverage contract, so a new backend
-  or test feature in an existing gate is selected again.
-- A failing `just cross-check <pkg> --os windows|wsl` published after a green
-  post-merge run reopens that one cell (`reopened_cells`) until a linked passing retry.
-- To answer "why did post-merge CI run everything", read the scope job's
-  `coverage anchors` summary row: it gives a reason code per environment.
+- A failed entry stays open, so every later merge runs it again until it passes.
+- To answer "why did this merge run that", read which landed lists the scope
+  job's summary names as its source.
+- Under `notes` a merge starts nothing and fails.

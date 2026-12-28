@@ -14,7 +14,7 @@ use evidence_client::plan_contract::canonical_plan;
 use evidence_client::plan_contract::transport::{CandidateSource, LookupSnapshot, SelectionClaim};
 
 use crate::admission::{Miss, Resolution, resolve_selection};
-use crate::context::{PreparedContext, selection_claim};
+use crate::context::{PreparedContext, Unpublishable, selection_claim};
 use crate::error::{PlanError, Result};
 use crate::host::{Tools, Workspace};
 use crate::projection::legacy_scope_document;
@@ -85,12 +85,15 @@ pub struct ResolutionReport {
     pub selection_sha256: String,
     /// Whether a claim was produced (a calculated, publishable selection).
     pub claim: bool,
+    /// [`Outcome::withheld`] of a calculated selection.
+    pub withheld: Option<Unpublishable>,
 }
 
 impl ResolutionReport {
     /// The one stderr line.
     pub fn line(&self) -> String {
-        match (&self.source, &self.miss) {
+        let withheld = self.withheld.map(|why| format!("; it is not shared ({})", why.code())).unwrap_or_default();
+        let line = match (&self.source, &self.miss) {
             (Some(CandidateSource::Published { producer }), _) => {
                 format!("ci-planner: selection reused from the {} {}", producer.kind.as_str(), producer.id)
             }
@@ -99,7 +102,8 @@ impl ResolutionReport {
             }
             (None, Some(miss)) => format!("ci-planner: selection calculated: {miss}"),
             (None, None) => "ci-planner: selection calculated".to_owned(),
-        }
+        };
+        format!("{line}{withheld}")
     }
 
     /// The status document (`ci_planner_resolution` version 1):
@@ -181,9 +185,10 @@ pub fn resolve(
                 context_sha256,
                 selection_sha256: selection.sha256().to_owned(),
                 claim: false,
+                withheld: None,
             };
             Ok(Resolved {
-                outcome: Outcome { plan, stdout, diagnostics: Vec::new(), exclusion_expiries: Vec::new() },
+                outcome: Outcome { plan, stdout, diagnostics: Vec::new(), exclusion_expiries: Vec::new(), withheld: None },
                 claim: None,
                 report,
             })
@@ -196,6 +201,7 @@ pub fn resolve(
                 context_sha256,
                 selection_sha256: crate::doc::identity(&canonical_plan(&outcome.plan)),
                 claim: claim.is_some(),
+                withheld: outcome.withheld,
             };
             Ok(Resolved { outcome, claim, report })
         }

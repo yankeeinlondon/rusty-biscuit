@@ -2,7 +2,7 @@
 //! in-process counterpart of one `.githooks/tests/test-pre-push.sh` case,
 //! named after it, and asserts what that case asserted (exit status, what
 //! the user is told, whether and how the planner and the gates ran, and
-//! whether a selection was drafted and submitted) through the fake of
+//! whether anything was published) through the fake of
 //! `orchestration`.
 //!
 //! The parity record, including the rows answered by tests elsewhere, is the
@@ -16,7 +16,7 @@ use super::orchestration::{
     line, main_push, problem, push, push_with, record,
 };
 use super::bucket::THIS_REPOSITORY;
-use crate::ci_push::{BlockReason, Diagnostic, PushMode, ReviewStatus, SelectionPublication};
+use crate::ci_push::{BlockReason, Diagnostic, PushMode, ReviewStatus};
 
 /// A prohibition of `wsl2-ubuntu` scoped by one optional field, whose
 /// reason names that scope.
@@ -189,7 +189,7 @@ fn an_unreadable_plan_blocks() {
     assert_ne!(outcome.exit_code, 0);
     let text = problem(&outcome);
     assert!(text.contains("the planner could not resolve the committed scope of 111111111"), "{text}");
-    assert!(fake.gate_calls().is_empty() && fake.submissions().is_empty());
+    assert!(fake.gate_calls().is_empty());
 }
 
 #[test]
@@ -230,9 +230,6 @@ fn a_push_that_does_not_carry_head_reviews_the_pushed_revision() {
     assert_eq!(planned_heads(&fake), [OTHER]);
     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(OTHER))]);
     assert!(said(&fake, "222222222 is not HEAD"));
-    // A selection binds HEAD, and HEAD is not going anywhere.
-    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
-    assert!(fake.submissions().is_empty());
     assert_eq!(fake.calls.last(), Some(&Call::Release));
 }
 
@@ -273,10 +270,7 @@ fn every_pushed_branch_is_planned_with_its_own_path_set() {
     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(MAIN_TIP), id(OTHER))]);
     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
-    // Blocked before publication: the passing HEAD update submitted nothing.
     assert!(fake.gate_calls().is_empty());
-    assert!(fake.submissions().is_empty());
-    assert_eq!(outcome.selection, SelectionPublication::NotRecorded);
 }
 
 #[rstest]
@@ -321,8 +315,6 @@ fn deletions_and_tags_among_branch_updates_are_skipped_by_name() {
     assert!(said(&fake, "Not reviewing (delete) -> refs/heads/stale: a deletion triggers no run."));
     assert!(said(&fake, "refs/tags/v1 -> refs/tags/v1: only a branch update triggers a run"));
     assert_eq!(planned_heads(&fake), [HEAD]);
-    assert!(said(&fake, "No selection is submitted for 111111111"));
-    assert!(matches!(outcome.selection, SelectionPublication::Withheld(_)));
 }
 
 #[test]
@@ -362,8 +354,6 @@ fn two_open_pull_requests_from_one_head_are_each_reviewed() {
     assert!(said(&fake, "pull request #12 into main"));
     assert!(said(&fake, "pull request #13 into parent"));
     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(BASE_TIP), id(HEAD))]);
-    // One selection is drafted: the first context's, and the hook says so.
-    assert!(said(&fake, "The selection submitted for 111111111 is its first context's (pull request #12 into main"));
     assert_eq!(fake.selections().len(), 2);
 
     // A prohibition only the second context violates still blocks.
@@ -373,7 +363,6 @@ fn two_open_pull_requests_from_one_head_are_each_reviewed() {
     assert_eq!(refused(&outcome).0, "refs/heads/feature -> refs/heads/feature");
     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
-    assert!(fake.submissions().is_empty());
 }
 
 /// A child branch (HEAD) with pull request #12 into `parent`, pushed with
@@ -431,7 +420,6 @@ fn a_simultaneous_push_with_no_prohibited_work_passes_in_either_order(#[case] ch
     // The parent has no pull request of its own: one provisional plan.
     assert!(files.contains(&(id(MAIN_TIP), id(OTHER))), "{files:?}");
     assert!(!outcome.diagnostics.iter().any(is_blocked));
-    assert!(said(&fake, "The selection submitted for 111111111 is its first context's (pull request #12 into parent, the tip of parent on origin)"));
 }
 
 #[rstest]
@@ -470,8 +458,8 @@ fn each_update_is_reviewed_against_its_own_pull_requests_base() {
         outcome.reviews.iter().map(|review| (review.context.update, review.context.base)).collect();
     assert_eq!(bases, [(0, id(MAIN_TIP)), (1, id(BASE_TIP))]);
     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(BASE_TIP), id(OTHER))]);
-    // HEAD's own context, not the later update's, binds the selection, the
-    // gates' input, and the validation receipt.
+    // HEAD's own context, not the later update's, binds the gates'
+    // input, and the validation receipt.
     let plan_in = outcome.gates.as_ref().unwrap().plan_in.clone().unwrap();
     assert!(plan_in.ends_with(std::path::Path::new("context-1").join("review.json")), "{plan_in:?}");
     assert_eq!(fake.published_receipt()["base"], MAIN_TIP);

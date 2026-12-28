@@ -118,8 +118,7 @@ schedule, where `push` and `workflow_dispatch` schedule Windows and WSL2.
 | `pr-claudine-all-os` | deletions and renames with the `ci:all-os` override |
 | `push-tooling` | a Just recipe and tooling files on a push |
 | `pr-feature-resolved` | an 82-path feature commit with a deletion, printing the resolved plan |
-| `push-darkmatter-proven` | the darkmatter fix on a push its pull request proved |
-| `post-merge-full-recovery` | post-merge plan without readable anchors, authority paused |
+| `post-merge-full-recovery` | post-merge plan whose anchor document puts every environment in full, authority paused |
 | `post-merge-certified-anchor` | post-merge plan from a certified Windows anchor, the other environments in full, generation 11; the fixed verifier blocks nothing |
 | `post-merge-reopened-cell` | the same plan when the fixed verifier reports one qualifying Windows failure: that inherited cell reopens |
 | `dispatch-full` | a manual full run |
@@ -130,9 +129,8 @@ schedule, where `push` and `workflow_dispatch` schedule Windows and WSL2.
 | `apply-hook-evidence` | the hook's evidence overlay on `pr-docs-hook`'s plan |
 | `refuse-environment-without-all` | a usage error: exit 2, no plan |
 | `refuse-malformed-anchors` | a malformed anchor document: exit 1, no plan |
-| `a816f1447-proven-push` | a changed library with an unchanged direct consumer, on a proven push: no Linux dependents check, WSL2 executes, Linux is only WSL2's producer |
-| `a816f1447-unproven-push` | the same push without proof: one Linux check compiles the consumer |
+| `a816f1447-unproven-push` | a changed library with an unchanged direct consumer, on a push: one Linux check compiles the consumer |
 
-The two `a816f1447` cases are synthetic: capture builds a two-package
+The `a816f1447` case is synthetic: capture builds a two-package
 workspace with the landed environment table and runs the real `cargo
 metadata` and Git over it. Every other case reads a real commit.

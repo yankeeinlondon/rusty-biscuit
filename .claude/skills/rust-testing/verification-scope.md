@@ -29,9 +29,8 @@ such as `.config/nextest.toml` already selects the whole workspace in
 `ci-local` and CI; budget for that before touching runner configuration.
 
 How CI derives and gates its scope (package metadata, per-package cells,
-evidence reuse, the pre-push hook) is owned by the `rust-devops` skill and
-the repository `CLAUDE.md`; a test author needs only that a test added to a
-package runs in that package's own cell. CI's own suites follow the same rule:
+evidence reuse, the pre-push hook) is owned by the `rust-devops` skill; a
+test author needs only that a test added to a package runs in that package's own cell. CI's own suites follow the same rule:
 `repo-deps` (`scripts/`) owns the planner and `scripts/ci/test_*.py`
 contracts, and `test-toolkit` owns `ci_workflow_contracts`.
 

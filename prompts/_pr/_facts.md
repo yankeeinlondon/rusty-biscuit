@@ -52,8 +52,8 @@ git log --oneline origin/{{base}}..HEAD
 
 ### Packages with source changes, and what the hook will run
 
-This is the output of `just ci-local --plan`: the packages whose source changed relative to `origin/{{base}}`, the cells the pre-push hook will run for them on this host, and the cells it will reuse from earlier passing evidence.
+This is the output of `just test-evidence`: the packages whose source changed relative to `origin/{{base}}`, the cells the pre-push hook will run for them on this host, and the cells it will reuse from earlier passing evidence.
 
 ::shell-block timeout=120 when_error="(the plan preview failed; the hook prints its own plan when it runs)"
-just ci-local --plan
+just test-evidence
 ::end-block

@@ -14,6 +14,10 @@ verifier every other producer feeds can read:
   or cancelled gate, or a gate that failed outside its tests writes nothing and
   exits nonzero with the reason: interrupted work never earns proof, and nothing
   is fabricated.
+* `identities` runs in the scope job, the one job with a `ci-planner`, and
+  writes the gate-input identity of every planned cell beside the plan. `emit`
+  and `publish` run where no planner is, so they read identities from this
+  file and never compute one: a cell the file omits records nothing.
 * `publish` runs in a trusted scheduled job that holds `contents: write`. It
   validates every observation of one run, drops invalid ones loudly, groups the
   rest by `(environment, head)`, and hands each group to
@@ -46,6 +50,10 @@ verifier every other producer feeds can read:
   `expected_listing_digest` names the artifact's `expected-<gate>.json` and its
   `completion_record_digest` names `completion.json` in the completion
   artifact.
+* `gate-input-identities.json` is `{schema_version, head, plan_digest, cells}`,
+  each cell `{package, environment, gate, identity}` in that sort order. It
+  travels in the plan artifact and names the plan it was computed for, by the
+  digest an observation records as `scope_identity`.
 * An emitted file is an envelope `{schema_version, environment, head,
   observation}`: the observation itself cannot say where it belongs.
 
@@ -55,6 +63,8 @@ Python 3.9 stdlib plus this directory only: hosted runners, including Windows
 ## Exit status
 
 `emit`: `0` written, `1` refused (reason on stderr, nothing written).
+`identities`: `0` written (a cell whose identity is unproved is left out and
+named on stderr), `1` refused.
 `publish`: `0` everything valid is on the remote, or recorded locally under
 `--no-push` (or there was nothing to publish), `3` an observation was rejected
 or could not be recorded locally, or (`--recent`) one run's artifacts could not
@@ -90,6 +100,8 @@ import schema  # noqa: E402
 ENVELOPE_VERSION = 1
 OBSERVATION_FILE = "observation.json"
 COMPLETION_FILE = "completion.json"
+IDENTITIES_FILE = "gate-input-identities.json"
+IDENTITIES_VERSION = 1
 
 #: Largest member or envelope read from a downloaded artifact. Nothing this
 #: module reads is near it; the cap exists so a hostile zip cannot exhaust memory.
@@ -293,17 +305,21 @@ def maintenance_gate_identity(plan: dict[str, Any], planned: dict[str, Any], hea
     """The `gate_input_identity` a maintenance-bearing cell records.
 
     Mirrors `qualification::maintenance::maintenance_gate_identity`: the
-    identity of `{domain, environment, gate, mode, test_filter?, attachments:
-    [{name, identity, inputs}] sorted, ordinary?}`, where `identity` is the
+    identity of `{domain, environment, gate, mode, test_filter?, filter_kind?,
+    attachments: [{name, identity, inputs}] sorted, ordinary?}`, where `identity` is the
     plan record's and `inputs` the committed identity of exactly its declared
     input paths; a mixed cell's `ordinary` is its Cargo gate-input identity,
     or `tree-<tree>` when the plan declares no closure.
+
+    ## Errors
+
+    Raises [`local_evidence.IdentityUnproved`].
     """
     attachments = sorted(
         (
             companion["name"],
             schema.companion_identity(companion),
-            local_evidence.gate_input_identity(companion["maintenance"]["inputs"], head),
+            local_evidence.path_identity(companion["maintenance"]["inputs"], head),
         )
         for companion in planned.get("companions", [])
         if "maintenance" in companion
@@ -318,16 +334,141 @@ def maintenance_gate_identity(plan: dict[str, Any], planned: dict[str, Any], hea
             {"name": name, "identity": record, "inputs": inputs} for name, record, inputs in attachments
         ],
     }
-    if planned.get("test_filter"):
-        document["test_filter"] = planned["test_filter"]
+    schema.write_narrowing(document, planned)
     if not companions_only:
-        paths = local_evidence.cell_input_paths(plan, planned["package"], planned["gate"])
         document["ordinary"] = (
-            local_evidence.gate_input_identity(paths, head, planned["gate"])
-            if paths
+            local_evidence.gate_input_identity(plan, planned["package"], planned["gate"], head)
+            if local_evidence.cell_input_paths(plan, planned["package"]) is not None
             else "tree-" + local_evidence.git("rev-parse", f"{head}^{{tree}}")
         )
     return schema.identity(schema.canonical(document))
+
+
+# ---------------------------------------------------------------------------
+# identities
+# ---------------------------------------------------------------------------
+
+
+def _cell_key(cell: dict[str, Any]) -> tuple[str, str, str]:
+    return cell["package"], cell["environment"], cell["gate"]
+
+
+def recorded_identity(plan: dict[str, Any], planned: dict[str, Any]) -> str:
+    """The `gate_input_identity` an observation of `planned` at the plan's
+    head records. Mirrors `qualification::maintenance::recorded_identity`.
+
+    ## Errors
+
+    Raises [`local_evidence.IdentityUnproved`].
+    """
+    package, gate, head = planned["package"], planned["gate"], plan["head"]
+    if _maintenance_bearing(planned):
+        return maintenance_gate_identity(plan, planned, head)
+    if local_evidence.cell_input_paths(plan, package) is None:
+        return schema.identity(f"{package}/{gate}")
+    return local_evidence.gate_input_identity(plan, package, gate, head)
+
+
+def planned_identities(plan: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The identities document of `plan`, and why each cell it omits has none."""
+    cells, omitted = [], []
+    for planned in sorted(plan["cells"], key=_cell_key):
+        package, environment, gate = _cell_key(planned)
+        try:
+            identity = recorded_identity(plan, planned)
+        except local_evidence.IdentityUnproved as why:
+            omitted.append(f"{package}/{environment}/{gate}: {why}")
+            continue
+        cells.append({"package": package, "environment": environment, "gate": gate, "identity": identity})
+    return {
+        "schema_version": IDENTITIES_VERSION,
+        "head": plan["head"],
+        "plan_digest": schema.identity(schema.canonical(plan)),
+        "cells": cells,
+    }, omitted
+
+
+@dataclass
+class Identities:
+    """A read identities document."""
+
+    head: str
+    plan_digest: str
+    cells: dict[tuple[str, str, str], str]
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def load_identities(path: Path) -> Identities:
+    """Read the document [`planned_identities`] writes.
+
+    ## Errors
+
+    Raises [`HostedError`], naming the file and the member, for anything but
+    that exact shape: an absent, unknown, null, or mistyped member, another
+    version, or cells that are unsorted or repeated.
+    """
+
+    def refuse(where: str, why: str) -> HostedError:
+        return HostedError(f"{path.name}: {where or 'the document'} {why}")
+
+    def members(value: Any, where: str, names: set[str]) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            raise refuse(where, "must be an object")
+        for name in sorted(value.keys() ^ names):
+            raise refuse(f"{where}/{name}", "is required" if name in names else "is not a known member")
+        return value
+
+    try:
+        if path.stat().st_size > ENVELOPE_LIMIT * 8:
+            raise refuse("", f"is larger than {ENVELOPE_LIMIT * 8} bytes")
+        document = schema.loads_strict(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise refuse("", f"is unreadable: {error}") from error
+    members(document, "", {"schema_version", "head", "plan_digest", "cells"})
+    version = document["schema_version"]
+    if type(version) is not int or version != IDENTITIES_VERSION:
+        raise refuse("/schema_version", f"is {version!r}, not {IDENTITIES_VERSION}")
+    if not isinstance(document["head"], str) or not _HEAD.fullmatch(document["head"]):
+        raise refuse("/head", "is not a full Git object ID")
+    if not isinstance(document["plan_digest"], str) or not _SHA256.fullmatch(document["plan_digest"]):
+        raise refuse("/plan_digest", "is not a SHA-256")
+    if not isinstance(document["cells"], list):
+        raise refuse("/cells", "must be a list")
+    cells: dict[tuple[str, str, str], str] = {}
+    previous: tuple[str, str, str] | None = None
+    for index, entry in enumerate(document["cells"]):
+        where = f"/cells/{index}"
+        members(entry, where, {"package", "environment", "gate", "identity"})
+        for name in ("package", "environment", "gate"):
+            if not isinstance(entry[name], str) or not entry[name]:
+                raise refuse(f"{where}/{name}", "must be a non-empty string")
+        if not isinstance(entry["identity"], str) or not _SHA256.fullmatch(entry["identity"]):
+            raise refuse(f"{where}/identity", "is not a SHA-256")
+        key = _cell_key(entry)
+        if previous is not None and key <= previous:
+            raise refuse(where, "is out of order or repeated")
+        cells[key] = entry["identity"]
+        previous = key
+    return Identities(document["head"], document["plan_digest"], cells)
+
+
+def _identity_of(identities: Identities, plan_digest: str, head: str, key: tuple[str, str, str]) -> str:
+    """The identity `identities` states for one cell of one plan.
+
+    ## Errors
+
+    Raises [`HostedError`] when the document describes another head or plan,
+    or omits the cell.
+    """
+    if identities.head != head:
+        raise HostedError(f"{IDENTITIES_FILE} describes head {identities.head[:12]}, not {head[:12]}")
+    if identities.plan_digest != plan_digest:
+        raise HostedError(f"{IDENTITIES_FILE} describes plan {identities.plan_digest[:12]}, not {plan_digest[:12]}")
+    if key not in identities.cells:
+        raise HostedError(f"{IDENTITIES_FILE} states no identity for {'/'.join(key)}, so nothing can be recorded for it")
+    return identities.cells[key]
 
 
 def _sum(values: list[Any]) -> Any:
@@ -343,6 +484,7 @@ def maintenance_cell(
     head: str,
     stage: Path,
     cargo: Optional[dict[str, Any]],
+    identity: Optional[str] = None,
 ) -> tuple[dict[str, Any], bool]:
     """The cell of a maintenance-bearing run, and whether its case report was staged.
 
@@ -350,7 +492,8 @@ def maintenance_cell(
     `companions.json` is read against every attachment of `planned`, its case
     counts and durations are added to the Rust half (`cargo`, a mixed cell's
     combined nextest cell), and `report` names the case report. A missing
-    report leaves the cell `partial`; a malformed one raises.
+    report leaves the cell `partial`; a malformed one raises. `identity` is the
+    cell's identity when the caller already has it.
     """
     package, gate = planned["package"], planned["gate"]
     report = schema.companion_report_path(gate, package)
@@ -413,7 +556,7 @@ def maintenance_cell(
         "completion": "complete" if cargo_complete and results is not None else "partial",
         "counts": counts,
         "duration_s": _sum(durations) if durations else 0,
-        "gate_input_identity": maintenance_gate_identity(plan, planned, head),
+        "gate_input_identity": identity or maintenance_gate_identity(plan, planned, head),
         "backends": (cargo or {}).get("backends", []),
         "report": report,
     })
@@ -432,15 +575,17 @@ def build_observation(
     completion_path: Optional[Path],
     gate_outcome: str,
     run: RunContext,
+    identities: Identities,
     *,
     checkout: Optional[str] = None,
 ) -> dict[str, Any]:
-    """The envelope for one finished hosted cell.
+    """The envelope for one finished hosted cell. `identities` is the scope
+    job's document; the producer has no planner to compute one with.
 
     ## Errors
 
     Raises [`HostedError`] for every case that must produce no observation: an
-    unknown or unplanned cell, a checkout that is not the tested revision, a
+    unknown or unplanned cell, a cell `identities` does not cover, a checkout that is not the tested revision, a
     gate that did not finish (`cancelled`, `skipped`, empty), a missing or
     unreadable report, a pass without a valid completion record, a failure the
     report cannot attribute, and an observation the schema would reject.
@@ -467,6 +612,8 @@ def build_observation(
             "work earns no observation"
         )
     head = plan["head"]
+    scope_identity = schema.identity(schema.canonical(plan))
+    identity = _identity_of(identities, scope_identity, head, (package, environment, gate))
     try:
         actual = local_evidence.revision(checkout or "HEAD")
     except (ValueError, OSError, subprocess.SubprocessError) as error:
@@ -502,7 +649,7 @@ def build_observation(
     for staged in records:
         if staged.get("report_present") is False:
             raise HostedError(f"{package} {gate} ran but staged no report; nothing to cite")
-        cell = local_evidence.receipt_cell(staged, stage, plan, head, proven, required)
+        cell = local_evidence.receipt_cell(staged, stage, plan, head, proven, required, identity)
         if cell["completion"] != "complete":
             raise HostedError(
                 f"the {gate} report of {package} ({staged.get('xml')}) is missing, "
@@ -513,7 +660,7 @@ def build_observation(
         cells.append(cell)
     combined = _combine(cells) if cells else None
     if _maintenance_bearing(planned):
-        combined, staged_cases = maintenance_cell(plan, planned, head, stage, combined)
+        combined, staged_cases = maintenance_cell(plan, planned, head, stage, combined, identity)
         if not staged_cases:
             raise HostedError(
                 f"{stage} stages no case report {schema.companion_report_path(gate, package)} for "
@@ -530,8 +677,7 @@ def build_observation(
             "the gate failed but its report records no failing test, so the failure is "
             "outside the tests and not an observation"
         )
-    if planned.get("test_filter"):
-        cell["test_filter"] = planned["test_filter"]
+    schema.write_narrowing(cell, planned)
 
     reports = []
     cited = [staged["xml"] for staged in records]
@@ -595,7 +741,7 @@ def build_observation(
             "attempt": run.attempt,
         },
         "base": plan["base"],
-        "scope_identity": schema.identity(schema.canonical(plan)),
+        "scope_identity": scope_identity,
         "completion": "complete",
         "cell": cell,
         "reports": reports,
@@ -734,23 +880,56 @@ def _envelope_problem(document: Any, repo: Optional[Path], run_id: Optional[str]
     return None
 
 
+def _identity_problem(item: Loaded, identities: Identities) -> Optional[str]:
+    cell = item.observation["cell"]
+    try:
+        stated = _identity_of(
+            identities, item.observation["scope_identity"], item.head, (cell["package"], item.environment, cell["gate"])
+        )
+    except HostedError as error:
+        return str(error)
+    if cell["gate_input_identity"] != stated:
+        return f"records gate inputs {cell['gate_input_identity'][:12]}, and {IDENTITIES_FILE} states {stated[:12]}"
+    return None
+
+
 def publish_directory(
     root: Path,
     *,
     repo: Optional[Path] = None,
     remote: Optional[str] = "origin",
     run_id: Optional[str] = None,
+    identities: Optional[Identities] = None,
     publisher: Callable[..., Any] = observation_notes.publish,
     **publish_options: Any,
 ) -> PublishSummary:
     """Publish every valid observation under `root`.
 
     Groups are published independently, so one group's remote failure does not
-    withhold another's. Re-running over the same directory publishes nothing
+    withhold another's. With `identities`, an observation that document does
+    not vouch for is rejected. Re-running over the same directory publishes nothing
     new: the collection union drops a republished observation.
     """
     summary = PublishSummary()
     loaded, rejected = load_envelopes(root, repo=repo, run_id=run_id)
+    if identities is not None:
+        vouched = []
+        current = [item for item in loaded if item.observation["scope_identity"] == identities.plan_digest]
+        if current and len(current) < len(loaded):
+            # Rerunning every job plans again, and the run still lists what the
+            # earlier attempt recorded (and published) under its own plan.
+            print(
+                f"hosted_observations: leaving out {len(loaded) - len(current)} observation(s) of an earlier "
+                "attempt's plan"
+            )
+            loaded = current
+        for item in loaded:
+            reason = _identity_problem(item, identities)
+            if reason:
+                rejected.append(f"{item.path.relative_to(root)}: {reason}")
+            else:
+                vouched.append(item)
+        loaded = vouched
     summary.rejected = rejected
     for reason in rejected:
         print(f"hosted_observations: rejected {reason}", file=sys.stderr)
@@ -1059,12 +1238,32 @@ def gh_probe(
 # ---------------------------------------------------------------------------
 
 
+def _read_plan(path: str) -> dict[str, Any]:
+    plan = schema.loads_strict(Path(path).read_text(encoding="utf-8"))
+    problems = schema.validate_resolved_plan(plan, historical=True)
+    if problems:
+        raise HostedError(f"the resolved plan is invalid: {problems[0]}")
+    return plan
+
+
+def _identities_command(args: argparse.Namespace, fetch: Fetch) -> int:
+    out = Path(args.out)
+    out.unlink(missing_ok=True)
+    try:
+        document, omitted = planned_identities(_read_plan(args.plan))
+        write_atomic(out, document)
+    except (HostedError, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"hosted_observations: no identities: {error}", file=sys.stderr)
+        return EXIT_REFUSED
+    for reason in omitted:
+        print(f"hosted_observations: no identity for {reason}", file=sys.stderr)
+    print(f"hosted_observations: {len(document['cells'])} gate-input identities, {len(omitted)} omitted")
+    return 0
+
+
 def _emit_command(args: argparse.Namespace, fetch: Fetch) -> int:
     try:
-        plan = schema.loads_strict(Path(args.plan).read_text(encoding="utf-8"))
-        problems = schema.validate_resolved_plan(plan, historical=True)
-        if problems:
-            raise HostedError(f"the resolved plan is invalid: {problems[0]}")
+        plan = _read_plan(args.plan)
         envelope = build_observation(
             plan,
             args.cell,
@@ -1078,6 +1277,7 @@ def _emit_command(args: argparse.Namespace, fetch: Fetch) -> int:
                 host_os=args.host_os,
                 host_kernel=args.host_kernel,
             ),
+            load_identities(Path(args.identities)),
         )
     except (HostedError, OSError, ValueError) as error:
         out = Path(args.out)
@@ -1098,9 +1298,19 @@ def _emit_command(args: argparse.Namespace, fetch: Fetch) -> int:
 
 def _publish_command(args: argparse.Namespace, fetch: Fetch) -> int:
     remote = None if args.no_push else args.remote
+    identities = None
+    if args.identities:
+        if args.recent:
+            print("hosted_observations: --identities describes one run, so it cannot go with --recent", file=sys.stderr)
+            return EXIT_REJECTED
+        try:
+            identities = load_identities(Path(args.identities))
+        except HostedError as error:
+            print(f"hosted_observations: nothing published: {error}", file=sys.stderr)
+            return EXIT_REJECTED
     if args.directory:
         summary = publish_directory(
-            Path(args.directory), remote=remote, run_id=args.expect_run_id
+            Path(args.directory), remote=remote, run_id=args.expect_run_id, identities=identities
         )
         return summary.exit_status
     repository = args.repository or os.environ.get("GITHUB_REPOSITORY", "")
@@ -1122,7 +1332,7 @@ def _publish_command(args: argparse.Namespace, fetch: Fetch) -> int:
             print(f"hosted_observations: cannot collect run {args.run_id}: {error}", file=sys.stderr)
             return EXIT_NO_ARTIFACTS
         print(f"hosted_observations: collected {len(names)} observation artifact(s) of run {args.run_id}")
-        summary = publish_directory(Path(scratch), remote=remote, run_id=args.run_id)
+        summary = publish_directory(Path(scratch), remote=remote, run_id=args.run_id, identities=identities)
         return summary.exit_status
 
 
@@ -1130,8 +1340,14 @@ def main(argv: Optional[list[str]] = None, *, fetch: Fetch = gh_fetch) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
+    identities = commands.add_parser("identities", help="write every planned cell's gate-input identity")
+    identities.add_argument("--plan", required=True)
+    identities.add_argument("--out", required=True)
+    identities.set_defaults(handler=_identities_command)
+
     emit = commands.add_parser("emit", help="write the observation of one finished cell")
     emit.add_argument("--plan", required=True)
+    emit.add_argument("--identities", required=True, help="the scope job's gate-input identities")
     emit.add_argument("--cell", required=True, help="package/environment/gate")
     emit.add_argument("--stage", required=True, help="the staged JUnit tree")
     emit.add_argument("--completion", default="", help="the cell's completion record, if any")
@@ -1154,6 +1370,7 @@ def main(argv: Optional[list[str]] = None, *, fetch: Fetch = gh_fetch) -> int:
     )
     publish.add_argument("--main-recovery", action="store_true", help="with --recent, include push and dispatch runs on main")
     publish.add_argument("--expect-run-id", help="with --directory, require this run id")
+    publish.add_argument("--identities", help="the run's gate-input identities; every observation must match them")
     publish.add_argument("--remote", default="origin")
     publish.add_argument("--no-push", action="store_true")
     publish.set_defaults(handler=_publish_command)

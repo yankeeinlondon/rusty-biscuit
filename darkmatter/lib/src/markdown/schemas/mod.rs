@@ -4150,7 +4150,7 @@ fn default_file_operand(raw: &str, context: &biscuit_file::FileResolutionContext
 /// `schema_path`, and no line or column, since no authored text holds it.
 fn default_problem(error: &SchemaError) -> ValidationProblem {
     let (property, schema_pointer) = match error {
-        SchemaError::InvalidDefault { path, pointer, .. } => (Some(path), Some(pointer.as_str())),
+        SchemaError::InvalidDefault { path, pointer, .. } => (Some(&**path), Some(pointer.as_str())),
         SchemaError::ConflictingDefaults { pointer, .. } => (None, Some(pointer.as_str())),
         SchemaError::RecursiveDefault { path, .. } => (path.as_ref(), None),
         _ => (None, None),

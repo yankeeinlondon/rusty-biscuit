@@ -12,11 +12,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::canonical::{Json, canonical};
-use crate::contracts::{Attachment, Availability, Observation, ReferenceKind};
+use crate::canonical::{Json, canonical, load_strict};
+use crate::contracts::{
+    Attachment, Availability, COLLECTION_SIZE_LIMIT, CellRecord, CommandObservation, MEMBER_LIMIT, Observation, ParsedCollection, ReferenceKind, TestFilter,
+    parse_collection,
+};
 use crate::error::EvidenceError;
-use crate::git_inputs::ObjectId;
+use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope};
+use crate::qualification::{Plan, input_descriptors, with_retry_of};
 use crate::storage::ObjectStore;
 
 use super::read_record;
@@ -34,6 +38,7 @@ pub struct RetryChain {
     head: String,
     tree: String,
     observations: Vec<Observation>,
+    commands: Vec<CommandObservation>,
     attachments: Vec<Attachment>,
     blobs: BTreeMap<String, Vec<u8>>,
 }
@@ -56,9 +61,16 @@ impl RetryChain {
         &self.tree
     }
 
-    /// The predecessor first, then each observation it retries.
+    /// The predecessor first, then each observation it retries; empty for a
+    /// lint or check.
     pub fn observations(&self) -> &[Observation] {
         &self.observations
+    }
+
+    /// The same of a lint or check, whose links resolve anywhere in the
+    /// cell's record; empty for a test.
+    pub fn commands(&self) -> &[CommandObservation] {
+        &self.commands
     }
 
     /// Each report, expected listing, and completion record reference of
@@ -71,6 +83,56 @@ impl RetryChain {
     /// The bytes of every attachment, by SHA-256, each verified against it.
     pub fn blobs(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.blobs
+    }
+
+    /// The version-3 collection `bytes` with each observation of this chain's
+    /// cell naming the predecessor, and the chain beside them; `None` when it
+    /// holds no observation of the cell, or this is a lint's or check's chain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `bytes` are not a valid collection, before or after.
+    pub fn link_collection(&self, bytes: &[u8]) -> Result<Option<Vec<u8>>, EvidenceError> {
+        let unusable = |problems: Vec<crate::canonical::Problem>| {
+            refused(format!("the retry's collection: {}", problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")))
+        };
+        let parsed = parse_collection(bytes, COLLECTION_SIZE_LIMIT).map_err(unusable)?;
+        let retries = |observation: &Observation| observation.package() == self.cell.package && observation.gate() == self.cell.gate;
+        if self.observations.is_empty() || !parsed.observations().iter().any(retries) {
+            return Ok(None);
+        }
+        let mut observations: BTreeMap<String, Json> = BTreeMap::new();
+        for observation in parsed.observations() {
+            let value = if retries(observation) { with_retry_of(observation.value(), &self.predecessor) } else { observation.value().clone() };
+            let id = value.get("observation_id").and_then(Json::as_str).unwrap_or_default().to_owned();
+            observations.insert(id, Json::Object(value));
+        }
+        observations.extend(self.observations.iter().map(|observation| (observation.id().to_owned(), Json::Object(observation.value().clone()))));
+        let mut document = parsed.value().clone();
+        document.insert("observations", Json::Array(observations.into_values().collect()));
+        let document = Json::Object(document);
+        let linked = canonical(&document).into_bytes();
+        ParsedCollection::from_value(document).map_err(unusable)?;
+        Ok(Some(linked))
+    }
+
+    /// The command observation `bytes` naming the predecessor; `None` when it
+    /// is not of this chain's cell, or this is a test's chain.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `bytes` are not a valid command observation.
+    pub fn link_command(&self, bytes: &[u8]) -> Result<Option<Vec<u8>>, EvidenceError> {
+        let value = load_strict(bytes, MEMBER_LIMIT).map_err(|problem| refused(format!("the retry's command: {problem}")))?;
+        let observation = CommandObservation::read(&value, "")
+            .map_err(|problems| refused(format!("the retry's command: {}", problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))))?;
+        let mut body = observation.body().clone();
+        if self.commands.is_empty() || body.package != self.cell.package || body.gate != self.cell.gate {
+            return Ok(None);
+        }
+        body.retry_of = Some(self.predecessor.clone());
+        let linked = CommandObservation::new(body).map_err(|error| error.into_input_error("the retry's command"))?;
+        Ok(Some(linked.canonical().into_bytes()))
     }
 }
 
@@ -101,14 +163,31 @@ pub async fn recorded_retry_chain(
     head: &ObjectId,
     tree: &ObjectId,
     predecessor: &str,
-    filter: Option<&str>,
+    filter: Option<&TestFilter>,
 ) -> Result<RetryChain, EvidenceError> {
     let keys = Keys::new(context);
-    let short = &predecessor[..predecessor.len().min(12)];
-    let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
     let Some(record) = read_record(store, &keys, scope, cell, &InputDescriptor::Tree(tree.clone())).await? else {
+        let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
         return Err(refused(format!("{}/ holds no record of {label} at tree {}", scope.label(), tree.0)));
     };
+    chain_in(store, &keys, &record, scope, cell, head, tree, predecessor, filter).await
+}
+
+/// [`recorded_retry_chain`] in `record`, whichever of the cell's keys it is at.
+#[allow(clippy::too_many_arguments)]
+async fn chain_in(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    record: &CellRecord,
+    scope: &Scope,
+    cell: &CellKey,
+    head: &ObjectId,
+    tree: &ObjectId,
+    predecessor: &str,
+    filter: Option<&TestFilter>,
+) -> Result<RetryChain, EvidenceError> {
+    let short = &predecessor[..predecessor.len().min(12)];
+    let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
     let Some(group) = record.groups().iter().find(|group| {
         group.head() == head.0
             && group.environment() == cell.environment
@@ -135,11 +214,14 @@ pub async fn recorded_retry_chain(
         observations.push((*observation).clone());
         cursor = observation.retry_of();
     }
-    let coverage = canonical(&Json::string(filter.unwrap_or("")));
     for observation in &observations {
         let id12 = &observation.id()[..12];
-        let filtered = observation.cell().get("test_filter").map_or_else(|| "\"\"".to_owned(), canonical);
-        if observation.package() != cell.package || observation.gate() != cell.gate || filtered != coverage {
+        let unnamed = observation.cell().contains("test_filter") && observation.test_filter().is_none();
+        if observation.package() != cell.package
+            || observation.gate() != cell.gate
+            || unnamed
+            || observation.test_filter().as_ref() != filter
+        {
             return Err(refused(format!(
                 "observation {id12} is not of {label} with the retry's test filter, so the retry cannot supersede it"
             )));
@@ -152,6 +234,102 @@ pub async fn recorded_retry_chain(
         }
     }
     let ids: BTreeSet<&str> = observations.iter().map(Observation::id).collect();
+    let (attachments, blobs) = cited(store, keys, record, &ids).await?;
+    Ok(RetryChain {
+        predecessor: predecessor.to_owned(),
+        cell: cell.clone(),
+        head: head.0.clone(),
+        tree: tree.0.clone(),
+        observations,
+        commands: Vec::new(),
+        attachments,
+        blobs,
+    })
+}
+
+/// The recorded failure of `cell` at exactly `head` that a new run of the
+/// cell there must name for its result to replace it, with its chain: of a
+/// test cell as [`recorded_retry_chain`], of a lint or check its command
+/// observations. `survivors` are the results verification found nothing to
+/// order ([`crate::qualification::BlockingEvidence::references`]).
+///
+/// `None` when `scope` holds none of them as a failure of `head`: a result
+/// of an earlier commit is replaced by ancestry, and needs no link.
+///
+/// # Errors
+///
+/// As [`recorded_retry_chain`]; also `InvalidInput` when `plan` does not hold
+/// `cell`, or when several failures of `head` survive, since a run names one.
+#[allow(clippy::too_many_arguments)]
+pub async fn recorded_failure_chain(
+    store: &dyn ObjectStore,
+    git: &dyn GitObjects,
+    context: &RepositoryContext,
+    scope: &Scope,
+    plan: &Plan,
+    cell: &CellKey,
+    head: &ObjectId,
+    tree: &ObjectId,
+    survivors: &[String],
+) -> Result<Option<RetryChain>, EvidenceError> {
+    let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+    let planned = plan.satisfied_by(cell).ok_or_else(|| refused(format!("{label} is not a cell of the plan")))?;
+    let keys = Keys::new(context);
+    for inputs in input_descriptors(git, plan, planned, head, tree).await? {
+        let Some(record) = read_record(store, &keys, scope, cell, &inputs).await? else { continue };
+        let named = |id: &str| survivors.iter().any(|survivor| survivor == id);
+        let tests = record.groups().iter().filter(|group| group.head() == head.0 && group.environment() == cell.environment);
+        let mut failures: BTreeSet<&str> = tests
+            .flat_map(|group| group.observations())
+            .filter(|observation| named(observation.id()) && observation.outcome() != "pass")
+            .map(Observation::id)
+            .collect();
+        let commands: BTreeMap<&str, &CommandObservation> = record
+            .command_groups()
+            .iter()
+            .flat_map(|group| group.observations())
+            .filter(|command| command.body().head == head.0)
+            .map(|command| (command.id(), command))
+            .collect();
+        failures.extend(commands.values().filter(|command| named(command.id()) && command.body().outcome != "pass").map(|command| command.id()));
+        let predecessor = match failures.into_iter().collect::<Vec<_>>().as_slice() {
+            [] => continue,
+            [only] => (*only).to_owned(),
+            several => return Err(refused(format!("{label} has {} unordered failures at head {}, and a run can replace only one", several.len(), head.0))),
+        };
+        if !commands.contains_key(predecessor.as_str()) {
+            return chain_in(store, &keys, &record, scope, cell, head, tree, &predecessor, planned.test_filter.as_ref()).await.map(Some);
+        }
+        let mut chain: Vec<CommandObservation> = Vec::new();
+        let mut cursor = Some(predecessor.as_str());
+        while let Some(command) = cursor.and_then(|id| commands.get(id)) {
+            chain.push((*command).clone());
+            cursor = command.body().retry_of.as_deref();
+        }
+        let ids: BTreeSet<&str> = chain.iter().map(CommandObservation::id).collect();
+        let (attachments, blobs) = cited(store, &keys, &record, &ids).await?;
+        return Ok(Some(RetryChain {
+            predecessor: predecessor.clone(),
+            cell: cell.clone(),
+            head: head.0.clone(),
+            tree: tree.0.clone(),
+            observations: Vec::new(),
+            commands: chain,
+            attachments,
+            blobs,
+        }));
+    }
+    Ok(None)
+}
+
+/// What the observations `ids` of `record` cite except attempt-proof
+/// members, and those bytes.
+async fn cited(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    record: &CellRecord,
+    ids: &BTreeSet<&str>,
+) -> Result<(Vec<Attachment>, BTreeMap<String, Vec<u8>>), EvidenceError> {
     let attachments: Vec<Attachment> = record
         .attachments()
         .iter()
@@ -184,13 +362,5 @@ pub async fn recorded_retry_chain(
         }
         blobs.insert(blob.sha256.clone(), bytes);
     }
-    Ok(RetryChain {
-        predecessor: predecessor.to_owned(),
-        cell: cell.clone(),
-        head: head.0.clone(),
-        tree: tree.0.clone(),
-        observations,
-        attachments,
-        blobs,
-    })
+    Ok((attachments, blobs))
 }

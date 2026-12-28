@@ -3508,6 +3508,9 @@ unsafe extern "C" { fn review_native() -> i32; }
     let manifest = read_manifest(&manifest_path).unwrap();
     assert!(manifest.realized.runtime.native_libraries.iter().any(|name| name.contains("review_native")), "{:?}", manifest.realized.runtime);
     assert_ne!(manifest.realized.linker, manifest.identity.linker);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")) {
+        assert!(manifest.realized.linker.contains("LLD"), "{}", manifest.realized.linker);
+    }
     let mut opts = options(&out, "local-host");
     opts.manifest = manifest_path;
     opts.plan = Some(plan_path);

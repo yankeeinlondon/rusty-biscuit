@@ -1,8 +1,8 @@
 # Installing the client in CI
 
 GitHub Actions jobs install one published `evidence-client` release, chosen
-by a committed pin and verified byte for byte before it runs. The first
-release uses the trusted source authority reader while the pin is absent.
+by a committed pin and verified byte for byte before it runs. Until a release
+is pinned, they use a client [built from the checkout](#before-a-release-is-pinned).
 
 Some background terms:
 
@@ -40,12 +40,13 @@ Cargo.
 - run: python3 scripts/ci/evidence_client.py authority
 ```
 
-The action has two optional inputs:
+The action has three optional inputs:
 
 | Input | Default | Meaning |
 |---|---|---|
 | `pin` | `.github/ci/evidence-client-pin.json` of the checkout holding the action | the pin file to install from |
 | `token` | `github.token` | sent as the download's `Authorization` header and never printed |
+| `share` | `false` | `true` keeps a client this job built for the run's other jobs |
 
 The default pin is found relative to the action itself, so a job that checks
 the repository out into a subdirectory installs that checkout's pin:
@@ -54,8 +55,24 @@ the repository out into a subdirectory installs that checkout's pin:
 - uses: ./current/.github/actions/setup-evidence-client   # reads current/.github/ci/evidence-client-pin.json
 ```
 
-The step needs Python 3.10 or later and nothing else: no Rust toolchain, no
-other action. It runs in `bash` on Linux, macOS, and Windows runners.
+With a pin, the step needs Python 3.10 or later and no Rust toolchain. It runs
+in `bash` on Linux, macOS, and Windows runners.
+
+## Before a release is pinned
+
+No client release exists yet, so no pin is committed. The action then:
+
+1. downloads the artifact `ci-evidence-client-<os>-<arch>` if an earlier job of
+   the same run kept one, or
+2. builds the client from the checkout with Cargo (a few minutes), and with
+   `share: "true"` keeps it as that artifact for one day.
+
+In `ci.yml` the `promote`, `scope`, and `preflight` jobs share theirs, so each
+operating system builds the client at most once or twice in a run. The build
+happens outside the checkout, so it does not make the tree dirty.
+
+A pin that exists always decides alone. An invalid pin, a dangling link, or a
+`pin` input naming a missing file fails the step and builds nothing.
 
 ## What the step does
 

@@ -9,7 +9,7 @@ use crate::contracts::{
     git_object, nested, one_of, positive, sha256, string,
 };
 use crate::git_inputs::ObjectId;
-use crate::keys::CellKey;
+use crate::keys::{CellKey, InputDescriptor};
 
 /// A problem whose message begins with its code, as every document
 /// reader's do.
@@ -34,14 +34,9 @@ pub(crate) fn is_scope(scope: &str) -> bool {
     scope.strip_prefix("branches/").is_some_and(|digest| is_hex(digest, 64..=64))
 }
 
-/// A gate-input identity, `tree-{tree}`, or `narrowed/{filter-digest}/tree-{tree}`.
+/// Whether `inputs` spells an [`InputDescriptor`].
 pub(crate) fn is_inputs(inputs: &str) -> bool {
-    let tree = |rest: &str| rest.strip_prefix("tree-").is_some_and(|tree| is_hex(tree, 40..=40));
-    let narrowed = inputs
-        .strip_prefix("narrowed/")
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(digest, rest)| is_hex(digest, 64..=64) && tree(rest));
-    is_hex(inputs, 8..=64) || tree(inputs) || narrowed
+    InputDescriptor::parse(inputs).is_some()
 }
 
 /// One staged file, named in the bundle by its SHA-256.
@@ -149,7 +144,7 @@ impl BundleTarget {
                 fields.problem(
                     "inputs",
                     "invalid-field",
-                    "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
+                    crate::keys::DESCRIPTOR_SHAPES,
                 );
                 return None;
             }

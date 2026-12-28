@@ -83,7 +83,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   entries precede user entries, so `bash`, `env`, `mktemp`, and `python3`
   resolve to Cygwin. A `#!/usr/bin/env bash` recipe then makes `/tmp/…` or
   `/cygdrive/…` temp paths that native Python cannot open (`FileNotFoundError`
-  from `just ci-local --plan` or the pre-push hook), and with Cygwin merely
+  from `just test-evidence` or the pre-push hook), and with Cygwin merely
   present its `git` children can segfault (exit 139). Use a process-scoped
   `PATH` that drops every `cygwin` entry and prepends
   `C:\Program Files\Git\usr\bin` and the real Python directory.
@@ -114,6 +114,13 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
     gate loop's six per-package reads and three scope reads (and a
     `sed | wc | tr` count) into two calls made a real-recipe push about
     0.6 s faster there (A/B, 6.45–6.78 s → 5.83–6.20 s).
+- **`mktemp` and `cygpath` can come from different installs.** Over SSH, one
+  script got Cygwin's `/tmp` from one and Git's from the other, so the converted
+  scratch path did not exist. A script that hands paths to native programs makes
+  its scratch directory with Python (`tempfile.mkdtemp`, then `.as_posix()`) and
+  converts only checkout paths with `cygpath -m` (`scripts/ci/open-entries.sh`).
+  Bash also looks up `C:\dir\tool.exe` on `PATH`, because it has no `/`, and a
+  Bash stub written by Python in text mode ends its last argument with `\r`.
 - **Git for Windows' system config sets `core.autocrlf=true`.** A test
   fixture that passes `-c core.autocrlf=false` only on its own `git` calls
   still gets CRLF files from production code that runs Git in the fixture
@@ -1238,8 +1245,8 @@ yourself and ask the kernel who holds it.
 
 ## Clippy findings only Windows produces
 
-CI runs `lint` on Linux only, so a clippy failure that exists only on Windows
-reaches `main` unnoticed and accumulates. Before handing off a change, run
+CI lints on Windows only after the merge, so a clippy failure that exists only
+there reaches `main`. Before handing off a change, run
 `cargo clippy -p <pkg> --all-targets -- -D warnings` here for every package it
 touches. Three shapes recur:
 

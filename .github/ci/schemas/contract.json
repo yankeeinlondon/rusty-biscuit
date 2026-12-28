@@ -1,22 +1,27 @@
 {
   "resolved_plan": {
-    "schema_version": 12,
-    "reporting_schema_version": 13,
-    "predecessor_schema_version": 10,
-    "predecessor_reporting_schema_version": 11,
+    "schema_version": 14,
+    "reporting_schema_version": 15,
+    "predecessor_schema_version": 12,
+    "predecessor_reporting_schema_version": 13,
     "readable_schema_versions": [
       10,
       11,
       12,
-      13
+      13,
+      14,
+      15
     ],
     "reporting_schema_versions": [
       11,
-      13
+      13,
+      15
     ],
     "maintenance_schema_versions": [
       12,
-      13
+      13,
+      14,
+      15
     ],
     "maintenance_shapes": {
       "cell": [
@@ -37,6 +42,31 @@
         "components"
       ]
     },
+    "refined_schema_versions": [
+      14,
+      15
+    ],
+    "refined_shapes": {
+      "document": [
+        "reductions"
+      ],
+      "package": [
+        "input_exclusions",
+        "input_additions",
+        "selected_test_reads"
+      ],
+      "cell": [
+        "filter_kind",
+        "selectors",
+        "clippy_evidence"
+      ],
+      "reporting_coverage": [
+        "filter_kind",
+        "selectors"
+      ]
+    },
+    "earlier_schema_version": 10,
+    "earlier_reporting_schema_version": 11,
     "historical_schema_versions": [
       7,
       8,
@@ -85,6 +115,35 @@
       "reporting_requirements": true,
       "fresh_output_guards": true
     },
+    "refined_document": {
+      "reductions": true
+    },
+    "selector": {
+      "binary_id": true,
+      "match": true,
+      "test": false
+    },
+    "selector_matches": [
+      "exact",
+      "family",
+      "binary"
+    ],
+    "filter_kinds": [
+      "test-input",
+      "test-code"
+    ],
+    "test_filter_limit": 16384,
+    "reduction": {
+      "package": true,
+      "environment": true,
+      "gate": true,
+      "state": true,
+      "reasons": true
+    },
+    "reduction_states": [
+      "filtered",
+      "omitted"
+    ],
     "reporting_requirement": {
       "package": true,
       "area": true,
@@ -101,6 +160,8 @@
       "gap": true,
       "profile": false,
       "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
       "backends": false,
       "dependents": false,
       "companions_only": false,
@@ -145,6 +206,9 @@
       "requires_toolchain": false,
       "exclusion": false,
       "input_paths": false,
+      "input_exclusions": false,
+      "input_additions": false,
+      "selected_test_reads": false,
       "dependent_seam": false,
       "unimplemented": false,
       "reporting_only": false
@@ -174,7 +238,10 @@
       "profile": false,
       "requires_node": false,
       "backends": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
+      "clippy_evidence": false
     },
     "build": {
       "key": true,
@@ -368,7 +435,8 @@
       "policy-uncertified",
       "no-qualifying-ancestor",
       "certified-ancestor",
-      "legacy-wsl2-ancestor"
+      "legacy-wsl2-ancestor",
+      "open-work"
     ],
     "anchor_source_kinds": [
       "nightly-certified",
@@ -419,7 +487,8 @@
       "failed_tests": false,
       "failure_detail_truncated": false,
       "build": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false
     },
     "cell_build": {
       "key": true,
@@ -489,6 +558,23 @@
         "artifact"
       ]
     },
+    "command_collection": {
+      "schema_version": 4,
+      "size_limit": 1048576,
+      "document": {
+        "schema_version": true,
+        "environment": true,
+        "head": true,
+        "tree": true,
+        "observations": true,
+        "commands": true
+      },
+      "record": {
+        "observation": true,
+        "proof": true,
+        "members": true
+      }
+    },
     "counts": [
       "total",
       "passed",
@@ -516,12 +602,14 @@
     "selection": {
       "filter": true,
       "profile": true,
-      "test_args": true
+      "test_args": true,
+      "selectors": false
     },
     "package": {
       "tests": true,
       "ignored": true,
-      "excluded": true
+      "excluded": true,
+      "binaries": false
     }
   },
   "completion_record": {

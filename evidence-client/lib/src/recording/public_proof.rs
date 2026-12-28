@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use crate::canonical::{Json, Object, canonical, load_strict};
 use crate::contracts::{MEMBER_LIMIT, ProofCell, expected_manifest_problems};
 use crate::error::EvidenceError;
+use crate::plan_contract::selectors::TEST_FILTER_LIMIT;
 
 fn invalid(detail: &str) -> EvidenceError {
     EvidenceError::InvalidInput(detail.to_owned())
@@ -27,8 +28,11 @@ pub(crate) fn relative_name(name: &str) -> bool {
     })
 }
 
+/// The longest filter a plan may carry, inside its tier's own expression.
+const PUBLIC_FILTER_LIMIT: usize = TEST_FILTER_LIMIT + 1024;
+
 pub(crate) fn public_filter(filter: &str) -> bool {
-    if filter.is_empty() || filter.len() > 16 * 1024 || !filter.bytes().all(|byte| {
+    if filter.is_empty() || filter.len() > PUBLIC_FILTER_LIMIT || !filter.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || b" :_-.+()[]&|!*/^$=~".contains(&byte)
     }) {
         return false;

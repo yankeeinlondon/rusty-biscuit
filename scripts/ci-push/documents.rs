@@ -106,7 +106,9 @@ pub struct ResolvedPlan {
 ///
 /// The hook always reads a plan its own checkout's planner just wrote, so the
 /// historical versions 7, 8, and 9 are not among them.
-pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 4] = [
+pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 6] = [
+    evidence_client::contracts::EARLIER_PLAN_SCHEMA_VERSION as u64,
+    evidence_client::contracts::EARLIER_REPORTING_PLAN_SCHEMA_VERSION as u64,
     evidence_client::contracts::PREDECESSOR_PLAN_SCHEMA_VERSION as u64,
     evidence_client::contracts::PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION as u64,
     evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION as u64,
@@ -114,8 +116,8 @@ pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 4] = [
 ];
 
 /// The generation that carries [`REPORTING_PLAN_FIELDS`]
-/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`); its predecessor 11 carries
-/// them too.
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`); its predecessors 13 and 11
+/// carry them too.
 pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = evidence_client::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
 
 /// Top-level arrays the reporting generation requires and the other never carries

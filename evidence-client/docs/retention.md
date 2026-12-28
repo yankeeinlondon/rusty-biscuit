@@ -201,7 +201,7 @@ the client.
 
 ## Plans
 
-Plan transport stores three kinds of object under `rb/plans/`, and a sweep
+Four kinds of object are stored under `rb/plans/`, and a sweep
 classifies all of them with the same two-sweep machinery as blobs. A pull
 request cleanup never touches them. Only a client whose generation table
 includes `plan_context` 1, `plan_supersession_page` 1, and `sweep_manifest`
@@ -215,6 +215,7 @@ selection, never required work.
 |---|---|---|
 | lookup record | it is not superseded, or was superseded less than 14 days ago (`SUPERSEDED_PLAN_DAYS`) | 14 days after supersession |
 | plan bytes | anything cites them | after two complete sweeps at least 24 hours apart both found them unreferenced, with the same ETag |
+| [list of a commit](storage.md#the-list-of-a-commit) | always, with the plan bytes it names | never |
 | conflict marker | always | never: it fences its context, so reuse stays off even after the lookup is gone |
 
 ### When a lookup is superseded

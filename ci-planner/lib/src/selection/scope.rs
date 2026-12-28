@@ -8,12 +8,17 @@
 //! with `validate_resolved_plan` before it is returned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::time::Instant;
 
 use evidence_client::plan_contract::fields::GATES as SCHEMA_GATES;
+use evidence_client::plan_contract::selectors::{Match, Selector as TestSelector};
 use evidence_client::plan_contract::{
-    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION, is_reporting_generation,
-    validate_resolved_plan,
+    PolicyDate, READABLE_PLAN_SCHEMA_VERSIONS, REFINED_PLAN_SCHEMA_VERSIONS, RESOLVED_PLAN_SCHEMA_VERSION,
+    is_reporting_generation, validate_resolved_plan,
 };
+
+use tree_hugger::blast_radius::snapshot::SnapshotView;
 
 use crate::discovery::{
     MemberGraph, Packages, declared_target_kinds, direct_dependents, manifest_directory, member_dependency_graph,
@@ -21,11 +26,13 @@ use crate::discovery::{
 };
 use crate::doc::{Json, Object, ObjectExt, strings};
 use crate::error::{PlanError, Result};
-use crate::host::{Tools, Workspace};
+use crate::host::{Revision, SourceTree, Tools, Workspace};
 use crate::maintenance::{MaintenanceSuite, snapshot_problems, suppressed_paths, triggered};
+use crate::inputs::recipes::{self, Declaration, Readers, declared_just_recipes, is_just_file};
+use crate::inputs::scan::{named_paths, targets_from_metadata, transcluded};
 use crate::inputs::{
-    Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
-    source_paths_by_package, suite_owner_paths, test_input_references, worktree_reader,
+    InputReader, RecipeChanges, Reference, archive_guard_selection_reason, change_inventory, declared_source_inputs, normalized_path, package_has_tests,
+    input_references, source_paths_by_package, suite_owner_paths, worktree_reader,
 };
 use crate::policy::{applicable_skip_entries, load_skip_policy, package_area, rust_channel, truthy};
 use crate::projection::{area_records, attach_rows, field, guard_owner_accounting, outcome_fields, str_field, update};
@@ -33,15 +40,17 @@ use crate::selection::anchors::{
     Group, anchor_row, apply_policy_delta, component_coverage, contract_cells, inherited_blockers, inherited_candidates, inherited_probe,
     merge_selections, reconcile_selected_dependents, required_contracts,
 };
+use crate::selection::changes::{Compiled, considered, unlisted_change};
 use crate::selection::builds::{derive_build_records, fresh_output_guards, reporting_only_records, requirement_row};
 use crate::selection::cells::{
-    Members, Overlay, accepted_passes, archive_guard_lint_reason, archive_guard_only_selection, check_arguments,
-    closure_directories, dependent_seam, feature_args, maintenance_only_reason, maintenance_only_selection,
+    Members, Overlay, accepted_passes, add_test_code, archive_guard_lint_reason, archive_guard_only_selection, check_arguments,
+    cell_key, closure_directories, dependent_seam, feature_args, maintenance_only_reason, maintenance_only_selection,
     native_closure, non_gating_package_record, package_cells,
-    project_cell, seam_native, select_test_inputs, string_list, whole_environment_evidence,
+    project_cell, seam_native, select_test_inputs, shared_by_every_environment, string_list, test_code_selection, whole_environment_evidence,
 };
 use crate::selection::readers::repr_str;
 use crate::selection::schedule::{producing_environments, schedule_environments};
+use crate::selection::test_code::{Analysis, Decision, PackageTests, TestCode, Unavailable};
 use crate::tables::{
     ARCHIVE_GUARD_SUITE, AREA_DRIFT_MANIFEST, AREA_DRIFT_PATHS, AREA_DRIFT_PREFIXES, GATES, MATRIX_LIMIT,
     TEST_INPUT_ENVIRONMENT, suite_registry,
@@ -67,7 +76,6 @@ pub struct ScopeInputs {
     pub head: String,
     pub event: Option<String>,
     pub all_environments: bool,
-    pub proven_event: Option<String>,
     /// The subset of `files` the diff reports as removed.
     pub deleted: Vec<String>,
     /// The old name of each renamed path (in neither list above).
@@ -100,7 +108,6 @@ impl Default for ScopeInputs {
             head: crate::NULL_OID.to_owned(),
             event: None,
             all_environments: false,
-            proven_event: None,
             deleted: Vec::new(),
             renamed_from: Vec::new(),
             coverage_groups: None,
@@ -111,6 +118,15 @@ impl Default for ScopeInputs {
             inventory_changes: None,
         }
     }
+}
+
+/// A resolved plan, and whether its selection may be shared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScopePlan {
+    pub plan: Object,
+    /// Why the plan is ordinary scope for want of an analysis another host
+    /// might complete, so that this selection must not be published.
+    pub withheld: Option<String>,
 }
 
 /// One diff's selection over the environments it plans for
@@ -127,6 +143,11 @@ pub struct Selection {
     pub suite_ids: BTreeSet<String>,
     /// Package IDs a changed test input selected.
     pub input_ids: BTreeSet<String>,
+    /// Package IDs selected only by changed test code.
+    pub test_code_ids: BTreeSet<String>,
+    /// The ordinary cells of those packages this selection leaves out or
+    /// narrows, as the plan's `reductions` state them, sorted.
+    pub reductions: Vec<Object>,
     /// Unchanged direct reverse dependencies, reported and selected nowhere.
     pub reverse_ids: BTreeSet<String>,
     pub full_scope: bool,
@@ -135,6 +156,39 @@ pub struct Selection {
     pub inventory: Object,
     /// What selected the guard owner's lint cell, when this selection did.
     pub guard_reason: Option<String>,
+}
+
+/// One comparison [`Selector::select_group`] selects for.
+#[derive(Clone, Copy, Default)]
+struct Comparison<'a> {
+    files: &'a [String],
+    deleted: &'a [String],
+    renamed_from: &'a [String],
+    /// Every package.
+    full: bool,
+    inventory: Option<&'a (Vec<String>, Vec<String>)>,
+    /// The commit `files` is the difference from, when one is known.
+    base: Option<&'a str>,
+    /// What the change's test-only code requires, when the selection may be
+    /// narrowed to it.
+    test_code: Option<&'a TestCode>,
+}
+
+impl<'a> Comparison<'a> {
+    /// `base` is the commit an unanchored group's difference starts from.
+    fn of(group: &'a Group, base: &'a str) -> Self {
+        // Every environment of an anchored group has the one anchor.
+        let anchor = group.anchors.iter().next().and_then(|(_, entry)| entry.as_object()?.str_of("anchor"));
+        Self {
+            base: Some(anchor.unwrap_or(base)).filter(|base| *base != crate::NULL_OID),
+            files: &group.files,
+            deleted: &group.deleted,
+            renamed_from: &group.renamed_from,
+            full: group.full,
+            inventory: group.inventory.as_ref(),
+            test_code: None,
+        }
+    }
 }
 
 /// The checkout facts one plan reads, loaded once.
@@ -147,29 +201,204 @@ struct Selector<'a> {
     generation: u32,
     include_slow: BTreeSet<String>,
     source_inputs: BTreeMap<String, BTreeSet<String>>,
-    searched: HashMap<Vec<String>, Vec<Reference>>,
+    /// By change list and base.
+    searched: HashMap<(Vec<String>, Option<String>), Vec<Reference>>,
+    tools: &'a dyn Tools,
+    /// The planned commit, whose files the checkout has; `None` when unknown.
+    head: Option<&'a str>,
+    just_recipes: Vec<Declaration>,
+    /// By change list and base.
+    recipes: HashMap<(Vec<String>, Option<String>), Rc<RecipeChanges>>,
+    /// The two sides of a comparison: the planned commit under `None`, and
+    /// each base compared with it.
+    trees: HashMap<Option<String>, Side>,
+    /// By changed paths and base.
+    compiled: HashMap<(BTreeSet<String>, Option<String>), Rc<Compiled>>,
+    /// Why some change's use by the workspace was decided without the files
+    /// of both sides, which another host may have.
+    routes_unavailable: Option<String>,
+    /// Changed files an include that cannot be followed might name.
+    unplaced: BTreeSet<String>,
+    /// What comparing recipes decided, for the diagnostics.
+    recipe_notes: BTreeSet<String>,
+    /// Why a comparison of recipes was given up for want of files another
+    /// host may have.
+    recipes_unavailable: Option<String>,
     /// The maintenance registrations this snapshot's policy puts in force.
     maintenance: Vec<&'static MaintenanceSuite>,
 }
+
+/// One side of a comparison, or why it cannot be read here.
+type Side = Rc<std::result::Result<SourceTree, String>>;
 
 impl Selector<'_> {
     fn policy_gates(&self, name: &str) -> Result<bool> {
         Ok(truthy(field(self.members.policy_of(name)?, "gates")?))
     }
 
+    /// The files of `base`, or of the planned commit `head`.
+    fn tree(&mut self, base: Option<&str>, head: &str) -> Side {
+        let key = base.map(str::to_owned);
+        if let Some(known) = self.trees.get(&key) {
+            return Rc::clone(known);
+        }
+        let (name, revision) = base.map_or(("head", Revision::Checkout(head)), |base| ("base", Revision::Commit(base)));
+        let side = Rc::new(match self.tools.source_tree(self.members.root, revision) {
+            Ok(Some(tree)) => Ok(tree),
+            Ok(None) => Err(format!("the {name}'s files are not all available")),
+            Err(error) => Err(format!("the {name}'s files cannot be read: {error}")),
+        });
+        self.trees.insert(key, Rc::clone(&side));
+        side
+    }
+
+    /// Writes `selected_test_reads` on a package record whose L1 cells run
+    /// selected tests: every repository path those tests name, whether or not
+    /// it exists at `head`, and every document they reach through `::file`.
+    /// A path the identity covers anyway is left out, as is a directory too
+    /// wide to be a reference (top-level, or holding the package). Not written
+    /// when the files of `head` cannot be read: a pass of the tests then
+    /// counts only on its exact tree.
+    fn state_selected_test_reads(&mut self, record: &mut Object, cells: &[Object], head: &str) -> Result<()> {
+        let package = str_field(record, "package")?.to_owned();
+        let selected: Vec<TestSelector> = cells
+            .iter()
+            .filter(|cell| cell.str_of("package") == Some(&package) && cell.str_of("gate") == Some("L1"))
+            .flat_map(|cell| cell.array_of("selectors").unwrap_or_default())
+            .filter_map(|selector| TestSelector::from_json(selector).ok())
+            .collect();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let side = self.tree(None, head);
+        let Ok(tree) = &*side else { return Ok(()) };
+        let metadata = self.members.by_id(self.members.id_of(&package)?)?;
+        let root = self.members.root.to_string_lossy().replace('\\', "/");
+        let targets = targets_from_metadata([metadata], &root)?;
+        let reader = worktree_reader(self.workspace);
+        // A helper outside any test is read by whichever test calls it.
+        let runs = |unit: &TestSelector| {
+            selected.iter().any(|one| {
+                one.binary_id == unit.binary_id
+                    && (one == unit || ![one, unit].iter().all(|side| matches!(side.matcher, Match::Exact(_))))
+            })
+        };
+        let mut pending: Vec<String> = named_paths(&targets, &reader, &self.include_slow)?
+            .into_iter()
+            .filter(|reference| reference.unit.as_ref().is_some_and(runs))
+            .map(|reference| reference.path)
+            .collect();
+        pending.extend(self.source_inputs.iter().filter(|(_, readers)| readers.contains(&package)).map(|(path, _)| path.clone()));
+        if self.just_recipes.iter().any(|declared| declared.package == package) {
+            pending.extend(tree.files().map(|(path, _)| path).filter(|path| is_just_file(path)).map(str::to_owned));
+        }
+        let own = manifest_directory(self.members.root, metadata)?;
+        let mut reads = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            let below = if tree.is_file(&path) { Vec::new() } else { tree.files_under(&path) };
+            let wide = !path.contains('/') || own == path || own.starts_with(&format!("{path}/"));
+            let top = path.split('/').next().unwrap_or_default();
+            let foreign = path.contains('/') && !tree.is_file(&path) && below.is_empty() && tree.files_under(top).is_empty();
+            if (!below.is_empty() && wide) || foreign || !reads.insert(path.clone()) {
+                continue;
+            }
+            let documents = if below.is_empty() { vec![path] } else { below };
+            for document in documents.iter().filter(|document| document.ends_with(".md") && tree.is_file(document)) {
+                if let Some(text) = reader.read(document)? {
+                    pending.extend(transcluded(document, &text));
+                }
+            }
+        }
+        if let Some(exclusions) = record.strings_of("input_exclusions") {
+            let closure = record.strings_of("input_paths").unwrap_or_default();
+            let within = |path: &str, directory: &str| path == directory || path.starts_with(&format!("{directory}/"));
+            reads.retain(|path| {
+                !closure.iter().any(|directory| within(path, directory)) || exclusions.iter().any(|excluded| within(excluded, path))
+            });
+        }
+        record.insert("selected_test_reads", strings(reads));
+        Ok(())
+    }
+
+    /// What the change of `paths` from `base` is to every package that
+    /// compiles one of them, whatever event is planned. A side that cannot be
+    /// read is left out of the answer, and [`Self::routes_unavailable`] says
+    /// so.
+    fn compiled(&mut self, paths: &BTreeSet<String>, base: Option<&str>) -> Rc<Compiled> {
+        let Some(head) = self.head.filter(|_| considered(paths).next().is_some()) else { return Rc::default() };
+        let key = (paths.clone(), base.map(str::to_owned));
+        if let Some(known) = self.compiled.get(&key) {
+            return Rc::clone(known);
+        }
+        let before = base.map(|base| self.tree(Some(base), head));
+        let after = self.tree(None, head);
+        for side in before.iter().chain([&after]) {
+            if let Err(why) = &**side {
+                self.routes_unavailable.get_or_insert_with(|| why.clone());
+            }
+        }
+        let compiled = Rc::new(match &*after {
+            Ok(after) => Compiled::of(before.as_deref().and_then(|side| side.as_ref().ok()), after, paths),
+            Err(_) => Compiled::default(),
+        });
+        self.unplaced.extend(compiled.embeds.unplaced.iter().cloned());
+        self.compiled.insert(key, Rc::clone(&compiled));
+        compiled
+    }
+
+    /// What the change from `base` does to the recipes that select work.
+    /// Whatever cannot be compared keeps every selection it could affect.
+    fn recipe_changes(&mut self, changed: &[String], base: Option<&str>) -> Result<Rc<RecipeChanges>> {
+        let key = (changed.to_vec(), base.map(str::to_owned));
+        if let Some(known) = self.recipes.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let paths: BTreeSet<String> = changed.iter().map(|path| normalized_path(path)).collect();
+        let relevant = paths.iter().any(|path| is_just_file(path));
+        let changes = if relevant { self.compare_recipes(&paths, base)? } else { RecipeChanges::default() };
+        self.recipe_notes.extend(changes.notes.iter().cloned());
+        let changes = Rc::new(changes);
+        self.recipes.insert(key, Rc::clone(&changes));
+        Ok(changes)
+    }
+
+    fn compare_recipes(&mut self, paths: &BTreeSet<String>, base: Option<&str>) -> Result<RecipeChanges> {
+        let root = self.members.root;
+        let pairs = self.members.packages.pairs();
+        let targets = targets_from_metadata(pairs.iter().map(|(_, package)| *package), &root.to_string_lossy().replace('\\', "/"))?;
+        let reader = worktree_reader(self.workspace);
+        let readers = Readers {
+            declarations: &self.just_recipes,
+            targets: &targets,
+            reader: &reader,
+            include_slow: &self.include_slow,
+        };
+        let (Some(base), Some(head), true) = (base, self.head, REFINED_PLAN_SCHEMA_VERSIONS.contains(&self.generation)) else {
+            return recipes::uncompared(paths, &readers);
+        };
+        let side = |name: &str, revision| match self.tools.files(root, revision) {
+            Ok(Some(tree)) => Ok(tree),
+            Ok(None) => Err(format!("the {name}'s files are not all available")),
+            Err(error) => Err(format!("the {name}'s files cannot be read: {error}")),
+        };
+        let compared = match side("base", Revision::Commit(base)).and_then(|base| Ok((base, side("head", Revision::Checkout(head))?))) {
+            Ok((base, head)) => match recipes::compare(paths, &base, &head, &readers) {
+                Ok(Some(changes)) => return Ok(changes),
+                Ok(None) => "a Just file's contents are not available".to_owned(),
+                Err(error) => format!("the Just files cannot be read: {error}"),
+            },
+            Err(why) => why,
+        };
+        let changes = recipes::uncompared(paths, &readers)?;
+        self.recipes_unavailable.get_or_insert(compared);
+        Ok(changes)
+    }
+
     /// `select_group`: one diff's packages and cells over `cell_environments`.
     /// It reads no evidence and no constraint: its cells are the pre-overlay
     /// requirements, and projection decides their execution afterwards.
-    fn select_group(
-        &mut self,
-        files: &[String],
-        deleted: &[String],
-        renamed_from: &[String],
-        force_all: bool,
-        cell_environments: &[Object],
-        inventory_of: Option<&(Vec<String>, Vec<String>)>,
-    ) -> Result<Selection> {
-        let full_scope = force_all;
+    fn select_group(&mut self, comparison: Comparison<'_>, cell_environments: &[Object]) -> Result<Selection> {
+        let Comparison { files, deleted, renamed_from, full: full_scope, inventory: inventory_of, base, test_code } = comparison;
         let root = self.members.root;
         let packages: &Packages = self.members.packages;
         let pairs = packages.pairs();
@@ -178,23 +407,38 @@ impl Selector<'_> {
         let suppressed = suppressed_paths(&self.maintenance);
         let owned_files: Vec<String> =
             files.iter().filter(|path| !suppressed.contains(normalized_path(path).as_str())).cloned().collect();
+        // Test-only code is not source: what it requires is `test_code`'s.
+        let test_only = |path: &String| test_code.is_some_and(|code| code.test_only.contains(&normalized_path(path)));
+        let owned_files: Vec<String> = owned_files.into_iter().filter(|path| !test_only(path)).collect();
         let source_paths = source_paths_by_package(&owned_files, root, &pairs)?;
         let changed: Vec<String> = files.iter().chain(renamed_from).cloned().collect();
-        if !full_scope && !self.searched.contains_key(&changed) {
+        let recipes = if full_scope { Rc::default() } else { self.recipe_changes(&changed, base)? };
+        let compared: BTreeSet<String> = changed.iter().chain(deleted).map(|path| normalized_path(path)).collect();
+        let compiled = if full_scope { Rc::default() } else { self.compiled(&compared, base) };
+        let search = (changed, base.map(str::to_owned));
+        if !full_scope && !self.searched.contains_key(&search) {
             // Searched once per change list: the reporting view selects the
             // same diff a second time over more environments.
-            let found = test_input_references(
-                &changed,
+            let found = input_references(
+                &search.0,
                 self.workspace,
                 &pairs,
                 &worktree_reader(self.workspace),
                 &self.include_slow,
                 &self.source_inputs,
+                &compiled.source_embeds(),
                 None,
+                &recipes,
             )?;
-            self.searched.insert(changed.clone(), found);
+            let mut references = found.references;
+            if let Some(head) = self.head.filter(|_| !compiled.embeds.tests.is_empty())
+                && let Ok(tree) = &*self.tree(None, head)
+            {
+                references.extend(compiled.unseen_readers(&found.embeds, tree, &self.include_slow));
+            }
+            self.searched.insert(search.clone(), references);
         }
-        let references: Vec<Reference> = if full_scope { Vec::new() } else { self.searched[&changed].clone() };
+        let references: Vec<Reference> = if full_scope { Vec::new() } else { self.searched[&search].clone() };
         let source_of = |id: &str| source_paths.iter().find(|(owner, _)| owner == id).map(|(_, paths)| paths);
 
         // A changed file compiled into shipped code is that package's source.
@@ -211,25 +455,67 @@ impl Selector<'_> {
         let mut source_ids: BTreeSet<String> = source_paths.iter().map(|(id, _)| id.clone()).collect();
         source_ids.extend(embedded_paths.iter().map(|(id, _)| id.clone()));
         source_ids.extend(self.release_ids.iter().cloned());
-        let suite_paths = suite_owner_paths(files, &pairs)?;
+        let mut compiled_into: BTreeMap<String, &str> = BTreeMap::new();
+        for (package, why) in test_code.iter().flat_map(|code| &code.ordinary) {
+            let id = self.members.id_of(package)?.to_owned();
+            source_ids.insert(id.clone());
+            compiled_into.insert(id, why);
+        }
+        let suite_paths = suite_owner_paths(files, &pairs, &recipes.settled_owners)?;
+        // Packages that compile a changed file from outside its directory, or
+        // embed it in a form the search above does not read.
+        let mut consumers: BTreeMap<String, &str> = BTreeMap::new();
+        for (package, why) in &compiled.embeds.shipped {
+            consumers.entry(self.members.id_of(package)?.to_owned()).or_insert(why);
+        }
+        let changed_tests: Vec<(&String, String)>;
+        if test_code.is_none() {
+            for (package, why) in &compiled.code.ordinary {
+                consumers.entry(self.members.id_of(package)?.to_owned()).or_insert(why);
+            }
+            changed_tests = compiled
+                .code
+                .tests
+                .iter()
+                .filter_map(|(package, files)| Some((package, format!("test code changed in {}, which {package} compiles", files.keys().next()?))))
+                .collect();
+            for (package, why) in &changed_tests {
+                let id = self.members.id_of(package)?;
+                // Its suites already run whole there, and no dependent
+                // compiles its tests.
+                if !suite_paths.iter().any(|(owner, _)| owner == id) {
+                    consumers.entry(id.to_owned()).or_insert(why);
+                }
+            }
+        }
+        consumers.retain(|id, _| !source_ids.contains(id));
+        source_ids.extend(consumers.keys().cloned());
         let mut suite_ids: BTreeSet<String> =
             suite_paths.iter().map(|(id, _)| id.clone()).filter(|id| !source_ids.contains(id)).collect();
         let reverse_map = reverse_dependency_map(self.members.graph, packages);
+
+        let affected_ids: BTreeSet<String> =
+            if full_scope { packages.ids().map(str::to_owned).collect() } else { source_ids.union(&suite_ids).cloned().collect() };
+        // Anything else that selects the package covers all of its tests.
+        let mut narrowed: BTreeMap<String, &PackageTests> = BTreeMap::new();
+        for (package, tests) in test_code.iter().flat_map(|code| &code.narrowed) {
+            let id = self.members.id_of(package)?.to_owned();
+            if !affected_ids.contains(&id) {
+                narrowed.insert(id, tests);
+            }
+        }
         let mut reverse_ids: BTreeSet<String> = direct_dependents(&source_ids, self.members.graph, packages)
             .into_iter()
-            .filter(|id| !source_ids.contains(id) && !suite_ids.contains(id))
+            .filter(|id| !source_ids.contains(id) && !suite_ids.contains(id) && !narrowed.contains_key(id))
             .collect();
-
-        let affected_ids: BTreeSet<String> = if full_scope {
-            packages.ids().map(str::to_owned).collect()
-        } else {
-            source_ids.union(&suite_ids).cloned().collect()
-        };
         // A dependent a changed test input selects builds its own test archive
         // against the changed package, which is the seam; it is never also
         // compiled as an unselected dependent.
         let mut input_reader_ids = BTreeSet::new();
-        if cell_environments.iter().any(|entry| entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT)) {
+        let runs_readers = |entry: &Object| {
+            shared_by_every_environment(self.generation) || entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT)
+        };
+        if cell_environments.iter().any(runs_readers) {
             for reference in &references {
                 if reference.product || reference.unit.is_none() {
                     continue;
@@ -259,7 +545,7 @@ impl Selector<'_> {
         let mut guard_owner_id = match &guard_reason {
             Some(_) if owner_gates => {
                 let id = self.members.id_of(&guard_owner)?.to_owned();
-                (!affected_ids.contains(&id)).then_some(id)
+                (!affected_ids.contains(&id) && !narrowed.contains_key(&id)).then_some(id)
             }
             _ => None,
         };
@@ -303,7 +589,10 @@ impl Selector<'_> {
         let attributed_dependents = |package_id: &str| -> Result<Vec<String>> {
             let mut names = Vec::new();
             for dependent in reverse_map.get(package_id).into_iter().flatten() {
+                // A narrowed dependent's lint cell compiles it against the
+                // change, as an input reader's test build does.
                 if affected_ids.contains(dependent)
+                    || narrowed.contains_key(dependent)
                     || input_reader_ids.contains(dependent)
                     || guard_owner_id.as_deref() == Some(dependent.as_str())
                 {
@@ -335,10 +624,14 @@ impl Selector<'_> {
                 "explicit full-scope request".to_owned()
             } else if self.release_ids.contains(package_id) {
                 "release candidate named by the release package list".to_owned()
+            } else if let Some(why) = compiled_into.get(package_id) {
+                (*why).to_owned()
             } else if let Some(paths) = source_of(package_id) {
                 format!("source change in {}", paths[0])
             } else if let Some((_, paths)) = embedded_paths.iter().find(|(id, _)| id == package_id) {
                 format!("embedded file {} changed; {name} compiles it into shipped code", paths[0])
+            } else if let Some(why) = consumers.get(package_id) {
+                (*why).to_owned()
             } else {
                 let paths = suite_paths
                     .iter()
@@ -356,7 +649,7 @@ impl Selector<'_> {
             let seam = if suite_ids.contains(package_id) {
                 None
             } else {
-                dependent_seam(&attributed_dependents(package_id)?, &self.members)?
+                dependent_seam(&attributed_dependents(package_id)?, &self.members, self.generation)?
             };
             let mut unimplemented = None;
             if let Some(marker) = record.get("unimplemented").filter(|value| truthy(value)).cloned() {
@@ -492,15 +785,40 @@ impl Selector<'_> {
             suite_ids.insert(owner_id.clone());
         }
 
-        let input_ids = select_test_inputs(&references, &mut package_records, &mut cells, &self.members, cell_environments)?;
-        reverse_ids.retain(|id| !input_ids.contains(id));
+        for (package_id, tests) in &narrowed {
+            let name = self.members.name_of(package_id)?;
+            let metadata = self.members.by_id(package_id)?;
+            let selected = test_code_selection(
+                self.members.policy_of(name)?,
+                &package_area(&manifest_directory(root, metadata)?)?,
+                &declared_target_kinds(metadata)?,
+                cell_environments,
+                tests,
+                &test_code_reason(name, tests),
+                native_closure(package_id, &self.members)?,
+                &closure_directories(package_id, &self.members)?,
+                self.generation,
+            )?;
+            add_test_code(selected, &mut package_records, &mut cells)?;
+        }
+
+        let input_reasons = select_test_inputs(&references, &mut package_records, &mut cells, &self.members, cell_environments, self.generation)?;
+        reverse_ids.retain(|id| !input_reasons.contains_key(id));
+        let mut reductions = Vec::new();
+        for (package_id, tests) in &narrowed {
+            let dependents = attributed_dependents(package_id)?;
+            reductions.extend(self.reductions(package_id, tests, input_reasons.get(package_id), &dependents, cell_environments, &cells)?);
+        }
+        reductions.sort_by_cached_key(|reduction| cell_key(reduction).ok());
         Ok(Selection {
             files: files.to_vec(),
             package_records,
             cells,
             source_ids,
             suite_ids,
-            input_ids,
+            input_ids: input_reasons.into_keys().collect(),
+            test_code_ids: narrowed.into_keys().collect(),
+            reductions,
             reverse_ids,
             full_scope,
             full_gates: full_scope,
@@ -508,6 +826,150 @@ impl Selector<'_> {
             guard_reason: if guard_owner_id.is_some() || guard_joins_maintenance { guard_reason } else { None },
         })
     }
+
+    /// What narrowing `package_id` to `tests` took from its ordinary cells:
+    /// each one absent from `cells`, and each one filtered there. A cell no
+    /// environment would have executed loses nothing. `input` is why a changed
+    /// test input also selected tests of the package.
+    fn reductions(
+        &self,
+        package_id: &str,
+        tests: &PackageTests,
+        input: Option<&String>,
+        dependents: &[String],
+        environments: &[Object],
+        cells: &[Object],
+    ) -> Result<Vec<Object>> {
+        let name = self.members.name_of(package_id)?;
+        let metadata = self.members.by_id(package_id)?;
+        let area = package_area(&manifest_directory(self.members.root, metadata)?)?;
+        let kinds = declared_target_kinds(metadata)?;
+        let record = self.members.policy_of(name)?;
+        let ordinary = package_cells(record, &area, &kinds, environments, &Overlay::default(), dependents, self.generation)?;
+        let mut reductions = Vec::new();
+        for cell in ordinary.iter().filter(|cell| cell.str_of("execution") == Some("execute")) {
+            let key = cell_key(cell)?;
+            let gate = key.2.as_str();
+            let held = cells.iter().find(|held| cell_key(held).is_ok_and(|held| held == key));
+            let (state, reasons) = match held {
+                Some(held) if held.contains("test_filter") => {
+                    let read = input.filter(|_| gate == "L1");
+                    let changed = tests.tiers.get(gate).into_iter().flat_map(|tier| &tier.reasons);
+                    ("filtered", changed.chain(read).cloned().collect())
+                }
+                // Its Cargo half is gone when only the checks are left.
+                Some(held) if !held.get("companions_only").is_some_and(truthy) => continue,
+                _ if cell.get("companions_only").is_some_and(truthy) && held.is_some() => continue,
+                _ if gate == "check" => ("omitted", vec!["only test code changed, which no example, benchmark, or dependent compiles".to_owned()]),
+                _ => ("omitted", vec![format!("no changed test code reaches the {gate} tier")]),
+            };
+            reductions.push(crate::obj! {
+                "package" => name,
+                "environment" => key.1.as_str(),
+                "gate" => gate,
+                "state" => state,
+                "reasons" => strings(&reasons),
+            });
+        }
+        Ok(reductions)
+    }
+
+    /// What the change's test-only code requires, for a request that may be
+    /// narrowed to it: a pull request's complete comparison, in a plan that
+    /// can say what it left out. `None` plans ordinary scope; the inner `Err`
+    /// is ordinary scope for want of an answer another host may have.
+    fn test_code(
+        &mut self,
+        inputs: &ScopeInputs,
+        diagnostics: &mut Vec<String>,
+    ) -> Result<std::result::Result<Option<TestCode>, Unavailable>> {
+        let paths: BTreeSet<String> =
+            inputs.files.iter().chain(&inputs.deleted).chain(&inputs.renamed_from).map(|path| normalized_path(path)).collect();
+        let narrows = REFINED_PLAN_SCHEMA_VERSIONS.contains(&self.generation)
+            && inputs.event.as_deref() == Some("pull_request")
+            && !inputs.force_all
+            && inputs.coverage_groups.is_none()
+            && inputs.inventory_changes.is_none()
+            && inputs.base != crate::NULL_OID
+            && inputs.head != crate::NULL_OID
+            && paths.iter().any(|path| path.ends_with(".rs"));
+        if !narrows {
+            return Ok(Ok(None));
+        }
+        let deadline = Instant::now() + self.tools.analysis_budget();
+        let sides = [Some(inputs.base.as_str()), None].map(|base| self.tree(base, &inputs.head));
+        let [base, head] = match [&*sides[0], &*sides[1]] {
+            [Ok(base), Ok(head)] => [base, head],
+            [Err(why), _] | [_, Err(why)] => return Ok(Err(Unavailable(why.clone()))),
+        };
+        if let Some(path) = unlisted_change(base, head, &paths) {
+            diagnostics.push(format!(
+                "test-only changes are not narrowed: {path} differs from the base and is not in the change list"
+            ));
+            return Ok(Ok(None));
+        }
+        let compiled = self.compiled(&paths, Some(&inputs.base));
+        let changed = compiled.code.clone();
+        let mut code = TestCode { test_only: changed.test_only, ordinary: changed.ordinary, narrowed: BTreeMap::new() };
+        let analysis = Analysis { base, head, deadline };
+        // Searching a package something else selects whole would answer
+        // nothing.
+        let mut source: Vec<String> = inputs.files.to_vec();
+        let suppressed = suppressed_paths(&self.maintenance);
+        source.retain(|path| {
+            let path = normalized_path(path);
+            !code.test_only.contains(&path) && !suppressed.contains(path.as_str())
+        });
+        let compared: Vec<String> = inputs.files.iter().chain(&inputs.renamed_from).cloned().collect();
+        let recipes = self.recipe_changes(&compared, Some(&inputs.base))?;
+        let pairs = self.members.packages.pairs();
+        let mut selected: BTreeSet<String> = compiled.embeds.shipped.keys().cloned().collect();
+        let owners = suite_owner_paths(&inputs.files, &pairs, &recipes.settled_owners)?;
+        for (id, _) in source_paths_by_package(&source, self.members.root, &pairs)?.into_iter().chain(owners) {
+            selected.insert(self.members.name_of(&id)?.to_owned());
+        }
+        for (package, files) in changed.tests {
+            if selected.contains(&package) {
+                continue;
+            }
+            if !self.policy_gates(&package)? {
+                code.ordinary.insert(package, "test code changed".to_owned());
+                continue;
+            }
+            match analysis.package(&package, &files, self.members.policy_of(&package)?)? {
+                Ok(Decision::Tests(tests)) => {
+                    diagnostics.push(format!("{package}: {}", test_code_reason(&package, &tests)));
+                    diagnostics.extend(tests.notes.iter().map(|note| format!("{package}: {note}")));
+                    code.narrowed.insert(package, tests);
+                }
+                Ok(Decision::Ordinary(why)) => {
+                    code.ordinary.insert(package, why);
+                }
+                Err(unavailable) => return Ok(Err(unavailable)),
+            }
+        }
+        diagnostics.extend(code.ordinary.iter().map(|(package, why)| format!("{package}: ordinary selection: {why}")));
+        Ok(Ok(Some(code)))
+    }
+}
+
+/// The selection reason of a package only test code selects.
+fn test_code_reason(package: &str, tests: &PackageTests) -> String {
+    if tests.tiers.is_empty() {
+        return format!("only test code of {package} changed, and it reaches no test CI runs");
+    }
+    let tiers: Vec<String> = tests
+        .tiers
+        .iter()
+        .map(|(tier, tests)| match &tests.selectors {
+            Some(selectors) => format!("{} selected test(s) or binary(s) in {tier}", selectors.len()),
+            None => {
+                let why = tests.reasons.first().map_or("", String::as_str);
+                format!("all of {tier}, because {}", why.strip_prefix(&format!("the whole {tier} tier: ")).unwrap_or(why))
+            }
+        })
+        .collect();
+    format!("only test code of {package} changed; runs {}", tiers.join(" and "))
 }
 
 /// Refuses the snapshot when a suite registration that applies to it is
@@ -580,7 +1042,7 @@ pub fn calculate_scope(
     workspace: &dyn Workspace,
     tools: &dyn Tools,
     diagnostics: &mut Vec<String>,
-) -> Result<Object> {
+) -> Result<ScopePlan> {
     let generation = inputs.plan_generation;
     if !READABLE_PLAN_SCHEMA_VERSIONS.contains(&generation) {
         let versions: Vec<String> = READABLE_PLAN_SCHEMA_VERSIONS.iter().map(u32::to_string).collect();
@@ -600,7 +1062,6 @@ pub fn calculate_scope(
             || inputs.coverage_groups.is_some()
             || inputs.event.is_some()
             || inputs.all_environments
-            || inputs.proven_event.is_some()
             || !inputs.accepted_cells.is_empty()
             || !inputs.accepted_environments.is_empty()
             || !inputs.prohibitions.is_empty()
@@ -639,19 +1100,17 @@ pub fn calculate_scope(
         table,
         inputs.event.as_deref(),
         inputs.all_environments,
-        inputs.proven_event.as_deref(),
         inputs.selected_environments.as_deref(),
     )?;
     let cell_environments = schedule.scheduled;
     // Producers by demand: a scheduled archive-only guest keeps its producer
     // in the plan's table for builds and preflight, cell-less, listed once in
-    // `producing_environments` rather than as deferred or proven.
+    // `producing_environments` rather than as deferred.
     let producing = producing_environments(table, &cell_environments)?;
     let producing_names: BTreeSet<String> =
         producing.iter().map(|(entry, _)| str_field(entry, "name").map(str::to_owned)).collect::<Result<_>>()?;
     let not_producing = |entry: &Object| entry.str_of("name").is_none_or(|name| !producing_names.contains(name));
     let deferred_environments: Vec<Object> = schedule.deferred.into_iter().filter(not_producing).collect();
-    let proven_environments: Vec<Object> = schedule.proven.into_iter().filter(not_producing).collect();
     let mut planned_names: BTreeSet<String> = names_of(&cell_environments)?.into_iter().collect();
     planned_names.extend(producing_names.iter().cloned());
     let environments: Vec<Object> =
@@ -674,6 +1133,16 @@ pub fn calculate_scope(
         include_slow,
         source_inputs: declared_source_inputs(policy)?,
         searched: HashMap::new(),
+        tools,
+        head: Some(inputs.head.as_str()).filter(|head| *head != crate::NULL_OID),
+        just_recipes: declared_just_recipes(policy)?,
+        recipes: HashMap::new(),
+        recipe_notes: BTreeSet::new(),
+        recipes_unavailable: None,
+        trees: HashMap::new(),
+        compiled: HashMap::new(),
+        routes_unavailable: None,
+        unplaced: BTreeSet::new(),
         maintenance: active_maintenance(policy, workspace)?,
     };
 
@@ -707,6 +1176,15 @@ pub fn calculate_scope(
             groups.clone()
         }
     };
+    let mut withheld = None;
+    let test_code = match selector.test_code(inputs, diagnostics)? {
+        Ok(code) => code,
+        Err(Unavailable(why)) => {
+            diagnostics.push(format!("test-only changes are not narrowed, and the selection is not shared: {why}"));
+            withheld = Some(why);
+            None
+        }
+    };
     let accepted = accepted_passes(&inputs.accepted_cells)?;
     let whole_environments = whole_environment_evidence(&inputs.accepted_environments);
     let overlay = Overlay {
@@ -734,14 +1212,8 @@ pub fn calculate_scope(
 
     let mut selections = Vec::with_capacity(groups.len());
     for group in &groups {
-        let selected = selector.select_group(
-            &group.files,
-            &group.deleted,
-            &group.renamed_from,
-            group.full,
-            &group_environments(group),
-            group.inventory.as_ref(),
-        )?;
+        let comparison = Comparison { test_code: test_code.as_ref(), ..Comparison::of(group, &inputs.base) };
+        let selected = selector.select_group(comparison, &group_environments(group))?;
         selections.push(project(selected)?);
     }
     let mut coverage_anchors: Vec<Object> = Vec::new();
@@ -766,7 +1238,8 @@ pub fn calculate_scope(
                 }
                 continue;
             }
-            let required = project(selector.select_group(&[], &[], &[], true, &group_environments(group), None)?)?;
+            let everything = Comparison { full: true, ..Comparison::default() };
+            let required = project(selector.select_group(everything, &group_environments(group))?)?;
             let mut blockers = |cells: &[Object], records: &[Object]| -> Result<(BTreeMap<_, String>, Object)> {
                 let projection = inherited_candidates(cells, records, &environments, workspace, &inputs.head)?;
                 let blocked = inherited_blockers(cells, &inputs.head, workspace, tools, &projection, diagnostics)?;
@@ -818,7 +1291,7 @@ pub fn calculate_scope(
         }
     }
     // From the final cells, so `selected` is what each cell actually runs.
-    component_coverage(&mut coverage_anchors, &selection, workspace)?;
+    component_coverage(&mut coverage_anchors, &selection.package_records, &selection.cells, workspace)?;
 
     let Selection {
         files,
@@ -827,6 +1300,8 @@ pub fn calculate_scope(
         source_ids,
         suite_ids,
         input_ids,
+        test_code_ids,
+        reductions,
         reverse_ids,
         full_scope,
         full_gates,
@@ -846,7 +1321,7 @@ pub fn calculate_scope(
         if inputs.event.as_deref() == Some("pull_request") && !deferred_names.is_empty() && !anchored {
             // The same comparison over every environment the pull request
             // covers, deferred ones included. Only the deferred environments'
-            // cells are read from it, so the two views cannot differ.
+            // cells are read from it.
             let group = &groups[0];
             let wide_environments: Vec<Object> = table
                 .iter()
@@ -855,8 +1330,9 @@ pub fn calculate_scope(
                 })
                 .cloned()
                 .collect();
-            let wide =
-                selector.select_group(&group.files, &group.deleted, &group.renamed_from, group.full, &wide_environments, None)?;
+            let comparison =
+                Comparison { inventory: None, test_code: test_code.as_ref(), ..Comparison::of(group, &inputs.base) };
+            let wide = selector.select_group(comparison, &wide_environments)?;
             let deferred_cells: Vec<Object> = wide
                 .cells
                 .iter()
@@ -926,6 +1402,7 @@ pub fn calculate_scope(
         )));
     }
 
+    let refined = REFINED_PLAN_SCHEMA_VERSIONS.contains(&generation);
     // After every cell's execution is decided: a satisfied or gap cell
     // creates no consumer demand.
     let builds = derive_build_records(&mut cells, &package_records, &environments, workspace, &inputs.head)?;
@@ -957,6 +1434,13 @@ pub fn calculate_scope(
     });
     flags.insert("area_drift", area_drift);
 
+    if refined {
+        for record in &mut package_records {
+            state_refined_inputs(record, workspace, tools, &inputs.head, diagnostics)?;
+            selector.state_selected_test_reads(record, &cells, &inputs.head)?;
+        }
+    }
+
     let name_set = |ids: &BTreeSet<String>| -> Result<BTreeSet<String>> {
         ids.iter().map(|id| selector.members.name_of(id).map(str::to_owned)).collect()
     };
@@ -967,6 +1451,7 @@ pub fn calculate_scope(
         full_scope,
         &name_set(&suite_ids)?,
         &name_set(&input_ids)?,
+        &name_set(&test_code_ids)?,
         &name_set(&release_ids)?,
     )?;
     let skip_policy = applicable_skip_entries(&load_skip_policy(workspace, today)?, &cells)?;
@@ -992,22 +1477,30 @@ pub fn calculate_scope(
         plan.insert(key, field(&outcomes, key)?.clone());
     }
     plan.insert("flags", flags);
+    if refined {
+        // A prohibited cell runs nothing and names no filter, so the plan
+        // cannot call it filtered. Only a local preview has constraints.
+        let prohibited: BTreeSet<_> =
+            cells.iter().filter(|cell| cell.str_of("state") == Some("prohibited")).filter_map(|cell| cell_key(cell).ok()).collect();
+        let reductions: Vec<Object> = reductions
+            .into_iter()
+            .filter(|reduction| cell_key(reduction).is_ok_and(|key| !prohibited.contains(&key)))
+            .collect();
+        plan.insert("reductions", objects(reductions));
+    }
     update(&mut plan, reporting);
     // Absent rather than empty: a plan resolved without an event is
     // byte-identical to one from before the field existed.
     if let Some(event) = &inputs.event {
         plan.insert("event", event.as_str());
     }
-    // Only the reporting generation carries the committed toolchain, so the
-    // default generation's bytes are unchanged.
-    if select_first {
+    // The earlier generations without reporting arrays do not carry it, so
+    // their bytes are unchanged.
+    if select_first || refined {
         plan.insert("rust_toolchain", rust_channel(workspace)?);
     }
     if !deferred_environments.is_empty() {
         plan.insert("deferred_environments", objects(deferred_environments));
-    }
-    if !proven_environments.is_empty() {
-        plan.insert("proven_environments", objects(proven_environments));
     }
     if !producing.is_empty() {
         let mut listed = Vec::new();
@@ -1052,7 +1545,44 @@ pub fn calculate_scope(
         return Err(PlanError::Runtime(format!("the calculated plan is invalid: {problem}")));
     }
     let Json::Object(plan) = document else { unreachable!("built as an object") };
-    Ok(plan)
+    diagnostics.extend(selector.recipe_notes);
+    diagnostics.extend(selector.unplaced);
+    if let Some(why) = selector.routes_unavailable {
+        diagnostics.push(format!("not every package that compiles a changed file is known, and the selection is not shared: {why}"));
+        withheld.get_or_insert(why);
+    }
+    if let Some(why) = selector.recipes_unavailable {
+        diagnostics.push(format!("changed Just files are not compared, and the selection is not shared: {why}"));
+        withheld.get_or_insert(why);
+    }
+    Ok(ScopePlan { plan, withheld })
+}
+
+/// Writes `input_exclusions` and `input_additions` on a package record: what
+/// the identity of its cells leaves out of, and adds to, `input_paths` at
+/// `head`. Neither is written when `head` cannot be read well enough to say;
+/// readers recompute the refinement and only compare it with these.
+pub(crate) fn state_refined_inputs(
+    record: &mut Object,
+    workspace: &dyn Workspace,
+    tools: &dyn Tools,
+    head: &str,
+    diagnostics: &mut Vec<String>,
+) -> Result<()> {
+    let package = str_field(record, "package")?.to_owned();
+    let paths = record.strings_of("input_paths").unwrap_or_default();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    match tools.refined_inputs(workspace.root(), head, &package, &paths) {
+        Ok(Some(refinement)) => {
+            record.insert("input_exclusions", strings(&refinement.exclusions));
+            record.insert("input_additions", strings(&refinement.additions));
+        }
+        Ok(None) => {}
+        Err(error) => diagnostics.push(format!("the gate inputs of {package} are not refined: {error}")),
+    }
+    Ok(())
 }
 
 fn objects(items: impl IntoIterator<Item = Object>) -> Json {

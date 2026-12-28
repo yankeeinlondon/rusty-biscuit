@@ -11,7 +11,7 @@
 
 use crate::canonical::python::{head as prefix, repr_list};
 use crate::contracts::{
-    ArchiveVerdict, AttemptProof, CompanionActivity, ExecutionMode, Selection, SupplementalRef,
+    ArchiveVerdict, AttemptProof, CompanionActivity, ExecutionMode, Invocation, Selection, SupplementalRef, spell,
 };
 
 use crate::recording::observe::{BROWSER, COMMAND_PROFILE, LINT_FLAGS, required_tools, rust_release, tool_mismatch};
@@ -22,6 +22,9 @@ use super::plan::{Plan, PlannedCell};
 
 /// The gates an attempt proves by running tests; the others are commands.
 const TEST_GATES: &[&str] = &["L1", "L2", "browser"];
+
+/// The companion that scans every eligible Rust file for baked-in archive paths.
+pub(crate) const ARCHIVE_PATH_GUARD: &str = "archive-path-guard";
 
 /// What one attempt is being qualified for.
 pub(crate) struct Expectation<'a> {
@@ -131,7 +134,7 @@ fn toolchain_refusal(proof: &AttemptProof, expectation: &Expectation<'_>) -> Opt
         Some(pinned) => Some(format!(
             "execution-toolchain: {label} was built by Rust {recorded:?}, and the committed toolchain is {pinned:?}"
         )),
-        None if expectation.plan.generation().reports() => Some(format!(
+        None if expectation.plan.generation().reports() || expectation.planned.cell.gate == "lint" => Some(format!(
             "execution-toolchain: {label} cannot be compared with a committed toolchain: the plan states no rust_toolchain"
         )),
         None => None,
@@ -281,11 +284,10 @@ pub(crate) fn test_refusal(
         return Some(format!("execution-filter: {label} records a command selection for a test cell"));
     };
     if filter != &planned.test_filter {
-        let spell = |filter: &Option<String>| filter.as_deref().map_or_else(|| "the whole tier".to_owned(), |filter| format!("{filter:?}"));
         return Some(format!(
             "execution-filter: {label} selected {}, and the plan's cell selects {}",
-            spell(filter),
-            spell(&planned.test_filter)
+            spell(filter.as_ref()),
+            spell(planned.test_filter.as_ref())
         ));
     }
     let missing: Vec<&str> = planned
@@ -339,8 +341,9 @@ pub(crate) fn companion_only_refusal(
 
 /// Why a passing command attempt's proof does not prove the planned lint or
 /// check for scheduling, or `None`: it compiled natively on the planned
-/// environment with the planned invocation, tools, and build settings, and
-/// proved every planned companion activity.
+/// environment with the planned arguments, tools, and build settings, and,
+/// for a check, proved every planned companion activity. A lint's companions
+/// are credited one by one instead ([`proved_companions`]).
 pub(crate) fn command_refusal(
     proof: Option<&AttemptProof>,
     expectation: &Expectation<'_>,
@@ -381,9 +384,25 @@ pub(crate) fn command_refusal(
     if built != wanted {
         return Some(format!("execution-features: {label} built features {built:?}, and the plan's cell uses {wanted:?}"));
     }
-    let Selection::Command { target_kinds, .. } = &proof.coverage.selection else {
+    let Selection::Command { argv, target_kinds } = &proof.coverage.selection else {
         return Some(format!("execution-filter: {label} records a test selection for a {} cell", planned.cell.gate));
     };
+    match expectation.plan.planned_command(&planned.cell) {
+        Some(wanted) if *argv == wanted => {}
+        Some(wanted) => {
+            return Some(format!(
+                "execution-arguments: {label} ran `{}`, and the plan's cell runs `{}`",
+                argv.join(" "),
+                wanted.join(" ")
+            ));
+        }
+        None => {
+            return Some(format!(
+                "execution-arguments: {label} ran `{}`, and the plan states no arguments to compare it with",
+                argv.join(" ")
+            ));
+        }
+    }
     let mut planned_kinds = planned.target_kinds.clone();
     planned_kinds.sort();
     planned_kinds.dedup();
@@ -392,6 +411,28 @@ pub(crate) fn command_refusal(
             "execution-target-kinds: {label} checked target kinds {target_kinds:?}, and the plan's cell checks {planned_kinds:?}"
         ));
     }
-    companions_refusal(&proof.coverage.companions, planned, label)
-        .or_else(|| supplemental_refusal(proof, label, available))
+    let companions = match planned.cell.gate.as_str() {
+        "lint" => None,
+        _ => companions_refusal(&proof.coverage.companions, planned, label),
+    };
+    companions.or_else(|| supplemental_refusal(proof, label, available))
+}
+
+/// The planned companion suites a lint observation proves on the cell's own
+/// environment: the invocation ran the plan's own record of the suite and the
+/// proof holds its passing result. The caller has established that the
+/// observation is of the head's exact tree, which is what binds a suite's
+/// inputs. A maintenance suite is never proved here, nor an archive-path scan
+/// for a cell its plan marks not reusable.
+pub(crate) fn proved_companions(proof: &AttemptProof, invocation: &Invocation, planned: &PlannedCell) -> Vec<String> {
+    planned
+        .companions
+        .iter()
+        .filter(|companion| (companion.name != ARCHIVE_PATH_GUARD || planned.reusable) && companion.maintenance.is_none())
+        .filter(|companion| {
+            invocation.companions.iter().any(|ran| ran.name == companion.name && ran.identity == companion.identity)
+                && proof.coverage.companions.iter().any(|activity| activity.name == companion.name && activity.outcome == "pass")
+        })
+        .map(|companion| companion.name.clone())
+        .collect()
 }

@@ -11,7 +11,14 @@ mod framing;
 use std::path::{Path, PathBuf};
 
 /// Directories walked recursively, repository-relative.
-const DIRECTORIES: &[&str] = &["ci-planner/lib/src", "evidence-client/lib/src/plan_contract", "evidence-client/lib/src/canonical"];
+const DIRECTORIES: &[&str] = &[
+    "ci-planner/lib/src",
+    "evidence-client/lib/src/plan_contract",
+    "evidence-client/lib/src/canonical",
+    "evidence-client/lib/src/git_inputs",
+    "tree-hugger/lib/src",
+    "tree-hugger/lib/queries",
+];
 
 /// Single files, repository-relative.
 const FILES: &[&str] = &[
@@ -20,7 +27,12 @@ const FILES: &[&str] = &[
     "evidence-client/lib/src/plan_contract.rs",
     "evidence-client/lib/src/canonical.rs",
     "biscuit-hash/lib/src/xx.rs",
+    "scripts/ci/gate-input-policy.json",
+    "tree-hugger/lib/Cargo.toml",
 ];
+
+/// Locked packages whose version changes what the search for tests reads.
+const LOCKED: &[&str] = &["tree-sitter", "tree-sitter-rust"];
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
@@ -40,13 +52,24 @@ fn main() {
         });
         contents.push(content);
     }
+    let lock_path = on_disk(&root, "Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock_path.display());
+    let lock = std::fs::read_to_string(&lock_path)
+        .unwrap_or_else(|error| panic!("the implementation digest input Cargo.lock cannot be read: {error}"));
+    for name in LOCKED {
+        let entry = framing::locked_package(&lock, name);
+        assert!(!entry.is_empty(), "Cargo.lock names no package {name}");
+        paths.push(format!("{}{name}", framing::LOCKED_PACKAGE));
+        contents.push(entry.into_bytes());
+    }
     let files: Vec<(&str, &[u8])> = paths.iter().map(String::as_str).zip(contents.iter().map(Vec::as_slice)).collect();
     let digest = framing::implementation_digest(&files);
     let listed: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
     let generated = format!(
         "/// The selection-code digest: SHA-256 of the framed selection sources.\n\
          pub const IMPLEMENTATION_SHA256: &str = \"{digest}\";\n\
-         /// The repository-relative files [`IMPLEMENTATION_SHA256`] covers, sorted.\n\
+         /// The repository-relative files [`IMPLEMENTATION_SHA256`] covers, sorted, then\n\
+         /// each locked package it covers as [`LOCKED_PACKAGE`] and its name.\n\
          pub const IMPLEMENTATION_FILES: &[&str] = &[{}];\n",
         listed.join(", ")
     );

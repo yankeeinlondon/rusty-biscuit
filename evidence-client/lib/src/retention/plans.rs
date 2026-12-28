@@ -9,8 +9,9 @@
 //! deleting the descendant never resets the period. Plan bytes
 //! (`plans/sha256/<sha256>`) are deleted only when nothing cites them (an
 //! anchor, a historical certification, a run record, a promotion boundary,
-//! a release manifest, or a remaining lookup) in two complete sweeps at
-//! least a day apart. Conflict markers are never deleted. An object that
+//! a release manifest, the list of a pushed commit, or a remaining lookup) in
+//! two complete sweeps at least a day apart. Conflict markers and the records
+//! of commits' lists (`plans/commits/<commit>.json`) are never deleted. An object that
 //! cannot be read or classified withholds every plan deletion. See
 //! `evidence-client/docs/retention.md`.
 
@@ -22,7 +23,7 @@ use crate::contracts::{
 };
 use crate::error::EvidenceError;
 use crate::keys::{Keys, decode_segment};
-use crate::plan_contract::transport::{LOOKUP_SIZE_LIMIT, PlanConflict, PlanEnvelope};
+use crate::plan_contract::transport::{CommitPlan, LOOKUP_SIZE_LIMIT, PlanConflict, PlanEnvelope};
 use crate::run_records::contracts::PostMergeRecord;
 use crate::storage::append::APPEND_ROUNDS;
 use crate::storage::plans::put_plan;
@@ -150,6 +151,10 @@ fn is_marker_key(key: &ObjectKey) -> bool {
     key.0.split_once("/plans/").is_some_and(|(_, rest)| rest.starts_with("conflicts/"))
 }
 
+fn is_commit_key(key: &ObjectKey) -> bool {
+    key.0.split_once("/plans/").is_some_and(|(_, rest)| rest.starts_with("commits/"))
+}
+
 /// After a protected writer stores a citation of the plan `sha256`, checks
 /// that its bytes are still stored and puts them back with the same
 /// create-only write when a sweep deleted them in between, so no citation it
@@ -202,7 +207,8 @@ impl Run<'_> {
                 Found::Unusable(why) => {
                     view.unusable.insert(why);
                 }
-                Found::Bytes(_) | Found::Conflict | Found::Cites(_) => {}
+                Found::Cites(digests) => view.cited.extend(digests),
+                Found::Bytes(_) | Found::Conflict => {}
             }
             view.plans.insert(meta.key, meta.etag);
         }
@@ -274,6 +280,16 @@ impl Run<'_> {
                 selection: envelope.claim.selection_sha256.clone(),
                 started_at: envelope.producer.started_at,
             })));
+        }
+        if let Some(commit) = relative.strip_prefix("commits/").and_then(|name| name.strip_suffix(".json")) {
+            if !self.keys.commit_plan(commit).is_ok_and(|key| key == meta.key) {
+                return Ok(layout());
+            }
+            return Ok(match self.read_listed::<CommitPlan>(meta, CONTROL_DOCUMENT_LIMIT).await? {
+                Ok(record) if record.head.0 == commit => Found::Cites(BTreeSet::from([record.plan_sha256])),
+                Ok(_) => unusable(format!("{}: the record names another commit", meta.key.0)),
+                Err(why) => unusable(why),
+            });
         }
         if let Some(name) = relative.strip_prefix("conflicts/sha256/").and_then(|name| name.strip_suffix(".json")) {
             if !self.keys.plan_conflict(name).is_ok_and(|key| key == meta.key) {
@@ -578,7 +594,7 @@ impl Run<'_> {
     }
 
     /// The plan objects a sweep keeps on purpose: lookups, conflict
-    /// markers, and cited plan bytes.
+    /// markers, commits' lists, and cited plan bytes.
     pub(super) fn plan_preserved(&self, round: &Round) -> Vec<(ObjectKey, ETag)> {
         let plans = &round.plans;
         let references = plans.classified.references(&BTreeMap::new());
@@ -589,8 +605,8 @@ impl Run<'_> {
             .filter(|(key, _)| !plans.deleted.contains_key(*key))
             .filter(|(key, _)| match plans.kind(key) {
                 Some(Found::Bytes(sha)) => references.contains(sha),
-                Some(Found::Lookup(_) | Found::Conflict) => true,
-                Some(Found::Unusable(_)) => is_lookup_key(key) || is_marker_key(key),
+                Some(Found::Lookup(_) | Found::Conflict | Found::Cites(_)) => true,
+                Some(Found::Unusable(_)) => is_lookup_key(key) || is_marker_key(key) || is_commit_key(key),
                 _ => false,
             })
             .map(|(key, etag)| (key.clone(), etag.clone()))

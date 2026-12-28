@@ -175,7 +175,7 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         .collect();
     if !unknown.is_empty() {
         return Err(SchemaError::TriggerMatch {
-            rule: TriggerMatchRule::UnknownKeys { keys: unknown.clone(), allowed: KNOWN_KEYS },
+            rule: Box::new(TriggerMatchRule::UnknownKeys { keys: unknown.clone(), allowed: KNOWN_KEYS }),
             message: format!(
                 "schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, \
                  `types`, and `registration-mode`; found unknown keys: {}",
@@ -567,7 +567,7 @@ fn renamed_kind() -> SchemaError {
 
 /// A [`SchemaError::TriggerMatch`] about envelope field `field`.
 fn field_error(rule: TriggerMatchRule, field: &str, message: String) -> SchemaError {
-    SchemaError::TriggerMatch { message: format!("`{field}`: {message}"), span: None, rule, field: Some(field.to_string()) }
+    SchemaError::TriggerMatch { message: format!("`{field}`: {message}"), span: None, rule: Box::new(rule), field: Some(field.to_string()) }
 }
 
 fn yaml_kind(value: &YamlValue) -> &'static str {

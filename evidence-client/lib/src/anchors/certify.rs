@@ -1,6 +1,4 @@
-//! What one environment of a finished run certifies: a port of
-//! `reuse_validation.py::{certification_document, count_audits, run_jobs,
-//! certify}` and `schema.{policy_digest, certification_name}`.
+//! What one environment of a finished run certifies.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,9 +9,9 @@ use crate::plan_contract::coverage::{
     ComponentDigests, MAINTENANCE_COMPONENT, ORDINARY_COMPONENT, entry_components, read_component_coverage,
 };
 use crate::qualification::{PLAN_SIZE_LIMIT, Plan};
-use crate::reuse::ActionsApi;
+use crate::actions_api::ActionsApi;
 
-/// The workflow every certification names (`reuse_validation.WORKFLOW_PATH`).
+/// The workflow every certification names.
 pub const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 /// `schema.COVERAGE_POLICY_VERSION`: a certification below this earns no
 /// anchor.
@@ -186,8 +184,7 @@ pub fn certification_document(
     certification_document_for(plan, environment, run, "schedule", table, audits, gate_passed)
 }
 
-/// The certification `environment` of a finished `event` run earns, as
-/// `reuse_validation.certification_document` builds it.
+/// The certification `environment` of a finished `event` run earns.
 ///
 /// `covered_cells` is what the environment is proven for after this run:
 /// the cells it executed or reused plus the cells its anchor covered and
@@ -436,7 +433,7 @@ fn is_audit(name: &str) -> bool {
     })
 }
 
-/// `reuse_validation.count_audits`: `(required, passed)` for a finished
+/// `(required, passed)` for a finished
 /// run's jobs. Only an audit job that concluded `success` counts, so a
 /// skipped or canceled audit leaves the run uncertified.
 pub fn count_audits(jobs: &[Json], required: u64) -> (u64, u64) {
@@ -470,7 +467,7 @@ pub fn certification_name(environment: &str, head: &str, digest: &str) -> Result
     Ok(format!("ci-coverage-v{CERTIFICATION_SCHEMA_VERSION}-{environment}-{head}-{}", &digest[..16]))
 }
 
-/// `reuse_validation.run_jobs`: every latest-attempt job of run `run_id`.
+/// Every latest-attempt job of run `run_id`.
 ///
 /// # Errors
 ///
@@ -525,7 +522,7 @@ pub struct CertificationArtifact {
     pub bytes: Vec<u8>,
 }
 
-/// `reuse_validation.certify` without its file writes: one certification
+/// The legacy fixture form of certifying a run: one certification
 /// per coverage anchor of the plan, in plan order. `jobs` is the run's job
 /// list ([`run_jobs`]); one audit is required per area with a scheduled
 /// gate.

@@ -749,7 +749,7 @@ fn area_records_group_sort_and_state_the_row_path() {
         ("nested-core", "alpha/nested"),
         ("alpha-cli", "alpha"),
     ]);
-    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[])).unwrap();
+    let areas = area_records(&entries, false, &names(&[]), &names(&[]), &names(&[]), &names(&[])).unwrap();
     assert_eq!(
         compact(&Json::Array(areas.into_iter().map(Json::Object).collect())),
         concat!(
@@ -764,6 +764,19 @@ fn area_records_group_sort_and_state_the_row_path() {
 }
 
 #[test]
+fn an_area_only_test_code_selects_says_so() {
+    let reason = |owners: &[&str], readers: &[&str], test_code: &[&str]| {
+        let entries = records(&[("b", "x"), ("a", "x")]);
+        let areas = area_records(&entries, false, &names(owners), &names(readers), &names(test_code), &names(&[])).unwrap();
+        areas[0].get("selection_reason").unwrap().as_str().unwrap().to_owned()
+    };
+    assert_eq!(reason(&[], &[], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&["a"], &[], &["b"]), "changed suite input, test input, or test code of package(s) a, b");
+    assert_eq!(reason(&[], &["a"], &["a", "b"]), "changed test code of package(s) a, b");
+    assert_eq!(reason(&[], &[], &["b"]), "source change in package(s) a, b", "`a` changed its source");
+}
+
+#[test]
 fn area_records_name_why_an_area_was_selected() {
     let reason = |members: &[(&str, &str)],
                   owners: &[&str],
@@ -775,6 +788,7 @@ fn area_records_name_why_an_area_was_selected() {
             full,
             &names(owners),
             &names(readers),
+            &names(&[]),
             &names(candidates),
         )
         .unwrap();
@@ -976,10 +990,10 @@ fn an_older_plan_demands_no_guard_for_a_companion_only_schematic_cell() {
 #[test]
 fn an_unknown_generation_states_no_guard_rule() {
     let mut plan = reporting_fixture();
-    plan.insert("schema_version", 14u64);
+    plan.insert("schema_version", 16u64);
     assert_eq!(
         runtime(fresh_output_guard_demand(&plan).unwrap_err()),
-        "resolved plan version 14 states no fresh-output guard rule"
+        "resolved plan version 16 states no fresh-output guard rule"
     );
     plan.insert("schema_version", "11");
     assert_eq!(
@@ -1539,7 +1553,6 @@ macro_rules! frozen_plans {
 }
 
 frozen_plans! {
-    frozen_plan_a816f1447_proven_push => "a816f1447-proven-push",
     frozen_plan_a816f1447_unproven_push => "a816f1447-unproven-push",
     frozen_plan_apply_hook_evidence => "apply-hook-evidence",
     frozen_plan_dispatch_full => "dispatch-full",
@@ -1550,7 +1563,6 @@ frozen_plans! {
     frozen_plan_pr_darkmatter_ci => "pr-darkmatter-ci",
     frozen_plan_pr_docs_hook => "pr-docs-hook",
     frozen_plan_pr_feature_resolved => "pr-feature-resolved",
-    frozen_plan_push_darkmatter_proven => "push-darkmatter-proven",
     frozen_plan_push_tooling => "push-tooling",
     frozen_plan_release_guard_error => "release-guard-error",
     frozen_plan_release_guard_rejected => "release-guard-rejected",
@@ -1594,7 +1606,6 @@ macro_rules! legacy_projections {
 }
 
 legacy_projections! {
-    legacy_projection_a816f1447_proven_push => "a816f1447-proven-push",
     legacy_projection_a816f1447_unproven_push => "a816f1447-unproven-push",
     legacy_projection_post_merge_certified_anchor => "post-merge-certified-anchor",
     legacy_projection_post_merge_full_recovery => "post-merge-full-recovery",
@@ -1602,7 +1613,6 @@ legacy_projections! {
     legacy_projection_pr_claudine_all_os => "pr-claudine-all-os",
     legacy_projection_pr_darkmatter_ci => "pr-darkmatter-ci",
     legacy_projection_pr_docs_hook => "pr-docs-hook",
-    legacy_projection_push_darkmatter_proven => "push-darkmatter-proven",
     legacy_projection_push_tooling => "push-tooling",
     legacy_projection_release_guard_error => "release-guard-error",
     legacy_projection_release_guard_rejected => "release-guard-rejected",

@@ -444,9 +444,9 @@ fn forge_error(reason: String) -> EvidenceError {
 
 /// A merged pull request whose facts were validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Merged {
-    facts: PullRequestFacts,
-    merge_commit: ObjectId,
+pub(crate) struct Merged {
+    pub(crate) facts: PullRequestFacts,
+    pub(crate) merge_commit: ObjectId,
 }
 
 fn merged(pull: &Merged) -> MergedPullRequest {
@@ -459,14 +459,9 @@ fn merged(pull: &Merged) -> MergedPullRequest {
     }
 }
 
-/// Every merged pull request whose merge commit is in `head`'s history and
-/// not in `previous`'s, sorted by number, after reading every forge page.
-async fn covered_since(
-    services: &Services,
-    git: &dyn GitObjects,
-    head: &ObjectId,
-    previous: Option<&ObjectId>,
-) -> Result<Vec<Merged>, EvidenceError> {
+/// Every pull request merged into `main`, by number, after reading every
+/// forge page.
+pub(crate) async fn every_merged(forge: &dyn Forge) -> Result<BTreeMap<u64, Merged>, EvidenceError> {
     let mut all: BTreeMap<u64, Merged> = BTreeMap::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -477,7 +472,7 @@ async fn covered_since(
                 "the forge's merged pull requests did not end within {PULL_REQUEST_PAGE_BOUND} pages"
             )));
         }
-        let page = services.forge.merged_pull_requests(cursor.as_deref()).await?;
+        let page = forge.merged_pull_requests(cursor.as_deref()).await?;
         for facts in page.pulls {
             let pull = validated(facts)?;
             match all.get(&pull.facts.number) {
@@ -506,7 +501,18 @@ async fn covered_since(
             Some(next) => cursor = Some(next),
         }
     }
+    Ok(all)
+}
 
+/// Every merged pull request whose merge commit is in `head`'s history and
+/// not in `previous`'s, sorted by number, after reading every forge page.
+async fn covered_since(
+    services: &Services,
+    git: &dyn GitObjects,
+    head: &ObjectId,
+    previous: Option<&ObjectId>,
+) -> Result<Vec<Merged>, EvidenceError> {
+    let all = every_merged(services.forge.as_ref()).await?;
     let mut covered = Vec::new();
     for pull in all.into_values() {
         if let Some(previous) = previous
@@ -667,7 +673,7 @@ impl Promoter<'_> {
         format!("{}/{}/{}", lookup.cell.package, lookup.cell.environment, lookup.cell.gate)
     }
 
-    /// The requested cells' input keys at the head, with a narrowed key
+    /// The requested cells' input keys at the head, with a `test-input` key
     /// probed in every environment, as a reader probes it.
     async fn lookups(&self, head_tree: &ObjectId) -> Result<Vec<Lookup>, EvidenceError> {
         let plan = self.request.plan();
@@ -676,7 +682,7 @@ impl Promoter<'_> {
             let planned = plan.cell(wanted).expect("a request names only plan cells");
             let descriptors = input_descriptors(self.git, plan, planned, self.request.head(), head_tree).await?;
             for (order, inputs) in descriptors.into_iter().enumerate() {
-                let cells: Vec<CellKey> = if matches!(inputs, InputDescriptor::Narrowed { .. }) {
+                let cells: Vec<CellKey> = if planned.crosses_environments() {
                     ENVIRONMENTS
                         .iter()
                         .map(|environment| CellKey {
@@ -822,11 +828,11 @@ impl Promoter<'_> {
             InputDescriptor::Tree(expected) | InputDescriptor::Narrowed { tree: expected, .. } => {
                 Ok(matches(expected.0 == tree))
             }
-            InputDescriptor::Identity(expected) => {
+            InputDescriptor::Identity(expected) | InputDescriptor::NarrowedIdentity { identity: expected, .. } => {
                 let plan = self.request.plan();
                 let maintenance = plan.cell(cell).filter(|planned| planned.maintenance_bearing());
-                let paths = plan.input_paths(&cell.package, &cell.gate);
-                if maintenance.is_none() && paths.is_none() {
+                let inputs = plan.cell(cell).and_then(|planned| plan.inputs_of(planned));
+                if maintenance.is_none() && inputs.is_none() {
                     return Ok(ContextOutcome::InputsUnproved);
                 }
                 // A maintenance identity binds the environment, so the cache
@@ -836,11 +842,11 @@ impl Promoter<'_> {
                     Some(identity) => identity.clone(),
                     None => {
                         let original = ObjectId(head.to_owned());
-                        let identity = match (maintenance, paths) {
+                        let identity = match (maintenance, inputs) {
                             (Some(planned), _) => maintenance_gate_identity(self.git, plan, planned, &original)
                                 .await?
                                 .expect("a maintenance-bearing cell has a maintenance identity"),
-                            (None, Some(paths)) => gate_input_identity(self.git, &original, &paths, Some(&cell.gate)).await?,
+                            (None, Some(inputs)) => gate_input_identity(self.git, &original, &inputs).await?,
                             (None, None) => unreachable!("refused above"),
                         };
                         self.identities.insert(cache, identity.clone());

@@ -1515,8 +1515,7 @@ class ReplayRun:
                     elif cell.get("build"):
                         [build] = [b for b in self.plan["builds"] if b["key"] == cell["build"]]
                         status["build"] = {"key": build["key"], "producer": build["producer"], "digest": self.digest(build)}
-                    artifact = (f"status-{cell['package']}-lint" if cell["gate"] == "lint"
-                                else f"status-{cell['package']}-{cell['gate']}-{cell['environment']}")
+                    artifact = f"status-{cell['package']}-{cell['gate']}-{cell['environment']}"
                     uploads[artifact] = self._bound(artifact, attempt, job, None, {
                         "status.json": (json.dumps(status, separators=(",", ":")) + "\n").encode()})
             elif name.startswith("area-ci ("):
@@ -1908,6 +1907,14 @@ class ReplayRaceTests(unittest.TestCase):
         admit = [job for job in jobs if job["name"] == "Admit CI request"]
         self.assertEqual([("failure", 2)], [(job["conclusion"], job["run_attempt"]) for job in admit])
         self.assertEqual({"skipped"}, {job["conclusion"] for job in jobs if job["name"] != "Admit CI request"})
+
+
+class AuditJobNameTests(unittest.TestCase):
+    def test_the_current_and_historical_audit_labels_are_audits_and_lookalikes_are_not(self) -> None:
+        for name in ("area-ci (a) / Check required results", "area-ci (b) / coverage-audit"):
+            self.assertRegex(name, post_merge_report.AUDIT_JOB)
+        for name in ("area-ci (a) / Check required results extra", "area-ci (a) / Publish accepted capability gaps"):
+            self.assertNotRegex(name, post_merge_report.AUDIT_JOB)
 
 
 if __name__ == "__main__":

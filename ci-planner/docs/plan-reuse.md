@@ -7,15 +7,13 @@ the same situation, a caller can reuse it instead. This page explains what
 why a reuse attempt can fail (a *miss*), in which case the planner simply
 calculates the selection itself.
 
-The pre-push hook publishes the selections CI looks up: after a successful
-review it submits the selection it calculated as a selection-only inbox
-submission, unless the context is unpublishable, the evidence authority is
-not `r2`, or the activation does not write. A push to `main` hands its
-selection to protected ingestion as well. On a pull request with the `r2`
-authority, the `ci.yml` scope job runs `context`, collects candidates with
-`evidence-client plan candidates`, then `resolve`, `evidence-client verify`,
-and the bound `apply --verification`. Under the `notes` authority it
-calculates and applies without a lookup.
+No CI job reuses a selection this way today. The pre-push hook stores each
+pushed commit's
+[list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit) under
+the commit, not under a planning context, and under the `r2` authority a pull
+request, a push to `main`, and a re-check start from stored lists. The `ci.yml`
+scope job runs `context` and `resolve` for a full dispatch, and for a pull
+request under the `notes` authority, and always calculates.
 
 This page is the reference for the library calls and commands. What each
 caller does with selections, what a miss costs an operator, how to repair a
@@ -60,10 +58,11 @@ key, and a selection recorded under the old key is never found:
 | change inventory | one more changed, deleted, or renamed path |
 | event and request mode | `pull_request` versus `workflow_dispatch` |
 | full workspace, `ci:all-os`, environment subset | adding the `ci:all-os` label |
-| whole-run proof, post-merge proof | a different verified proof of earlier work |
+| post-merge proof | a different anchors file |
+| whole-run proof | none: the planner always writes `null` |
 | planner policy | a new planner build, or an edit to any fixed policy file |
 | approval state | a gap or skip approval added, removed, or given a new expiry |
-| resolved-plan and build-key versions | writing generation 13 instead of 12 |
+| resolved-plan and build-key versions | writing generation 15 instead of 14 |
 
 For example, a pull request that changes only `darkmatter/lib/src/lib.rs` and
 the same pull request with the `ci:all-os` label have different keys, even on
@@ -85,7 +84,10 @@ selection reads:
    contract (`evidence-client/lib/src/plan_contract.rs` and
    `plan_contract/`), the canonical JSON code
    (`evidence-client/lib/src/canonical.rs` and `canonical/`), and
-   `biscuit-hash/lib/src/xx.rs`. Line endings are normalized to LF, so a
+   `biscuit-hash/lib/src/xx.rs`. It also covers the search for affected tests:
+   `evidence-client`'s `git_inputs`, all of `tree-hugger/lib/src/` and its
+   grammar queries, and the locked versions of `tree-sitter` and its Rust
+   grammar. Line endings are normalized to LF, so a
    Windows checkout and a Linux checkout of the same source embed the same
    digest. `ci-planner compatibility --json` prints it.
 2. Each fixed policy input, by its exact bytes (`ci_planner::context::POLICY_INPUTS`):
@@ -99,6 +101,11 @@ selection reads:
    - `release-plz.toml`
    - `rust-toolchain.toml`
    - `scripts/ci/gate-input-policy.json`
+
+   The implementation digest covers the planner's own sources and the
+   `git_inputs` module of `evidence-client`, which decides the
+   `input_exclusions` and `input_additions` a plan states. A change to either
+   gives every context a new key.
 
 A missing file is recorded as missing, so deleting a file and emptying it
 give different keys. Every other input (member manifests, sources, `just/`
@@ -132,6 +139,18 @@ Some requests calculate on their own and never look anything up or publish:
 | `release` | release readiness or a release comparison |
 | `manual-full` | an explicit manual `full` run |
 | `unbound-paths` | change paths given with a diff kind whose key does not include them |
+
+One more reason is known only once the selection is calculated:
+
+| Reason | When |
+| --- | --- |
+| `analysis-unavailable` | the search for affected tests ran out of time, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it; or a commit's files could not be read, so [a package that compiles a changed file](docs/cicd/test-inputs.md#a-file-that-a-package-compiles) may be missing where another host would find it |
+
+Such a request keeps its key and may still reuse a recorded selection, but its
+own result is not published: `Outcome::withheld` is set, `selection_claim`
+returns `None`, and `resolve` ends its stderr line with
+`it is not shared (analysis-unavailable)`. The plan itself does not mention the
+cause, so no plan depends on how fast a host is.
 
 Such a request still gets a local digest for evidence verification
 (`PreparedContext::verification_context`), different from any shared key.
@@ -206,8 +225,7 @@ flowchart TD
 To get a shareable selection, commit (or stash) your changes and run the
 commands on the committed checkout. The pre-push hook does not need this:
 it plans a checkout with uncommitted changes in a temporary worktree of the
-pushed commit, and withholds its selection submission when a checkout it
-planned in place changed while it was being planned.
+pushed commit.
 
 ## How a recorded selection is admitted
 
@@ -253,7 +271,7 @@ is applied to it either way.
 | Code | Meaning |
 | --- | --- |
 | `unpublishable` | the request never shares (see the table above) |
-| `post-merge-fresh` | a `push` request, or one in `recheck` mode, always recalculates, because its inherited coverage depends on current evidence; a push run's calculated selection is still handed to ingestion, a re-check's is not |
+| `post-merge-fresh` | a `push` request, or one in `recheck` mode, always recalculates, because its inherited coverage depends on current evidence |
 | `unavailable` | a source could not be read completely, including an invalid lookup record or conflict marker, or selection bytes that could not be fetched |
 | `conflict` | the context's conflict marker exists: producers disagreed once, so reuse stays off |
 | `absent` | nothing is recorded under the key |
@@ -345,7 +363,6 @@ It takes every `select` option except `--plan-out`, plus:
 | --- | --- |
 | `--repository-id N`, `--integration-ref REF` | the forge's verified repository identity (required) |
 | `--request-mode recheck\|full` | an admitted manual request's mode |
-| `--whole-run-proof SHA256` | the verified whole-run proof's digest; given exactly when `--proven-event` is. `--proven-event` combines with `--full-recovery-anchors`, which then plans no fallback for the proven environments, but not with `--anchors` |
 | `--partial-paths` | the change list is a partial list, so the request never shares |
 | `--context-out FILE` | where to write the `ci_planning_context` document (required) |
 

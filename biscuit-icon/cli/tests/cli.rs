@@ -1,4 +1,3 @@
-use biscuit_test_harness::manifest_dir;
 use assert_cmd::Command;
 use predicates::prelude::*;
 use wiremock::matchers::{method, path, query_param};
@@ -2191,37 +2190,6 @@ fn v54_cache_clear_subcommand_parses_cleanly() {
         .assert()
         .success()
         .stdout(predicate::str::contains("cache cleared"));
-}
-
-/// The `icon` binary is shipped via `just install`, which delegates to
-/// `cargo install --path ./cli --features image`. The `image` cargo feature
-/// pulls in `resvg` (through biscuit-terminal) so the binary can render icons
-/// through the Kitty/iTerm2 inline-image protocol in image-capable terminals
-/// (e.g. WezTerm). Without it, glyph-less icons like the `Os` variants
-/// degrade to a text identifier everywhere — even in terminals that fully
-/// support the image protocol.
-///
-/// Regression test: the package-area `justfile` install recipe must enable
-/// `--features image`. A prior version of the recipe omitted the flag,
-/// shipping a binary that could not inline any images.
-#[test]
-fn install_recipe_enables_image_feature() {
-    let justfile = manifest_dir!()
-        .parent()
-        .expect("biscuit-icon/cli has a parent dir")
-        .join("justfile");
-    let content = std::fs::read_to_string(&justfile)
-        .unwrap_or_else(|e| panic!("read {}: {e}", justfile.display()));
-
-    // The recipe body must reference --features image. Strip just-syntax
-    // tokens so a misplaced `@` does not hide the match.
-    assert!(
-        content.contains("--features image"),
-        "package-area justfile install recipe must enable `--features image`; \
-         otherwise the installed binary cannot render inline images. \
-         File: {}",
-        justfile.display()
-    );
 }
 
 /// The variants table (`icon domain <set>`) renders inline images at
