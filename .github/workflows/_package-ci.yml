@@ -189,7 +189,7 @@ jobs:
         # them (ruling R1).
         include: ${{ fromJSON(inputs.check-rows) }}
     runs-on: ${{ matrix.runner }}
-    # 45, not 30 — shared by `check`, `test`, and `lint` below.
+    # 45, not 30 — shared by `check` and `lint` below.
     #
     # Measured on run 30562649123: completing cells for the heaviest packages
     # cluster at 19-29 minutes. The old 30-minute ceiling sat inside the normal
@@ -538,9 +538,11 @@ jobs:
         # enters this set — it has its own row set and its own workflow.
         include: ${{ fromJSON(inputs.test-rows) }}
     runs-on: ${{ matrix.runner }}
-    # L1 keeps the 45-minute ceiling measured for the heaviest packages; the
-    # expensive tiers keep the 30 they have always had.
-    timeout-minutes: ${{ matrix.gate == 'L1' && 45 || 30 }}
+    # `claudine-cli`'s L1 suite sets the L1 limit: about 2.3 hours on the 4-core
+    # Linux runner and 3.5 on Windows (projected from runs cut off at 45
+    # minutes, 2026-12). 330 leaves room below GitHub's own 6-hour limit. A
+    # hung test cannot use it up: nextest ends each test on its own limit.
+    timeout-minutes: ${{ matrix.gate == 'L1' && 330 || 30 }}
     env:
       # Result identity. The shared `just` recipes stamp this into the
       # per-invocation JUnit manifest so a rollup cell traces back to

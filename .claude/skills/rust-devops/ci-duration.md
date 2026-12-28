@@ -29,6 +29,11 @@ runs, 2026-09-18 to 2026-09-28 (n=24):
 Two runs in the middle band took 66 and 83 min, so give the band as the
 estimate and allow about 1.5 h before treating a run as stuck.
 
+A run that tests all of `claudine-cli`'s L1 suite is outside these bands. Its
+7,290 tests need about 2.3 hours on GitHub's 4-core Linux runner and 3.5 on
+Windows (projected from jobs cut off at 45 minutes, 2026-12), after a build of
+about an hour.
+
 Across all outcomes in that period, pull requests had a median of 34 min (p90
 83) and pushes to `main` 40 min (p90 78). Those pushes predate the scoped
 post-merge queue, which has no measured figures yet. Durations from before

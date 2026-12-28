@@ -124,7 +124,8 @@ jobs:
   wsl:
     name: Run guest tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The L1 limit of `_package-ci.yml`'s `test` job, for the same suite.
+    timeout-minutes: 330
     env:
       # Result identity, declared once. The environment is `wsl2-ubuntu` even
       # though the runner label is `windows-latest`; stamping the label here
