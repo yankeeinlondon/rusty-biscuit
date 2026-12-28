@@ -61,7 +61,13 @@ pub const ANCHOR_REASONS: &[&str] = &[
     "no-qualifying-ancestor",
     "certified-ancestor",
     "legacy-wsl2-ancestor",
+    OPEN_WORK_REASON,
 ];
+
+/// The reason of every row of a plan started from what `main` still owes
+/// ([`crate::open_work`]): the anchor is the commit the system is complete
+/// through.
+pub const OPEN_WORK_REASON: &str = "open-work";
 
 /// The `(mode, source.kind)` each anchor reason implies.
 pub const ANCHOR_REASON_SHAPES: &[(&str, (&str, &str))] = &[
@@ -72,6 +78,7 @@ pub const ANCHOR_REASON_SHAPES: &[(&str, (&str, &str))] = &[
     ("no-qualifying-ancestor", ("full", "none")),
     ("certified-ancestor", ("incremental", "nightly-certified")),
     ("legacy-wsl2-ancestor", ("incremental", "nightly-legacy")),
+    (OPEN_WORK_REASON, ("incremental", "none")),
 ];
 
 pub const ANCHOR_SOURCE_DIGESTS: &[&str] = &["certification_sha256", "plan_sha256"];

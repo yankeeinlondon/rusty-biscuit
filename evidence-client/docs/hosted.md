@@ -486,6 +486,10 @@ rejected and the command is recorded without a proof.
 
 ### A trusted run's pristine selection
 
+`ci.yml` no longer uploads one: a commit's selection is
+[its stored list](storage.md#the-list-of-a-commit), which the pushing machine
+writes. Ingestion still accepts the artifact from older runs, as described here.
+
 A post-merge scope run can share the selection it calculated, so later
 planners with the same planning context reuse it (see
 [storage.md](storage.md#shared-selections)). The scope job uploads it as
@@ -498,11 +502,7 @@ exactly two members:
 | `selection-claim.json` (`PRISTINE_SELECTION_CLAIM`) | the `plan_selection_claim`: the planning context, the selection's digest and length, and the policy snapshot |
 | `selection.json` (`PRISTINE_SELECTION_MEMBER`) | the selection's canonical bytes, before reuse and bans are applied |
 
-`ci.yml`'s scope job uploads it for a `push` run on the R2 path whose
-activation allows writes, from `ci-planner resolve --claim-out` and the
-pristine `--plan-out` bytes. A re-check uploads none: it plans as the `push`
-event but runs as a `workflow_dispatch`, so its claim could not name the
-run's event. `evidence-ingest.yml` reports each published selection in its
+`evidence-ingest.yml` reports each published selection in its
 summary, and says so when its pinned client predates plan transport. After
 a run passes the checks above,
 `hosted ingest` reads the attempt's artifact with

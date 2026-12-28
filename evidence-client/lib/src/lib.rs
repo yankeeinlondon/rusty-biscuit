@@ -27,6 +27,7 @@ pub mod inbox_transport;
 pub mod inspection;
 pub mod keys;
 pub mod migration;
+pub mod open_work;
 pub mod operator;
 pub mod pending;
 pub mod plan_contract;

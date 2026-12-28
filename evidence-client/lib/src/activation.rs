@@ -4,7 +4,8 @@
 //! and hosted jobs write version-1 envelopes until canonical main enables
 //! more: its authority is `r2` and its trusted pin's compatibility document
 //! advertises every [`REQUIRED_EXISTING`] and [`REQUIRED_INTRODUCED`]
-//! generation. Once main enables them, a client that does not advertise them
+//! generation. While main commits no pin, every client is built from a
+//! checkout, so the running client's own capabilities stand in for the pin's. Once main enables them, a client that does not advertise them
 //! itself is refused evidence credit and new writes rather than writing a
 //! generation the pin has moved past. Compiling a candidate branch changes
 //! only the runtime table, never main's pin, so it cannot activate anything.
@@ -261,8 +262,14 @@ pub fn decide(authority: Authority, pin: &PinReading, runtime: &Capabilities) ->
     }
     let pinned = match pin {
         PinReading::Absent => {
-            return decision(ActivationState::Legacy, ActivationReason::PinAbsent,
-                "canonical main commits no evidence-client pin".to_owned());
+            let missing = runtime.missing();
+            return if missing.is_empty() {
+                decision(ActivationState::Active, ActivationReason::PinAbsent,
+                    "canonical main's authority is r2 and it pins no client release, so every client is built from its checkout".to_owned())
+            } else {
+                decision(ActivationState::Refused, ActivationReason::PinAbsent,
+                    format!("canonical main pins no client release, and this client does not advertise {}", missing.join(", ")))
+            };
         }
         PinReading::Unread => {
             return decision(ActivationState::Legacy, ActivationReason::PinUnread,

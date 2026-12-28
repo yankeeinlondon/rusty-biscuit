@@ -2373,3 +2373,32 @@ mod refined_generations {
         assert_eq!(ported, shipped);
     }
 }
+
+/// A plan of open work joins several lists, so a package one of them changed
+/// may be a dependent another compiles; any other plan refuses that pair.
+#[test]
+fn only_open_work_may_schedule_a_compiled_dependent() {
+    let anchor = |reason: &str, kind: &str| {
+        format!(
+            r#"[{{"environment": "ubuntu-latest", "mode": "incremental", "anchor": "{commit}", "reason": "{reason}", "source": {{"kind": "{kind}", "run_id": {run}, "head": {head}, "certification_sha256": null, "plan_sha256": null}}, "policy_delta": [], "inherited_cells": [], "reopened_cells": [], "required_cells": [{{"package": "claudine", "gate": "L1", "contract": "{contract}"}}], "inherited_probe": {{"packages": [], "cells": [], "builds": []}}}}]"#,
+            commit = "d".repeat(40),
+            run = if kind == "none" { "null" } else { "7" },
+            head = if kind == "none" { "null".to_owned() } else { format!("\"{}\"", "d".repeat(40)) },
+            contract = "e".repeat(64),
+        )
+    };
+    let seam = r#"{"dependents": ["claudine"], "check_args": "-p claudine", "native": []}"#;
+    let problem = "unknown-package: 'claudine' is compiled as a dependent of 'claudine' and must not also hold a package record";
+    let open = anchor("open-work", "none");
+    let certified = anchor("certified-ancestor", "nightly-certified");
+    let sets = |anchors: &str| edit(&fixture(), &[("set", "/packages/0/dependent_seam", seam), ("set", "/coverage_anchors", anchors)]);
+    assert_eq!(validate_resolved_plan(&sets(&open), today(), false), Vec::<String>::new());
+    assert_eq!(validate_resolved_plan(&sets(&certified), today(), false), [problem]);
+    let contradiction = anchor("open-work", "nightly-certified");
+    assert!(
+        validate_resolved_plan(&edit(&fixture(), &[("set", "/coverage_anchors", &contradiction)]), today(), false)
+            .iter()
+            .any(|problem| problem.contains("open-work")),
+        "open work has no certified source"
+    );
+}

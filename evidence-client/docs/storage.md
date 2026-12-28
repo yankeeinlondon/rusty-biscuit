@@ -370,6 +370,12 @@ the same commit is an error naming both digests, and the stored one stays.
 `storage::plans::get_commit_plan` returns the list, `None` when the commit has
 none, and an error (never `None`) when the record's list is absent.
 
+`just store-list` computes and stores a list by hand for a commit that was
+pushed without one. CI reads the lists of what landed, together with one
+`rb/complete/<environment>.json` per system (`complete_through`: a commit of
+`main` with nothing open at or before it), to work out
+[what `main` still owes](open-work.md).
+
 ### Publishing: `plan_publication::publish_selection`
 
 Only a protected job holding the writer credential publishes, after the

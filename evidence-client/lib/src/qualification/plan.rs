@@ -414,6 +414,25 @@ impl Plan {
         }
     }
 
+    /// The plan without its ordinary companion suites, whose results no
+    /// evidence states: what remains of each cell is what evidence can prove.
+    pub(crate) fn without_unprovable_companions(&self) -> Plan {
+        let mut plan = self.clone();
+        for cell in &mut plan.cells {
+            cell.companions.retain(|companion| companion.maintenance.is_some());
+        }
+        plan
+    }
+
+    /// The plan with every cell's whole tier in place of its selected tests.
+    pub(crate) fn un_narrowed(&self) -> Plan {
+        let mut plan = self.clone();
+        for cell in &mut plan.cells {
+            cell.test_filter = None;
+        }
+        plan
+    }
+
     /// The plan qualification evaluates: for a reporting plan, the dispatch cells
     /// plus a [`PlannedCell::reporting_only`] cell for every requirement no
     /// dispatch cell covers; otherwise the plan itself.

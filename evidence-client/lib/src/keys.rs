@@ -503,6 +503,12 @@ impl Keys {
 
 
 
+    /// The commit of `main` an environment has nothing open before:
+    /// `rb/complete/<environment>.json`.
+    pub fn complete_through(&self, environment: &str) -> Result<ObjectKey, EvidenceError> {
+        self.key(["complete".to_owned(), encode_segment(environment)?], ".json")
+    }
+
     /// Everything plan transport stores: `rb/plans/` (plan bytes, lookup
     /// records, conflict markers, and the lists of commits).
     pub fn plans_prefix(&self) -> Result<ObjectKey, EvidenceError> {

@@ -73,7 +73,7 @@ evidence-client activation --authority r2 --pin pin.json    # decide offline
 
 ```json
 {"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":15,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
-{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":14,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+{"authority":"r2","credit":true,"detail":"…","envelope_version":2,"plan_generation":15,"proof_writes":"attempt-proof","reason":"pin-absent","state":"active","writes":true}
 {"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":14,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
 ```
 
@@ -95,8 +95,8 @@ authority still refuses reuse and publication through the
 
 The runtime table is the running binary's own, so the decision is about
 the client that will do the work. An installed client older than this
-command fails with a usage error (exit 2); the launcher below reads that as
-`legacy`.
+command fails with a usage error (exit 2); on `r2` the launcher below reads
+that as `refused`.
 
 ## Launchers
 
@@ -118,12 +118,10 @@ one JSON value, and projects the result.
   it prints a decision with reason `client-unavailable`, the error as
   `detail`, plan generation 14, and authority `paused` unless `--authority`
   named one. It is `legacy`, with `credit` and `writes` true, only where the
-  rule answers without reading the runtime: `--authority notes`,
-  `--authority paused`, and `--authority r2` without `--pin`. Every other
-  case (`--authority r2 --pin F`, or no `--authority`, where the binary
-  would have read main itself) is `refused`, with `credit` and `writes`
-  false: whether main's pin enabled the attempt-proof generations is
-  unknown, so the work runs and earns no credit.
+  rule answers without reading the runtime: `--authority notes` and
+  `--authority paused`. Every other case (`--authority r2`, or no
+  `--authority`, where the binary would have read main itself) is `refused`,
+  with `credit` and `writes` false: the work runs and earns no credit.
   - **`--github-output FILE`** (requires `--authority`) is the CI scope
     job's form. It also appends the decision to `FILE` as the step outputs
     `plan_generation`, `evidence_proof` (the `proof_writes` value),
@@ -213,8 +211,11 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
 | `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
-| `plan publish` | — | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. |
+| `plan publish` | — | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. Allowed while the authority is `notes`. |
 | `plan fetch` | — | reads | Writes a commit's stored list to a file: `--commit SHA --out FILE`. Exit 0 written, 7 none is stored. |
+| `open-work read` | — | reads | Writes [what `main` still owes](open-work.md) at a head: `--head SHA --out FILE [--event push] [--repo DIR]`. Exit 0 written, 7 a list or a system's starting commit is missing, or history could not be read. |
+| `open-work advance` | — | writes | Promotes the landed pull requests' results and moves each system's complete commit: `--head SHA [--event push] [--repo DIR]`. |
+| `open-work start-at` | — | writes | Sets a system's first complete commit with this machine's writer key: `--environment NAME --commit SHA`. |
 | `plan candidates` | — | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
 | `operator cutover` | — | reads | The evidence authority. |
 | `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |

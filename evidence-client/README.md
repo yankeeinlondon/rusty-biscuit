@@ -78,6 +78,8 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
   file at a commit, and what a Just recipe runs
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
+- [Open work](docs/open-work.md): what `main` still owes after a merge, and
+  what to do when a list of tests is missing
 - [Storage](docs/storage.md): the R2 transport and how an append is
   published
 - [Recording](docs/recording.md): pending bundles, replay, and the protected

@@ -79,7 +79,8 @@ client matches the pin, so no other switch exists.
 flowchart TD
     A{Authority is r2?} -->|notes or paused| L[legacy]
     A -->|r2| P{Pin on main}
-    P -->|absent, or not read from main| L
+    P -->|absent| T
+    P -->|not read from main| L
     P -->|unreadable or malformed| R[refused]
     P -->|read| C{Pin advertises every required generation?}
     C -->|no| L
@@ -96,6 +97,10 @@ flowchart TD
 
 Some cases a reader will meet:
 
+- **While main commits no pin**, every client is built from the checkout it
+  serves, so there is no older installed client to wait for: a client that
+  advertises the generations is `active` (`pin-absent`), and one that does not
+  is `refused`.
 - **Before the pin advertises the generations**, a client that can read and
   write them stays `legacy` (`pin-not-capable`). Building a candidate
   branch changes only the client's own table, never main's pin, so a
@@ -115,8 +120,8 @@ Some cases a reader will meet:
   authority separately refuses reuse and publication, as it always does.
 - **A launcher whose client cannot answer** (it predates the command, fails,
   or prints an invalid decision) reads that as `refused`
-  (`client-unavailable`) once main commits a pin, and as `legacy` only where
-  the rule needs no client; see the [launcher](cli.md#launchers).
+  (`client-unavailable`) under `r2`, with or without a pin, and as `legacy`
+  only where the rule needs no client; see the [launcher](cli.md#launchers).
 
 Rust callers use `evidence_client::activation::read_activation` with an
 injected `MainAuthority`, or `github_activation` with the process

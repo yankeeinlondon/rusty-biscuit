@@ -817,6 +817,25 @@ fn an_environment_without_exactly_one_anchor_row_has_no_authority() {
     assert!(reasons(&report, WINDOWS).contains("carries 0 coverage anchor rows"), "{}", reasons(&report, WINDOWS));
 }
 
+/// Every cell passed, but the plan held only what main owed: an anchor over it
+/// would claim packages no list named.
+#[test]
+fn a_plan_of_open_work_never_certifies_an_environment() {
+    let world = world();
+    let mut input = two_environment_plan();
+    input["coverage_anchors"][0]["mode"] = json!("incremental");
+    input["coverage_anchors"][0]["anchor"] = json!(PREV);
+    input["coverage_anchors"][0]["reason"] = json!("open-work");
+    let mut scenario = Scenario::new(&input);
+    scenario.slice(&[("alpha", WINDOWS, "L1", "proven"), ("alpha", WSL2, "L1", "proven")]);
+    scenario.status("alpha", "L1", WINDOWS, "success", None, 20);
+    scenario.status("alpha", "L1", WSL2, "success", None, 21);
+    let report = scenario.certify(&world, &[WINDOWS, WSL2]);
+    assert_eq!(kinds(&report), [(WINDOWS, OutcomeKind::Blocked), (WSL2, OutcomeKind::Created)]);
+    assert!(reasons(&report, WINDOWS).contains("only what main still owed"), "{}", reasons(&report, WINDOWS));
+    assert_eq!(anchored(&world, WINDOWS), None);
+}
+
 // --- inherited cells ---------------------------------------------------------------------------
 
 /// The anchor of `environment` certified at [`PREV`] by run 700, covering

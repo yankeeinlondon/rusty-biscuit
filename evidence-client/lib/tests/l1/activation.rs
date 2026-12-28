@@ -142,8 +142,10 @@ scenario! {
     // reuse and publication through the authority checks every command makes.
     post_activation_rollback_with_protected_writes_paused:
         Authority::Paused, PinReading::Read(capable()), capable() => Legacy, AuthorityPaused;
-    a_pin_main_does_not_commit_keeps_the_previous_generations:
-        Authority::R2, PinReading::Absent, capable() => Legacy, PinAbsent;
+    without_a_pin_a_capable_checkout_build_is_active:
+        Authority::R2, PinReading::Absent, capable() => Active, PinAbsent;
+    without_a_pin_an_older_checkout_build_is_refused_credit_and_writes:
+        Authority::R2, PinReading::Absent, without("introduced", "attempt_proof") => Refused, PinAbsent;
     an_offline_reading_of_r2_keeps_the_previous_generations:
         Authority::R2, PinReading::Unread, capable() => Legacy, PinUnread;
     an_unreadable_pin_is_refused_because_main_may_have_enabled_the_path:
@@ -163,9 +165,8 @@ fn an_authority_other_than_r2_is_legacy_whatever_the_pin_and_runtime() {
 }
 
 #[test]
-fn under_r2_an_absent_unread_or_invalid_pin_decides_whatever_the_runtime() {
+fn under_r2_an_unread_or_invalid_pin_decides_whatever_the_runtime() {
     for runtime in runtimes() {
-        check(Authority::R2, &PinReading::Absent, &runtime, ActivationState::Legacy, ActivationReason::PinAbsent);
         check(Authority::R2, &PinReading::Unread, &runtime, ActivationState::Legacy, ActivationReason::PinUnread);
         let invalid = check(Authority::R2, &PinReading::Invalid("the pin file: syntax".to_owned()), &runtime,
                             ActivationState::Refused, ActivationReason::PinInvalid);
@@ -316,7 +317,7 @@ fn the_pin_is_read_at_the_commit_the_authority_was_read_from() {
 fn a_pin_main_does_not_commit_reads_as_absent() {
     let main = Main::new("r2", Err(MainFileError::Missing("HTTP 404".to_owned())));
     let (_, decided) = activation(&main, None);
-    assert_eq!((decided.state, decided.reason), (ActivationState::Legacy, ActivationReason::PinAbsent));
+    assert_eq!((decided.state, decided.reason), (ActivationState::Active, ActivationReason::PinAbsent));
 }
 
 #[test]

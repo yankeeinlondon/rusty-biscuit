@@ -415,6 +415,16 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "commit_plan",
         version: 1,
     },
+    // The commit of `main` a system has nothing open before, at `complete/`,
+    // and the open entries `open-work read` writes for the planner.
+    Generation {
+        kind: "complete_through",
+        version: 1,
+    },
+    Generation {
+        kind: crate::open_work::OPEN_WORK_KIND,
+        version: crate::open_work::OPEN_WORK_SCHEMA_VERSION,
+    },
     Generation {
         kind: "ci_planner_compatibility",
         version: 1,

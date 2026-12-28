@@ -91,9 +91,13 @@ pub(crate) async fn store_bundle(bundle: &PendingBundle) -> Result<AppendResult,
 }
 
 pub(crate) fn client(repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
+    client_over(store()?, repo, forge)
+}
+
+pub(crate) fn client_over(store: R2Store, repo: &Path, forge: Arc<dyn Forge>) -> Result<EvidenceClient, EvidenceError> {
     let git = evidence_client::git_inputs::GixObjects::open(repo)?;
     let services = Services {
-        store: Arc::new(store()?),
+        store: Arc::new(store),
         git: Arc::new(git),
         forge,
         clock: Arc::new(SystemClock),
@@ -234,6 +238,17 @@ pub(crate) async fn require_r2(operation: &str) -> Result<(), EvidenceError> {
     } else {
         Err(evidence_client::migration::not_authoritative(&reading, operation))
     }
+}
+
+/// A commit's list of tests, and the commit a system starts from, credit
+/// nothing, so both may be stored before the bucket becomes the authority.
+/// Only `paused` refuses them.
+pub(crate) async fn refuse_paused(operation: &str) -> Result<(), EvidenceError> {
+    let reading = authority().await?;
+    if reading.authority == evidence_client::migration::Authority::Paused {
+        return Err(evidence_client::migration::not_authoritative(&reading, operation));
+    }
+    Ok(())
 }
 
 /// A protected mutation requires the live canonical main signal.

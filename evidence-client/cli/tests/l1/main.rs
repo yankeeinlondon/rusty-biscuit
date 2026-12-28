@@ -12,6 +12,7 @@ mod failure_reports;
 mod hosted;
 mod maintenance;
 mod migration;
+mod open_work;
 mod operator;
 mod plan_candidates;
 mod producers;

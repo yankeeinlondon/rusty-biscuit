@@ -44,6 +44,7 @@ pub const ANCHOR_REASONS: &[(&str, &str, &str)] = &[
     ("no-qualifying-ancestor", "full", "none"),
     ("certified-ancestor", "incremental", "nightly-certified"),
     ("legacy-wsl2-ancestor", "incremental", "nightly-legacy"),
+    ("open-work", "incremental", "none"),
 ];
 
 const CERTIFICATION_FIELDS: &[&str] = &[

@@ -307,7 +307,7 @@ fn list_output(record: &CommitPlan, action: &str, detail: String) -> Rendered {
 fn publish_plan(file: &Path, output: &OutputArgs) -> ExitCode {
     run(output, async {
         let bytes = read(file)?;
-        crate::support::require_r2("plan publish").await?;
+        crate::support::refuse_paused("plan publish").await?;
         let today = PolicyDate::parse(&crate::support::today()).expect("today is a date");
         let now = SystemClock.now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
         let keys = Keys::new(&RepositoryContext::rusty_biscuit());
@@ -323,7 +323,7 @@ fn fetch_plan(commit: &str, out: &Path, output: &OutputArgs) -> ExitCode {
         let found = get_commit_plan(&store()?, &keys, &ObjectId(commit.to_owned())).await?;
         let Some((record, bytes)) = found else {
             return Err(EvidenceError::Missing(format!(
-                "list of tests for commit {commit}: the machine that pushed it stores one with `evidence-client plan publish`"
+                "list of tests for commit {commit}: nothing can be started without one; check out {commit} and run `just store-list`, then run this workflow again"
             )));
         };
         std::fs::write(out, bytes).map_err(|error| EvidenceError::Unavailable(format!("writing {}: {error}", out.display())))?;

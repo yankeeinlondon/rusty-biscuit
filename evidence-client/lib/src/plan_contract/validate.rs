@@ -23,7 +23,7 @@ use super::cells::{cell_backends, cell_consistency};
 use super::fields::{
     AREA_FIELDS, CELL_FIELDS, CELL_STATES, CHANGE_CLASSES, COVERAGE_ANCHOR_FIELDS, COVERAGE_SOURCE_FIELDS,
     DEPENDENT_SEAM_FIELDS, ENVIRONMENTS, EVENTS, EXECUTION_PATHS, EXECUTIONS, GATES, HISTORICAL_PLAN_FIELDS,
-    ORIGINS, PACKAGE_FIELDS, REFINED_PLAN_FIELDS, REPORTING_PLAN_FIELDS, RESOLVED_PLAN_FIELDS, TARGET_KINDS,
+    OPEN_WORK_REASON, ORIGINS, PACKAGE_FIELDS, REFINED_PLAN_FIELDS, REPORTING_PLAN_FIELDS, RESOLVED_PLAN_FIELDS, TARGET_KINDS,
 };
 use super::inventory::{change_inventory, rows, skip_policy};
 use super::release::{release_comparison, release_scope};
@@ -212,7 +212,11 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             ));
         }
     }
-    for (name, entry) in packages.iter() {
+    // Open work joins several lists: a package one of them changed can be a
+    // dependent another compiles.
+    let joined = array(document.get("coverage_anchors"))
+        .is_some_and(|rows| rows.iter().filter_map(Json::as_object).any(|row| is(row.get("reason"), OPEN_WORK_REASON)));
+    for (name, entry) in packages.iter().filter(|_| !joined) {
         let dependents = object(entry.get("dependent_seam")).and_then(|seam| array(seam.get("dependents")));
         for dependent in dependents.unwrap_or_default() {
             if packages.has(Some(dependent)) {

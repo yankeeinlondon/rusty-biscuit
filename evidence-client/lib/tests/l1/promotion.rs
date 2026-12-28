@@ -48,7 +48,7 @@ use crate::common::ready;
 const MACOS: &str = "macos-latest";
 const REPORT: &str = "<testsuites tests=\"10\"/>";
 
-fn id(n: u64) -> String {
+pub(crate) fn id(n: u64) -> String {
     format!("{n:040x}")
 }
 
@@ -81,7 +81,7 @@ fn cell(package: &str) -> CellKey {
 /// Commits, trees, and blobs; object IDs are digests of their content, so
 /// equal trees share an ID as in Git.
 #[derive(Default)]
-struct Repo {
+pub(crate) struct Repo {
     commits: BTreeMap<String, (String, Vec<String>)>,
     trees: BTreeMap<String, Vec<RawTreeEntry>>,
     blobs: BTreeMap<String, Vec<u8>>,
@@ -117,13 +117,13 @@ impl Repo {
         tree
     }
 
-    fn commit(&mut self, commit: u64, parents: &[u64], files: &[(&str, &str)]) {
+    pub(crate) fn commit(&mut self, commit: u64, parents: &[u64], files: &[(&str, &str)]) {
         let files: Vec<(Vec<&str>, &str)> = files.iter().map(|(path, content)| (path.split('/').collect(), *content)).collect();
         let tree = self.tree_of(&files);
         self.commits.insert(id(commit), (tree, parents.iter().map(|parent| id(*parent)).collect()));
     }
 
-    fn tree(&self, commit: u64) -> String {
+    pub(crate) fn tree(&self, commit: u64) -> String {
         self.commits[&id(commit)].0.clone()
     }
 }
@@ -151,6 +151,9 @@ impl GitObjects for Repo {
     async fn blob(&self, blob: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
         Ok(self.blobs.get(&blob.0).cloned())
     }
+    async fn commit_parents(&self, commit: &ObjectId) -> Result<Option<Vec<ObjectId>>, EvidenceError> {
+        Ok(self.commits.get(&commit.0).map(|(_, parents)| parents.iter().cloned().map(ObjectId).collect()))
+    }
     async fn is_ancestor(&self, ancestor: &ObjectId, descendant: &ObjectId) -> Result<Option<bool>, EvidenceError> {
         if !self.commits.contains_key(&ancestor.0) || !self.commits.contains_key(&descendant.0) {
             return Ok(None);
@@ -169,11 +172,11 @@ impl GitObjects for Repo {
 // --- Forge ---------------------------------------------------------------------
 
 /// Merged pull requests served `per_page` at a time, cursor `page-<n>`.
-struct PagedForge {
-    pulls: Mutex<Vec<PullRequestFacts>>,
-    per_page: usize,
-    failing_page: Option<usize>,
-    cursors: Mutex<Vec<Option<String>>>,
+pub(crate) struct PagedForge {
+    pub(crate) pulls: Mutex<Vec<PullRequestFacts>>,
+    pub(crate) per_page: usize,
+    pub(crate) failing_page: Option<usize>,
+    pub(crate) cursors: Mutex<Vec<Option<String>>>,
 }
 
 impl PagedForge {
@@ -216,7 +219,7 @@ impl Forge for PagedForge {
     }
 }
 
-struct Never;
+pub(crate) struct Never;
 
 impl Clock for Never {
     fn now(&self) -> SystemTime {

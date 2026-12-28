@@ -265,7 +265,7 @@ fn full_sha(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn environment_table(repo: &Path) -> Result<Vec<EnvironmentPolicy>, EvidenceError> {
+pub(crate) fn environment_table(repo: &Path) -> Result<Vec<EnvironmentPolicy>, EvidenceError> {
     let path = repo.join(ENVIRONMENTS_PATH);
     EnvironmentPolicy::table(&read(&path)?, &path.display().to_string())
 }

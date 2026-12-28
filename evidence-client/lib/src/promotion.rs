@@ -444,9 +444,9 @@ fn forge_error(reason: String) -> EvidenceError {
 
 /// A merged pull request whose facts were validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Merged {
-    facts: PullRequestFacts,
-    merge_commit: ObjectId,
+pub(crate) struct Merged {
+    pub(crate) facts: PullRequestFacts,
+    pub(crate) merge_commit: ObjectId,
 }
 
 fn merged(pull: &Merged) -> MergedPullRequest {
@@ -459,14 +459,9 @@ fn merged(pull: &Merged) -> MergedPullRequest {
     }
 }
 
-/// Every merged pull request whose merge commit is in `head`'s history and
-/// not in `previous`'s, sorted by number, after reading every forge page.
-async fn covered_since(
-    services: &Services,
-    git: &dyn GitObjects,
-    head: &ObjectId,
-    previous: Option<&ObjectId>,
-) -> Result<Vec<Merged>, EvidenceError> {
+/// Every pull request merged into `main`, by number, after reading every
+/// forge page.
+pub(crate) async fn every_merged(forge: &dyn Forge) -> Result<BTreeMap<u64, Merged>, EvidenceError> {
     let mut all: BTreeMap<u64, Merged> = BTreeMap::new();
     let mut cursor: Option<String> = None;
     let mut pages = 0;
@@ -477,7 +472,7 @@ async fn covered_since(
                 "the forge's merged pull requests did not end within {PULL_REQUEST_PAGE_BOUND} pages"
             )));
         }
-        let page = services.forge.merged_pull_requests(cursor.as_deref()).await?;
+        let page = forge.merged_pull_requests(cursor.as_deref()).await?;
         for facts in page.pulls {
             let pull = validated(facts)?;
             match all.get(&pull.facts.number) {
@@ -506,7 +501,18 @@ async fn covered_since(
             Some(next) => cursor = Some(next),
         }
     }
+    Ok(all)
+}
 
+/// Every merged pull request whose merge commit is in `head`'s history and
+/// not in `previous`'s, sorted by number, after reading every forge page.
+async fn covered_since(
+    services: &Services,
+    git: &dyn GitObjects,
+    head: &ObjectId,
+    previous: Option<&ObjectId>,
+) -> Result<Vec<Merged>, EvidenceError> {
+    let all = every_merged(services.forge.as_ref()).await?;
     let mut covered = Vec::new();
     for pull in all.into_values() {
         if let Some(previous) = previous
