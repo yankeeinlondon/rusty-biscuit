@@ -448,7 +448,7 @@ impl PackageInventory {
         let prefix = git_path_of(relative)?;
         let entries = snapshot.entries_under(prefix.as_ref()).map_err(|error| ChangeRequestError::BaseRead {
             path: relative.display().to_string(),
-            source: error,
+            source: Box::new(error),
         })?;
         let native = |entry: &GitPath| entry.to_native_path().ok().map(|path| tree.root().join(path));
         // Directories below the root that start another package or checkout.
@@ -496,7 +496,7 @@ impl PackageInventory {
                     count_base_source_read();
                     match snapshot.read_git_path(&entry.path).map_err(|error| ChangeRequestError::BaseRead {
                         path: entry.path.escaped(),
-                        source: error,
+                        source: Box::new(error),
                     })? {
                         CommittedEntry::Blob { bytes, .. } => bytes,
                         _ => continue,
@@ -520,7 +520,7 @@ impl PackageInventory {
             let Some(git_path) = git_path_of(relative)? else { return Ok(None) };
             let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
                 path: git_path.escaped(),
-                source: error,
+                source: Box::new(error),
             })?;
             match entry {
                 CommittedEntry::Absent => Ok(None),
@@ -699,7 +699,7 @@ fn capture_base_go_work(root: &Path, tree: &BaseTree, config: &mut PackageConfig
         let Some(git_path) = git_path_of(&relative)? else { break };
         let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
             path: git_path.escaped(),
-            source: error,
+            source: Box::new(error),
         })?;
         let path = tree.root().join(&relative);
         match entry {
@@ -728,6 +728,6 @@ fn git_path_of(relative: &Path) -> Result<Option<GitPath>, ChangeRequestError> {
     let text: Vec<String> = relative.iter().map(|part| part.to_string_lossy().into_owned()).collect();
     GitPath::new(text.join("/").into_bytes()).map(Some).map_err(|error| ChangeRequestError::BaseRead {
         path: relative.display().to_string(),
-        source: error,
+        source: Box::new(error),
     })
 }

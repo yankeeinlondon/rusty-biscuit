@@ -225,7 +225,7 @@ fn parse_reference_field(
             Some(_) => 0,
             None => crate::markdown::compose::shell_expansion::types::frontmatter_key_line(ctx, field_name).unwrap_or(0),
         },
-        supplier: supplier.cloned(),
+        supplier: supplier.cloned().map(Box::new),
     };
     match value {
         None => Ok(Vec::new()),

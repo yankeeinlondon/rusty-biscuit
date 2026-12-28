@@ -83,7 +83,7 @@ fn schema_definition_failures_send_a_token_and_their_operands() {
         (SchemaError::FrontmatterShape { message: "a number".into() }, "schema/malformed", "frontmatter_shape"),
         (SchemaError::InvalidExample { reference: "./example.yaml".into(), message: "missing".into(), site: None }, "schema/malformed", "invalid_example"),
         (SchemaError::TriggerMatch { message: "`match`: a schema-trigger envelope requires a `match:` key".into(), span: None,
-            field: Some("match".into()), rule: simplified_schema::TriggerMatchRule::MissingKey { key: "match" } }, "schema/malformed", "trigger_match"),
+            field: Some("match".into()), rule: Box::new(simplified_schema::TriggerMatchRule::MissingKey { key: "match" }) }, "schema/malformed", "trigger_match"),
         (SchemaError::TriggerRenamed { field: "kind".into(), found: "trigger-schema".into(), replacement: "schema-trigger".into() }, "schema/malformed", "trigger_renamed"),
         (SchemaError::TriggerEnvelopeYaml { message: "did not find expected key".into(), line: Some(2), column: Some(3) }, "schema/malformed", "trigger_envelope_yaml"),
         (SchemaError::TriggerVacuousMatch, "schema/malformed", "trigger_vacuous_match"),
@@ -137,7 +137,7 @@ fn trigger_refusals_send_the_rule_that_was_broken_and_its_operands() {
 /// back out of the message's `` `field`: `` prefix.
 #[test]
 fn a_trigger_refusal_field_comes_from_typed_data_not_the_message_prefix() {
-    let rule = || simplified_schema::TriggerMatchRule::MissingKey { key: "match" };
+    let rule = || Box::new(simplified_schema::TriggerMatchRule::MissingKey { key: "match" });
     let prefixed = SchemaError::TriggerMatch { message: "`match[1].group`: looks located".into(), span: None, rule: rule(), field: None };
     let (occurrence, _) = proven("darkmatter.schema_error", &prefixed, "schema/malformed", "trigger_match");
     assert!(occurrence.facts().detail().get("field").is_none(), "{:#}", occurrence.facts().detail());

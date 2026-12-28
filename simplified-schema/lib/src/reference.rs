@@ -74,9 +74,9 @@ pub fn classify_schema_reference(reference: &str) -> Result<SchemaReference, Sch
     if trimmed.is_empty() {
         return Err(SchemaError::Unresolved {
             reference: String::new(),
-            source: biscuit_file::FileReferenceError::InvalidSyntax(
+            source: Box::new(biscuit_file::FileReferenceError::InvalidSyntax(
                 "empty reference string".to_string(),
-            ),
+            )),
             site: None,
         });
     }
@@ -87,7 +87,7 @@ pub fn classify_schema_reference(reference: &str) -> Result<SchemaReference, Sch
     };
     let file_reference = FileReference::new(trimmed).map_err(|source| SchemaError::Unresolved {
         reference: trimmed.to_string(),
-        source,
+        source: Box::new(source),
         site: None,
     })?;
     Ok(SchemaReference { file_reference, kind })

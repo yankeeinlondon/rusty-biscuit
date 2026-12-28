@@ -19,7 +19,7 @@ pub(super) fn parse_short_form(
         && !items.is_empty()
     {
         return Err(LifecycleError::LifecycleInvalidArgs {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.to_string(),
             action: verb.to_string(),
             message: format!(
@@ -51,7 +51,7 @@ fn classify_positional_value(
                 None => format!("{property_name}.arg[{index}]"),
             };
             LifecycleError::LifecycleActionInvalidLongForm {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property_name.to_string(),
                 action: verb.to_string(),
                 message: format!("`{operand}` is not a valid value: {source}"),
@@ -72,7 +72,7 @@ fn classify_positional_value(
             .collect(),
         serde_json::Value::Object(_) => Err(
             LifecycleError::LifecycleObjectDataThroughInterpolationPositional {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property_name.to_string(),
                 verb: verb.to_string(),
             },
@@ -365,7 +365,7 @@ fn check_exact_positional_arity(
             format!("`{verb}` expects exactly {expected} arguments, got {}", args.len())
         };
         return Err(LifecycleError::LifecycleWrongArity {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property_name.to_string(),
             verb: verb.to_string(),
             message,
@@ -394,7 +394,7 @@ fn check_optional_positional_arity(
             )
         };
         return Err(LifecycleError::LifecycleWrongArity {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property_name.to_string(),
             verb: verb.to_string(),
             message,
@@ -443,7 +443,7 @@ fn check_positional_signature(
         _ => fault,
     };
     Err(LifecycleError::LifecycleWrongArity {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property_name.to_string(),
         verb: verb.to_string(),
         message,
@@ -574,7 +574,7 @@ pub(super) fn build_action_from_params(
     if let Some(channel) = CommunicationChannel::from_verb(verb) {
         let text = params_map.remove("text").ok_or_else(|| {
             LifecycleError::LifecycleActionInvalidLongForm {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property.to_string(),
                 action: verb.to_string(),
                 message: format!("`{verb}` requires a `text` parameter"),
@@ -590,7 +590,7 @@ pub(super) fn build_action_from_params(
     if verb == "shell" {
         let command = params_map.remove("command").ok_or_else(|| {
             LifecycleError::LifecycleActionInvalidLongForm {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property.to_string(),
                 action: verb.to_string(),
                 message: "`shell` requires a `command` parameter".to_string(),
@@ -614,7 +614,7 @@ pub(super) fn build_action_from_params(
     // one: `create_new` then defaults to false and `gui` states no preference.
     if verb == "edit" {
         let file = params_map.remove("file").ok_or_else(|| LifecycleError::LifecycleInvalidArgs {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.to_string(),
             action: verb.to_string(),
             message: "`edit` requires a `file` parameter".to_string(),
@@ -640,7 +640,7 @@ pub(super) fn build_action_from_params(
     if let Some(signature) = expression_function_signature(verb) {
         if signature.is_variadic() {
             return Err(LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property.to_string(),
                 verb: verb.to_string(),
             });
@@ -690,7 +690,7 @@ fn parse_lifecycle_control_long(
 ) -> Result<Option<LifecycleControlAction>, LifecycleError> {
     use LifecycleControlAction as A;
     let invalid_args = |message: String, fault: ShapeFault| LifecycleError::LifecycleInvalidArgs {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         action: verb.to_string(),
         message,
@@ -786,7 +786,7 @@ fn recovery_backoff(
         other => format!("{{{{ {other} }}}}"),
     };
     parsed.map(Some).ok_or_else(|| LifecycleError::LifecycleInvalidArgs {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         action: verb.to_string(),
         message: format!("`{verb}.backoff` must be `fixed` or `exponential`, got `{raw}`"),
@@ -810,7 +810,7 @@ fn recovery_delay(
     match &expr {
         Expr::StringLiteral(text) if !super::executor::is_template_operand(&expr) => {
             super::duration::parse_positive_duration(text).map_err(|source| LifecycleError::LifecycleInvalidDuration {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: format!("{property}.delay"),
                 event: signal.property_name().to_string(),
                 source,
@@ -819,7 +819,7 @@ fn recovery_delay(
         Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => {
             let actual = if matches!(expr, Expr::NumberLiteral(_)) { "number" } else { "boolean" };
             return Err(LifecycleError::LifecycleInvalidArgs {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property.to_string(),
                 action: verb.to_string(),
                 message: format!("`{verb}.delay` must be a duration string such as \"30s\", got a {actual}"),
@@ -835,7 +835,7 @@ fn recovery_delay(
 fn break_reason(reason: Expr, source_file: &Path, property: &str) -> Result<Expr, LifecycleError> {
     match reason {
         Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => Err(LifecycleError::LifecycleInvalidArgs {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.to_string(),
             action: "break".to_string(),
             message: format!("`break.reason` must be a string, got `{reason}`"),
@@ -871,7 +871,7 @@ fn prep_target(target: Expr, source_file: &Path, property: &str) -> Result<Expr,
         _ => return Ok(target),
     };
     Err(LifecycleError::LifecycleInvalidArgs {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         action: "prep".to_string(),
         message,
@@ -888,7 +888,7 @@ fn edit_file(file: Expr, source_file: &Path, property: &str) -> Result<Expr, Lif
         return Ok(file);
     };
     Err(LifecycleError::LifecycleInvalidArgs {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         action: "edit".to_string(),
         message: message.to_string(),
@@ -1005,7 +1005,7 @@ fn collect_named_signature_args(
             }
         };
         LifecycleError::LifecycleActionInvalidLongForm {
-            source_path: source_file.to_path_buf(),
+            source_path: source_file.into(),
             property: property.to_string(),
             action: verb.to_string(),
             message,
@@ -1030,7 +1030,7 @@ fn reject_extra_params(
     let mut keys: Vec<&str> = leftovers.keys().map(String::as_str).collect();
     keys.sort_unstable();
     Err(LifecycleError::LifecycleActionInvalidLongForm {
-        source_path: source_file.to_path_buf(),
+        source_path: source_file.into(),
         property: property.to_string(),
         action: verb.to_string(),
         message: format!("unknown parameter(s): {}", keys.join(", ")),
@@ -1229,7 +1229,7 @@ pub(super) fn build_call_action(
                 }
             };
             LifecycleError::LifecycleSetInvalidKey {
-                source_path: source_file.to_path_buf(),
+                source_path: source_file.into(),
                 property: property.to_string(),
                 path: "set".to_string(),
                 key,

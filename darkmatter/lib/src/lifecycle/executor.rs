@@ -1959,7 +1959,7 @@ impl<'a> StackExecutor<'a> {
         super::duration::parse_positive_duration(text).map_err(|source| {
             let property = location.path().field("delay").to_string();
             let error = super::error::LifecycleError::LifecycleInvalidDuration {
-                source_path: self.inputs.source_path.to_path_buf(),
+                source_path: self.inputs.source_path.into(),
                 property: property.clone(),
                 event: self.inputs.signal.property_name().to_string(),
                 source,

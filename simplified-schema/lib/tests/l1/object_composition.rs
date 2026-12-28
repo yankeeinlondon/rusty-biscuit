@@ -1323,7 +1323,7 @@ fn composition_content_reads_no_file_for_an_imported_operand() {
         let error = lowering_error(text);
         let SchemaError::Unresolved { reference, source, .. } = error.as_ref() else { panic!("`{text}`: {error:?}") };
         assert_eq!(reference, "base@./types.yaml");
-        assert!(matches!(source, biscuit_file::FileReferenceError::ResolutionUnavailable { .. }), "{source:?}");
+        assert!(matches!(**source, biscuit_file::FileReferenceError::ResolutionUnavailable { .. }), "{source:?}");
     }
 }
 

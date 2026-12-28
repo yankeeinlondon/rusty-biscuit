@@ -116,7 +116,7 @@ impl SchemaFileSelection {
             }
             SelectionOutcome::Failed(SelectionFailure::Remote) => Err(SchemaError::RemoteUnsupported { reference, site: None }),
             SelectionOutcome::Failed(SelectionFailure::Resolution(source)) => {
-                Err(SchemaError::Unresolved { reference, source, site: None })
+                Err(SchemaError::Unresolved { reference, source: Box::new(source), site: None })
             }
             SelectionOutcome::Failed(SelectionFailure::Bundle(boundary)) => {
                 Err(SchemaError::BundleBoundary { reference, boundary, site: None })

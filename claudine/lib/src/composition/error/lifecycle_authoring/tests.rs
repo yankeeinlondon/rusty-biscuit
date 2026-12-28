@@ -19,7 +19,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             LifecycleError::LifecycleInvalid { fault: ShapeFault::of(ShapeRule::LoopType),
                 property: s("loop"),
                 message: s("`loop` must be an object, got string"),
-                source_file: path(),
+                source_file: path().into(),
                 unknown_field: Some(s("speak")),
                 expected_fields: vec![s("say")],
             },
@@ -35,7 +35,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleNestedSpanInLiteral {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].say.text"),
                 literal: s("'{{ x }}'"),
                 nested: s("{{ x }}"),
@@ -45,7 +45,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleCallRejected {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].say.text"),
                 expression: s("min(flag, 5)"),
                 diagnostic: Box::new(rejected_call_diagnostic()),
@@ -56,7 +56,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::RemovedGrammar { rule: darkmatter::lifecycle::error::RemovedRule::Stack, action: None,
-                source_path: path(),
+                source_path: path().into(),
                 path: s("start.stack"),
                 removed: s("stack"),
                 replacement: s("write a list"),
@@ -65,7 +65,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleStackInvalidShape { fault: ShapeFault::of(ShapeRule::ItemEmpty),
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
                 message: s("a stack item cannot be empty"),
             },
@@ -73,7 +73,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWhenExpressionInvalid {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].when"),
                 message: s("`when` is not a valid expression"),
                 source: parse_error(),
@@ -82,7 +82,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleActionInvalidShortForm {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
                 raw: s(" "),
                 message: s("action cannot be empty"),
@@ -91,7 +91,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleActionInvalidLongForm { fault: ShapeFault::of(ShapeRule::InvalidValue),
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].shell"),
                 action: s("shell"),
                 message: s("`shell` requires a `command` parameter"),
@@ -106,7 +106,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleUnknownVerb {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].sya"),
                 verb: s("sya"),
                 rewrite: s("; did you mean `say`?"),
@@ -115,7 +115,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleObjectDataThroughInterpolationPositional {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].say"),
                 verb: s("say"),
             },
@@ -123,7 +123,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleSetPositionalRemoved {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
                 path: s("set"),
             },
@@ -131,7 +131,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleSetNotMapping {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
                 path: s("set"),
                 actual: s("string"),
@@ -140,7 +140,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleSetInvalidKey {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
                 path: s("set"),
                 key: String::new(),
@@ -150,7 +150,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleObjectDataThroughInterpolationParameter {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].ensure_file"),
                 verb: s("ensure_file"),
                 param: s("content"),
@@ -159,7 +159,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWithNotMapping {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("failure[0].retry"),
                 path: s("with"),
                 actual: s("null"),
@@ -168,7 +168,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWithWholeMapping {
-                source_path: path(),
+                source_path: path().into(),
                 property: String::new(),
                 path: s("with"),
                 raw: s("{{ payload }}"),
@@ -177,7 +177,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWithDynamicKey {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("failure[0].proxy"),
                 path: s("with"),
                 key: s("{{ key }}"),
@@ -186,7 +186,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWithUnsupported {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("failure[0].resume"),
                 verb: s("resume"),
             },
@@ -194,7 +194,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleWrongArity { fault: ShapeFault::of(ShapeRule::Arity),
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].stop"),
                 verb: s("stop"),
                 message: s("`stop` takes no arguments, got 1"),
@@ -214,7 +214,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].and"),
                 verb: s("and"),
             },
@@ -222,7 +222,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleActionPlacement {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0].skip"),
                 action: s("skip"),
                 event: s("start"),
@@ -231,7 +231,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleRenamedEvent {
-                source_path: path(),
+                source_path: path().into(),
                 authored: s("composed"),
                 replacement: s("start"),
             },
@@ -239,21 +239,21 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
         ),
         (
             LifecycleError::LifecycleMultipleLifecycleActions {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("start[0]"),
             },
             |e| matches!(e, CompositionError::LifecycleMultipleLifecycleActions { .. }),
         ),
         (
             LifecycleError::LifecycleActionOrder {
-                source_path: path(),
+                source_path: path().into(),
                 property: s("success[0].stop"),
             },
             |e| matches!(e, CompositionError::LifecycleActionOrder { .. }),
         ),
         (
             LifecycleError::LifecycleInvalidArgs { fault: ShapeFault::of(ShapeRule::SingleString),
-                source_path: path(),
+                source_path: path().into(),
                 property: s("failure[0].proxy"),
                 action: s("proxy"),
                 message: s("`proxy` requires a `target` parameter"),
@@ -284,7 +284,7 @@ fn rejected_call_diagnostic() -> darkmatter::markdown::compose::expression::Diag
 fn a_converted_lifecycle_call_rejection_keeps_the_shared_record() {
     let record = rejected_call_diagnostic();
     let converted = CompositionError::from(LifecycleError::LifecycleCallRejected {
-        source_path: PathBuf::from("docs/prompt.md"),
+        source_path: PathBuf::from("docs/prompt.md").into(),
         property: "composed[0].stdout.text".to_string(),
         expression: "min(true, 5)".to_string(),
         diagnostic: Box::new(record.clone()),
@@ -312,7 +312,7 @@ fn every_lifecycle_error_converts_to_its_same_named_twin_with_the_same_display()
 #[test]
 fn a_typed_cause_survives_the_conversion() {
     let error = LifecycleError::LifecycleWhenExpressionInvalid {
-        source_path: PathBuf::from("doc.md"),
+        source_path: PathBuf::from("doc.md").into(),
         property: "start[0].when".to_string(),
         message: "`when` is not a valid expression".to_string(),
         source: parse("(").expect_err("does not parse"),

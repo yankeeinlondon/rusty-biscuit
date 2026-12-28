@@ -5,7 +5,7 @@
 //! catalog maps each variant onto its twin field by field; the `Display` text
 //! is part of that contract and is not reworded casually.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -99,7 +99,7 @@ pub enum LifecycleError {
         /// The underlying deserialization error message.
         message: String,
         /// The source file whose frontmatter contained the invalid property.
-        source_file: PathBuf,
+        source_file: Box<Path>,
         /// The unknown field name extracted from the serde error (e.g. `"speak"`).
         unknown_field: Option<String>,
         /// The valid field names, when the error is an unknown field.
@@ -134,7 +134,7 @@ pub enum LifecycleError {
     )]
     LifecycleNestedSpanInLiteral {
         /// The prompt file whose lifecycle frontmatter holds the literal.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// Authored lifecycle path, e.g. `success[0].say.text` or
         /// `finalize[0].when`.
         property: String,
@@ -157,7 +157,7 @@ pub enum LifecycleError {
     )]
     LifecycleCallRejected {
         /// The prompt file whose lifecycle frontmatter holds the call.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// Authored lifecycle path of the surface, e.g. `success[0].say.text`
         /// or `finalize[0].when`.
         property: String,
@@ -188,7 +188,7 @@ pub enum LifecycleError {
     )]
     RemovedGrammar {
         /// The document that holds the removed spelling.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the removed spelling, e.g. `start.stack`,
         /// `failure[0].say.message`, or `loop.while`.
         path: String,
@@ -212,7 +212,7 @@ pub enum LifecycleError {
     )]
     LifecycleStackInvalidShape {
         /// The prompt file whose lifecycle frontmatter held the malformed stack.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending node (e.g. `start[0].then`).
         property: String,
         /// Human-readable description of the shape problem.
@@ -234,7 +234,7 @@ pub enum LifecycleError {
     )]
     LifecycleWhenExpressionInvalid {
         /// The prompt file whose lifecycle frontmatter held the condition.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// Human-readable description of the parse failure.
@@ -251,7 +251,7 @@ pub enum LifecycleError {
     )]
     LifecycleActionInvalidShortForm {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The raw short-form string exactly as authored.
@@ -268,7 +268,7 @@ pub enum LifecycleError {
     )]
     LifecycleActionInvalidLongForm {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The action verb (e.g. `"set_frontmatter"`, `"shell"`).
@@ -292,7 +292,7 @@ pub enum LifecycleError {
     )]
     LifecycleUnknownVerb {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The unrecognized verb.
@@ -312,7 +312,7 @@ pub enum LifecycleError {
     )]
     LifecycleObjectDataThroughInterpolationPositional {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The action verb.
@@ -327,7 +327,7 @@ pub enum LifecycleError {
     )]
     LifecycleSetPositionalRemoved {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the node that holds the `set` verb (e.g.
         /// `start[0]`, `start` for a root dictionary, or a task's
         /// `tasks[0].side_effect`).
@@ -344,7 +344,7 @@ pub enum LifecycleError {
     )]
     LifecycleSetNotMapping {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the node that holds the `set` verb (e.g.
         /// `start[0]`, `start` for a root dictionary, or a task's
         /// `tasks[0].side_effect`).
@@ -363,7 +363,7 @@ pub enum LifecycleError {
     )]
     LifecycleSetInvalidKey {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the node that holds the `set` verb.
         property: String,
         /// The deepest representable `set` path.
@@ -385,7 +385,7 @@ pub enum LifecycleError {
     )]
     LifecycleObjectDataThroughInterpolationParameter {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The action verb.
@@ -404,7 +404,7 @@ pub enum LifecycleError {
     )]
     LifecycleWithNotMapping {
         /// The file that authored the `with`.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the `with`'s owner: the action (e.g.
         /// `failure[0].retry`) or the task (`sequence[1]`; empty for the task
         /// an external `kind: task` file is).
@@ -425,7 +425,7 @@ pub enum LifecycleError {
     )]
     LifecycleWithWholeMapping {
         /// The file that authored the `with`.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the `with`'s owner (action or task).
         property: String,
         /// The `with`-rooted path below the action.
@@ -443,7 +443,7 @@ pub enum LifecycleError {
     )]
     LifecycleWithDynamicKey {
         /// The file that authored the `with`.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the `with`'s owner (action or task).
         property: String,
         /// The `with`-rooted path below the action. It gains a trailing
@@ -465,7 +465,7 @@ pub enum LifecycleError {
     )]
     LifecycleWithUnsupported {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the action (e.g. `failure[0].resume`).
         property: String,
         /// The action verb that received the overlay.
@@ -479,7 +479,7 @@ pub enum LifecycleError {
     )]
     LifecycleWrongArity {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The action verb.
@@ -501,7 +501,7 @@ pub enum LifecycleError {
     )]
     LifecycleExpressionFunctionKeyValueUnsupported {
         /// The prompt file whose frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The variadic expression-function verb.
@@ -516,7 +516,7 @@ pub enum LifecycleError {
     )]
     LifecycleActionPlacement {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The rejected action verb (e.g. `"skip"`, `"retry"`).
@@ -533,7 +533,7 @@ pub enum LifecycleError {
     )]
     LifecycleRenamedEvent {
         /// The prompt file whose frontmatter holds the key.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored Darkmatter spelling (e.g. `"composed"`).
         authored: String,
         /// The host's spelling of the same event (e.g. `"start"`).
@@ -548,7 +548,7 @@ pub enum LifecycleError {
     )]
     LifecycleMultipleLifecycleActions {
         /// The prompt file whose lifecycle frontmatter held the dictionary.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the dictionary (e.g. `start[0]`).
         property: String,
     },
@@ -561,7 +561,7 @@ pub enum LifecycleError {
     )]
     LifecycleActionOrder {
         /// The prompt file whose lifecycle frontmatter held the list.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the directive (e.g. `success[0].stop`).
         property: String,
     },
@@ -574,7 +574,7 @@ pub enum LifecycleError {
     )]
     LifecycleInvalidArgs {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the offending action or node (e.g. `start[1].shell`).
         property: String,
         /// The action verb (e.g. `"retry"`, `"proxy"`).
@@ -594,7 +594,7 @@ pub enum LifecycleError {
     )]
     LifecycleInvalidDuration {
         /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
+        source_path: Box<Path>,
         /// The authored path of the delay operand (e.g. `failure[0].resume.delay`).
         property: String,
         /// The lifecycle event holding the action, as authored.

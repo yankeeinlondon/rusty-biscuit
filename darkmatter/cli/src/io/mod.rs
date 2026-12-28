@@ -286,7 +286,7 @@ impl DocumentArgumentError {
     /// Only a no-match verdict has no underlying resolver error.
     pub(crate) fn into_schema_error(self) -> simplified_schema::SchemaError {
         match self.source {
-            Some(source) => simplified_schema::SchemaError::Unresolved { reference: self.argument, source, site: None },
+            Some(source) => simplified_schema::SchemaError::Unresolved { reference: self.argument, source: Box::new(source), site: None },
             None => simplified_schema::SchemaError::NoMatch { reference: self.argument, bare_name: false, site: None },
         }
     }

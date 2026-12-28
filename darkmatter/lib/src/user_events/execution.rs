@@ -587,42 +587,42 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         return;
     }
     let (code, property, file) = match error {
-        LifecycleInvalid { property, source_file, unknown_field, .. } => (if unknown_field.is_some() { "lifecycle/unknown" } else { "lifecycle/invalid-value" }, property.as_str(), Some(source_file.as_path())),
+        LifecycleInvalid { property, source_file, unknown_field, .. } => (if unknown_field.is_some() { "lifecycle/unknown" } else { "lifecycle/invalid-value" }, property.as_str(), Some(&**source_file)),
         LifecycleSayConflict(property) => ("lifecycle/conflict", property.as_str(), None),
         LifecycleUnknownEffect(property, _) => ("lifecycle/unknown", property.as_str(), None),
-        LifecycleNestedSpanInLiteral { property, source_path, .. } => ("expression/not-allowed", property.as_str(), Some(source_path.as_path())),
-        RemovedGrammar { path, source_path, .. } => ("lifecycle/removed", path.as_str(), Some(source_path.as_path())),
-        LifecycleStackInvalidShape { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(source_path.as_path())),
-        LifecycleWhenExpressionInvalid { property, source_path, .. } => ("expression/malformed", property.as_str(), Some(source_path.as_path())),
-        LifecycleActionInvalidShortForm { property, source_path, .. } => ("lifecycle/invalid-value", property.as_str(), Some(source_path.as_path())),
+        LifecycleNestedSpanInLiteral { property, source_path, .. } => ("expression/not-allowed", property.as_str(), Some(&**source_path)),
+        RemovedGrammar { path, source_path, .. } => ("lifecycle/removed", path.as_str(), Some(&**source_path)),
+        LifecycleStackInvalidShape { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(&**source_path)),
+        LifecycleWhenExpressionInvalid { property, source_path, .. } => ("expression/malformed", property.as_str(), Some(&**source_path)),
+        LifecycleActionInvalidShortForm { property, source_path, .. } => ("lifecycle/invalid-value", property.as_str(), Some(&**source_path)),
         LifecycleActionInvalidLongForm { property, source_path, source, .. } => {
             let code = match source {
                 Some(crate::lifecycle::error::ActionExprError::Parse(_) | crate::lifecycle::error::ActionExprError::SpanParse(_)) => "expression/malformed",
                 Some(crate::lifecycle::error::ActionExprError::ShellValue(_)) => "shell/malformed",
                 Some(crate::lifecycle::error::ActionExprError::Invalid(_)) | None => "lifecycle/invalid-type",
             };
-            (code, property.as_str(), Some(source_path.as_path()))
+            (code, property.as_str(), Some(&**source_path))
         },
-        LifecycleUnknownVerb { property, source_path, .. } => ("lifecycle/unknown", property.as_str(), Some(source_path.as_path())),
+        LifecycleUnknownVerb { property, source_path, .. } => ("lifecycle/unknown", property.as_str(), Some(&**source_path)),
         LifecycleObjectDataThroughInterpolationPositional { property, source_path, .. }
         | LifecycleObjectDataThroughInterpolationParameter { property, source_path, .. }
         | LifecycleSetNotMapping { property, source_path, .. }
-        | LifecycleWithNotMapping { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(source_path.as_path())),
+        | LifecycleWithNotMapping { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(&**source_path)),
         LifecycleSetPositionalRemoved { property, source_path, .. }
-        | LifecycleRenamedEvent { authored: property, source_path, .. } => ("lifecycle/removed", property.as_str(), Some(source_path.as_path())),
+        | LifecycleRenamedEvent { authored: property, source_path, .. } => ("lifecycle/removed", property.as_str(), Some(&**source_path)),
         LifecycleSetInvalidKey { property, source_path, .. }
         | LifecycleWithWholeMapping { property, source_path, .. }
-        | LifecycleWithDynamicKey { property, source_path, .. } => ("lifecycle/invalid-value", property.as_str(), Some(source_path.as_path())),
+        | LifecycleWithDynamicKey { property, source_path, .. } => ("lifecycle/invalid-value", property.as_str(), Some(&**source_path)),
         LifecycleWrongArity { property, source_path, .. }
-        | LifecycleInvalidArgs { property, source_path, .. } => ("expression/arguments/invalid-value", property.as_str(), Some(source_path.as_path())),
+        | LifecycleInvalidArgs { property, source_path, .. } => ("expression/arguments/invalid-value", property.as_str(), Some(&**source_path)),
         LifecycleActionPlacement { property, source_path, action, event }
-            if action == "shell" && event == "initialize" => ("lifecycle/not-allowed/shell", property.as_str(), Some(source_path.as_path())),
+            if action == "shell" && event == "initialize" => ("lifecycle/not-allowed/shell", property.as_str(), Some(&**source_path)),
         LifecycleWithUnsupported { property, source_path, .. }
         | LifecycleExpressionFunctionKeyValueUnsupported { property, source_path, .. }
         | LifecycleActionPlacement { property, source_path, .. }
-        | LifecycleActionOrder { property, source_path, .. } => ("lifecycle/not-allowed", property.as_str(), Some(source_path.as_path())),
-        LifecycleMultipleLifecycleActions { property, source_path, .. } => ("lifecycle/conflict", property.as_str(), Some(source_path.as_path())),
-        LifecycleInvalidDuration { property, source_path, .. } => ("lifecycle/invalid-value/duration", property.as_str(), Some(source_path.as_path())),
+        | LifecycleActionOrder { property, source_path, .. } => ("lifecycle/not-allowed", property.as_str(), Some(&**source_path)),
+        LifecycleMultipleLifecycleActions { property, source_path, .. } => ("lifecycle/conflict", property.as_str(), Some(&**source_path)),
+        LifecycleInvalidDuration { property, source_path, .. } => ("lifecycle/invalid-value/duration", property.as_str(), Some(&**source_path)),
         LifecycleCallRejected { .. } | Call(_) => unreachable!("rejected calls keep their classified record"),
     };
     if record.source.is_none() { record.source = file.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf()))); }

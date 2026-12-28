@@ -67,7 +67,7 @@ fn the_lifecycle_producer_sends_the_duration_facts_and_never_the_parser_sentence
     ];
     for (source, facts, says) in cases {
         let error = LifecycleError::LifecycleInvalidDuration {
-            source_path: PathBuf::from("doc.md"),
+            source_path: PathBuf::from("doc.md").into(),
             property: "failure[0].resume.delay".into(),
             event: "failure".into(),
             source: source.clone(),

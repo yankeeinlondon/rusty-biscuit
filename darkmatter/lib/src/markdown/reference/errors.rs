@@ -192,12 +192,12 @@ pub enum ReferenceError {
 
     /// A frontmatter section is neither a string nor a list of strings.
     /// Keep the section and supplier typed while preserving the parse-family display.
-    #[error("Failed to parse directive in {}{}: {}", .ctx.display.display(), crate::markdown::compose::transclusion::at_line(*.line), section_shape_message(key, supplier.as_ref()))]
+    #[error("Failed to parse directive in {}{}: {}", .ctx.display.display(), crate::markdown::compose::transclusion::at_line(*.line), section_shape_message(key, supplier.as_deref()))]
     SectionShape {
         key: &'static str,
         ctx: Box<SourceContext>,
         line: usize,
-        supplier: Option<crate::markdown::compose::Supplier>,
+        supplier: Option<Box<crate::markdown::compose::Supplier>>,
     },
 
     /// Reference requires source context that is not available.
@@ -313,7 +313,7 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
             ReferenceError::SectionShape { key, ctx, line, supplier } => {
                 let legacy = ReferenceError::ParseDirective {
                     ctx: ctx.clone(), line: *line,
-                    message: section_shape_message(key, supplier.as_ref()),
+                    message: section_shape_message(key, supplier.as_deref()),
                     failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(
                         crate::markdown::compose::directive_failure::DirectiveRule::InvalidShape),
                     directive_text: super::directive_text_at_line(&ctx.content, *line).into(),
