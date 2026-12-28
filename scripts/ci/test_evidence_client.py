@@ -330,13 +330,19 @@ class ActivationTests(FakeBinary):
                 self.assert_fallback(self.activation(authority="r2", pin="pin.json"), authority="r2")
 
     def test_an_invalid_decision_stays_legacy_only_where_the_rule_reads_no_runtime(self) -> None:
-        # `notes`, `paused`, and `r2` with no pin are answered before the rule
-        # reads the runtime, so the binary's failure cannot change them.
-        for authority in ("notes", "paused", "r2"):
+        # `notes` and `paused` are answered before the rule reads the runtime, so
+        # the binary's failure cannot change them.
+        for authority in ("notes", "paused"):
             for name, answer in self.MALFORMED.items():
                 with self.subTest(authority=authority, case=name):
                     self.answer(answer)
                     self.assert_fallback(self.activation(authority=authority), authority=authority, legacy=True)
+
+    def test_an_invalid_decision_on_the_bucket_is_refused_without_a_pin_too(self) -> None:
+        for name, answer in self.MALFORMED.items():
+            with self.subTest(case=name):
+                self.answer(answer)
+                self.assert_fallback(self.activation(authority="r2"), authority="r2")
 
     def test_an_older_client_or_a_missing_binary_refuses_unless_the_rule_reads_no_runtime(self) -> None:
         self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'")
@@ -414,10 +420,9 @@ class ScopeActivationTests(FakeBinary):
         self.answer('{"state": "legacy"}')
         self.expect(self.project("r2", pin=True), "refused", "client-unavailable", credit="false")
 
-    def test_a_client_that_cannot_decide_without_a_main_pin_stays_legacy(self) -> None:
-        # With no pin the rule answers `legacy` before it reads the runtime.
+    def test_a_client_that_cannot_decide_without_a_main_pin_is_refused(self) -> None:
         self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'")
-        self.expect(self.project("r2"), "legacy", "client-unavailable")
+        self.expect(self.project("r2"), "refused", "client-unavailable", credit="false")
 
     def test_a_rollback_to_paused_stays_legacy_without_a_client(self) -> None:
         self.answer(json.dumps(ACTIVE))

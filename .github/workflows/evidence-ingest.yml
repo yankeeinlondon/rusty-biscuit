@@ -157,6 +157,8 @@ jobs:
           persist-credentials: false
       - name: Set up the evidence client
         uses: ./.github/actions/setup-evidence-client
+        with:
+          share: "true"
       # The validator imports same-repository pull-request runs and `main`'s
       # push, schedule, and dispatch runs; any other run (a fork's, or a push
       # to another branch) is refused with exit 1, which is expected here.

@@ -239,11 +239,10 @@ fn activated() -> Fake {
 }
 
 #[rstest]
-#[case::paused("paused")]
-#[case::r2("r2")]
-fn legacy_writes_are_the_default_and_stage_version_1_records(#[case] authority: &str) {
-    let fake = under(authority);
-    assert_eq!(fake.pin, PinReading::Absent);
+#[case::paused(under("paused"))]
+#[case::r2_with_an_unread_pin(under("r2"))]
+fn legacy_writes_are_the_default_and_stage_version_1_records(#[case] mut fake: Fake) {
+    fake.pin = PinReading::Unread;
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     let records = staged_records(&fake);
@@ -254,9 +253,11 @@ fn legacy_writes_are_the_default_and_stage_version_1_records(#[case] authority: 
     }
 }
 
-#[test]
-fn attempt_proof_writes_stage_version_2_records() {
-    let (outcome, fake) = push(activated(), "strict", None, &feature(HEAD));
+#[rstest]
+#[case::a_capable_pin(activated())]
+#[case::no_pin(under("r2"))]
+fn attempt_proof_writes_stage_version_2_records(#[case] fake: Fake) {
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     let records = staged_records(&fake);
     assert!(!records.is_empty(), "{:#?}", outcome.diagnostics);
@@ -327,6 +328,7 @@ fn the_hook_records_the_build_settings_its_gates_observed(#[case] build_env: &'s
 fn a_withheld_build_withholds_only_the_attempt_proof_generation() {
     let withheld = r#"{"CARGO_PROFILE_TEST_OPT_LEVEL":"3"}"#;
     let mut legacy = under("r2");
+    legacy.pin = PinReading::Unread;
     legacy.gates = Gates { build_env: withheld, ..Gates::default() };
     let (outcome, legacy) = push(legacy, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);

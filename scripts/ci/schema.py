@@ -279,6 +279,7 @@ ANCHOR_REASONS = (
     "no-qualifying-ancestor",
     "certified-ancestor",
     "legacy-wsl2-ancestor",
+    "open-work",
 )
 
 #: The `(mode, source.kind)` each reason implies.
@@ -290,6 +291,7 @@ ANCHOR_REASON_SHAPES: dict[str, tuple[str, str]] = {
     "no-qualifying-ancestor": ("full", "none"),
     "certified-ancestor": ("incremental", "nightly-certified"),
     "legacy-wsl2-ancestor": ("incremental", "nightly-legacy"),
+    "open-work": ("incremental", "none"),
 }
 
 #: The scope receipt: what the planner selected for one exact `{base, head,
@@ -2260,9 +2262,15 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
             for name in document["reverse_dependencies"]
             if isinstance(name, str) and name in packages
         ]
+    anchors = document.get("coverage_anchors")
+    # Open work joins several lists: a package one of them changed can be a
+    # dependent another compiles.
+    joined = isinstance(anchors, list) and any(
+        isinstance(row, dict) and row.get("reason") == "open-work" for row in anchors
+    )
     for name, entry in packages.items():
         seam = entry.get("dependent_seam")
-        if isinstance(seam, dict) and isinstance(seam.get("dependents"), list):
+        if not joined and isinstance(seam, dict) and isinstance(seam.get("dependents"), list):
             # The same rule for the compiled seam: a dependent is compiled
             # inside the changed package's cell BECAUSE it is not selected.
             problems += [

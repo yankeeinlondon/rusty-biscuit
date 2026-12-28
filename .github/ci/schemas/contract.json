@@ -435,7 +435,8 @@
       "policy-uncertified",
       "no-qualifying-ancestor",
       "certified-ancestor",
-      "legacy-wsl2-ancestor"
+      "legacy-wsl2-ancestor",
+      "open-work"
     ],
     "anchor_source_kinds": [
       "nightly-certified",

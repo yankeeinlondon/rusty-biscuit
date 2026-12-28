@@ -22,7 +22,7 @@ DEFAULT, REPORTING = schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.REPORTING_PLAN_
 
 def decision(state: str) -> dict:
     active = state == "active"
-    return {"state": state, "reason": {"active": "enabled", "refused": "runtime-not-capable"}.get(state, "pin-absent"),
+    return {"state": state, "reason": {"active": "enabled", "refused": "runtime-not-capable"}.get(state, "pin-unread"),
             "detail": "fixture", "authority": "r2", "plan_generation": REPORTING if active else DEFAULT,
             "proof_writes": "attempt-proof" if active else "legacy", "envelope_version": 2 if active else 1,
             "credit": state != "refused", "writes": state != "refused"}

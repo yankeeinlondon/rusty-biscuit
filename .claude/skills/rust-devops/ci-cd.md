@@ -24,17 +24,22 @@ CI request`) admits one head, re-reading `main`'s tip when a queued run
 starts and uploading `ci-admission-<attempt>` before the full checkout, and
 `promote` and `scope` check out what it admitted. The evidence authority
 (`scripts/ci/evidence_client.py authority`: `notes`, `paused`, `r2`) is read
-once in `validation`. Under `r2` the order is promote (`evidence-client
-promote`; a push and a re-check alike first run `hosted ingest --recent 20`),
-anchors read (`evidence-client anchors read --event push`), plan, fan-out; certification and
-release run afterwards in `evidence-ingest.yml`, because a certification needs
-the run's own evidence in the bucket: its `ingest` writes a pull-request run to
+once in `validation`. Under `r2` **GitHub selects nothing**: `promote` runs `hosted
+ingest --recent 20`, the inbox, and `evidence-client open-work advance`; `scope`'s
+"Choose the tests to start" step then runs `scripts/ci/start-list.sh`: the head
+commit's stored list for a pull request (`plan fetch`, `ci-planner start --list`,
+`verify`, `apply`), or every landed list's open entries for a push or re-check
+(`open-work read`, `ci-planner start --open-work`). A missing list fails the run
+and starts nothing; `just store-list` stores one. Rules:
+[what main still owes](../../../evidence-client/docs/open-work.md). Never add a
+fallback that tests every package: `mode: full` is the only way to ask for it.
+Release runs afterwards in `evidence-ingest.yml`: its `ingest` writes a pull-request run to
 `prs/<n>/` and a `main` push or dispatch run (or a historical schedule run)
 to `main/` (head
 verified as `main`'s history; the checkout has `fetch-depth: 0`). Under `notes` the frozen path is
 reduced to the per-cell note verifier and `publish-observations`; a scoped
-request plans every push environment in full (`policy-uncertified`). Under `paused` nothing is reused
-or published and a post-merge run plans in full. The writer credential is reached
+request plans every push environment in full (`policy-uncertified`). Under `paused` nothing
+starts except `mode: full`. The writer credential is reached
 only through the `evidence-operator` GitHub Environment (default branch only);
 `docs/cicd/evidence-ingestion.md` is the record. Protected cutover admission
 and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
@@ -44,14 +49,13 @@ and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
 **Cadence and recovery.** `ci.yml` has no schedule trigger; the former nightly
 is retired, and its durations say nothing about a scoped post-merge run. A
 scoped request (a push, or a main dispatch in the default `mode: recheck`)
-plans every environment but macOS from current evidence. Under `notes` alone, a
+starts what is open on every environment but macOS. Under `notes` alone, a
 push omits Linux when `reuse_validation.py check` finds its pull request's
 successful run on the same tree and base and the previous merge's run finished
 (`--proven-event pull_request` beside `--full-recovery-anchors`), even when
 that run was narrowed. A run receipt (`ci-validation-v2-…`,
-`docs/topics/ci-cd.md`) or planner that refuses means Linux in full. A scoped request carries coverage forward from each environment's R2
-anchor, keeps a same-input qualifying failure as a `known-failure` cell
-instead of executing it again, and ends with the advisory `post-merge-record`
+`docs/topics/ci-cd.md`) or planner that refuses means Linux in full. Under `r2` a
+failed entry stays open and runs again. A scoped request ends with the advisory `post-merge-record`
 (`ci-post-merge-record-<attempt>`), outside `ci-gate`. `mode: full` validates
 any ref's full workspace on every environment with no reuse. Windows and
 WSL2 failures after merge are fixed forward: read the push run on `main` and
@@ -60,18 +64,15 @@ its post-merge record. User-facing walk-through:
 
 - Recover with a scoped re-check at main's tip, `gh workflow run ci.yml
   --ref main -f mode=recheck`. A pending request the queue replaced needs no
-  re-dispatch: the next push or re-check plans its changes.
+  re-dispatch: the next push or re-check starts its open entries.
 - `ci-infra-retry.yml` reruns a scoped request's original admission job (so
   everything after it) only while the admitted head is still main's tip; a
   stale head dispatches nothing. Pull requests and full dispatches keep the
   failed-jobs rerun.
 - `evidence-ingest.yml`'s protected `certify` job (`evidence-client anchors
-  certify --run-id ID --attempt N`) evaluates each environment on its own,
-  from the attempt's observed cells and durable evidence, never from
-  `ci-gate`. A Windows failure does not hold back WSL2 or the reverse; a
-  failed shared Linux archive build blocks the environment consuming it
-  (WSL2); a cancelled attempt advances nothing; the notes path certifies
-  nothing. Release is called only for a validated scoped request
+  certify --run-id ID --attempt N`) validates the attempt, never from
+  `ci-gate`. A plan of open work (reason `open-work`) certifies no
+  environment. Release is called only for a validated scoped request
   (`scoped_request=true`).
 - For a scoped `main` run, `ingest` also stores the attempt's run records
   (`hosted ingest --source-receipt-out`, gated on the pin advertising
@@ -124,8 +125,8 @@ deliberately narrow:
   by `scripts/ci/ci_planner_pin.py`; validated by the action's `install.py`).
   The pin does **not exist yet**: it can only be generated from the first
   published planner release. Until `main` has the file, scope builds the
-  planner from its own checkout with a warning, and promote and release
-  publication fail at the setup step with `invalid pin … does not exist`. Once
+  planner from its own checkout with a warning, and release
+  publication fails at the setup step with `invalid pin … does not exist`. Once
   the file exists there is no build: a broken pin fails scope. A pin-only
   change selects `repo-deps`, the `.github/ci/`
   suite owner (`SUITE_OWNER_PREFIXES` in `ci-planner/lib/src/tables.rs`), so
@@ -173,13 +174,8 @@ deliberately narrow:
   available, so macOS is proved only by the pull request's local evidence). A main `workflow_dispatch` defaults to
   `recheck` and shares the non-cancelling `ci-post-merge` queue with pushes.
   Admission reads main's tip when the job starts. An explicit `full`
-  dispatch plans the selected revision in full. Under R2, protected
-  preplanning ingests the inbox and promotes durable evidence. The canonical
-  plan (version 14, or 15 when active) reads independent anchors and carries
-  an unresolved verified failure as an omitted `known-failure` cell that
-  still fails its audit; `ci-planner apply --blocking-evidence` records the typed
-  failure or conflict (`blocking_evidence`) on the cell it governs.
-  Missing or unusable anchors widen scope. Historical scheduled jobs can
+  dispatch plans the selected revision in full. Under R2, a push or re-check
+  starts the open entries of the lists that landed. Historical scheduled jobs can
   explain their audit context and grant no durable coverage. The bootstrap
   still verifies the exact successful push run as well as notes at its SHA.
   See `docs/cicd/evidence-ingestion.md` and `docs/cicd/schema-versions.md`.
@@ -661,13 +657,9 @@ Keep two claims distinct:
 When changing the current evidence implementation, preserve these agreed
 semantics:
 
-- A published selection for the exact planning context is reusable; a
-  missing, invalid, stale, or conflicting candidate makes CI calculate scope
-  itself. The hook plans in process and, after a successful review and
-  before any gate, submits the pristine selection as a selection-only inbox
-  submission (withheld when the context is unpublishable, the authority is
-  not `r2`, the activation does not write, or a checkout planned in place
-  changed while it was planned). `ci-planner context`/`resolve` plan a
+- A commit has one stored list (`rb/plans/commits/<commit>.json`), and CI
+  reads it. The hook plans in process and stores the list before any gate; a
+  push whose list cannot be stored is refused. `ci-planner context`/`resolve` plan a
   checkout that is not the clean committed tree of `--head` as a
   `worktree-preview` (no key, no reuse, no claim; `adapter::checkout_departure`,
   rechecked before the claim by `adapter::recheck_checkout`); untracked
@@ -768,8 +760,8 @@ its generation and credit, as the hook does.
 `activation`) instead, which carries the same authority plus the plan
 generation, the rig's `--proof-writes`, and the credit and writes refusals.
 The launcher's `client-unavailable` fallback is `legacy` only where
-`activation::decide` answers before reading the runtime (`notes`, `paused`,
-`r2` with no pin named); otherwise it is `refused`. Never widen it: an
+`activation::decide` answers before reading the runtime (`notes` and
+`paused`); otherwise it is `refused`. Never widen it: an
 adapter that cannot hear the decision must not grant more than the decision
 could. Release admission refuses on a `refused` or unreadable decision.
 

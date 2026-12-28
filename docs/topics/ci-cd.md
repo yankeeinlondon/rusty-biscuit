@@ -664,9 +664,26 @@ them rather than skipping.
 ### Layer 2 — Dependency-scoped CI
 
 CI runs on pull requests, pushes to `main`, and manual dispatch. Pull
-requests prove Linux and macOS. A push to `main` or a main re-check plans
-all four environments and reuses qualifying evidence. The `ci:all-os` label
-also selects all four environments for a pull request on its next push.
+requests prove Linux and macOS. A push to `main` or a main re-check proves
+Linux, Windows, and WSL2. The `ci:all-os` label selects all four environments
+for a pull request on its next push.
+
+What a run tests comes from the
+[list the pushing machine stored](#one-list-of-tests-per-commit) for each
+commit; GitHub selects nothing itself. The scope job's **Choose the tests to
+start** step reads it:
+
+| Run | What it starts | Without a list |
+|---|---|---|
+| Pull request | the list's Linux and macOS entries, less those with a stored pass | fails at once, naming `just store-list` |
+| Push to `main`, or a re-check | every Linux, Windows, and WSL2 entry of the lists that landed and is [still open](../../evidence-client/docs/open-work.md) | fails at once, naming the merge |
+| `mode: full` | the whole workspace on all four systems | needs none |
+
+This holds once the [evidence authority](#the-evidence-authority) is `r2`. Until
+that switch the authority is `notes`, and the scope job selects from the
+checkout as the hook does. While it is `paused`, or cannot be read, only
+`mode: full` starts anything.
+
 There is no scheduled `ci.yml` run: the push that lands a merge, or a
 re-check you dispatch, is what proves native Windows and WSL2 after merge.
 
@@ -681,47 +698,33 @@ each environment.
 - **Queue.** Both share the `ci-post-merge` concurrency group, which
   never cancels. GitHub keeps one running request and at most one pending
   request; a newer request replaces the pending one. A replaced request
-  never runs and is never a pass. Its changes are not lost: they lie
-  between each environment's last certified commit and `main`'s tip, so
-  the request that replaced it plans them.
+  never runs and is never a pass. Its changes are not lost: their entries
+  are still open, so the request that replaced it starts them.
 - **Admission.** The first job, `validation` (**Admit CI request**),
   reads `main`'s tip when the run starts, pins it as the tested head, and
   uploads it as `ci-admission-<attempt>` (`admission.json`, kind
   `ci_admission` version 1) before anything else is read. If `main` moved
   while the request waited, the run says so and tests the newer head.
-- **Planning.** There is no single base. Each environment is planned from
-  its own **coverage anchor** (the last commit protected ingestion
-  certified for it) to the admitted head, using the evidence that exists
-  now. Cells with qualifying passing evidence are reused; the rest run.
-  While results are stored in Git notes, a push can also leave Linux out
-  (see [when a merge skips Linux](#when-a-merge-skips-linux)).
-- **Known failures.** A cell whose newest qualifying evidence for the
-  same inputs is a failure stays in the plan as a `known-failure` cell. It
-  is not executed again, it rolls up as `FAIL` in its area's audit, and
-  its environment cannot be certified until the failure is fixed. Other
-  unproved cells still run.
+- **What starts.** The entries [still open](../../evidence-client/docs/open-work.md)
+  on each system: those of this merge, and any an earlier run left behind.
+  A failed entry is open, so the next merge runs it again even when it does
+  not touch that package. While results are stored in Git notes, every
+  environment is planned in full instead, and a push can leave Linux out (see
+  [when a merge skips Linux](#when-a-merge-skips-linux)).
 - **Record.** The advisory `post-merge-record` job (**Record post-merge
   observations (advisory)**) runs after everything else, even when the run
   failed, and uploads `ci-post-merge-record-<attempt>`: what was planned,
   what each cell observed, and when its Windows and WSL2 work started. It is outside
   `ci-gate` and never changes a verdict.
-- **Certification.** After the run, protected ingestion certifies each
-  environment on its own (see [certify each
-  environment](#certify-each-environment)).
-
-The committed evidence authority decides where the anchors and reusable
-evidence come from:
+The committed evidence authority decides where all of this is read:
 
 | Authority | Planning and publication |
 |---|---|
 | `notes` | No anchor is certified, so every environment is planned in full (`policy-uncertified`). Git-note evidence is still verified per cell and reused, and `publish-observations` publishes the run's own observations to the notes refs. |
-| `paused` | Every environment is planned in full (`policy-uncertified`). Nothing is reused or published, and every artifact is retained for recovery. |
-| `r2` | `promote` ingests recent runs' artifacts (`hosted ingest --recent 20`) and eligible inbox submissions, and promotes merged pull requests' proof; `scope` then reads each environment's anchor (`evidence-client anchors read --event push`). A failed read plans every environment in full (`api-failure`). |
+| `paused` | Nothing starts and the scope job fails, except for `mode: full`. Every artifact is retained for recovery. |
+| `r2` | `promote` ingests recent runs' artifacts (`hosted ingest --recent 20`) and eligible inbox submissions, then runs `evidence-client open-work advance`, which promotes the landed pull requests' proof and moves each system past what is finished; `scope` starts what is left. A failed read starts nothing: re-run the workflow. |
 
-A plan with a missing or invalid anchor selects full gated scope for that
-environment. A newer qualifying failure reopens an inherited cell.
-Ambiguous or missing proof executes. The GitHub gate still folds the
-blocking job results.
+The GitHub gate folds the blocking job results.
 
 ```mermaid
 flowchart TD
@@ -732,18 +735,17 @@ flowchart TD
         Pending[one pending request]
     end
     Newer[a newer request] -. replaces .-> Pending
-    Pending -. "replaced: never runs, never a pass" .-> Gone[covered by the next request]
+    Pending -. "replaced: never runs, never a pass" .-> Gone[its entries stay open]
     Queue --> Admit["Admit CI request:<br/>pin main's tip, upload ci-admission-N"]
-    Admit --> Promote[promote: recover and promote evidence]
-    Promote --> Plan["scope: plan each environment<br/>from its anchor plus current evidence"]
-    Plan --> Fan["build and area-ci:<br/>execute unproved cells;<br/>known failures stay visible"]
+    Admit --> Promote["promote: recover and promote results,<br/>move past what is finished"]
+    Promote --> Plan["scope: read the landed lists,<br/>start their open entries"]
+    Plan --> Fan["build and area-ci"]
     Fan --> Gate[ci-gate]
     Fan --> Record["post-merge-record (advisory):<br/>ci-post-merge-record-N"]
     Gate --> Ingest[evidence-ingest: ingest the run]
     Record --> Ingest
-    Ingest --> Certify["certify: each environment<br/>independently"]
-    Certify --> Anchors[(per-environment anchors)]
-    Anchors -. next request plans from .-> Plan
+    Ingest --> Results[(results in Cloudflare R2)]
+    Results -. "the next request reads" .-> Promote
 ```
 
 #### When a merge skips Linux
@@ -808,7 +810,7 @@ superseded or lost and no push is coming, or when you need to validate a
 revision in full. The workflow's one choice input is `mode`:
 
 ```sh
-# Scoped re-check of main's tip: plans from the anchors, reuses evidence
+# Scoped re-check of main's tip: starts what is still open
 gh workflow run ci.yml --ref main -f mode=recheck
 
 # Full workspace on every environment, no reuse, at any ref
@@ -865,13 +867,14 @@ governed gaps separate, and exits non-zero while any work remains. See
 Two things can leave a merged commit without its post-merge proof: the
 request was replaced while pending, or its run ended without finishing.
 Neither is ever read as a pass, and neither needs bookkeeping to recover,
-because the next scoped request plans from the anchors, not from a diff.
+because the next scoped request works out what is open, not what a diff holds.
 
 | What happened | What CI does | What you do |
 |---|---|---|
-| A pending request was replaced by a newer one | The newer request plans the replaced one's changes | nothing |
+| A pending request was replaced by a newer one | The newer request starts the replaced one's open entries | nothing |
+| A merge has no list of tests | The run fails and starts nothing | [store the list](../../evidence-client/docs/open-work.md#when-a-list-is-missing), then re-run |
 | A hosted runner was lost on attempt 1 | `ci-infra-retry.yml` retries once (below) | nothing, unless the retry declined |
-| A cell failed, or the run was cancelled | The environment keeps its old anchor; finished cells keep their proof | fix forward, or dispatch a re-check |
+| A cell failed, or the run was cancelled | Its entry stays open; finished cells keep their proof | fix forward, or dispatch a re-check |
 | Nothing retried and no push is coming | nothing | `gh workflow run ci.yml --ref main -f mode=recheck` |
 
 `ci-infra-retry.yml` runs after every completed `Continuous integration`
@@ -892,6 +895,10 @@ once. How it retries depends on the request:
   or an admission that cannot be verified) is not retried.
 
 #### Certify each environment
+
+> A run that starts [open work](../../evidence-client/docs/open-work.md) certifies
+> nothing: its plan describes only what was owed. What follows matters for older
+> plans, and for the release step, which certification still calls.
 
 A run's `ci-gate` conclusion is never proof that an environment is
 covered. After each `ci.yml` run on `main`, the protected
@@ -926,6 +933,9 @@ Preview, reconcile, resume, recovery, and rollout are in
 [Windows and WSL2 failure reports](../cicd/os-failure-reports.md).
 
 #### How the planner uses an anchor
+
+No `ci.yml` run plans from an anchor anymore; a plan given one with
+`ci-planner select --anchors` behaves as follows.
 
 Each environment's `coverage_anchors` entry names its comparison commit and
 why that commit was selected. It carries the coverage contract for each
@@ -981,18 +991,16 @@ flowchart TD
     D -->|legacy| L2[plan 14, legacy capture]
     D -->|active| G[plan 15, attempt-proof capture, advisory written]
     D -->|refused| R[plan 14, no evidence credited, nothing new written]
-    D -->|command missing or failed, main pins a client| R2["refused (client-unavailable)"]
-    D -->|command missing or failed, main pins nothing| L3["legacy (client-unavailable)"]
+    D -->|command missing or failed| R2["refused (client-unavailable)"]
 ```
 
 Off `r2` the scope job installs no client, and the decision is `legacy` for
 those authorities whatever the pin says, so the step states it without one.
 When the client cannot answer (it is too old to have the command, fails, or
-prints anything but a valid decision), the launcher decides only what the
-rule decides without a client: `legacy` when main commits no pin, and
-otherwise `refused` with the reason `client-unavailable`, because whether
-main's pin enabled the attempt-proof generations is then unknown. The work
-still runs; it earns no credit and records nothing.
+prints anything but a valid decision), the decision under `r2` is `refused`
+with the reason `client-unavailable`. The work still runs; it earns no credit
+and records nothing. While main commits no pin, the client is built from the
+checkout and decides from what it supports itself.
 
 The step publishes these scope job outputs:
 
@@ -1013,10 +1021,9 @@ The scope summary shows the decision in one row, for example:
 
 What each decision changes in the scope job:
 
-- **A published selection of another generation is a miss.** The hook may
-  have planned under a different decision, and the plan generation is part
-  of the planning context, so `ci-planner resolve` finds no candidate for
-  generation `N` and calculates the scope afresh.
+- **A stored list keeps the generation it was stored with.** The decision
+  sets the generation only where the scope job selects for itself
+  (`mode: full`, and under `notes`).
 - **Credit refused.** No verifier runs. The summary's evidence-processing row
   and a warning read `evidence credit refused: <reason>`, and nothing is
   reused, the same path a failed verifier takes. If the activation step
@@ -1047,11 +1054,12 @@ written, the scope output `advisory_unavailable` says why:
 
 | Code | Meaning |
 |---|---|
-| `authority-notes`, `authority-paused` | the authority is not `r2` |
+| `authority-notes`, `authority-paused` | the authority is not `r2` (`paused` only on a `mode: full` run) |
 | `full-run` | a manual `full` run verifies no evidence |
 | `credit-refused` | the activation decision refused credit, so no verifier ran |
 | `plan-generation-14` (or `12`) | the plan states no reporting requirements |
 | `verifier-failed` | the verifier exited non-zero |
+| `open-work` | a push or re-check: what is closed was decided while the open entries were read, so no verifier ran |
 | `advisory-unwritten` | the verifier succeeded but could not write the advisory |
 
 **The same decision outside the scope job.** Every other caller that plans or
@@ -1060,7 +1068,7 @@ follows the answer the same way:
 
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
-| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 15` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
+| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it runs before the scope job) | recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
 | `just test-evidence` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
 | `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
@@ -1706,13 +1714,10 @@ are applied, can be published and reused by another caller for exactly the same 
   repository, integration ref, base, head, tree, the full change inventory, event and overrides,
   any proof that removed environments, the planner and policy identity, the effective approvals,
   and the plan and build-key versions.
-- A pull request's scope job looks one up under the `r2` authority. A hit skips package discovery
-  and the toolchain install. Current evidence is still verified for every selected cell, so
-  evidence can restore a cell that an earlier run reused. Pushes and re-checks always calculate
-  afresh, because their inherited coverage depends on current evidence.
-- Only protected ingestion writes selections and lookup records. The hook sends its committed
-  selection as a selection-only `evidence/inbox/{id}` submission, and a push run on `main` hands
-  its selection to ingestion as an artifact. Two publishers that disagree leave the first record in
+- `ci.yml` looks none up. It reads the [list of the commit](#one-list-of-tests-per-commit), which
+  is found by commit ID alone, and shares no selection of its own.
+- Only protected ingestion writes selections and lookup records, from a selection-only
+  `evidence/inbox/{id}` submission or an older run's artifact. Two publishers that disagree leave the first record in
   place and an immutable conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`,
   which disables reuse for that context.
 - A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes work.
@@ -1723,8 +1728,8 @@ are applied, can be published and reused by another caller for exactly the same 
 ```mermaid
 flowchart TD
     Request[Request and complete planning context] --> Lookup{Valid published selection?}
-    Lookup -->|yes, pull request| Load[Load the stored selection]
-    Lookup -->|no, unavailable, or post-merge| Select[Calculate the selection]
+    Lookup -->|yes| Load[Load the stored selection]
+    Lookup -->|no, or unavailable| Select[Calculate the selection]
     Load --> Verify[Verify current evidence for every selected cell]
     Select --> Verify
     Verify --> Apply[Apply verified decisions, then local bans on a host]

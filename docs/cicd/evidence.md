@@ -191,7 +191,7 @@ will do:
 
 ```bash
 python3 scripts/ci/evidence_client.py activation
-# {"authority":"r2","credit":true,...,"plan_generation":14,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+# {"authority":"r2","credit":true,...,"plan_generation":15,"proof_writes":"attempt-proof","reason":"pin-absent","state":"active","writes":true}
 ```
 
 The decision is made from two things read at the same canonical `main`
@@ -203,7 +203,8 @@ advertises:
 flowchart TD
     A{"Authority on main"} -->|notes or paused| L[legacy]
     A -->|r2| P{"Pin on main"}
-    P -->|absent, or not read| L
+    P -->|absent| C
+    P -->|not read| L
     P -->|unreadable or malformed| R[refused]
     P -->|advertises fewer than the required generations| L
     P -->|advertises all of them| C{"This client advertises them?"}
@@ -214,10 +215,9 @@ flowchart TD
 When the client cannot answer at all (it is too old to have the command, it
 fails, or it prints anything but a valid decision), the launcher
 (`scripts/ci/evidence_client.py`) decides only what this rule decides
-without a client: `legacy` for `notes` and `paused`, and for `r2` when the
-caller names no pin; otherwise `refused` with the reason
-`client-unavailable`. Whether main's pin enabled the new generations is then
-unknown, so the work runs, earns no credit, and records nothing.
+without a client: `legacy` for `notes` and `paused`; otherwise `refused` with
+the reason `client-unavailable`, so the work runs, earns no credit, and records
+nothing.
 
 | State | Pre-push hook, `just cross-check`, `just ci-seed`, `just test-evidence`, hosted CI |
 | --- | --- |
@@ -225,8 +225,10 @@ unknown, so the work runs, earns no credit, and records nothing.
 | `active` | `--plan-generation 15` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
 | `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The hook refuses a push to this repository; elsewhere the gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
-Only canonical main's pin can select `active`: building a branch whose client
-advertises the new generations changes nothing until main's pin does. Passing
+Once main commits a pin, only that pin can select `active`: building a branch
+whose client advertises the new generations changes nothing until main's pin
+does. While main commits none, each client is built from its checkout and
+decides from what it advertises itself. Passing
 tests prove the decision and the capture path against fixture pins and fake
 stores; they say nothing about what is deployed. Whether the new generations
 are live is decided only by what `main` commits, so read it with the two
@@ -517,14 +519,13 @@ on it, and nothing else changes:
   report's **Evidence coverage (advisory)** section shows the inbox as
   unavailable beside the typed outcomes, failures included.
 - **The bucket cannot be reached.** `evidence-client verify` exits `7`; the
-  scope job warns that the plan runs unmodified and no cell is reused, writes
+  scope job of a pull request warns and starts every entry of the list, writes
   no advisory, and the report's evidence section says it is unavailable with
   `verifier-failed`.
-- **The coverage anchors cannot be read.** On a push to `main` or a main
-  re-check, a failed `evidence-client anchors read` plans every environment
-  in full with the reason `api-failure`; the per-cell verifier still credits
-  whatever qualifies. The environments' anchors are unchanged, so the next
-  request plans from them again.
+- **A list, or what `main` still owes, cannot be read.** The run starts no test
+  and fails with the reason. Re-run it when the bucket answers: nothing is lost,
+  because [open work](../../evidence-client/docs/open-work.md) is worked out
+  again each time.
 
 In the first two cases every planned cell runs on a hosted runner. The advisory is
 reporting only: `ci-reporting` is not in `ci-gate`'s needs, so an outage

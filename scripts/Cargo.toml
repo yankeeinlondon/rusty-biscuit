@@ -232,6 +232,7 @@ companion-suites = [
     "test_seed.py",
     "test_setup_ci_planner.py",
     "test_setup_evidence_client.py",
+    "test_start_list.py",
     "test_storage_sample.py",
     # `scripts/sweep.sh` and its fixture runner: a maintenance registration
     # (`ci-planner/lib/src/maintenance/sweep.rs`), so a change to either

@@ -9,10 +9,9 @@ the full gated workspace at the selected revision.
 ## Follow a merge through CI
 
 A push to `main` and a main re-check are **scoped requests**: each tests
-`main` as it is when the run starts, and owes whatever coverage each
-environment still lacks at that commit. This is what one attempt of a
-scoped request does, from the queue to each environment's anchor (`N` is
-the attempt number):
+`main` as it is when the run starts, and starts whatever is still
+[open](../../evidence-client/docs/open-work.md) there. This is what one attempt
+of a scoped request does (`N` is the attempt number):
 
 ```mermaid
 flowchart TD
@@ -22,9 +21,8 @@ flowchart TD
     Admit --> Snapshot
     subgraph Snapshot["Evidence snapshot"]
         Recover["Recover recent runs' artifacts"] --> Inbox["Ingest landed inbox submissions"]
-        Inbox --> Promote["Promote merged pull requests' evidence"]
-        Promote --> Anchors["Read each environment's anchor"]
-        Anchors --> Verify["Verifier: reusable passes,<br/>known failures, inherited-cell probe"]
+        Inbox --> Promote["Promote landed pull requests' results,<br/>move past what is finished"]
+        Promote --> Open["Read the landed lists:<br/>which entries are open?"]
     end
     Snapshot --> Plan["One resolved plan:<br/>ci-resolved-plan-N"]
     Plan --> Fan["Fan-out: builds and area cells"]
@@ -32,11 +30,7 @@ flowchart TD
     Fan --> Slices["Area slices: ci-results-AREA-N<br/>with coverage-proof.json"]
     Slices --> Record["post-merge-record, advisory:<br/>ci-post-merge-record-N"]
     Slices --> Ingest["evidence-ingest: ingest the attempt"]
-    Ingest --> Certify["certify: validate the attempt,<br/>then judge each environment alone"]
-    Certify --> Linux[("ubuntu-latest anchor")]
-    Certify --> Mac[("macos-latest anchor")]
-    Certify --> Win[("windows-latest anchor")]
-    Certify --> Wsl[("wsl2-ubuntu anchor")]
+    Ingest --> Certify["certify: validate the attempt"]
     Certify -- "scoped_request=true" --> Release["release-publication.yml"]
 ```
 
@@ -53,19 +47,14 @@ flowchart TD
   the newest completed runs' artifacts that ingestion has not recorded,
   through the same validator `evidence-ingest.yml` uses, so the proof of a
   replaced or interrupted request is reused rather than run again. It then
-  ingests landed inbox submissions and promotes merged pull requests'
-  evidence into `main/` at the admitted head. The planner reads each
-  environment's durable coverage anchor and selects the changes since that
-  anchor. A missing or unusable anchor selects the full gated scope for
-  that environment. The verifier then says which selected cells already
-  have a qualifying pass, and whether newer evidence reopens a cell the
-  anchor would otherwise lend.
+  ingests landed inbox submissions and runs `evidence-client open-work
+  advance`, which promotes the landed pull requests' results into `main/` and
+  moves each system past what is finished. The `scope` job reads the lists that
+  landed and starts the entries no qualifying pass closes. A list that is
+  missing or cannot be read stops the run before any test.
 - **Plan.** One resolved plan per attempt, uploaded as
-  `ci-resolved-plan-<attempt>`, is what every later job reads. When a
-  verified failure has no passing retry, the plan (version 10 or 11) keeps
-  its failure in the area's audit with state `known-failure` and omits the
-  corresponding producer. An unordered conflict or unavailable proof
-  remains scheduled.
+  `ci-resolved-plan-<attempt>`, is what every later job reads. A test that
+  failed before is in it and runs again.
 - **Fan-out and slices.** Builds and area cells run as the plan says. Each
   area's audit uploads its **slice**, `ci-results-<area>-<attempt>`: the
   result document, a `coverage-proof.json` saying which of the area's cells
@@ -75,19 +64,12 @@ flowchart TD
 - **Record, ingestion, and certification.** The advisory run record
   ([read the run record](#read-the-run-record)) writes what the attempt
   observed. When the run completes, `evidence-ingest.yml` ingests its
-  evidence and then [certifies each environment](#certify-each-environment)
-  on its own, so one environment's anchor can move while another's stays.
-- **Shared selection.** A push run whose activation writes also uploads its
-  pristine selection, the plan before any evidence was applied, as
-  `ci-pristine-selection-<attempt>`. `hosted ingest` verifies it against the
-  run and publishes it as a shared selection, and the ingestion summary
-  lists it under **Shared selections**. A re-check uploads none, and a pull
-  request's upload is refused
-  ([who publishes selections](../../ci-planner/docs/operations.md#which-callers-look-up-and-publish)).
+  evidence and [validates the attempt](#certify-each-environment), which is
+  what lets the release step run.
 
-Under `notes` or `paused` nothing is certified: every environment is
-planned in full (`policy-uncertified`) and no anchor moves. The notes path
-still verifies Git-note evidence per cell and reuses it. Historical
+Under `notes` every environment is planned in full (`policy-uncertified`), and
+Git-note evidence is verified per cell and reused. Under `paused` only
+`mode: full` starts anything. Historical
 scheduled runs remain readable: ingestion and recovery still accept an
 archived `schedule` run, and an ingestion dispatch records its audit-only
 context with `evidence-client anchors historical`. That context explains
@@ -149,6 +131,12 @@ for that operation. The report includes older pending submissions and their
 byte totals. See [public inbox operation](../../evidence-client/docs/inbox.md).
 
 ## Certify each environment
+
+A plan of [open work](../../evidence-client/docs/open-work.md) (its
+`coverage_anchors` rows have the reason `open-work`) certifies no environment:
+every one is `blocked`, because the plan holds only what was owed. The attempt
+is still validated, and the release step depends on that alone. The rest of
+this section applies to a plan made from an anchor.
 
 Certification decides whether an environment's **coverage anchor** (its
 last certified commit, described in

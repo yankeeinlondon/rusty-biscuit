@@ -80,7 +80,9 @@ at a time.
 `python3 scripts/ci/evidence_client.py activation`) decides from two inputs
 read at the same canonical `main` commit: the evidence authority
 (`notes`, `paused`, or `r2`) and the client pin
-`.github/ci/evidence-client-pin.json`. The decision is `active` only when the
+`.github/ci/evidence-client-pin.json`. While `main` commits no pin, the client
+is built from its checkout and is `active` under `r2` when it supports the
+generations below itself. With a pin, the decision is `active` only when the
 authority is `r2` and the pin's compatibility document advertises
 `resolved-plan` 15 under `existing` and `cell_record` 2, `attempt_proof` 1,
 `inbox_submission` 2, and `hosted_observation_envelope` 2 under `introduced`,
@@ -592,6 +594,8 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | `plan_context` | 1 | Introduced. The lookup record at `rb/plans/context/sha256/<context>.json`: a selection claim and the producer the protected writer verified. Written create-only. |
 | `plan_conflict` | 1 | Introduced. The immutable marker at `rb/plans/conflicts/sha256/<context>.json` recording two disagreeing selections for one context; its presence disables reuse of that context. |
 | `commit_plan` | 1 | Introduced. The record at `rb/plans/commits/<commit>.json` naming the one list of tests computed for a pushed commit: the commit, the stored plan's digest, and when it was stored. Written create-only; a different list for the same commit is refused. |
+| `complete_through` | 1 | Introduced. `rb/complete/<environment>.json`: the commit of `main` one system has nothing open at or before, and when it was stored. It only moves forward ([what main still owes](../../evidence-client/docs/open-work.md)). |
+| `open_work` | 1 | Introduced. What `evidence-client open-work read` writes and `ci-planner start --open-work` reads: the head, each system's complete commit, every landed list with an open entry (its commit, pull request, list head, digest, and plan), and the open entries. It is never stored. |
 | `ci_planner_compatibility` | 1 | Introduced. The report `ci-planner compatibility --json` prints: plan generations read and written, the transport document versions, the inbox protocol, the gate-input policy version and digest, the build-key version, and the planner's implementation digest. |
 | `ci_planner_lookup_snapshot` | 1 | Introduced. What a reader collected for one planning-context key, in one file: each candidate's source (the published lookup record's producer, or an open submission's ID), claim, and selection text (or `null` when the bytes are absent), the conflict marker or `null`, and every source it could not read. `evidence-client plan candidates` writes it and `ci-planner resolve --candidates` reads it; it is never stored. |
 | `ci_planner_resolution` | 1 | Introduced. The status file `ci-planner resolve --status-out` writes: `resolution` (`reused` or `calculated`), the `miss` that made it calculate (`{code, detail}` or `null`), the candidate `source` it reused (or `null`), the context and selection digests, and the claim. The CI scope summary reads it; it is never stored. |

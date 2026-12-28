@@ -1579,3 +1579,13 @@ test-ci-local-only:
 # Usage: just test-evidence [--all | <package>...] [--verbose] [--base <ref>]
 test-evidence *args:
     @just ci-local --plan {{ args }}
+
+# Store the one list of tests of a commit that has none yet
+#
+# A push stores it; this is for a commit pushed without the hook, or while
+# evidence was still in Git notes. The commit is the HEAD of `--repo`
+# (default: this checkout), which must be clean, compared with its merge base
+# with `--base` (default: origin/main).
+# Usage: just store-list [--base <ref>] [--repo <dir>]
+store-list *args:
+    @bash scripts/ci/store-list.sh {{ args }}

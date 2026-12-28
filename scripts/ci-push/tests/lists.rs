@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::bucket::{MemoryStore, THIS_REPOSITORY, advised, bucket_fake};
 use super::capture::{lint_push, stored};
 use super::orchestration::{
-    BASE_TIP, ELSEWHERE, Fake, Gates, HEAD, MAIN_TIP, OTHER, Transition, WSL_EXECUTING, ZERO, blocked, feature, id, line,
+    BASE_TIP, ELSEWHERE, Fake, Gates, HEAD, MACOS_EXECUTING, MAIN_TIP, OTHER, Transition, WSL_EXECUTING, ZERO, blocked, feature, id, line,
     main_push, push, record,
 };
 use crate::ci_push::{BlockReason, CommitList, Diagnostic, EvidenceStore, TreeSource, Validation, WithholdReason};
@@ -56,12 +56,26 @@ fn one_push_computes_one_list_and_a_second_push_of_the_commit_runs_nothing() {
     assert_eq!(list_of(&store, HEAD), Some(list));
 }
 
+/// A push whose list is `alpha`'s macOS L1 tests, with the build records and
+/// toolchain a planned list states: without them no captured pass qualifies.
+fn tests_push(store: &Arc<MemoryStore>) -> Fake {
+    let committed: Value = serde_json::from_str(include_str!("../../../.github/ci/environments.json")).unwrap();
+    let mut plan: Value = serde_json::from_str(MACOS_EXECUTING).unwrap();
+    plan["environments"] = committed["environments"].clone();
+    plan["rust_toolchain"] = json!("1.97.1");
+    let plan: &'static str = Box::leak(plan.to_string().into_boxed_str());
+    let mut fake = bucket_fake(store);
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates.plan_document = Some(plan);
+    fake
+}
+
 /// A failure leaves the entry open: each later push of the commit runs it
 /// again, and the first pass replaces every failure before it, so the next
 /// push runs nothing.
 #[rstest]
 #[case::lint(lint_push, |gates: &mut Gates| gates.lint_fails = true)]
-#[case::tests(bucket_fake, |gates: &mut Gates| gates.report = Some(("alpha-L1.xml", FAILING_REPORT)))]
+#[case::tests(tests_push, |gates: &mut Gates| gates.report = Some(("alpha-L1.xml", FAILING_REPORT)))]
 fn a_failed_entry_runs_again_until_it_passes(#[case] host: fn(&Arc<MemoryStore>) -> Fake, #[case] fail: fn(&mut Gates)) {
     let store = MemoryStore::with_state("r2");
     for attempt in 1..=2 {

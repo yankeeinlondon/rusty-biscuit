@@ -684,12 +684,15 @@ class DriftTests(unittest.TestCase):
 
 
 class ActionTests(unittest.TestCase):
-    """The composite action: no third-party steps, and its one run block
-    resolves the default pin beside the action and fails visibly without it."""
+    """The composite action: a pin beside it decides alone; without one the
+    client comes from this run's artifact or is built from the checkout."""
 
-    def run_block(self) -> str:
-        lines = (ACTION_DIR / "action.yml").read_text(encoding="utf-8").splitlines()
-        start = next(i for i, line in enumerate(lines) if line.strip() == "run: |") + 1
+    ACTION = ACTION_DIR / "action.yml"
+
+    def run_block(self, step: str) -> str:
+        lines = self.ACTION.read_text(encoding="utf-8").splitlines()
+        named = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {step}")
+        start = next(i for i, line in enumerate(lines[named:], named) if line.strip() == "run: |") + 1
         indent = len(lines[start]) - len(lines[start].lstrip())
         block = []
         for line in lines[start:]:
@@ -698,27 +701,106 @@ class ActionTests(unittest.TestCase):
             block.append(line[indent:])
         return "\n".join(block) + "\n"
 
-    def test_the_action_uses_no_other_action(self) -> None:
-        text = (ACTION_DIR / "action.yml").read_text(encoding="utf-8")
-        self.assertIn("using: composite", text)
-        self.assertNotIn("uses:", text)
-        self.assertEqual(1, text.count("run: |"))
-
-    def test_the_default_pin_is_the_checkouts_and_its_absence_fails(self) -> None:
+    def setUp(self) -> None:
         require_tools("bash", enforced_by=COMPANION_STEP)
-        with tempfile.TemporaryDirectory(prefix="checkout ") as temporary:
-            action = Path(temporary) / "current" / ".github" / "actions" / "setup-evidence-client"
-            action.mkdir(parents=True)
-            shutil.copy(ACTION_DIR / "install.py", action / "install.py")
-            env = {**os.environ, "ACTION_PATH": str(action), "PIN": "", "GH_TOKEN": "",
-                   "RUNNER_TOOL_CACHE": str(Path(temporary) / "cache")}
-            completed = subprocess.run(["bash", "-c", self.run_block()], env=env, capture_output=True, text=True,
-                                       check=False)
-            self.assertEqual(1, completed.returncode, completed.stdout)
-            self.assertIn("invalid pin: ", completed.stderr)
-            self.assertIn(str(Path("current", ".github", "actions", "setup-evidence-client", "..", "..", "ci",
-                                   "evidence-client-pin.json")), completed.stderr)
-            self.assertFalse((Path(temporary) / "cache").exists())
+        temporary = tempfile.TemporaryDirectory(prefix="checkout ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.checkout = self.root / "current"
+        self.action = self.checkout / ".github" / "actions" / "setup-evidence-client"
+        self.action.mkdir(parents=True)
+        shutil.copy(ACTION_DIR / "install.py", self.action / "install.py")
+        self.files = {name: self.root / name for name in ("GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_ENV")}
+        for path in self.files.values():
+            path.write_text("", encoding="utf-8")
+
+    def run_step(self, step: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", self.run_block(step)], capture_output=True, text=True, check=False,
+            env={**os.environ, "ACTION_PATH": str(self.action), "PIN": "", "GH_TOKEN": "", "RUNNER_OS": "Linux",
+                 "RUNNER_TOOL_CACHE": str(self.root / "cache"), "RUNNER_TEMP": str(self.root / "temp"),
+                 **{name: str(path) for name, path in self.files.items()}, **env})
+
+    def written(self, name: str) -> list[str]:
+        return self.files[name].read_text(encoding="utf-8").splitlines()
+
+    def test_the_action_uses_only_the_artifact_actions(self) -> None:
+        text = self.ACTION.read_text(encoding="utf-8")
+        self.assertIn("using: composite", text)
+        used = [line.split("uses:")[1].strip() for line in text.splitlines() if "uses:" in line]
+        self.assertEqual(["actions/download-artifact@v7", "actions/upload-artifact@v6"], used)
+        # Every step after the pinned one is for a checkout without a pin.
+        self.assertEqual(2, text.count("if: steps.pinned.outputs.present == 'false'"))
+        self.assertIn("if: inputs.share == 'true' && steps.built.outputs.built == 'true'", text)
+
+    def test_a_checkout_without_a_pin_installs_nothing_and_says_so(self) -> None:
+        completed = self.run_step("Install the pinned evidence client")
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        self.assertEqual(["present=false"], self.written("GITHUB_OUTPUT"))
+        self.assertFalse((self.root / "cache").exists())
+
+    def test_a_pin_that_exists_or_was_asked_for_never_falls_back_to_a_build(self) -> None:
+        default = self.checkout / ".github" / "ci" / "evidence-client-pin.json"
+        default.parent.mkdir()
+        dangling = self.root / "dangling"
+        cases = {"invalid": "", "explicit-missing": str(self.root / "absent.json"), "dangling-link": ""}
+        for case, pin in cases.items():
+            with self.subTest(case=case):
+                self.files["GITHUB_OUTPUT"].write_text("", encoding="utf-8")
+                default.unlink(missing_ok=True)
+                if case == "invalid":
+                    default.write_text("{}", encoding="utf-8")
+                elif case == "dangling-link":
+                    default.symlink_to(dangling)
+                completed = self.run_step("Install the pinned evidence client", PIN=pin)
+                self.assertEqual(1, completed.returncode, completed.stdout)
+                self.assertIn("invalid pin: ", completed.stderr)
+                self.assertEqual(["present=true"], self.written("GITHUB_OUTPUT"))
+                self.assertFalse((self.root / "cache").exists())
+
+    def test_the_client_is_built_from_the_checkout_only_when_no_artifact_brought_one(self) -> None:
+        if os.name == "nt":
+            self.skipTest("the stub client is a POSIX script")
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        log = self.root / "cargo.log"
+        cargo = binaries / "cargo"
+        cargo.write_text('#!/bin/sh\npwd -P > "$CARGO_LOG"\nwhile [ "$1" != --target-dir ]; do shift; done\n'
+                         'mkdir -p "$2/release"\nprintf \'#!/bin/sh\\necho built\\n\' > "$2/release/evidence-client"\n',
+                         encoding="utf-8")
+        cargo.chmod(0o755)
+        env = {"PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}", "CARGO_LOG": str(log)}
+        directory = self.root / "temp" / "ci-evidence-client"
+        step = "Use or build this checkout's evidence client"
+
+        built = self.run_step(step, **env)
+        self.assertEqual(0, built.returncode, built.stderr)
+        self.assertEqual(str(self.checkout.resolve()), log.read_text(encoding="utf-8").strip())
+        self.assertEqual("built", built.stdout.splitlines()[-1])
+        self.assertEqual(["built=true"], self.written("GITHUB_OUTPUT"))
+        self.assertEqual([str(directory)], self.written("GITHUB_PATH"))
+        self.assertEqual([f"BISCUIT_EVIDENCE_CLIENT={directory / 'evidence-client'}"], self.written("GITHUB_ENV"))
+
+        log.unlink()
+        self.files["GITHUB_OUTPUT"].write_text("", encoding="utf-8")
+        (directory / "evidence-client").write_text("#!/bin/sh\necho downloaded\n", encoding="utf-8")
+        (directory / "evidence-client").chmod(0o644)
+        downloaded = self.run_step(step, **env)
+        self.assertEqual(0, downloaded.returncode, downloaded.stderr)
+        self.assertEqual("downloaded", downloaded.stdout.splitlines()[-1])
+        self.assertEqual(["built=false"], self.written("GITHUB_OUTPUT"))
+        self.assertFalse(log.exists(), "a downloaded client is not built again")
+
+    def test_a_failed_build_fails_the_step(self) -> None:
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        cargo = binaries / "cargo"
+        cargo.write_text("#!/bin/sh\nexit 101\n", encoding="utf-8")
+        cargo.chmod(0o755)
+        failed = self.run_step("Use or build this checkout's evidence client",
+                               PATH=f"{binaries}{os.pathsep}{os.environ['PATH']}")
+        self.assertNotEqual(0, failed.returncode)
+        self.assertEqual([], self.written("GITHUB_ENV"))
 
 
 if __name__ == "__main__":

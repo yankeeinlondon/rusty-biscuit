@@ -1319,6 +1319,30 @@ class ResolvedPlanValidationTests(unittest.TestCase):
             schema.validate_resolved_plan(document),
         )
 
+    def test_open_work_may_schedule_a_compiled_dependent(self):
+        # Open work joins several lists: one changed the dependent, another
+        # compiles it.
+        document = plan(
+            packages=[
+                package(
+                    dependent_seam={
+                        "dependents": ["claudine-cli"],
+                        "check_args": "-p claudine-cli",
+                        "native": [],
+                    }
+                ),
+                package(package="claudine-cli"),
+            ],
+            reverse_dependencies=[],
+            coverage_anchors=[coverage_anchor(
+                environment="ubuntu-latest", reason="open-work",
+                source={"kind": "none", "run_id": None, "head": None},
+                policy_delta=[], inherited_cells=[], required_cells=[],
+            )],
+        )
+        self.assertEqual([], [p for p in schema.validate_resolved_plan(document)
+                              if "compiled as a dependent" in p or "coverage_anchors" in p])
+
     def test_a_package_naming_an_unselected_area_is_refused(self):
         self.assertIn(
             "unknown-package: package 'claudine' names area 'playa', which the plan "
