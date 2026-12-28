@@ -59,8 +59,8 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   clone (PowerShell on `windows`, never a WSL process) with the plan's
   features, after `git clean -fdxq -e /target` removes every ignored file
   but `target/`; on `wsl` it is always smoke, since CI runs WSL2 only from
-  an archive. Either mode can prove `windows-latest`; `just ci-seed` runs
-  Windows legs native, which skips producing an archive. `--mode archive` is explicit archive, and refuses a build flag
+  an archive. Either mode can prove `windows-latest`; native skips producing
+  an archive. `--mode archive` is explicit archive, and refuses a build flag
   (exit 2). Without `--mode`, any Cargo build flag (`--features`,
   `--all-features`, `--no-default-features`) switches *every* host to plain
   `cargo nextest run`, with no tier filter, no capture, and no published

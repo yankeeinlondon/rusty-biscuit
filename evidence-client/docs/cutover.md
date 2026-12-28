@@ -47,6 +47,19 @@ Rust callers can inject a `MainAuthority` into
 `evidence_client::migration::read_authority`. Python and shell callers can
 run `scripts/ci/evidence_client.py authority` for the selected word.
 
+### What CI does under `notes`
+
+- **A pull request** selects its own tests, and reuses the results the pushing
+  machine recorded in Git notes.
+- **A merge**, and a manual re-check of `main`, starts no test and fails. Only
+  the stored lists under `r2` say what `main` still owes
+  ([open work](open-work.md)). `gh workflow run ci.yml -f mode=full` still
+  tests everything.
+- **No GitHub job writes notes.** The pre-push hook and rig legs do.
+
+The committed authority is `r2`. The remaining Git-note code is still to be
+removed (**planned**).
+
 ## Activate the attempt-proof generations
 
 Moving to R2 does not by itself change what producers write. Until

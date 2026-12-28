@@ -113,9 +113,8 @@ own tests or backend.
   the GitHub event the plan was resolved for; `deferred_environments` lists
   the table's environments that event does not schedule, each with the
   `events` that do; `proven_environments` lists the environments an earlier
-  run of another event already validated for this tree (a push to `main`
-  after a reused pull request validation plans only the rest). Neither list
-  may name an environment the plan also carries in `environments`.
+  run of another event had already validated for this tree. Nothing writes it
+  now; it stays readable in stored plans. Neither list may name an environment the plan also carries in `environments`.
 - `change_inventory` — the changed paths, normalized to one repository-relative
   POSIX spelling, de-duplicated, and sorted into exactly one of
   `configuration`, `documentation`, `source`, `other`, with per-bucket and
@@ -941,8 +940,8 @@ Level-2 backends changes its `L2` contract on every environment, so a request
 whose anchor certified the `tmux`-only cell selects it again.
 
 The resolved plan's optional `coverage_anchors[]` (present on a plan that
-anchors environments, such as a scoped push or re-check; the plan version does
-not move) holds, per environment, `{environment, mode, anchor, reason,
+anchors environments with `ci-planner select --anchors`, and on a plan of open
+work, whose rows say only `open-work`; the plan version does not move) holds, per environment, `{environment, mode, anchor, reason,
 source{kind, run_id, head, certification_sha256, plan_sha256}, policy_delta[],
 inherited_cells[], reopened_cells[], required_cells[], inherited_probe,
 component_coverage?}`. `mode` is `incremental` (an `anchor` commit) or `full`
@@ -962,9 +961,7 @@ contract, so it inherits nothing and every required cell the diff does not
 reselect is in `policy_delta`. The planner reads the anchors from the document
 `evidence-client anchors read` prints (`schema.ANCHOR_INPUT_*`); a
 malformed anchor document stops planning with a nonzero exit instead of
-producing a reduced plan. A failed read becomes a full-recovery row for every
-environment the push event schedules (`mode: full`, `source.kind: none`, null
-anchor, `api-failure`), so `required_cells` is recorded even then.
+producing a reduced plan. No `ci.yml` run reads anchors.
 
 Two optional row members let certification verify what a row inherits; both
 were amended into versions 10 and 11 without a bump:

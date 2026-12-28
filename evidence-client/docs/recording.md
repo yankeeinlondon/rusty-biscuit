@@ -987,7 +987,7 @@ ssh build-linux chmod 600 .rusty-biscuit/evidence-client/writer.env
 
 It is protected by the same rules as `config.json`. `config::direct_writer`
 finds the key: the writer variables, else this file. Only direct writes use
-it (`publish-receipt`, `publish-bundle`, and `plan publish`). When it is
+it (`publish-receipt`, `publish-bundle`, `plan publish`, and `open-work start-at`). When it is
 missing, the error names the file, the variables, and where to copy it from.
 
 ## Planned

@@ -233,7 +233,8 @@ and captures the guest's own clone, so its proof describes the machine that
 ran the tests. If the client cannot be set up, the producer falls back to
 the version 1 envelope. Every capture step is advisory: none can change a
 cell's verdict, and none holds a credential. The Git-note publisher
-(`hosted_observations.py publish`) reads only version 1, so proof mode is
+(`hosted_observations.py publish`, which no GitHub job runs; you can run it by
+hand) reads only version 1, so proof mode is
 for runs whose evidence authority is `r2`.
 
 A second input, the required boolean `evidence-writes`, is the scope job's
@@ -490,10 +491,9 @@ rejected and the command is recorded without a proof.
 [its stored list](storage.md#the-list-of-a-commit), which the pushing machine
 writes. Ingestion still accepts the artifact from older runs, as described here.
 
-A post-merge scope run can share the selection it calculated, so later
-planners with the same planning context reuse it (see
-[storage.md](storage.md#shared-selections)). The scope job uploads it as
-its own artifact, once per attempt: `ci-pristine-selection-<attempt>`
+Such a run shared the selection it calculated, so later planners with the same
+planning context reuse it (see [storage.md](storage.md#shared-selections)). It
+is one artifact per attempt: `ci-pristine-selection-<attempt>`
 (`hosted::PRISTINE_SELECTION_ARTIFACT` with the attempt appended), holding
 exactly two members:
 
@@ -502,9 +502,7 @@ exactly two members:
 | `selection-claim.json` (`PRISTINE_SELECTION_CLAIM`) | the `plan_selection_claim`: the planning context, the selection's digest and length, and the policy snapshot |
 | `selection.json` (`PRISTINE_SELECTION_MEMBER`) | the selection's canonical bytes, before reuse and bans are applied |
 
-`evidence-ingest.yml` reports each published selection in its
-summary, and says so when its pinned client predates plan transport. After
-a run passes the checks above,
+After a run passes the checks above,
 `hosted ingest` reads the attempt's artifact with
 `plan_publication::collect_run_selection` and publishes it only when all of
 this holds:

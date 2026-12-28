@@ -82,7 +82,7 @@ in never matters.
 | `full_workspace` | boolean; true exactly when `diff_kind` is `full_workspace` |
 | `all_environments` | boolean; the `ci:all-os` override |
 | `environments` | sorted, unique, known environment names; `[]` means no explicit subset |
-| `whole_run_proof`, `post_merge_proof` | nullable SHA-256 digests of the verified proof the selection used |
+| `whole_run_proof`, `post_merge_proof` | nullable SHA-256 digests of the verified proof the selection used. `whole_run_proof` is `null` in every new context; older stored contexts can carry a digest |
 | `planner_policy_sha256` | the planner implementation and the policy files it read |
 | `approval_state_sha256` | the gap and skip approvals in effect, never the date they were evaluated on |
 | `resolved_plan_version` | a readable resolved-plan generation (10 or 11) |

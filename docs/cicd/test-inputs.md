@@ -53,7 +53,7 @@ can break, so the planner selects that package too.
 To find these packages, the planner follows every `mod`, `#[path]`,
 `include!`, `include_str!`, and `include_bytes!` from the first file of each
 Cargo target, both before and after the change
-([Which targets compile a file](evidence-client/docs/input-routes.md#which-targets-compile-a-file)).
+([Which targets compile a file](../../evidence-client/docs/input-routes.md#which-targets-compile-a-file)).
 Both sides count, so removing an embed together with its file still tests the
 package that had it.
 
@@ -84,7 +84,7 @@ Some includes cannot be followed, because their path is computed:
 If Git cannot supply the base commit's files, only the packages that compile
 the file after the change are found; if it cannot supply the changed commit's,
 only the package directories decide. Either way the planner says so on stderr and
-[does not share the plan](ci-planner/docs/plan-reuse.md#miss-reasons)
+[does not share the plan](../../ci-planner/docs/plan-reuse.md#miss-reasons)
 with other runs.
 
 ## How the tests that read a file are found
@@ -404,13 +404,10 @@ A narrowed cell proves only the tests it ran. It never counts as the package's
 whole suite, as a compile check, or as part of a release's proof. The plan
 lists every ordinary cell it narrowed or left out in `reductions`.
 
-The merge does not run the rest of the suite on Linux when the pull request
-passed on exactly the same files
-([When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux)). The
-push to `main` still plans whole suites on Windows and WSL2. **Planned:** the
-merge will run the pull request's own selection there too. A failure outside
-the selected tests on Linux or macOS is found by the next ordinary run of the
-package there.
+The merge runs the same [list of tests](../topics/ci-cd.md#one-list-of-tests-per-commit)
+the pull request had, on Windows and WSL2: only the selected tests, not the rest
+of the suite. Linux's are already closed by the pull request's passes. A failure
+outside the selected tests is found by the next ordinary run of the package.
 
 The search does not list the tests a macro writes. The pull request runs them
 when an edit makes it run [every test of their binary](#tests-that-a-macro-writes).

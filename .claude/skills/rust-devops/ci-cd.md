@@ -7,13 +7,12 @@ repository's CI, pre-push hook, or release automation. The live authorities are
 
 ## The jobs of `ci.yml`
 
-`ci.yml` defines exactly 13 top-level jobs and a contract test pins the set:
+`ci.yml` defines exactly 12 top-level jobs and a contract test pins the set:
 `validation`, `promote`, `scope`, `release-guard`, `preflight`, `build`, `area-ci`,
-`area-drift`, `permission-scope`, `ci-gate`, `publish-observations`,
-`ci-reporting`, and `post-merge-record`. `ci-gate` folds `validation`,
+`area-drift`, `permission-scope`, `ci-gate`, `ci-reporting`, and `post-merge-record`. `ci-gate` folds `validation`,
 `scope`, `preflight`, `build`, `area-ci`, `area-drift`,
-`permission-scope`, and `release-guard`. Promotion (R2 path) and observation
-publication (Git-note path) are outside the gate but can fail the run.
+`permission-scope`, and `release-guard`. Promotion (R2 path) is outside the
+gate but can fail the run. No `ci.yml` job holds `contents: write`.
 `ci-reporting` and `post-merge-record` (a scoped request's run record) are
 advisory and carry `continue-on-error: true`.
 
@@ -36,10 +35,12 @@ fallback that tests every package: `mode: full` is the only way to ask for it.
 Release runs afterwards in `evidence-ingest.yml`: its `ingest` writes a pull-request run to
 `prs/<n>/` and a `main` push or dispatch run (or a historical schedule run)
 to `main/` (head
-verified as `main`'s history; the checkout has `fetch-depth: 0`). Under `notes` the frozen path is
-reduced to the per-cell note verifier and `publish-observations`; a scoped
-request plans every push environment in full (`policy-uncertified`). Under `paused` nothing
-starts except `mode: full`. The writer credential is reached
+verified as `main`'s history; the checkout has `fetch-depth: 0`). Under
+`notes` (today's authority) a pull request selects from its checkout and reuses
+the pushing machine's Git notes (`local_evidence.py verify`), and a push or
+re-check starts nothing and fails, because no stored list says what is owed. No
+GitHub job writes notes. **Planned:** the remaining note code (hook, rigs, that
+reader) goes after the switch. Under `paused` nothing starts except `mode: full`. The writer credential is reached
 only through the `evidence-operator` GitHub Environment (default branch only);
 `docs/cicd/evidence-ingestion.md` is the record. Protected cutover admission
 and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
@@ -49,15 +50,12 @@ and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
 **Cadence and recovery.** `ci.yml` has no schedule trigger; the former nightly
 is retired, and its durations say nothing about a scoped post-merge run. A
 scoped request (a push, or a main dispatch in the default `mode: recheck`)
-starts what is open on every environment but macOS. Under `notes` alone, a
-push omits Linux when `reuse_validation.py check` finds its pull request's
-successful run on the same tree and base and the previous merge's run finished
-(`--proven-event pull_request` beside `--full-recovery-anchors`), even when
-that run was narrowed. A run receipt (`ci-validation-v2-…`,
-`docs/topics/ci-cd.md`) or planner that refuses means Linux in full. Under `r2` a
+starts what is open on every environment but macOS. `just ci-seed` runs this
+machine's share of those entries first (needs `r2`, a clean checkout of a commit
+on `origin/main`, and the writer key). Under `r2` a
 failed entry stays open and runs again. A scoped request ends with the advisory `post-merge-record`
 (`ci-post-merge-record-<attempt>`), outside `ci-gate`. `mode: full` validates
-any ref's full workspace on every environment with no reuse. Windows and
+any ref's full workspace on Linux, Windows, and WSL2 with no reuse. Windows and
 WSL2 failures after merge are fixed forward: read the push run on `main` and
 its post-merge record. User-facing walk-through:
 [`docs/cicd/evidence-ingestion.md`](../../../docs/cicd/evidence-ingestion.md).
@@ -71,8 +69,8 @@ its post-merge record. User-facing walk-through:
   failed-jobs rerun.
 - `evidence-ingest.yml`'s protected `certify` job (`evidence-client anchors
   certify --run-id ID --attempt N`) validates the attempt, never from
-  `ci-gate`. A plan of open work (reason `open-work`) certifies no
-  environment. Release is called only for a validated scoped request
+  `ci-gate`. It moves no anchor today: a plan of open work (reason `open-work`)
+  certifies no environment. Release is called only for a validated scoped request
   (`scoped_request=true`).
 - For a scoped `main` run, `ingest` also stores the attempt's run records
   (`hosted ingest --source-receipt-out`, gated on the pin advertising
@@ -493,7 +491,7 @@ Reusable lessons from closing a "docs change ran no test" gap
   put a consumer lookup behind its restrictions. An unreadable side withholds
   the selection. A `Tools` that wraps `ProcessTools` must forward `source_tree`
   and `files`. See
-  [`docs/cicd/test-inputs.md`](docs/cicd/test-inputs.md#a-file-that-a-package-compiles).
+  [`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md#a-file-that-a-package-compiles).
 - **A pull request's test-only change is narrowed; nothing else is.**
   `selection/changes.rs` classifies (shipped > unknown > test-only, over both
   sides), `selection/test_code.rs` selects, `test_code_selection` builds the
@@ -602,8 +600,8 @@ changing it:
   cell's companions the same way at the remote and the rig publisher
   carries them through the same call. `capture::finish` marks every
   planned companion with no passing activity unproved, so an adapter that
-  omits one (the native Windows rig leg, seed) is never reported reusable;
-  `ci-seed` reports companion-bearing L1 cells `unsupported`. A gate that writes an ignored
+  omits one (the native Windows rig leg) is never reported reusable;
+  `ci-seed` runs through the hook's capture, so it runs them. A gate that writes an ignored
   file into the source tree withholds evidence unless it lies in a declared
   output: `target/`, and the `node_modules` a pnpm install writes at the root
   and in every `pnpm-workspace.yaml` member (pnpm installs the whole
@@ -665,10 +663,8 @@ semantics:
   rechecked before the claim by `adapter::recheck_checkout`); untracked
   top-level names absent from the committed tree, such as the scope job's
   `context.json` and `planner-trusted/`, do not count. On an `r2` pull request
-  `ci.yml` runs `ci-planner context`, `evidence-client plan candidates`,
-  `ci-planner resolve` (`rustup show` only when there is no candidate),
-  `evidence-client verify`, then bound `ci-planner apply --verification`;
-  under `notes` it calculates and applies `local_evidence.py verify --cells`
+  `ci.yml` starts the stored list (`scripts/ci/start-list.sh`) and selects
+  nothing; under `notes` it calculates and applies `local_evidence.py verify --cells`
   output with `ci-planner apply --accepted-cells`. No scope note is read or
   written; `refs/notes/ci-local/scope` is historical.
   Validation evidence never reopens selection: accepted cells are overlaid
@@ -702,7 +698,7 @@ semantics:
   Clippy proved with a suite unproved (always so for `archive-path-guard` and
   maintenance checks) is `outcome: command-pass`: `apply` makes the cell
   `companions_only` and records `clippy_evidence`. Never rewrite the record's
-  environment. See [`docs/cicd/evidence.md`](docs/cicd/evidence.md#a-lint-you-already-ran).
+  environment. See [`docs/cicd/evidence.md`](../../../docs/cicd/evidence.md#a-lint-you-already-ran).
 - Once the activation is `active`, the environment is the one the attempt
   proof shows the run had, never the producer kind or host: the verifier
   compares the proof's Sniff platform (OS, WSL2, architecture, target),
@@ -755,7 +751,7 @@ non-Rust launcher (`just test-evidence`, the planner's inherited blockers) asks
 calls `evidence-client`, `paused` reuses nothing and only records locally;
 under `r2`, `just test-evidence` then reads `evidence_client.py activation` for
 its generation and credit, as the hook does.
-`cross-check.sh` (once per run), `seed.py`, and `release_path.py admit` ask
+`cross-check.sh` (once per run) and `release_path.py admit` ask
 `evidence_client.py activation` (the release path the trusted client's
 `activation`) instead, which carries the same authority plus the plan
 generation, the rig's `--proof-writes`, and the credit and writes refusals.
@@ -885,10 +881,9 @@ Two rules the presentation depends on, both cheap to break:
   the tail (for a `Run guest tests` leaf, only from the immediately enclosing
   `wsl2 (…)` segment, else `None`) to attribute a dead runner's cell, and still
   accepts the pre-row `<package> / <gate> (<env>)` form and the old
-  `package-ci` / `test (wsl2-ubuntu)` spellings. `reuse_validation.py`'s
+  `package-ci` / `test (wsl2-ubuntu)` spellings. `post_merge_report.py`'s
   `AUDIT_JOB` finds each area's audit as `coverage-audit` or
-  `Check required results`, so older runs stay readable;
-  `post_merge_report.py` uses it to find each area's audit.
+  `Check required results`, so older runs stay readable.
   `ci.yml`'s title (`Continuous integration`) is a third coupling: the
   `workflow_run` triggers in `evidence-ingest.yml` and `ci-infra-retry.yml` match
   it by title, and a contract test pins them together. Phase 6's renaming broke all six
@@ -1482,8 +1477,7 @@ Measurements: `reviews/2026-09-15-python-test-code/spike-3-results.md` and
 `tools/evidence-store` (a Cloudflare Worker over D1 and a private R2 bucket)
 is **not part of CI scope or gating**. It has no CI cells, no Node
 provisioning, and no entry in the planner's suite registry; a change
-under it schedules nothing. Git-note publication (`publish-receipt`, the
-pre-push hook, `ci.yml`, `seed.py`) remains the authority and never calls the
+under it schedules nothing. The hook, the rigs, `ci.yml`, and `ci-seed` never call the
 service — do not add a call site.
 
 Evidence reaches the store only by explicit ingestion:
@@ -1686,10 +1680,10 @@ the receipt stored, and a missing Git object is *unproved*, never a mismatch.
 
 **One implementation.** Only `evidence_client::git_inputs` computes it. The
 Python note scripts ask `ci-planner notes-helper` (one JSON request per line);
-do not reimplement any of it in Python. Producers and `publish-observations`
+do not reimplement any of it in Python. Producers
 have no planner, so the scope job writes `gate-input-identities.json` for every
-planned cell inside the plan artifact, `emit` copies from it, and `publish
---identities` refuses a disagreement. Changing how the digest is computed
+planned cell inside the plan artifact, `emit` copies from it, and a by-hand
+`publish --identities` refuses a disagreement. Changing how the digest is computed
 needs a new `identity_algorithm` in the policy file and invalidates every
 identity once; algorithm 1 survives only under `test-fixtures` for corpus
 replay. The planner's orchestration files
@@ -1765,29 +1759,23 @@ publishers keep each other's observations and a remote failure keeps the proof
 local. `rig`, `hosted`, and `seed` producer kinds need a `proof` object (a
 failing cell may omit it); the hook publishes `hook` observations,
 `cross-check.sh` publishes `rig` ones for its archive-mode WSL2 and native Windows
-legs, and the post-merge hosted producers publish `hosted` ones.
+legs, and `hosted_observations.py publish`, by hand only, files `hosted` ones.
 
-**Hosted observations** (`scripts/ci/hosted_observations.py`, post-merge runs
-under `notes`). Each hosted test producer records its finished cell after its completion
+**Hosted observations** (`scripts/ci/hosted_observations.py`). Each hosted test producer records its finished cell after its completion
 step (`emit`, `continue-on-error`, `!cancelled()`) and uploads
 `observation-<package>-<gate>-<environment>`; passes need a succeeded gate plus a
 completion record bound to the cell, head, run, and attempt, honest failures are
 recorded without one, and a cancelled, skipped, or report-less cell records
-nothing. `publish-observations` (`ci.yml`, a `main` push or `recheck` dispatch under `notes`, `always()`,
-`contents: write` + `actions: read`, not in `ci-gate`) validates and publishes
-them through `observation_notes.py`; a refused push fails that step red and
-prints that the proof is local. A run whose publisher never ran is recovered by
-`publish --recent --main-recovery` (the newest `RECOVERY_RUNS` completed historical
-scheduled, push, and dispatch `ci.yml` runs on `main`, any conclusion): the post-merge `scope` job runs it with
-`--no-push` before verifying, needing only its `actions: read`, and
-`publish-observations` runs it with a push. Discovery passes `hosted_observations.gh_probe`
+nothing. Under `r2`, `evidence-ingest.yml` stores them; under `notes` no GitHub
+job does. By hand, `publish --run-id N` files one run's, and `publish --recent
+--main-recovery` the newest `RECOVERY_RUNS` completed `ci.yml` runs' on `main`
+(any conclusion). Discovery passes `hosted_observations.gh_probe`
 as `verify_cells`' `report_probe`, which downloads the producer run's artifact
 and credits the cell only when the cited bytes and proof digests match
 (`producer.host.label` is the environment it derives the artifact name from).
-Nothing outside `publish-observations` may hold `contents: write`;
-`accepted-gaps` remains the only `checks: write` job. Unverified on a hosted
-run: that rulesets let `GITHUB_TOKEN` push `refs/notes/*`, cancellation
-behavior of the publisher, re-run attempts that repeat an artifact name.
+No `ci.yml` job may hold `contents: write`; `accepted-gaps` remains the only
+`checks: write` job. Unverified on a hosted run: re-run attempts that repeat an
+artifact name.
 
 **Activation read.** The scope job's `Decide the evidence generations` step
 runs `evidence_client.py activation --authority A [--pin <main's pin>]
@@ -1814,7 +1802,7 @@ for the area audit. Because ingestion reads those statuses as command
 evidence, the scope job uploads `ci-evidence-writes-refused` before the plan
 whenever writes are not `true`, and `hosted::collect_run` refuses a run that
 lists it (`WRITES_REFUSED_ARTIFACT`). `promote`'s recovery, inbox ingestion,
-and promotion, and `publish-observations`, follow the same output.
+and promotion follow the same output.
 `withheld_evidence_writes_record_no_producer_evidence` proves the producer
 side by evaluating each step's `if:` over every value the earlier steps'
 guards permit (a small expression model in the contract file), so a new
@@ -1920,9 +1908,9 @@ when the goal is to skip local tests and let CI exercise every supported
 environment. Scope-only resolves and prints the plan of every pushed branch's
 committed tree — so a recorded execution constraint is still enforced and the
 run is still reviewable — but runs no gate, publishes no validation outcomes,
-and excludes no CI cells. It does publish the standalone *scope* receipt, so CI
-takes the committed scope from it on an exact `{base, head, tree}` match and
-recalculates only on a miss.
+and excludes no CI cells. Under `r2` it still stores the commit's list of tests,
+which CI needs: a push with `--no-verify` leaves the commit without one, and its
+pull request run fails until `just store-list` stores it.
 
 `git push --no-verify` prevents the pre-push hook from executing and produces
 no new evidence. It does not invalidate already-published matching receipts:

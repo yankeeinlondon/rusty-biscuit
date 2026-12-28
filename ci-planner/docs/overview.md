@@ -14,9 +14,10 @@ Every caller that plans CI scope uses this planner:
 | Caller | How it runs the planner |
 | --- | --- |
 | The pre-push hook (`ci-push`) | links the library and plans each reviewed push in process |
-| `just ci-local`, `just ci-seed`, `just cross-check` | run the CLI through `scripts/ci/ci-planner.sh`, which builds it from the checkout first |
+| `just ci-local`, `just cross-check` | run the CLI through `scripts/ci/ci-planner.sh`, which builds it from the checkout first |
 | repo-deps' tests that read a real plan (`ci-build`, `ci-rollup`) | run the launcher with `BISCUIT_CI_PLANNER` set by the `build-ci-planner` Nextest setup script, which builds the checkout's planner before any test starts; without it they fail rather than build |
-| `ci.yml`'s scope job | starts the entries of a stored list with `ci-planner start`; it selects only for `mode: full` and while evidence is in Git notes |
+| `ci.yml`'s scope job | starts the entries of a stored list with `ci-planner start`; it selects only for `mode: full`, and for a pull request while evidence is in Git notes |
+| `just ci-seed` | starts `main`'s open entries for this machine's operating system; it selects nothing |
 | Hosted CI (`ci.yml` scope, release publication) | installs the pinned release with the `setup-ci-planner` action ([installation](installation.md)) |
 
 `scripts/ci/ci-planner.sh calc ARGS…` runs a fresh calculation and keeps the

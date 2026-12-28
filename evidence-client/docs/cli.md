@@ -15,8 +15,7 @@ library module that implements it.
   target (`json`, `yaml`, …) prints exactly one value on stdout. Human
   output is a `biscuit-terminal` render tree. Commands that port a Python
   command whose callers read raw stdout (`retry-predecessor`,
-  `anchors read`, `reuse check`, `reuse record`) keep that stdout byte for
-  byte and say so below.
+  `anchors read`) keep that stdout byte for byte and say so below.
 - **Flags.** A command that ports a Python command accepts **the same flag
   names with the same meaning**, so a launcher switches by changing only the
   program it runs. Flags that only managed Git-note transport (`--remote`,
@@ -198,10 +197,8 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). New: `--source-receipt-out FILE` also stores the attempt's run records. |
 | `hosted source-receipt` | — | no (reads GitHub) | Writes the ingestion workflow's `source.json`; see [`hosted`](#hosted-emit-and-hosted-ingest). |
 | `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
-| `anchors read` | `reuse_validation.py nightly-anchors` | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
-| `anchors certify` | `reuse_validation.py certify` | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
-| `reuse check` | `reuse_validation.py check` | no (GitHub) | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
-| `reuse record` | `reuse_validation.py record` | no | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
+| `anchors read` | — | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
+| `anchors certify` | — | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
 | `retention certify` | — | writes | One closed pull request's cleanup. |
 | `retention sweep` | — | writes | A full maintenance sweep. |
 | `release ready` | — | reads | Read-only; see `release.md`. |
@@ -671,7 +668,8 @@ evidence-client hosted source-receipt [--repository owner/name] --source-run-id 
   records under `rb/runs/` and writes their receipt to `FILE`, even when
   ingestion is refused or cannot start; a bucket write that fails is exit 7.
   See [hosted.md](hosted.md#storing-the-attempts-run-records).
-  When a `main` push run uploaded its pristine selection
+  When an older `main` push run uploaded its pristine selection (no workflow
+  does now)
   (`ci-pristine-selection-<attempt>`), `hosted ingest` verifies it against
   the run and publishes it as a shared selection; the summary's per-run
   `selection` member reports `published`, `already_published`, or
@@ -767,19 +765,17 @@ per note:
 | 2 | `--repo` is missing or not a Git repository, or no store is configured |
 | 7 | storage could not answer, no migration journal exists, or the target could not be written |
 
-### Anchors and reuse
+### Anchors
 
-These four commands port `reuse_validation.py`; see `anchors.md`. Their
-stdout is what the Python printed, so they take no `--output`; an error
-goes to stderr only.
+See [`anchors.md`](anchors.md). These commands print machine-read stdout, so
+they take no `--output`; an error goes to stderr only. No CI job calls
+`anchors read`.
 
 ```sh
 evidence-client anchors read [--plan plan.json] [--event push] [--repo .] > anchors.json
 evidence-client anchors certify --run-id ID --attempt N --out certifications [--repo .]
 evidence-client anchors certify --plan plan.json --gate-result success --out certifications [--repo .]
 evidence-client anchors historical [--repo .]
-evidence-client reuse check --wait-minutes 90 [--repo .]
-evidence-client reuse record [--repo .]
 ```
 
 - **`anchors read`** resolves the anchor of every environment in
@@ -789,8 +785,7 @@ evidence-client reuse record [--repo .]
   input; a one-line-per-environment summary goes to stderr and, when
   `GITHUB_STEP_SUMMARY` is set, under `## Coverage anchors`. A missing,
   invalid, or unreadable anchor is a full-recovery entry, never an error.
-  Unless the authority is `r2` it exits 7 with nothing on stdout, so the
-  caller keeps its notes path.
+  Unless the authority is `r2` it exits 7 with nothing on stdout.
 - **`anchors certify`** with `--run-id` and `--attempt` validates that
   exact completed attempt as a scoped `main` request (its admission, plan,
   and `main` ancestry, read from GitHub; a cancelled attempt is refused) and
@@ -812,23 +807,13 @@ evidence-client reuse record [--repo .]
   facts from the Actions environment; the two forms cannot be combined.
 - **`anchors historical`** reports audit-only historical schedule context.
   It never advances an anchor or grants covered cells.
-- **`reuse check`** reads `GITHUB_EVENT_PATH`, `GITHUB_SHA`,
-  `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_REPOSITORY`, and
-  `GITHUB_OUTPUT`, and appends `reuse=true|false` and `run_id=<id or
-  empty>` to `GITHUB_OUTPUT`, and `## PR validation reuse` with the reason
-  (and, on reuse, the original run's link and tree) to
-  `GITHUB_STEP_SUMMARY` when it is set. Any GitHub or Git failure is the
-  decision `reuse=false`, not an error. It reads no evidence authority.
-- **`reuse record`** reads `GITHUB_EVENT_PATH` and `GITHUB_OUTPUT`, writes
-  `ci-validation.txt` (the receipt name and a newline) in the current
-  directory, and appends `receipt=ci-validation-v1-<tree>-<base>-<head>`.
 
-| Exit | `anchors read` | `anchors certify` | `reuse check` | `reuse record` |
-| --- | --- | --- | --- | --- |
-| 0 | printed | every environment evaluated (advanced, blocked, or refused) | decided, reuse or not | recorded |
-| 1 | | the attempt is not a validated scoped request; no anchor written | | the checkout is not the pull request head; nothing written |
-| 2 | an unknown `--event`, an unreadable or invalid table or plan | as `anchors read`, a missing variable, a read-only credential, `GITHUB_REPOSITORY` not this repository (`--run-id`), or a `GITHUB_EVENT_NAME` other than `push`, `schedule`, or `workflow_dispatch` (`--plan`) | a missing variable, an unreadable event payload, or a negative wait | a missing variable, or an event with no `pull_request.base.sha`/`head.sha` |
-| 7 | storage could not answer, or the authority is not `r2` | GitHub, Git, or storage could not answer, an environment's anchor write failed (after every environment was attempted), or the authority is not `r2` | `GITHUB_OUTPUT` could not be written | Git could not answer, or a file could not be written |
+| Exit | `anchors read` | `anchors certify` |
+| --- | --- | --- |
+| 0 | printed | every environment evaluated (advanced, blocked, or refused) |
+| 1 | | the attempt is not a validated scoped request; no anchor written |
+| 2 | an unknown `--event`, an unreadable or invalid table or plan | as `anchors read`, a missing variable, a read-only credential, `GITHUB_REPOSITORY` not this repository (`--run-id`), or a `GITHUB_EVENT_NAME` other than `push`, `schedule`, or `workflow_dispatch` (`--plan`) |
+| 7 | storage could not answer, or the authority is not `r2` | GitHub, Git, or storage could not answer, an environment's anchor write failed (after every environment was attempted), or the authority is not `r2` |
 
 ### Retention
 

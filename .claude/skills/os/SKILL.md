@@ -134,16 +134,16 @@ environment's cell and how to record an execution ban.
   nightly. A Windows or WSL2 failure surfaces in the push run on `main` and
   is fixed forward; before that, a pull request's run report lists
   the deferred Windows/WSL2 cells in its advisory evidence-coverage section,
-  which never affects `ci-gate`. `just ci-seed` proves the post-merge cells
-  on the rigs at a pinned `main` checkout, resumably; post-merge CI reuses
-  that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is never native
+  which never affects `ci-gate`. `just ci-seed` runs `main`'s open entries on
+  the machine you are on (never through a rig; a Mac is owed none, and a native
+  WSL2 run cannot count), so post-merge CI does not start them. To drive a rig,
+  use `just cross-check`. Until the evidence authority is `r2`, a merge starts
+  nothing and fails. Read `docs/topics/ci-cd.md`; WSL2 is never native
   Windows evidence.
 - The Windows and WSL2 Level 2 CI cells are a **temporary policy gap**
   (`.github/ci/environments.json`, owner and expiry recorded there). Do not
   amend an acceptance criterion to exclude them; record the criterion as unmet
-  with provisioning as the required change. When a gap is lifted, `just
-  ci-seed` still proves Level 1 only: it reports those cells `unsupported`
-  and post-merge CI runs them on hosted runners.
+  with provisioning as the required change.
 - A cross-compile is compile evidence, never behavioral evidence. Say which
   one you have.
 - CI legs are compared within one environment only, on matched test

@@ -114,7 +114,7 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
   main re-checks share the `ci-post-merge` group without cancellation: the
   active run finishes, GitHub keeps one pending request and replaces it on
   the next arrival, and the run that starts tests `main`'s tip then, so a
-  replaced request's changes are planned by its successor. A Windows or WSL2
+  replaced request's open entries are started by its successor. A Windows or WSL2
   failure after merge is read in the push run on `main` (and its
   `ci-post-merge-record-<attempt>` artifact), then fixed forward. Pull
   requests and `mode: full` dispatches keep per-ref groups that do cancel

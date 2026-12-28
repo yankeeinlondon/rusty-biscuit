@@ -77,12 +77,12 @@ hand (or by `gh workflow run`) rather than by a push or pull request.
 
 ## How an ordinary lookup flows
 
-The flow below is one scope job under the `r2` authority, followed by what
-protected ingestion does with a selection a producer hands over. The lookup
-branch runs on pull requests; the handoff branch runs for the producers (a
-push run on `main`, or the pre-push hook), never for a pull request's own
-run. Every arrow that can fail falls back to calculating, never to running
-less.
+The flow below is what the planner and evidence client commands do when a
+caller shares selections, followed by what protected ingestion does with a
+selection a producer hands over. No CI job or recipe looks up a shared
+selection or hands one over today
+([which callers do what](#which-callers-look-up-and-publish)). Every arrow that
+can fail falls back to calculating, never to running less.
 
 ```mermaid
 flowchart TD
@@ -135,10 +135,9 @@ Step by step:
    creates the lookup record only if none exists. A disagreeing selection
    leaves the first record in place and writes the conflict marker.
 
-The pre-push hook does the same in process, except that it skips step 2: it
-never looks anything up, so every selection it plans is a calculation
-([why](#which-callers-look-up-and-publish)). Its handoff is a selection-only
-inbox submission.
+The pre-push hook plans in process and shares nothing by planning context: it
+stores its selection as the commit's
+[list of tests](#what-the-pre-push-hook-does-with-selections).
 
 ## The stored selection and the runnable plan
 
@@ -206,7 +205,7 @@ nothing from you:
 | Code | Normal? | What to do |
 | --- | --- | --- |
 | `unpublishable` | yes: the request never shares | nothing |
-| `post-merge-fresh` | yes: every push and re-check calculates | nothing |
+| `post-merge-fresh` | yes: a `push` or `recheck` request always calculates | nothing |
 | `absent` | yes: a pull request's selection has no producer, since the hook stores its list by commit | none |
 | `stale-policy` | yes: an approval or exclusion changed since the record was made | nothing; the next publication for a new head is current |
 | `unavailable` | yes, when rare: a source could not be read | if it repeats, check the bucket read credential and the inbox listing ([evidence operations](../../evidence-client/docs/operations.md)) |
@@ -318,36 +317,24 @@ nothing to the inbox.
 
 | Caller | Looks up? | Publishes? | Notes |
 | --- | --- | --- | --- |
-| Pull request scope job (`ci.yml`) | yes, under `r2` with evidence credit | no | a pull request's own run never supplies a shared selection |
-| Push to `main` scope job | no (`post-merge-fresh`) | yes, under `r2` when the activation writes | uploads `ci-pristine-selection-<attempt>`; `hosted ingest` publishes it as the `workflow_run` producer |
-| Re-check dispatch (`mode: recheck`) | no (`post-merge-fresh`) | no | see below |
-| Full dispatch (`mode: full`) | no (`unpublishable`) | no | validates the revision without reuse |
+| Pull request scope job (`ci.yml`) | by commit only | no | under `r2`, starts the entries of the commit's stored list; under `notes`, calculates and applies the Git-note evidence |
+| Push to `main`, and re-check dispatch (`mode: recheck`) | by commit only | no | under `r2`, starts `main`'s open entries from the landed lists; under `notes` or `paused`, fails and starts no test |
+| Full dispatch (`mode: full`) | no (`unpublishable`) | no | selects the whole workspace from the checkout and reuses nothing |
 | Pre-push hook | by commit only | by commit only, as above | reads the commit's list, or stores a new one |
-| `just ci-seed` | no | no | proves evidence, not selections |
+| `just ci-seed` | by commit only | no | see below |
 | `just ci-local`, `just cross-check` | no | no | plan locally through `scripts/ci/ci-planner.sh` |
 | Release publication | no (`release`) | no | release requests never share |
 
-**Re-checks do not upload their selection.** A re-check is a
-`workflow_dispatch` that plans as a `push`. Protected ingestion admits a
-run's selection only when the claim's event equals the run's event, so the
-scope job hands over a selection only in `push` mode. A re-check still
-calculates, verifies, and runs exactly like a push.
+**`just ci-seed`** runs `main`'s
+[open entries](../../evidence-client/docs/open-work.md) for the operating
+system it is on. It selects nothing itself: the landed lists say what `main`
+still owes. Each result it stores leaves the next push or re-check less to
+start
+([running them](../../docs/topics/ci-cd.md#run-mains-open-entries-on-this-machine)).
 
-**`just ci-seed`** plans with an explicit selection, `ci-planner select
---all --environment windows-latest --environment wsl2-ubuntu`, built from
-the local checkout. That request has no planning context, so it neither
-looks up nor publishes. What it publishes is Level 1 **evidence** from the
-test rigs, which the next push or re-check reuses through its verify step
-([seeding](../../docs/topics/ci-cd.md#seed-windows-and-wsl2-level-1-proof)).
-
-Selections reach the bucket at two points: the inbox drain that runs after
-every completed CI run (`evidence-ingest.yml`), and the inbox ingestion at
-the start of every post-merge run's promotion job. A selection-only
-submission is published as soon as it is verified; it does not wait for its
-commit to land on `main`. A failed publication leaves the inbox ref for the
-next drain; a run's handoff can be replayed by dispatching **Evidence
-ingestion** with `source_run_id` and `source_attempt` while the run's
-artifact has not expired
+A selection-only inbox submission is published as soon as the inbox drain
+(`evidence-ingest.yml`) has verified it; it does not wait for its commit to
+land on `main`. A failed publication leaves the inbox ref for the next drain
 ([recovery](../../docs/cicd/evidence-ingestion.md#recover-publication-or-retention)).
 
 ## The pinned planner

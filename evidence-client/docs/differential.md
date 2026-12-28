@@ -19,9 +19,8 @@ Everything lives in `evidence-client/tests/fixtures/differential/`:
 | File | Holds |
 | --- | --- |
 | `objects.pack` | the Git objects of a 369-commit window of `main`, the six note refs `refs/notes/{ci-local,ci-remote}/{macos-latest,windows-latest,wsl2-ubuntu}` as they stood at capture, the report and proof files those notes cite that were still on the capturing host, and the plans |
-| `manifest.json` | the window, the refs, which note is on which commit, which report directories and files existed, the scenarios, the merges, and the Git blob ID of each `scripts/ci` module the Python verifier imports |
-| `python.json` | the Python's decisions for each scenario and merge, plus the gate-input identities it computed for each evaluated cell |
-| `tapes.json` | the GitHub API answers whole-run reuse reads, one recorded pull-request run per merge |
+| `manifest.json` | the window, the refs, which note is on which commit, which report directories and files existed, the scenarios, and the Git blob ID of each `scripts/ci` module the Python verifier imports |
+| `python.json` | the Python's decisions for each scenario, plus the gate-input identities it computed for each evaluated cell |
 | `expected/<class>.json` | the expected changes, one file per class |
 | `report.json` | the machine-readable result: per-dimension counts, every expected change observed, and every unexplained difference |
 | `capture.py`, `classify.py` | the generators (standard-library Python, POSIX hosts) |
@@ -59,7 +58,6 @@ The test compares these dimensions:
 | `blockers` | cell | the sentence naming the blocking evidence (`inherited_blockers`' input) |
 | `scope` | cell | `reuse` or `execute` once accepted cells are applied to the plan |
 | `certification` | environment | the coverage-anchor certification document, without `plan_identity` |
-| `whole_run_reuse` | merge commit | the run ID and reason `find_validation` returns |
 
 A rejection that names no cell of the plan concerns evidence the plan does
 not ask about, so it is not compared.
@@ -97,7 +95,7 @@ just differential-report   # reclassify and rewrite report.json from the checked
 
 ```mermaid
 flowchart LR
-    A[capture.py] -->|objects.pack, manifest.json,<br/>python.json, tapes.json| B[differential tests<br/>with EVIDENCE_CLIENT_DIFFERENTIAL_OUT]
+    A[capture.py] -->|objects.pack, manifest.json,<br/>python.json| B[differential tests<br/>with EVIDENCE_CLIENT_DIFFERENTIAL_OUT]
     B -->|one section per test| C[classify.py]
     C -->|expected/*.json| D[differential tests again]
     D -->|sections| E[capture.py --report]

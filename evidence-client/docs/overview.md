@@ -162,7 +162,7 @@ Which generations a caller writes is the
 | `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
 | `release` | readiness, publication authorization, publication results, the release App's immutable draft provenance, and the read-only release comparison ([release.md](release.md)) | built |
-| `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
+| `actions_api` | the injected GitHub REST reads of anchor certification ([anchors.md](anchors.md)) | built |
 | `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
 | `failure_reports` | discovery of a `main` head's run attempts and plans, reconciliation of verified evidence into findings, the strict JUnit and slow-threshold readers, and inert rendering of the report files, the proposal and delivery state documents, and delivery to a draft pull request and comment per environment through `github::GitHubReportForge` ([failure-reports.md](failure-reports.md#delivery)) | built |
 | `migration` | the evidence authority every caller reads, the resumable import of Git-note evidence with its journal, and the rollback export ([cutover.md](cutover.md)) | built |

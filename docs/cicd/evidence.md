@@ -138,14 +138,13 @@ commit, the older result is not reused and the cell runs.
 
 **Who computes it.** Only the Rust evidence client does. On the Git-note path
 the Python scripts ask it through `ci-planner notes-helper`. A hosted test job
-and the job that publishes notes have no planner, so the scope job computes
+has no planner, so the scope job computes
 the identity of every planned cell and uploads them with the plan:
 
 ```mermaid
 flowchart LR
     scope["scope job<br/>hosted_observations.py identities"] -->|"plan artifact:<br/>resolved-plan.json<br/>gate-input-identities.json"| test["test job<br/>hosted_observations.py emit"]
-    test -->|observation| publish["publish-observations<br/>hosted_observations.py publish --identities"]
-    scope -->|the same file| publish
+    test -->|observation artifact| ingest["evidence-ingest.yml (r2)<br/>hosted ingest"]
 ```
 
 ```json
@@ -153,11 +152,9 @@ flowchart LR
  "cells": [{"package": "sniff", "environment": "ubuntu-latest", "gate": "L1", "identity": "<64 hex>"}]}
 ```
 
-`publish` refuses an observation when the file is for another head or plan, or
-states another identity for the cell. A cell the file omits is not recorded.
-When every job of a run is started again, the scope job plans again;
-observations the first attempt made under its own plan are left out, because
-that attempt already published them.
+A cell the file omits is not recorded. By hand, `hosted_observations.py publish
+--identities FILE` refuses an observation when the file is for another head or
+plan, or states another identity for the cell.
 
 Without the file the run still tests everything it planned. It only records
 nothing, so a later run cannot reuse it.
@@ -177,8 +174,9 @@ Read `python3 scripts/ci/evidence_client.py authority` before diagnosing a
 reuse result. The authority is the committed file
 `.github/ci/evidence-authority.json` on the canonical repository's current
 `main`; a missing, denied, or invalid read prints `paused`, and the launcher
-says why on stderr. In `notes`, bootstrap uses the Git-note readers and
-publishers. In `paused`, CI retains artifact inputs for recovery and grants no
+says why on stderr. The committed value is `r2`. In `notes`, the hook, rig legs,
+and a pull request's scope job use Git notes; no GitHub job writes them, and a
+merge starts nothing. In `paused`, CI retains artifact inputs for recovery and grants no
 reuse. In `r2`, the client checks the private bucket and qualified public inbox
 refs, and a push stores its [list of tests](../topics/ci-cd.md#one-list-of-tests-per-commit)
 and results in the bucket. An expired report cannot qualify a result. See
@@ -186,7 +184,7 @@ and results in the bucket. An expired report cannot qualify a result. See
 [R2 operator guide](../../evidence-client/docs/operations.md).
 
 The local callers also read the activation decision, which says which
-generations they write. Run it to see what a push, a rig leg, or a seed pass
+generations they write. Run it to see what a push, a rig leg, or `just ci-seed`
 will do:
 
 ```bash
@@ -292,7 +290,7 @@ version-1 records without attempt proofs, and under `paused` every attempt is
 kept as a local pending bundle and nothing is stored. Output is abridged
 with `…`; host names, keys, and commit IDs are placeholders.
 
-A rig leg (`just cross-check`, and `just ci-seed`, which runs it) publishes
+A rig leg (`just cross-check`) publishes
 only for a clean checkout of a committed head. Where that head is decides its
 scope, exactly as for a pre-push hook run, and the rig decides nothing:
 
@@ -306,9 +304,8 @@ scope, exactly as for a pre-push hook run, and the rig decides nothing:
   main's history …".
 
 A run of an uncommitted tree is shipped as a throwaway commit and declined
-with "the remote tested tree … is not this head's tree …". `just ci-seed`
-still pins a revision `origin/main` reaches, because it exists to seed
-post-merge evidence.
+with "the remote tested tree … is not this head's tree …". `just ci-seed` runs
+no rig: it tests the machine you are on, at a commit `origin/main` already holds.
 
 ### A qualified native Windows run
 
@@ -406,40 +403,24 @@ cross-check: publishing no wsl2-ubuntu observation - the run was smoke and prove
 The tests still run, so the leg is useful feedback, but nothing reusable is
 recorded. A WSL2 result never stands in for native Windows, nor the reverse.
 
-### Seeding with only the inbox
+### Finishing what `main` owes on this machine
 
-`just ci-seed` proves the Windows and WSL2 Level 1 cells of a `main` revision
-by running one cross-check leg per package that still owes a cell, so the
-push or re-check that follows on `main` reuses the proof instead of running
-it on hosted runners (see
-[the post-merge queue](../topics/ci-cd.md#the-post-merge-queue)). Verifying a
-pass needs read access to the bucket. On a host without that reader
-(no `EVIDENCE_R2_*` variable and no
-`~/.rusty-biscuit/evidence-client/config.json`), the legs can submit to the
-inbox but nothing on the host can verify them:
+After a merge, `main` may still owe Windows tests. On a Windows machine with a
+[writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host),
+run them before GitHub does:
 
 ```sh
-git switch --detach origin/main
-just ci-seed --os windows
+git fetch origin && git switch --detach origin/main
+just ci-seed --plan      # list this machine's open entries
+just ci-seed             # run them and store each result
 ```
 
-```text
-evidence generations: active (enabled): …
-warning: no bucket reader is configured on this host: legs submit to the inbox only, nothing they publish can be verified here, and every owed cell stays unproved
-…
-  inbox-only  biscuit-hash/windows-latest/L1 …  submitted to the inbox at most; no bucket reader is configured here, so nothing verifies it and the cell stays unproved
-…
-1 cell(s) remain unproved:
-  biscuit-hash/windows-latest/L1  (inbox-only)
-```
-
-The command exits `1` while any requested cell is unproved; gates other than
-L1, and L1 cells the plan also attaches companion suites to (the seed
-proves the Rust suite alone), are listed as `unsupported`, and governed gaps are
-counted apart. The
-submissions stay in the inbox, where protected ingestion and any reader with
-bucket access can verify them. Running the command again from a host with a
-bucket reader reuses whatever was verified meanwhile.
+It starts the [open entries](../../evidence-client/docs/open-work.md) of this
+system only, and stores each result under `main`'s scope, so the next push or
+re-check does not start them. On a Mac there is nothing to run, because a merge
+starts no macOS tests. For another system, use `just cross-check`. The full
+requirements are in
+[run main's open entries](../topics/ci-cd.md#run-mains-open-entries-on-this-machine).
 
 ### A dirty tree is a smoke run
 

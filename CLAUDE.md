@@ -70,6 +70,9 @@ GitNexus indexes this repository. Its use is optional; see the end of this file.
 - **Area groups, package identifies.** Stored names are keyed on
   `{package, environment, tier}`; never introduce an area-keyed store.
 - `ci-planner` emits the one resolved plan. Nothing else recalculates scope.
+- Under the `r2` evidence authority, each pushed commit has one stored list of
+  tests, computed by the machine that pushed it. A missing list is an error
+  (`just store-list`), never a reason to test everything.
 - `ci-gate` is the required merge check.
 - Pull requests run Linux and macOS. Windows and WSL2 run after the merge to
   `main`, and their failures are fixed forward.

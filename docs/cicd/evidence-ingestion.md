@@ -4,7 +4,12 @@ Use **Continuous integration → Run workflow** on `main` to recover a lost
 run. The default `recheck` mode recovers retained evidence and executes what
 remains unproved on Linux, Windows, and WSL2. macOS is not planned after a
 merge: a developer's Mac proves it for the pull request. Choose `full` to execute
-the full gated workspace at the selected revision.
+the full gated workspace on those three systems at the selected revision.
+
+> Everything below describes the `r2`
+> [evidence authority](../topics/ci-cd.md#the-evidence-authority). Today it is
+> `notes`: a push or re-check starts nothing and fails, and only `mode: full`
+> runs.
 
 ## Follow a merge through CI
 
@@ -67,10 +72,9 @@ flowchart TD
   evidence and [validates the attempt](#certify-each-environment), which is
   what lets the release step run.
 
-Under `notes` every environment is planned in full (`policy-uncertified`), and
-Git-note evidence is verified per cell and reused. Under `paused` only
-`mode: full` starts anything. Historical
-scheduled runs remain readable: ingestion and recovery still accept an
+Under `notes` and `paused` a scoped request starts nothing and its `scope` job
+fails; only `mode: full` runs. Nothing is ingested, and each run keeps its
+artifacts. Historical scheduled runs remain readable: ingestion and recovery still accept an
 archived `schedule` run, and an ingestion dispatch records its audit-only
 context with `evidence-client anchors historical`. That context explains
 what the run scheduled under its committed policy and grants no covered
@@ -132,11 +136,13 @@ byte totals. See [public inbox operation](../../evidence-client/docs/inbox.md).
 
 ## Certify each environment
 
-A plan of [open work](../../evidence-client/docs/open-work.md) (its
-`coverage_anchors` rows have the reason `open-work`) certifies no environment:
-every one is `blocked`, because the plan holds only what was owed. The attempt
-is still validated, and the release step depends on that alone. The rest of
-this section applies to a plan made from an anchor.
+The `certify` job does one useful thing today: it validates the attempt, and
+the release step depends on that. It moves no anchor. A plan of
+[open work](../../evidence-client/docs/open-work.md) (its `coverage_anchors`
+rows have the reason `open-work`) holds only what was owed, so every environment
+is `blocked`, and no `ci.yml` run makes any other plan for `main`. What is said
+below about advancing an anchor applies only to a plan made from one with
+`ci-planner select --anchors`.
 
 Certification decides whether an environment's **coverage anchor** (its
 last certified commit, described in
@@ -239,7 +245,7 @@ blocks included, so an ordinary failing push does not turn ingestion red.
 It is 1 for an attempt that is not a validated scoped request, 7 when
 GitHub, Git, or storage could not answer or an environment's anchor write
 failed, and 2 for a usage error. The full command reference is
-[`anchors certify`](../../evidence-client/docs/cli.md#anchors-and-reuse).
+[`anchors certify`](../../evidence-client/docs/cli.md#anchors).
 
 ### Why one environment cannot hold back another
 
@@ -467,12 +473,9 @@ out.
 For publication recovery, dispatch **Release publication** on `main` with
 the full `expected-main` commit. See [releasing a version](../releases.md).
 
-A shared selection that was not published costs the next pull request one
-calculation and nothing else, so it never needs urgent recovery. A
-selection-only inbox submission that failed to publish stays in the inbox
-and is retried by the next drain. A push run's selection is published again
-when that run's ingestion is replayed (**Evidence ingestion** with
-`source_run_id` and `source_attempt`) while its artifact has not expired. A
+A shared selection that was not published costs nothing: no `ci.yml` run looks
+one up or uploads one. A selection-only inbox submission that failed to publish
+stays in the inbox and is retried by the next drain. A
 `conflicted` outcome is not a failure to retry; see
 [conflicts](../../ci-planner/docs/operations.md#conflicts-find-and-repair).
 

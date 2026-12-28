@@ -205,7 +205,9 @@ only if you name that host again.
 
 A host that pushes commits or runs `just cross-check` also stores results, so
 it needs the writer key: see
-[the writer key of a host](recording.md#the-writer-key-of-a-host).
+[the writer key of a host](recording.md#the-writer-key-of-a-host). So does a
+host that runs `just ci-seed`
+([run what `main` owes on your own machine](open-work.md#run-what-main-owes-on-your-own-machine)).
 
 ## Set the GitHub environments and secrets
 

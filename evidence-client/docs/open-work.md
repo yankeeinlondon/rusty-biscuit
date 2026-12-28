@@ -71,6 +71,38 @@ switch to the bucket:
 evidence-client open-work start-at --environment windows-latest --commit <commit of main>
 ```
 
+Set it for **every** system a push to `main` runs, not only the ones you expect
+to owe something: `read` stops if any of them has none. The `events` column of
+`.github/ci/environments.json` lists them (today `ubuntu-latest`,
+`windows-latest`, and `wsl2-ubuntu`). For a system that already passed the last
+merge, name that merge commit; for one that did not, name the commit of `main`
+before it.
+
+## Run what main owes on your own machine
+
+A run on GitHub is not the only way to close an entry. `just ci-seed` runs
+`main`'s open entries for this machine's system and stores the results in the
+bucket, so the next run on `main` does not start them again:
+
+```sh
+git switch --detach origin/main
+just ci-seed --plan    # preview: list what would run
+just ci-seed           # run it and store the results
+```
+
+It needs:
+
+- the evidence authority `r2`, because only then do stored lists say what is
+  open;
+- a clean checkout of a commit on `origin/main`;
+- this machine's [writer key](recording.md#the-writer-key-of-a-host).
+
+Run it on native Windows or x86_64 Linux. It runs nothing elsewhere:
+
+- On a Mac, a merge starts no macOS tests, so `main` never owes any.
+- In WSL2, only the test archive GitHub builds on Linux can close an entry, and
+  this command builds the tests itself.
+
 ## When a list is missing
 
 A merge whose list is missing starts no tests, and the run says which commit

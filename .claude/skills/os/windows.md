@@ -114,6 +114,13 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
     gate loop's six per-package reads and three scope reads (and a
     `sed | wc | tr` count) into two calls made a real-recipe push about
     0.6 s faster there (A/B, 6.45–6.78 s → 5.83–6.20 s).
+- **`mktemp` and `cygpath` can come from different installs.** Over SSH, one
+  script got Cygwin's `/tmp` from one and Git's from the other, so the converted
+  scratch path did not exist. A script that hands paths to native programs makes
+  its scratch directory with Python (`tempfile.mkdtemp`, then `.as_posix()`) and
+  converts only checkout paths with `cygpath -m` (`scripts/ci/open-entries.sh`).
+  Bash also looks up `C:\dir\tool.exe` on `PATH`, because it has no `/`, and a
+  Bash stub written by Python in text mode ends its last argument with `\r`.
 - **Git for Windows' system config sets `core.autocrlf=true`.** A test
   fixture that passes `-c core.autocrlf=false` only on its own `git` calls
   still gets CRLF files from production code that runs Git in the fixture

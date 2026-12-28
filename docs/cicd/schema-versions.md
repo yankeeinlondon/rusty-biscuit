@@ -14,9 +14,8 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 |---|---|---|---|
 | [Resolved plan](#resolved-plan) | 14 (reads 10 through 15; writes 15 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`, and 10 through 13 only when asked) | `evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION` (the default `ci-planner` writes), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request; the compatibility document advertises it as `resolved-plan`), and their predecessors `PREDECESSOR_PLAN_SCHEMA_VERSION` and `PREDECESSOR_REPORTING_PLAN_SCHEMA_VERSION` | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`, `REPORTING_PLAN_SCHEMA_VERSION`, their `PREDECESSOR_*` pair, and `MAINTENANCE_PLAN_SCHEMA_VERSIONS` (the Python validator, which `ci_planner_pin.py` also reads), `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, and `scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json`. `scripts/ci-push/documents.rs` takes both versions from `evidence_client::contracts`, and the archive-path guard mirrors none |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
-| [Run receipt](#run-receipt) (`ci-validation.json`) | 2 (version 1 is not read) | `scripts/ci/reuse_validation.py::RUN_RECEIPT_SCHEMA_VERSION` (writer and strict reader) | none: `evidence_client::reuse` still implements version 1, and no workflow calls it |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
-| [Coverage certification](#coverage-certification) | 2 (reads 1 as stored proof) | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
+| [Coverage certification](#coverage-certification) | 2 (reads 1 as stored proof) | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `HISTORICAL_CERTIFICATION_SCHEMA_VERSIONS`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION` |
 | [Scope receipt](#scope-receipt) | 1 (retired: read only as history) | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | none: the Rust reader (`evidence_client::scope`) was removed with the transport |
 | [Expected-test manifest](#expected-test-manifest) | 2 | `schema.py::EXPECTED_MANIFEST_SCHEMA_VERSION` | `ci-rollup.rs::EXPECTED_MANIFEST_SCHEMA_VERSION` stays **1** on purpose (see below) |
 | [Completion record](#completion-record) | 1 | `schema.py::COMPLETION_RECORD_SCHEMA_VERSION` | `ci-rollup.rs::COMPLETION_RECORD_SCHEMA_VERSION` |
@@ -69,7 +68,7 @@ at a time.
 
 | Document | Generation | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 15 | `ci-planner --plan-generation 15`, called by the CI scope and promotion jobs, the pre-push hook, `just cross-check`, `just ci-seed`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push` (all also read 10, 11, and 12) |
+| Resolved plan | 15 | `ci-planner --plan-generation 15`, called by `just store-list`, the pre-push hook, `just cross-check`, `mode: full`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push` (all also read 10, 11, and 12) |
 | `cell_record` | 2 | `evidence-client capture finish --proof-writes attempt-proof` (the hook, a rig leg) and `hosted ingest` for a hosted group with proofs | the verifier, promotion, retention, and release readiness (all also read 1) |
 | `attempt_proof` | 1 | the same writers, inside a version-2 cell record | the same readers |
 | `inbox_submission` | 2 | the hook, a rig leg, and `inbox submit`, exactly when a staged record is a version-2 cell record | protected inbox ingestion and the verifier's open-inbox read (both also read 1) |
@@ -300,19 +299,6 @@ under `refs/notes/ci-local/<environment>` and read by
 | 2 (amended again) | The optional per-cell `cargo_reports`, a non-empty list of JUnit report paths other than `report`, written only for a mixed maintenance cell (nextest plus maintenance cases), whose `report` names its case results. The adapter cites each path before `report` and leaves the field out of the observation's `cell`, so an observation keeps the hosted mixed shape and the collection version does not move. No bump: every other receipt is byte-identical, a receipt is adapted by the same head's code that wrote it, and a reader that predates the field refuses such a receipt as malformed, so its cell executes. `validate_receipt` (Rust, `schema.py`, and `tools/evidence-store`), the three adapters, and `schemas/ci-evidence.yaml` moved together. | — |
 
 Every plan bump since has left this at 2 on purpose.
-
-## Run receipt
-
-What a successful pull-request run tested, so the push that merges it can leave
-Linux out while the evidence authority is `notes`. It is a workflow artifact
-named `ci-validation-v<version>-<tree>-<base>-<head>`, unrelated to the
-validation receipt above. How a push uses it is in
-[When a merge skips Linux](../topics/ci-cd.md#when-a-merge-skips-linux).
-
-| Version | Change | Source |
-|---|---|---|
-| 1 | The artifact's name was the whole receipt: tested tree, integration base, and head. Its file repeated the name and nothing read it. | — |
-| 2 | Adds a document, `ci-validation.json`, holding exactly `schema_version`, `tree`, `base`, `head`, `run_id`, `attempt`, and `digest` (the SHA-256 of the canonical document without `digest`). The push downloads the document and refuses it when any field, the digest, the run, or the attempt does not match. Version 1 has no document to check, so it no longer lets a push leave Linux out; such a push runs Linux in full. | — |
 
 ## Observation collection
 

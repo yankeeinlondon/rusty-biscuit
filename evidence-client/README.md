@@ -86,9 +86,8 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
   configuration
 - [Promotion](docs/promotion.md): carrying merged pull-request evidence
   onto `main`
-- [Coverage anchors and whole-run reuse](docs/anchors.md): each
-  environment's certified coverage boundary, how one CI attempt certifies
-  it, and the whole-run reuse no workflow calls any more
+- [Coverage anchors](docs/anchors.md): each environment's certified coverage
+  boundary and how one CI attempt certifies it
 - [Plan transport](docs/plan-transport.md): the planning context, lookup
   records, and conflict markers that let CI reuse a selection the CI
   planner already calculated (operator view:
