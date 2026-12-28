@@ -133,7 +133,7 @@ each fix repeated part of the wait.
 | Compile schema defaults on demand | 2 | committed, not yet pushed |
 | List each pull request's results before reading them | 3 | committed, not yet pushed; not yet run on the real store |
 | Set the job limit from measurements (150 minutes) | 2 | committed, not yet pushed |
-| Prepare Claudine's built-in schemas at build time | 2 | next |
+| Speed up reading Claudine's built-in schemas at launch | 2 | dropped: they are already prepared at build time, and reading them back takes about 0.1 s of a dry run |
 | Store build machines' results as evidence CI can use | 6 | not started |
 | Warn when a suite's time grows sharply between runs | 2 | proposed |
 | Save progress inside the step that copies results | 4 | proposed; decide after timing the faster version |
