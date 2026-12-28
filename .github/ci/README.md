@@ -975,8 +975,11 @@ are identified by their content hashes or Mach-O UUIDs. Consumers inspect their
 own resolved libraries and require identical identities. This is deliberately
 more restrictive than a general ABI-version compatibility test: an upgraded
 library can require rebuilding even when it would have been compatible.
-Linker provenance records the probed linker version and pins the compiler's
-linker selection; GNU targets disable implicit bundled LLD selection.
+Linker provenance records the version of the linker the build uses. x86_64 GNU
+Linux links with the LLD that ships with the pinned Rust toolchain, because
+several GNU `ld` processes linking `claudine-cli` at once need more memory than
+a hosted runner has. Other GNU targets, or a toolchain without that LLD, use the
+system linker.
 
 **A build is never a result cell.** It has no `{package, environment, tier}`
 identity, publishes no JUnit and no `status-…` artifact, and is never
