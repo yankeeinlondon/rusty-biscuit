@@ -275,7 +275,8 @@ one commit to the next, and fixed the known Windows and WSL2 failures.
 | 2:13 AM | `main` repeats one Linux package, `repo-deps`, and no other. |
 | 4:17 AM | On `main`, the Linux build finishes and the WSL2 suites start. |
 | 5:27 AM | The Windows build stops at its 3-hour limit with 21 of 24 packages built. |
-| 6:29 AM | 88 jobs have passed and 9 have failed. Two more have been stuck checking out the code for 61 and 37 minutes. |
+| 6:33 AM | A checkout that had hung since 5:28 recovers. Another recovers at 6:54. |
+| 7:46 AM | The run ends. `claudine-cli` passes on Windows, its last suite. |
 
 **No push was refused for a failing test.** Every repeat came from storing results or
 deciding whether they count.
@@ -364,11 +365,18 @@ test harness waited for that in every session. Starting sessions without it wher
 no hover text is requested cut those tests on the Mac from 4.0 to 1.6 seconds. A
 longer wait alone would have hidden that.
 
-### 8. A stuck step can hold a machine for hours
+### 8. Read what a stuck step is waiting for before limiting it
 
-A checkout normally takes under two minutes. Two on `main` stalled, as one did in
-#171. One recovered by itself after 63 minutes. Nothing but the job's 150-minute
-limit would have ended the other.
+A checkout normally takes under two minutes. Two on `main` took 63 and 65 minutes, as
+one did in #171. Both then recovered, and their suites passed, `claudine-cli`'s 8,170
+Windows tests among them.
+
+We first added a 10-minute limit to the step. That would have turned both passes into
+failures. The log shows the real cause: the download's connection died, Git kept
+waiting on it, and the checkout's own retry then took 42 seconds. Git now gives up on
+a connection that carries nothing for two minutes, so the retry starts then.
+
+**Next time:** read the finished log before choosing the fix.
 
 ### 9. A build machine that lacks one tool cannot prove a suite
 
@@ -407,7 +415,7 @@ next push, not after.
 | Give the inbox cleanup job its missing token; it fails after every run, without losing results | none | needs the author |
 | Find why GitHub stops the nightly fuzz job while it compiles | none | open |
 | Resolve `md`'s launch directory, and fix the other Windows and WSL2 failures | 6 | done, in the fourth pull request |
-| Stop a stalled checkout after 10 minutes | 8 | done, in the fourth pull request |
+| Make Git abandon a dead connection after 2 minutes, so the checkout retries | 8 | done, in the fourth pull request |
 | Let `just cross-check` use a temporary directory with a short name | 6 | proposed |
 | Build Windows packages within the 3-hour limit when a backlog is large (also in #172) | 6 | open: `tree-hugger`, `tree-hugger-cli`, and `unchained-ai-cli` were not built |
 | Install `python3-venv` on our Linux build machine | 9 | open |
