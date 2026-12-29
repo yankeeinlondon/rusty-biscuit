@@ -367,7 +367,18 @@ longer wait alone would have hidden that.
 ### 8. A stuck step can hold a machine for hours
 
 A checkout normally takes under two minutes. Two on `main` stalled, as one did in
-#171, and only the job's 150-minute limit would have ended them.
+#171. One recovered by itself after 63 minutes. Nothing but the job's 150-minute
+limit would have ended the other.
+
+### 9. A build machine that lacks one tool cannot prove a suite
+
+`repo-deps` passed all its Rust tests on our Linux machine, but one attached check
+needs the `python3-venv` package, which is not installed there. The whole result
+was refused after the run, so GitHub runs the suite again.
+
+The Mac's log is misleading in the opposite way: it says `repo-deps` "stays
+unproved", which comes from the older record format, although the stored result
+counts.
 
 ## Follow-ups
 
@@ -387,3 +398,5 @@ A checkout normally takes under two minutes. Two on `main` stalled, as one did i
 | Stop a stalled checkout after 10 minutes | 8 | done, in the fourth pull request |
 | Let `just cross-check` use a temporary directory with a short name | 6 | proposed |
 | Build Windows packages within the 3-hour limit when a backlog is large (also in #172) | 6 | open: `tree-hugger`, `tree-hugger-cli`, and `unchained-ai-cli` were not built |
+| Install `python3-venv` on our Linux build machine | 9 | open |
+| Remove the old record format's "stays unproved" message | 9 | open |
