@@ -162,6 +162,7 @@ fn the_policy_is_the_shared_file_and_its_digest_covers_its_bytes() {
         let inputs = gate_global_inputs(gate);
         assert!(inputs.contains(&"Cargo.lock".to_owned()), "{gate}");
         assert!(!inputs.iter().any(|path| policy.orchestration_paths.contains(path)), "{gate}");
+        assert!(!inputs.contains(&".config/nextest.toml".to_owned()), "{gate}: it schedules tests, it does not change them");
     }
 }
 
