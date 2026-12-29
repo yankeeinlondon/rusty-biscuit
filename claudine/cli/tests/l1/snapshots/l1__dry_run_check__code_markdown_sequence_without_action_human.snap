@@ -1,15 +1,18 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of review.md (no commands run)
 
 review.md
+
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃
   ┃ This Markdown sequence has nothing to run for its rows. Add a body, a
   ┃ prologue, an epilogue, or an inline prompt to run for each row.
   ┃
-  ┃ review.md:3:1
+  ┃ review.md
+  ┃
   ┃   ---
   ┃   agent: claude
   ┃ ▶ sequence: []

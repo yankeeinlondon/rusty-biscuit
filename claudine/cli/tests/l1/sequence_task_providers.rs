@@ -399,7 +399,7 @@ fn an_invalid_with_selection_expression_fails_before_any_task_launches() {
         assert_eq!(run.code, Some(1), "{key}; stderr:\n{}", run.stderr);
         assert!(run.launches.is_empty(), "{key}: a task launched: {:?}", run.launches);
         assert!(run.stderr.contains("expression/unknown"), "{key}; stderr:\n{}", run.stderr);
-        assert!(run.stderr.contains("task second (sequence[1])") && run.stderr.contains("seq.yaml:9:14"), "{key}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains("task second (sequence[1])") && run.stderr.contains(&format!("┃ ▶ {key}: '{{{{ no_such_function() }}}}' ┃ ^")), "{key}; stderr:\n{}", run.stderr);
         assert!(run.stderr.contains(&format!("{key}: '{{{{ no_such_function() }}}}'")), "{key}; stderr:\n{}", run.stderr);
         assert!(run.stderr.contains("seq.yaml"), "{key}; stderr:\n{}", run.stderr);
         assert!(run.stderr.contains("no_such_function"), "{key}; stderr:\n{}", run.stderr);
@@ -817,9 +817,8 @@ fn a_provider_flag_does_not_replace_a_circular_model() {
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
     assert!(run.stderr.replace("┃ ", "").contains("the very identity that setting selects"), "stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("task.md:3:8"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.MODEL"), "stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("┃ ▶ model: '{{ env.MODEL }}'"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("task.md ┃ ┃ --- ┃ title: t ┃ ▶ model: '{{ env.MODEL }}' ┃ ^"), "stderr:\n{}", run.stderr);
     // The rendered remedy wraps behind a gutter.
     let text = run.stderr.replace("┃ ", "");
     assert!(text.contains("Write the setting from a value that does not depend on the choice."), "stderr:\n{}", run.stderr);
@@ -835,7 +834,7 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
     assert!(run.stderr.replace("┃ ", "").contains("the very identity that setting selects"), "stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("seq.yaml:6:20"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("▶ with: { agent: '{{ env.AGENT }}' } ┃ ^"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.AGENT"), "stderr:\n{}", run.stderr);
 }
 
@@ -865,7 +864,7 @@ fn a_provider_flag_does_not_excuse_a_failed_or_empty_agent() {
         assert_eq!(run.code, Some(1), "{name}; stderr:\n{}", run.stderr);
         assert!(run.launches.is_empty(), "{name}: a task launched: {:?}", run.launches);
         assert!(run.stderr.contains(cause), "{name}; stderr:\n{}", run.stderr);
-        assert!(run.stderr.contains("seq.yaml:8:14"), "{name}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains(&format!("▶ agent: {agent} ┃ ^")), "{name}; stderr:\n{}", run.stderr);
         assert!(!run.stderr.replace("┃ ", "").contains("pass --claude"), "{name}; stderr:\n{}", run.stderr);
     }
 }

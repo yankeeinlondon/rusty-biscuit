@@ -131,12 +131,11 @@ mod geometry {
 
     #[test]
     fn a_narrow_terminal_still_renders_a_barred_line() {
-        let rendered = TaskStreamFrame::new(TaskBar::for_index(0), "abcdefghij").render(&color_term(8));
-        for line in rendered.lines() {
-            let visible = strip_ansi(line);
-            assert!(visible.starts_with("│ "), "got {visible:?}");
-            assert!(visible.chars().count() <= 8, "got {visible:?}");
-        }
+        let rendered = TaskStreamFrame::new(TaskBar::for_index(0), "abc def gh abcdefghij").render(&color_term(8));
+        let visible = strip_ansi(&rendered);
+        let rows: Vec<&str> = visible.lines().map(str::trim_end).collect();
+        // A word wider than the terminal stays whole, so it can be copied.
+        assert_eq!(rows, ["│ abc", "│ def gh", "│ abcdefghij"]);
     }
 
     #[test]

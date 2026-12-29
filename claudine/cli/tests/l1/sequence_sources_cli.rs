@@ -1604,7 +1604,7 @@ mod derived_provider_reads {
             &[("reads.md", "---\n$schema: {choice: 'string(isolated)'}\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
         );
         assert!(!success, "{stderr}");
-        assert!(stderr.contains("The `claude` provider is not installed") && stderr.contains("reads.md:4:8"), "{stderr}");
+        assert!(stderr.contains("The `claude` provider is not installed") && stderr.contains("reads.md"), "{stderr}");
         assert!(stderr.contains("no task ran"), "{stderr}");
         assert_eq!(launches, 0, "{stderr}");
     }

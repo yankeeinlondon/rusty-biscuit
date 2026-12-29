@@ -5,11 +5,14 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
+
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type) [TIME]
+  ┃
   ┃ `default-values` is not a mapping. Write it as a mapping of property names
   ┃ to their fallback values.
   ┃
-  ┃ seq.yaml:6:21
+  ┃ seq.yaml
+  ┃
   ┃       compose: ./ask.md
   ┃       with: { agent: claude }
   ┃ ▶     default-values: 5

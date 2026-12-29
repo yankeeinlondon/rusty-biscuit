@@ -3,7 +3,8 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Malformed Expression (expression/malformed)             [TIME]
+■ Error: Malformed Expression (expression/malformed) [TIME]
+┃
 ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
 ┃ evaluated.
 ┃
@@ -11,25 +12,29 @@ real entries:
 ┃ operator needs a value after it, and every opening bracket needs its closing
 ┃ one.
 ┃
-┃ doc.md:5:7
+┃ doc.md
+┃
 ┃ ▶ Hello {{ upper(name }}.
-┃         ^
+┃         ^^^^^^^^^^^^^^^^
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Malformed Expression (expression/malformed)           [TIME]
+
+  ■ Error: Malformed Expression (expression/malformed) [TIME]
+  ┃
   ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
   ┃ evaluated.
   ┃
   ┃ The expression ends early, where the parser expected ')'. Complete it: an
-  ┃ operator needs a value after it, and every opening bracket needs its
-  ┃ closing one.
+  ┃ operator needs a value after it, and every opening bracket needs its closing
+  ┃ one.
   ┃
-  ┃ doc.md:5:7
+  ┃ doc.md
+  ┃
   ┃ ▶ Hello {{ upper(name }}.
-  ┃         ^
+  ┃         ^^^^^^^^^^^^^^^^
 
 doc.md uses Goose model default (provider default)
 

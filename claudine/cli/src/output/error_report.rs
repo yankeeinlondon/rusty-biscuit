@@ -8,7 +8,6 @@ use darkmatter::user_events::catalog::EventOccurrence;
 
 use crate::commands::wrap::profile::ModelSource;
 use crate::commands::wrap::provider_tail_report::{tail_names_switch, tail_redactor, tail_summary};
-use crate::log;
 use crate::output::native_exit::NativeExit;
 
 /// Typed cause distilled from a provider's native (non-stream) process exit.
@@ -246,9 +245,7 @@ impl AgentErrorReport {
 
     pub(crate) fn render(&self, term: &Terminal) {
         if !self.event.occurrence().expect("native reports retain their occurrence").claim_terminal_delivery() { return; }
-        log::message("");
-        log::message(&self.text(term));
-        log::message("");
+        crate::output::error_walker::deliver_entries(&self.text(term));
     }
 }
 

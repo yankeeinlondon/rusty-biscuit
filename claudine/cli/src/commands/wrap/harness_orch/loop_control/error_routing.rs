@@ -591,7 +591,7 @@ pub(super) fn run_cancelled_prompt_cleanup(
     let err = cause.error();
     if matches!(cause, claudine::composition::lifecycle::cancellation::CancellationCause::Interrupt) {
         let event = err.event.occurrence().expect("interruption is classified");
-        if event.claim_terminal_delivery() { crate::log::message(&crate::output::format_user_interrupt_status(event)); }
+        if event.claim_terminal_delivery() { crate::output::error_walker::deliver_entries(&crate::output::format_user_interrupt_status(event)); }
     }
     for signal in [LifecycleSignal::Cancelled, LifecycleSignal::Finalize] {
         let cleanup = run_lifecycle_event(

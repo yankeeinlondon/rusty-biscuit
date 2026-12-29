@@ -5,7 +5,9 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
+
+  ■ Error: Agent Selection Is Missing (agent/missing) [TIME]
+  ┃
   ┃ Nothing selects a provider here.
   ┃
   ┃ Add `agent: <provider>` to `doc.md`, or run with `--provider <provider>`.

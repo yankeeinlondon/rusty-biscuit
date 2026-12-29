@@ -330,7 +330,7 @@ printf '%s\n' "$$" > provider.ready
 count=0
 while [ ! -e provider.release ]; do
   count=$((count + 1))
-  [ "$count" -lt 400 ] || exit 90
+  [ "$count" -lt 6000 ] || exit 90
   sleep 0.01
 done
 printf 'forbidden completion\n' > provider.completed
@@ -339,7 +339,7 @@ printf 'forbidden completion\n' > provider.completed
 count=0
 while [ ! -s provider.ready ]; do
   count=$((count + 1))
-  [ "$count" -lt 400 ] || exit 91
+  [ "$count" -lt 6000 ] || exit 91
   sleep 0.01
 done
 exit 1
@@ -356,8 +356,10 @@ sequence:
       failure: [{ append_line: [events.log, "failed={{ as_csv(group.failed) }};cancelled={{ as_csv(group.cancelled) }}"] }]
   - { name: later, shell: echo forbidden }
 "#).unwrap();
+    // The provider waits longer than the time limit, so only a cancellation can
+    // end this run in time.
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
-        .arg(&source).timeout(Duration::from_secs(5)).assert().failure().get_output().clone();
+        .arg(&source).timeout(Duration::from_secs(30)).assert().failure().get_output().clone();
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     let events = fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert_eq!(events.lines().collect::<Vec<_>>(), ["prompt-start", "cancelled=checks/bad",

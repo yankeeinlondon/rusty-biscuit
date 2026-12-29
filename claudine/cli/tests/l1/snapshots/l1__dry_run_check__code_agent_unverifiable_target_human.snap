@@ -5,7 +5,9 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task run (sequence[0])
-  ■ Warning: Agent Selection Is Missing (agent/missing)          [TIME]
+
+  ■ Warning: Agent Selection Is Missing (agent/missing) [TIME]
+  ┃
   ┃ The task's target is resolved only when it runs, and nothing upstream
   ┃ supplies `sequence[0]`. Supply an agent in the caller or in the task's
   ┃ target document.

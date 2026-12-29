@@ -6,15 +6,18 @@ dry report:
 Dry run of seq.yaml (no commands run)
 
 task write (sequence[0])
-  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
+
+  ■ Error: Missing Parameter: topic (parameters/missing) [TIME]
+  ┃
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ write.md:4:3
+  ┃ write.md
+  ┃
   ┃   agent: goose
   ┃   $schema:
   ┃ ▶   topic: string(required; eager)
-  ┃     ^
+  ┃     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   ┃   ---
 
 write uses Goose model default (provider default)

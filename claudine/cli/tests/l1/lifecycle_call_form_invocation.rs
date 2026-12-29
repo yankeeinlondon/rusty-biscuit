@@ -10,7 +10,7 @@
 
 use std::fs;
 
-use crate::common::{CliProcessFixture, launch_recorder, strip_ansi};
+use crate::common::{CliProcessFixture, launch_recorder, marks_in, strip_ansi};
 
 struct Run {
     status: Option<i32>,
@@ -183,7 +183,7 @@ fn assert_refused(name: &str, call: &str, code: &str, property: Option<&str>, in
     assert!(direct.prompts.is_empty(), "{call}");
     assert!(direct.stderr.contains(&format!("({code})")), "{call}: {}", direct.stderr);
     assert!(!direct.stderr.contains("parameters/"), "{call}: no schema finding stands for the call: {}", direct.stderr);
-    assert!(direct.stderr.contains("target.md:5"), "{call}: located at the call: {}", direct.stderr);
+    assert!(marks_in(fixture.cwd(), &direct.stderr, "target.md:5"), "{call}: located at the call: {}", direct.stderr);
     if initialize == Initialize::NeverRuns {
         assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}");
     }
@@ -443,7 +443,7 @@ fn assert_late_shell_read_located(name: &str, doc: &str, location: &str) {
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.prompts.is_empty(), "nothing launches: {:?}", ran.prompts);
     assert!(ran.stderr.contains("lifecycle/not-allowed/shell-call"), "{}", ran.stderr);
-    assert!(ran.stderr.contains(location), "located at the read, {location}: {}", ran.stderr);
+    assert!(marks_in(fixture.cwd(), &ran.stderr, location), "located at the read, {location}: {}", ran.stderr);
 }
 
 macro_rules! late_shell_reads {
@@ -481,7 +481,7 @@ fn lifecycle_call_form_a_sequence_reports_a_referenced_late_shell_read_at_the_re
     let ran = run(&fixture, &["sequence"], "seq.yaml");
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(ran.prompts.is_empty(), "nothing launches: {:?}", ran.prompts);
-    assert!(ran.stderr.contains("live.yaml:3:22"), "located at the read: {}", ran.stderr);
+    assert!(marks_in(fixture.cwd(), &ran.stderr, "live.yaml:3:22"), "located at the read: {}", ran.stderr);
 }
 
 /// The dry run's record carries the same file, line, and column.

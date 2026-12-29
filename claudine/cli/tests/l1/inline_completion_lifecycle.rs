@@ -369,7 +369,7 @@ fn a_duplicate_owned_key_is_refused_and_rolled_back() {
     let stderr = stderr_of(&assert);
     let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("cannot be saved") && flat.contains("docs/doc.md:3") && flat.contains("The key `prompt` appears more than once"),
+        flat.contains("cannot be saved") && flat.contains("docs/doc.md") && flat.contains("The key `prompt` appears more than once"),
         "a duplicate owned key is refused and names the agent's line:\n{stderr}"
     );
     assert_eq!(

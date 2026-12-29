@@ -5,45 +5,51 @@ expression: human.stderr
 Dry run of renderers/_fleet.yaml (no commands run)
 
 task find (sequence[0])
+
   ■ Warning: Invalid Value for Parameter: agent (parameters/invalid-value)
     [TIME]
+  ┃
   ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
   ┃ provider.
   ┃
   ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ renderers/_fleet.yaml:5:7
+  ┃ renderers/_fleet.yaml
+  ┃
   ┃       - name: find
   ┃         description: Find the Mermaid renderers and provide basic research
   ┃ ▶       agent: opencode
-  ┃         ^
+  ┃         ^^^^^^^^^^^^^^^
   ┃         model: gemini/neon
   ┃         prompt: ./_find.md
 
   ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
     [TIME]
+  ┃
   ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
   ┃ model.
   ┃
   ┃ To choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ renderers/_fleet.yaml:6:7
+  ┃ renderers/_fleet.yaml
+  ┃
   ┃         description: Find the Mermaid renderers and provide basic research
   ┃         agent: opencode
   ┃ ▶       model: gemini/neon
-  ┃         ^
+  ┃         ^^^^^^^^^^^^^^^^^^
   ┃         prompt: ./_find.md
   ┃         with:
 
-  ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
+  ■ Error: Agent Selection Is Missing (agent/missing) [TIME]
+  ┃
   ┃ Nothing selects a provider here.
   ┃
   ┃ The step's own `agent:` is not read by the prompt it runs.
   ┃
-  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with `--
-  ┃ provider <provider>`.
+  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with
+  ┃ `--provider <provider>`.
   ┃
   ┃ The places read for a provider, in order:
   ┃
@@ -57,16 +63,19 @@ task find (sequence[0])
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
+
   ■ Error: Sequence Target Is Missing: ./_frontmatter.md (sequence/missing-file)
     [TIME]
+  ┃
   ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
-  ┃ renderers/_fleet.yaml:12:15
+  ┃ renderers/_fleet.yaml
+  ┃
   ┃       - name: metadata
   ┃         description: extract metadata
   ┃ ▶       prompt: ./_frontmatter.md
-  ┃                 ^
+  ┃                 ^^^^^^^^^^^^^^^^^
   ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)

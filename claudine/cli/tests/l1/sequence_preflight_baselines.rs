@@ -158,7 +158,7 @@ mod boundaries {
         )],
         facets = "sequence/missing-file sequence correctable author",
         cause = ("The `prompt:` reference `./missing.md` names no file", "prompt file `./missing.md` could not be resolved: file not found"),
-        rows = &["task find (sequence[0])", "The `prompt:` reference `./missing.md` names no document", "Create the document before a real run", "seq.yaml:5:13"];
+        rows = &["task find (sequence[0])", "The `prompt:` reference `./missing.md` names no document", "Create the document before a real run", "seq.yaml", "▶ prompt: ./missing.md ^"];
 
         /// A `sequence:` task names a sequence document that does not exist.
         sequence_resolution: files = &[(
@@ -167,7 +167,7 @@ mod boundaries {
         )],
         facets = "sequence/missing-file sequence correctable author",
         cause = ("The `sequence:` reference `./child.md` names no file", "sequence `./child.md` could not be resolved: file not found"),
-        rows = &["task nested (sequence[0])", "The `sequence:` reference `./child.md` names no document", "seq.yaml:5:15"];
+        rows = &["task nested (sequence[0])", "The `sequence:` reference `./child.md` names no document", "seq.yaml", "▶ sequence: ./child.md ^"];
 
         /// A prompt document includes a file that does not exist.
         transclusion: files = &[
@@ -176,7 +176,7 @@ mod boundaries {
         ],
         facets = "transclude/missing-file transclude correctable author",
         cause = ("No file exists at `./absent.md`, which `::file` names.", "File not found: ./absent.md"),
-        rows = &["task ask (sequence[0])", "No file exists at `./absent.md`", "ask.md:3:1"];
+        rows = &["task ask (sequence[0])", "No file exists at `./absent.md`", "ask.md", "▶ ::file ./absent.md ^"];
 
         /// A task's `with.agent` names no provider.
         provider: files = &[
@@ -363,7 +363,7 @@ fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
     let outcome = run(&[("seq.yaml", &source)]);
     assert_baseline(&outcome, 1, "sequence/invalid-type sequence correctable author",
         ("Sequence item 1 is `null`", "sequence item 1 is null"),
-        &["`/mode` breaks a rule", "seq.yaml:3:7", "Sequence item 1 is `null`", "seq.yaml:5:5", "Sequence item 2 is `null`", "seq.yaml:6:5"]);
+        &["`/mode` breaks a rule", "▶ mode: true ^", "Sequence item 1 is `null`", "▶ - null ^", "Sequence item 2 is `null`", "▶ - null ^"]);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
     assert!(!stderr.contains("/sequence/"), "{stderr}");

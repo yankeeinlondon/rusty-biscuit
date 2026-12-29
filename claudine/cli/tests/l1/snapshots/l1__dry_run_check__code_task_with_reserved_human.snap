@@ -5,18 +5,21 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
+
   ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
     [TIME]
+  ┃
   ┃ `with.seq.index` in the task `review` sets a reserved key. Generated step
   ┃ fields and `seq`, `group`, and `loop` belong to the executor, and the
   ┃ sequence declarations `$state`, `template`, and `default-values` cannot be
   ┃ assigned there. Rename `with.seq.index`.
   ┃
-  ┃ seq.yaml:6:28
+  ┃ seq.yaml
+  ┃
   ┃     - name: review
   ┃       compose: ./ask.md
   ┃ ▶     with: { agent: claude, 'seq.index': parsing }
-  ┃                              ^
+  ┃                              ^^^^^^^^^^^^^^^^^^^^
 
   ℹ not checked: provider, inputs (the task could not be read)
 

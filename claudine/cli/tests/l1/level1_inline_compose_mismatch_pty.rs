@@ -98,11 +98,12 @@ fn level1_pty_mismatch_marks_the_authored_sequence_key_between_its_neighbors() {
     assert!(flat.contains("Run it with claudine sequence instead"), "{transcript:?}");
     let rows: Vec<&str> =
         plain.lines().filter_map(|line| line.strip_prefix('┃')).map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
-    let link = rows.iter().position(|row| row.ends_with("doc.md:3")).unwrap_or_else(|| panic!("no location link: {transcript:?}"));
+    let link = rows.iter().position(|row| row.ends_with("doc.md")).unwrap_or_else(|| panic!("no location link: {transcript:?}"));
+    let shown: Vec<&str> = rows[link + 1..].iter().copied().filter(|row| !row.is_empty()).collect();
     assert_eq!(
-        rows[link + 1..],
-        ["  ---", "  # leading comment", "▶ sequence: &seq", "▶   - name: Hello", "▶   - name: Goodbye", "  prompt: |-", "    multi"],
-        "the `sequence` key and its value are marked between their neighbors, with no caret: {transcript:?}"
+        shown,
+        ["   ---", "   # leading comment", " ▶ sequence: &seq", " ▶   - name: Hello", " ▶   - name: Goodbye", "   prompt: |-", "     multi"],
+        "the `sequence` key and its value are marked between their neighbors, by highlight and not by carets: {transcript:?}"
     );
     assert!(!plain.contains("alias:"), "frontmatter outside the context is not shown: {transcript:?}");
 }

@@ -95,7 +95,7 @@ pub fn report_shell_audit_outcomes(report: &crate::harness::model::ShellAuditRep
             let occurrence = failure.user_event_occurrence().expect("audit failures retain their typed occurrence");
             if !occurrence.claim_terminal_delivery() { continue; }
             let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
-            crate::render::console::write_stderr_line(&entry.render(term));
+            crate::render::console::write_stderr_entry(&entry.render(term));
             continue;
         }
         let state = if outcome.passed {

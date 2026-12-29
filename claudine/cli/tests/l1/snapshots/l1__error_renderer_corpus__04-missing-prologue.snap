@@ -5,30 +5,35 @@ expression: report
 real entries:
 ■ Error: Missing File for Transclusion: ./intro.md (transclude/missing-file)
   [TIME]
+┃
 ┃ No file exists at `./intro.md`, which `prologue:` names. Create the file, or
 ┃ correct the reference.
 ┃
-┃ doc.md:3:11
+┃ doc.md
+┃
 ┃   ---
 ┃   agent: goose
 ┃ ▶ prologue: ./intro.md
-┃             ^
+┃             ^^^^^^^^^^
 ┃   ---
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Error: Missing File for Transclusion: ./intro.md (transclude/missing-file)
     [TIME]
-  ┃ No file exists at `./intro.md`, which `prologue:` names. Create the file,
-  ┃ or correct the reference.
   ┃
-  ┃ doc.md:3:11
+  ┃ No file exists at `./intro.md`, which `prologue:` names. Create the file, or
+  ┃ correct the reference.
+  ┃
+  ┃ doc.md
+  ┃
   ┃   ---
   ┃   agent: goose
   ┃ ▶ prologue: ./intro.md
-  ┃             ^
+  ┃             ^^^^^^^^^^
   ┃   ---
 
 doc.md uses Goose model default (provider default)

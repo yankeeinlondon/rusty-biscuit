@@ -589,6 +589,9 @@ mod declaration_shapes {
         code: Option<i32>,
         /// Stderr without color, frame, or wrapping.
         report: String,
+        stderr: String,
+        /// The fixture's files by name, as the run left them.
+        sources: Vec<(String, String)>,
         prompts: Vec<String>,
         started: bool,
     }
@@ -610,10 +613,16 @@ mod declaration_shapes {
         let output = fixture.command().env("FAKE_DIR", &launches)
             .args([command, "--yolo"]).arg(fixture.cwd().join(entry)).output().unwrap();
         assert!(!fixture.audio_spool().exists());
-        let report = strip_ansi(&String::from_utf8_lossy(&output.stderr)).replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let report = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
         Run {
             code: output.status.code(),
             report,
+            stderr,
+            sources: fs::read_dir(fixture.cwd()).unwrap().map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_file())
+                .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), fs::read_to_string(path).unwrap()))
+                .collect(),
             prompts: (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect(),
             started: fixture.cwd().join("events.log").exists(),
         }
@@ -628,25 +637,34 @@ mod declaration_shapes {
         assert_eq!(bodies, ["Ranks [].", "Leaf [].", "Leaf [own].", "Leaf [own]."], "{}", run.report);
     }
 
-    /// The run failed with `code` at `location` before any provider launched.
-    fn assert_refused(run: &Run, code: &str, location: &str) {
+    /// The run failed with `code`, its report containing `text`, before any
+    /// provider launched.
+    fn assert_refused(run: &Run, code: &str, text: &str) {
         assert_ne!(run.code, Some(0), "{}", run.report);
         assert!(run.prompts.is_empty(), "launched {:?}: {}", run.prompts, run.report);
         assert!(run.report.contains(&format!("({code})")), "{}", run.report);
-        assert!(run.report.contains(location), "no `{location}`: {}", run.report);
+        assert!(run.report.contains(text), "no `{text}`: {}", run.report);
+    }
+
+    /// [`assert_refused`], with the token at `at` marked in its own file.
+    fn assert_refused_at(run: &Run, code: &str, at: &str) {
+        let file = at.split(':').next().unwrap();
+        assert_refused(run, code, file);
+        let source = &run.sources.iter().find(|(name, _)| name == file).unwrap().1;
+        assert!(common::marks(&run.stderr, at, source) > 0, "`{at}` is marked: {}", run.stderr);
     }
 
     #[test]
     fn a_null_root_default_values_is_refused_where_it_is_written() {
         let run = run("seq.yaml", "default-values: {}\n", "default-values: null\n");
-        assert_refused(&run, "sequence/invalid-type", "seq.yaml:2:17");
+        assert_refused_at(&run, "sequence/invalid-type", "seq.yaml:2:17");
         assert!(!run.started, "{}", run.report);
     }
 
     #[test]
     fn a_list_task_default_values_is_refused_where_it_is_written() {
         let run = run("seq.yaml", "default-values: { region: null }\n", "default-values: [west]\n");
-        assert_refused(&run, "sequence/invalid-type", "seq.yaml:10:21");
+        assert_refused_at(&run, "sequence/invalid-type", "seq.yaml:10:21");
         assert!(!run.started, "{}", run.report);
     }
 
@@ -661,7 +679,7 @@ mod declaration_shapes {
     #[test]
     fn a_null_action_with_is_refused_where_it_is_written() {
         let run = run("router.md", "target: ./leaf.md }", "target: ./leaf.md, with: null }");
-        assert_refused(&run, "lifecycle/invalid-type", "router.md:4:39");
+        assert_refused_at(&run, "lifecycle/invalid-type", "router.md:4:39");
         assert!(!run.started, "{}", run.report);
     }
 
@@ -699,7 +717,7 @@ mod declaration_shapes {
     #[test]
     fn a_list_default_values_in_a_composed_prompt_is_refused_where_it_is_written() {
         let run = compose("[west]", None);
-        assert_refused(&run, "parameters/invalid-type", "entry.md:3");
+        assert_refused_at(&run, "parameters/invalid-type", "entry.md:3");
         assert!(run.report.contains("Wrong Type for Parameter: /default-values"), "{}", run.report);
     }
 
@@ -708,25 +726,25 @@ mod declaration_shapes {
     #[test]
     fn a_scalar_default_values_in_a_handoff_target_is_refused_where_it_is_written() {
         let run = compose("{}", Some(("proxy", "west")));
-        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
+        assert_refused_at(&run, "sequence/invalid-type", "target.md:3:17");
     }
 
     #[test]
     fn a_null_default_values_in_a_composed_prompt_is_refused_where_it_is_written() {
         let run = compose("null", None);
-        assert_refused(&run, "sequence/invalid-type", "entry.md:3:17");
+        assert_refused_at(&run, "sequence/invalid-type", "entry.md:3:17");
     }
 
     #[test]
     fn a_reserved_default_values_entry_in_a_composed_prompt_is_refused_where_it_is_written() {
         let run = compose("{ seq: 1 }", None);
-        assert_refused(&run, "sequence/not-allowed", "entry.md:3:19");
+        assert_refused_at(&run, "sequence/not-allowed", "entry.md:3:19");
     }
 
     #[test]
     fn a_null_default_values_in_a_proxy_target_is_refused_before_it_launches() {
         let run = compose("{}", Some(("proxy", "null")));
-        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
+        assert_refused_at(&run, "sequence/invalid-type", "target.md:3:17");
     }
 
     /// The caller's own prompt never launches after the refused `prep`. A
@@ -742,14 +760,14 @@ mod declaration_shapes {
     #[test]
     fn a_scalar_default_values_in_a_task_prompt_is_refused_before_any_task() {
         let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: west\n");
-        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert_refused_at(&run, "sequence/invalid-type", "leaf.md:5:17");
         assert!(!run.started, "{}", run.report);
     }
 
     #[test]
     fn a_null_default_values_in_a_task_prompt_is_refused_before_any_task() {
         let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: null\n");
-        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert_refused_at(&run, "sequence/invalid-type", "leaf.md:5:17");
         assert!(!run.started, "{}", run.report);
     }
 

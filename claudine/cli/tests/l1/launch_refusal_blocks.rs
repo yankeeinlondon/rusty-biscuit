@@ -82,7 +82,7 @@ fn an_interactive_inline_refusal_names_the_documents_key() {
         &["inline-compose", "doc.md"],
         &[],
         "agent/unsupported",
-        &["doc.md:3:1: interactive: from `interactive`", "doc.md:3:1"],
+        &["doc.md: interactive: from `interactive`"],
         &format!("R{NON_INTERACTIVE}, or choose another provider"),
     );
 }
@@ -129,7 +129,7 @@ fn an_interactive_timeout_names_the_documents_keys() {
         &["compose", "doc.md"],
         &[],
         "session/conflict",
-        &["doc.md:3:1: interactive: from `interactive`", "doc.md:3:1", "doc.md:4:1: timeout: from `timeout`", "doc.md:4:1"],
+        &["doc.md: interactive: from `interactive`", "doc.md: timeout: from `timeout`"],
         &format!("Drop the timeout, or r{NON_INTERACTIVE}"),
     );
 }
@@ -182,7 +182,7 @@ fn a_required_model_names_the_documents_agent() {
         &["compose", "doc.md"],
         &[],
         "agent/missing",
-        &["OpenCode needs a model in a non-interactive run", "`OPENCODE_MODEL`", "doc.md:2:1: provider: from `agent`", "doc.md:2:1"],
+        &["OpenCode needs a model in a non-interactive run", "`OPENCODE_MODEL`", "doc.md: provider: from `agent`"],
         "Pass `-m <model>`, add `model:` to the prompt's frontmatter",
     );
 }
@@ -230,7 +230,7 @@ mod sequence_tasks {
             &["sequence", "seq.yaml"],
             &[],
             "agent/missing",
-            &[STEP_FAILED, "`OPENCODE_MODEL`", "child.md:2:1: provider: from `agent`", "child.md:2:1", IN_TASK, "child.md"],
+            &[STEP_FAILED, "`OPENCODE_MODEL`", "child.md: provider: from `agent`", IN_TASK, "child.md"],
             "Pass `-m <model>`, add `model:` to the prompt's frontmatter",
         );
     }
@@ -270,7 +270,7 @@ mod sequence_tasks {
             &["sequence", "seq.yaml"],
             &[],
             "session/conflict",
-            &[STEP_FAILED, "child.md:3:1: interactive: from `interactive`", "child.md:3:1", "child.md:4:1: timeout: from `timeout`", "child.md:4:1", IN_TASK],
+            &[STEP_FAILED, "child.md: interactive: from `interactive`", "child.md: timeout: from `timeout`", IN_TASK],
             "Drop the timeout",
         );
     }
@@ -334,7 +334,7 @@ mod sequence_tasks {
             &["sequence", "seq.md"],
             &[],
             "agent/missing",
-            &["step 1/1 failed:", "seq.md:2:1: provider: from `agent`", "seq.md:2:1", "in: task one (sequence[0])"],
+            &["step 1/1 failed:", "seq.md: provider: from `agent`", "in: task one (sequence[0])"],
             "Pass `-m <model>`",
         );
     }

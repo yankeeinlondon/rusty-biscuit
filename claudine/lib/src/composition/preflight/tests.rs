@@ -454,7 +454,7 @@ fn deny_returns_shell_command_denied_error() {
     );
 }
 
-/// The entry a declined command's event draws: its location link, the
+/// The entry a declined command's event draws: the file it names, the
 /// marked line, and the lines beside it.
 fn declined_entry(dir: &std::path::Path, document: &str) -> String {
     use darkmatter::markdown::compose::RequestSnapshot;
@@ -475,10 +475,10 @@ fn declined_entry(dir: &std::path::Path, document: &str) -> String {
     LogEntry::new(&occurrence, Some(dir)).plain()
 }
 
-/// The entry's rows from the location link `link` on, without its border.
-fn rows_from<'a>(entry: &'a str, link: &str) -> Vec<&'a str> {
+/// The entry's rows from the one naming `file` on, without its border.
+fn rows_from<'a>(entry: &'a str, file: &str) -> Vec<&'a str> {
     let rows: Vec<&str> = entry.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim()).collect();
-    let at = rows.iter().position(|row| *row == link).unwrap_or_else(|| panic!("no `{link}` in:\n{entry}"));
+    let at = rows.iter().position(|row| *row == file).unwrap_or_else(|| panic!("no `{file}` in:\n{entry}"));
     rows[at..].to_vec()
 }
 
@@ -498,20 +498,20 @@ fn a_declined_command_shows_its_marked_line_and_neighbors() {
     std::fs::write(dir.path().join("child.md"), "Child before.\n::shell frobnicate now\nChild after.\n").unwrap();
 
     let entry = declined_entry(dir.path(), "line.md");
-    assert_eq!(rows_from(&entry, "line.md:5:1")[..5], ["line.md:5:1", "Before.", "▶ ::shell frobnicate now", "^", "After."], "{entry}");
+    assert_eq!(rows_from(&entry, "line.md")[..6], ["line.md", "", "Before.", "▶ ::shell frobnicate now", "^", "After."], "{entry}");
     assert!(!entry.contains("title: Top"), "{entry}");
 
     let entry = declined_entry(dir.path(), "block.md");
     assert_eq!(
-        rows_from(&entry, "block.md:6:1")[..7],
-        ["block.md:6:1", "Before.", "::shell-block", "▶ frobnicate now", "^", "::end-block", "After."],
+        rows_from(&entry, "block.md")[..8],
+        ["block.md", "", "Before.", "::shell-block", "▶ frobnicate now", "^", "::end-block", "After."],
         "{entry}"
     );
 
     let entry = declined_entry(dir.path(), "parent.md");
     assert_eq!(
-        rows_from(&entry, "child.md:2:1")[..5],
-        ["child.md:2:1", "Child before.", "▶ ::shell frobnicate now", "^", "Child after."],
+        rows_from(&entry, "child.md")[..6],
+        ["child.md", "", "Child before.", "▶ ::shell frobnicate now", "^", "Child after."],
         "{entry}"
     );
     assert!(!entry.contains("Root before."), "{entry}");

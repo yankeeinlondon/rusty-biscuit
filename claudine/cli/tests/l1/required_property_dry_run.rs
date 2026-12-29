@@ -122,7 +122,7 @@ fn required_property_dry_run_certain_refusal_is_an_error_at_the_declaration() {
     let words = crate::common::report_words(&human);
     assert!(words.contains("Required Prompt Property"), "{human}");
     assert!(words.contains("The required property `revision` is missing at completion."), "{human}");
-    assert!(words.contains("prompt.md:4"), "{human}");
+    assert!(words.contains("prompt.md"), "{human}");
     // The excerpt marks the declaration line.
     assert!(human.lines().any(|line| line.contains('▶') && line.contains("revision: string(required)")), "{human}");
     assert_eq!(human.matches("Required Prompt Property").count(), 1, "{human}");

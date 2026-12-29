@@ -391,7 +391,7 @@ Review {{ seq.name }}.
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(!success, "{stderr}");
     assert!(prompts.is_empty(), "{prompts:?}");
-    assert!(stderr.contains("rows.yaml:3:3"), "{stderr}");
+    assert!(common::marks_in(workspace.cwd(), &stderr, "rows.yaml:3:3"), "{stderr}");
     let events = fs::read_to_string(workspace.cwd().join("events.log")).unwrap();
     let lines: Vec<_> = events.lines().collect();
     let ["initialized", detail, "finalized"] = lines.as_slice() else { panic!("{events}\n{stderr}") };

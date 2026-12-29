@@ -241,10 +241,10 @@ fn parity(records: &[Value], stderr: &str) {
         let source = row.get("location").unwrap_or(&row["source"]);
         if let Some(file) = source["file"].as_str() {
             let filename = file.rsplit(['/', '\\']).next().unwrap();
-            let mut location = filename.to_string();
-            if let Some(line) = source["line"].as_u64() { location.push_str(&format!(":{line}")); }
-            if let Some(column) = source["column"].as_u64() { location.push_str(&format!(":{column}")); }
-            assert!(body.contains(&compact(&location)), "{row:#}\n{stderr}");
+            assert!(body.contains(&compact(filename)), "{row:#}\n{stderr}");
+            if let Some(line) = source["line"].as_u64() {
+                assert!(!body.contains(&compact(&format!("{filename}:{line}"))), "an entry names the file alone: {row:#}\n{stderr}");
+            }
         }
         if let Some(hint) = row["hint"].as_str() {
             assert!(body.contains(&compact(hint)), "{row:#}\n{stderr}");
@@ -380,7 +380,7 @@ fn inline_warning_keeps_the_entry_launch_and_preview_contract() {
     assert_eq!(live.status.code(), Some(1), "the fake provider leaves the body unchanged: {stderr}");
     assert_eq!(launches(&fixture), 1, "the warning permits dispatch");
     assert_eq!(stderr.matches("■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)").count(), 1, "{stderr}");
-    assert!(compact(&stderr).contains("doc.md:4"), "{stderr}");
+    assert_eq!(crate::common::marks(&stderr, "doc.md:4", source), 1, "{stderr}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), source);
 
     let human = invoke(&fixture, "inline-compose", "doc.md", &["--dry-run"]);

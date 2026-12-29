@@ -142,7 +142,7 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
         "┃ - )",
         "constraint list",
         "spec",
-        "plan.md:3",
+        "┃ plan.md",
     ] {
         assert!(
             frame.plain.contains(needle),
@@ -152,18 +152,18 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
     }
 
     assert!(frame.plain.contains("■ Error: Malformed Schema: spec (schema/malformed)"), "{}", frame.plain);
-    let marked: Vec<&str> = frame.plain.lines().map(str::trim_start).filter(|line| line.starts_with("┃ ▶")).collect();
-    assert_eq!(marked, ["┃ ▶     spec: file(required, match(**/*spec*.md))"], "only the authored line is marked: {}", frame.plain);
+    let marked: Vec<&str> = frame.plain.lines().map(str::trim_start).filter(|line| line.starts_with("┃  ▶")).map(str::trim_end).collect();
+    assert_eq!(marked, ["┃  ▶     spec: file(required, match(**/*spec*.md))"], "only the authored line is marked: {}", frame.plain);
     let rows: Vec<&str> = frame.plain.lines().filter_map(|line| line.trim_start().strip_prefix('┃'))
-        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
-    let link = rows.iter().position(|row| row.ends_with("plan.md:3")).unwrap_or_else(|| panic!("no location link: {}", frame.plain));
+        .map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    let link = rows.iter().position(|row| *row == " plan.md").unwrap_or_else(|| panic!("no location link: {}", frame.plain));
     assert_eq!(
         rows[link + 1..],
-        ["  ---", "  $schema:", "▶     spec: file(required, match(**/*spec*.md))", "  spec: \"x\"", "  ---"],
+        ["    ---", "    $schema:", "  ▶     spec: file(required, match(**/*spec*.md))", "    spec: \"x\"", "    ---"],
         "the declaration sits between the frontmatter lines beside it: {}", frame.plain
     );
     assert!(!frame.plain.lines().any(|line| line.trim_start().trim_start_matches('┃').trim() == "^"),
-        "no column is proven, so no caret: {}", frame.plain);
+        "a highlighted excerpt has no caret: {}", frame.plain);
     assert_row_is_styled(&frame.raw, "■ Error", "schema-parse marker");
     assert!(
         !staged.launch_count.exists(),

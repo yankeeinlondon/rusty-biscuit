@@ -5,8 +5,10 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Error: Agent Does Not Support This Request (agent/unsupported)
     [TIME]
+  ┃
   ┃ `inline-compose` cannot run OpenCode interactively: an interactive session
   ┃ of that provider does not return its final message, which `inline-compose`
   ┃ writes into the document.
@@ -14,9 +16,9 @@ doc.md
   ┃ Run it non-interactively (`--no-interactive`, or `interactive: false`), or
   ┃ choose another provider.
   ┃
-  ┃ doc.md:4:1
+  ┃ doc.md
   ┃
-  ┃ doc.md:4:1: interactive: from `interactive`
+  ┃ doc.md: interactive: from `interactive`
 
 doc.md uses OpenCode model opencode/big-pickle (Tier 4, frontmatter)
 

@@ -5,15 +5,18 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
+
+  ■ Error: Missing Parameter: topic (parameters/missing) [TIME]
+  ┃
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ doc.md:4:3
+  ┃ doc.md
+  ┃
   ┃   agent: claude
   ┃   $schema:
   ┃ ▶   topic: "string(required; eager)"
-  ┃     ^
+  ┃     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   ┃   ---
 
 doc.md uses Claude model default (provider default)

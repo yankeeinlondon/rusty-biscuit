@@ -10,7 +10,7 @@
 
 use std::fs;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, all_placed, placed, strip_ansi};
 
 fn stage(name: &str, files: &[(&str, &str)]) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
@@ -30,19 +30,6 @@ fn refused(fixture: &CliProcessFixture, args: &[&str]) -> String {
     stderr
 }
 
-/// The excerpt rows placed under the location link `link`, as drawn.
-fn placed(stderr: &str, link: &str) -> Vec<String> {
-    let rows: Vec<String> = stderr
-        .lines()
-        .map(|line| match line.trim_start().strip_prefix('┃') {
-            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
-            None => String::new(),
-        })
-        .collect();
-    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
-    rows[at + 1..].iter().take_while(|row| !row.is_empty()).cloned().collect()
-}
-
 const GRAMMAR: &str = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: x\n---\nPlan.\n";
 /// `topic` is `eager`: a prompt reports a missing required input at launch
 /// only when it is eager.
@@ -50,7 +37,7 @@ const MISSING: &str = "---\nagent: goose\n$schema:\n    topic: string(required; 
 const WRONG_TYPE: &str = "---\nagent: goose\n$schema:\n    count: number(required)\ncount: nope\nother: neighbor\n---\nBody.\n";
 
 #[test]
-fn a_live_schema_grammar_refusal_shows_its_declaration_between_its_neighbors_without_a_caret() {
+fn a_live_schema_grammar_refusal_shows_its_declaration_between_its_neighbors() {
     let fixture = stage("site-context-grammar", &[("doc.md", GRAMMAR)]);
     let stderr = refused(&fixture, &["compose", "--goose", "doc.md"]);
     assert_eq!(placed(&stderr, "doc.md:3"), [
@@ -67,8 +54,7 @@ fn a_dry_run_schema_grammar_refusal_keeps_its_declaration_between_its_neighbors(
     let fixture = stage("site-context-grammar-dry", &[("doc.md", GRAMMAR)]);
     let stderr = refused(&fixture, &["compose", "--goose", "doc.md", "--dry-run"]);
     let rows = placed(&stderr, "doc.md:3:11");
-    let shown: Vec<&str> = rows.iter().map(String::as_str).filter(|row| row.trim() != "^").collect();
-    assert_eq!(shown, [
+    assert_eq!(rows, [
         "  ---",
         "  $schema:",
         "▶     spec: file(required, match(**/*spec*.md))",
@@ -95,14 +81,15 @@ fn each_live_missing_input_shows_its_own_declaration() {
     let both = MISSING.replace("    topic: string(required; eager)\n", "    topic: string(required; eager)\n    count: number(required; eager)\n");
     let fixture = stage("site-context-missing-two", &[("doc.md", &both)]);
     let stderr = refused(&fixture, &["compose", "doc.md"]);
-    assert_eq!(placed(&stderr, "doc.md:4"), [
+    let shown = all_placed(&stderr, "doc.md");
+    assert_eq!(shown[0], [
         "  agent: goose",
         "  $schema:",
         "▶     topic: string(required; eager)",
         "      count: number(required; eager)",
         "  other: neighbor",
     ], "{stderr}");
-    assert_eq!(placed(&stderr, "doc.md:5"), [
+    assert_eq!(shown[1], [
         "  $schema:",
         "      topic: string(required; eager)",
         "▶     count: number(required; eager)",
@@ -127,7 +114,6 @@ fn a_dry_run_missing_input_is_located_at_its_declaration_with_context() {
         "  agent: goose",
         "  $schema:",
         "▶     topic: string(required; eager)",
-        "      ^",
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
@@ -169,15 +155,14 @@ fn a_live_sequence_owners_missing_input_shows_the_declaration_in_the_file_that_w
     let fixture = stage("site-context-sequence-owner", &[("outer.yaml", outer), ("child.yaml", child), ("ok.md", "---\nx: 1\n---\nOk body.\n")]);
     let stderr = refused(&fixture, &["sequence", "outer.yaml"]);
     let rows = placed(&stderr, "child.yaml:3:5");
-    let shown: Vec<&str> = rows.iter().map(String::as_str).filter(|row| row.trim() != "^").collect();
-    assert_eq!(shown, [
+    assert_eq!(rows, [
         "  kind: sequence",
         "  $schema:",
         "▶     owner: string(required)",
         "  other: neighbor",
         "  sequence:",
     ], "{stderr}");
-    assert!(!stderr.contains("outer.yaml:"), "the referring file holds no site: {stderr}");
+    assert!(!stderr.contains("outer.yaml\n"), "the referring file holds no site: {stderr}");
 }
 
 #[test]
@@ -212,10 +197,9 @@ fn refused_task(name: &str, step: &str, extra: &[(&str, &str)]) -> (String, Stri
 }
 
 /// A missing value has no token of its own. The task's document declares
-/// it, so the declaration is the site, as `compose` shows it; no byte of
-/// that line is the missing value, so no caret is drawn.
+/// it, so the declaration is the site, as `compose` shows it.
 #[test]
-fn a_live_sequence_prompt_tasks_missing_input_shows_its_declaration_without_a_caret() {
+fn a_live_sequence_prompt_tasks_missing_input_shows_its_declaration() {
     let step = "---\n$schema:\n    topic: string(required; eager)\nother: neighbor\n---\nBody.\n";
     let (stderr, handler) = refused_task("site-context-task-missing", step, &[]);
     assert_eq!(placed(&stderr, "step.md:3"), [
@@ -225,7 +209,7 @@ fn a_live_sequence_prompt_tasks_missing_input_shows_its_declaration_without_a_ca
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
-    assert!(!stderr.contains("step.md:2"), "the frontmatter's first line is no site: {stderr}");
+    assert!(!stderr.contains("▶ ---"), "the frontmatter's first line is no site: {stderr}");
     assert_eq!(handler, "line=3 column= code=parameters/missing", "{stderr}");
 }
 
@@ -272,7 +256,7 @@ fn a_live_sequence_prompt_tasks_wrong_typed_value_shows_its_line_between_its_nei
 }
 
 /// A body step composes the document that holds the list, whose missing
-/// input the preflight report locates at its declaration, caret included.
+/// input the preflight report locates at its declaration.
 #[test]
 fn a_live_inline_sequence_steps_missing_input_shows_its_declaration() {
     let doc = "---\nagent: goose\n$schema:\n    topic: string(required; eager)\nother: neighbor\nsequence:\n  - name: one\n  - name: two\n---\nBody {{ topic }}.\n";
@@ -282,11 +266,10 @@ fn a_live_inline_sequence_steps_missing_input_shows_its_declaration() {
         "  agent: goose",
         "  $schema:",
         "▶     topic: string(required; eager)",
-        "      ^",
         "  other: neighbor",
         "  sequence:",
     ], "{stderr}");
-    assert!(!stderr.contains("doc.md:2"), "{stderr}");
+    assert!(!stderr.contains("▶ agent"), "{stderr}");
 }
 
 #[test]
@@ -298,7 +281,6 @@ fn a_live_inline_sequence_steps_wrong_typed_value_shows_its_line_and_column() {
         "  $schema:",
         "      count: number(required)",
         "▶ count: nope",
-        "         ^",
         "  other: neighbor",
         "  sequence:",
     ], "{stderr}");
@@ -351,13 +333,14 @@ fn a_live_removed_root_key_shows_its_line_between_its_neighbors() {
 fn each_live_refused_root_key_shows_its_own_line() {
     let fixture = stage("site-context-root-keys", &[("doc.md", ROOT_BOTH)]);
     let stderr = refused(&fixture, &["compose", "--goose", "doc.md"]);
-    assert_eq!(placed(&stderr, "doc.md:7"), [
+    let shown = all_placed(&stderr, "doc.md");
+    assert_eq!(shown[0], [
         "      $constraints: {closed: true}",
         "  nmae: x",
         "▶ legacy: true",
         "  ---",
     ], "{stderr}");
-    assert_eq!(placed(&stderr, "doc.md:6"), [
+    assert_eq!(shown[1], [
         "      legacy: \"removed(use name instead)\"",
         "      $constraints: {closed: true}",
         "▶ nmae: x",
@@ -381,7 +364,7 @@ fn a_live_undeclared_nested_key_marks_the_member_and_not_its_object() {
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
-    assert!(!stderr.contains("doc.md:6"), "the object's own line is no site: {stderr}");
+    assert!(!stderr.contains("▶ settings:"), "the object's own line is no site: {stderr}");
 }
 
 #[test]
@@ -397,13 +380,13 @@ fn a_live_removed_nested_key_marks_the_member_and_not_its_object() {
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
-    assert!(!stderr.contains("doc.md:6"), "the object's own line is no site: {stderr}");
+    assert!(!stderr.contains("▶ settings:"), "the object's own line is no site: {stderr}");
 }
 
-/// The dry run's rows of the same documents, without the caret row.
+/// The dry run's rows of the same documents.
 fn dry_placed(fixture: &CliProcessFixture, link: &str) -> Vec<String> {
     let stderr = refused(fixture, &["compose", "--goose", "doc.md", "--dry-run"]);
-    placed(&stderr, link).into_iter().filter(|row| row.trim() != "^").collect()
+    placed(&stderr, link)
 }
 
 #[test]
@@ -430,10 +413,10 @@ fn a_dry_run_wrong_typed_value_keeps_its_line_between_its_neighbors() {
     ]);
 }
 
-/// The rows a refused `args` placed under `link`, without the caret row.
+/// The rows a refused `args` placed under `link`.
 fn shown(fixture: &CliProcessFixture, args: &[&str], link: &str) -> Vec<String> {
     let stderr = refused(fixture, args);
-    placed(&stderr, link).into_iter().filter(|row| row.trim() != "^").collect()
+    placed(&stderr, link)
 }
 
 const BROKEN_YAML: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: s\n    prompt: [unclosed\n  - name: t\n";
@@ -472,7 +455,7 @@ fn a_dry_run_retired_name_read_shows_its_body_line_between_its_neighbors() {
     let fixture = stage("site-context-retired-read", &[("seq.yaml", seq), ("p.md", prompt)]);
     let stderr = refused(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert!(stderr.contains("(lifecycle/removed)"), "{stderr}");
-    assert_eq!(placed(&stderr, "p.md:5:5"), ["  First.", "▶ Run {{ state.sequence_id }} now.", "      ^", "  Last."], "{stderr}");
+    assert_eq!(placed(&stderr, "p.md:5:5"), ["  First.", "▶ Run {{ state.sequence_id }} now.", "  Last."], "{stderr}");
 }
 
 const REFUSED_COMMAND: &str = "---\nagent: goose\n---\nFirst.\n::shell rm -rf /\nLast.\n";
@@ -543,7 +526,7 @@ fn a_live_refused_command_a_setter_supplied_shows_no_line_of_the_document() {
 }
 
 const RETIRED_READ: &str = "---\nagent: goose\n---\nFirst.\nRun {{ state.sequence_id }} now.\nLast.\n";
-const RETIRED_READ_ROWS: [&str; 4] = ["  First.", "▶ Run {{ state.sequence_id }} now.", "      ^", "  Last."];
+const RETIRED_READ_ROWS: [&str; 3] = ["  First.", "▶ Run {{ state.sequence_id }} now.", "  Last."];
 
 /// The read is found in the body the run loaded, at a position counted in
 /// the file, so the real run shows the line the dry run shows.
@@ -586,7 +569,7 @@ fn a_live_unknown_source_operator_shows_the_value_that_wrote_it() {
     let fixture = stage("site-context-operator-live", &[("seq.yaml", BAD_OPERATOR), ("steps.yaml", STEPS), ("ok.md", "Ok.\n")]);
     let stderr = refused(&fixture, &["sequence", "seq.yaml"]);
     assert!(stderr.contains("(sequence/not-allowed)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "seq.yaml:2:11").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "seq.yaml:2:11");
     assert_eq!(rows, BAD_OPERATOR_ROWS, "{stderr}");
 }
 
@@ -713,7 +696,7 @@ fn a_live_unreadable_timeout_shows_its_value_between_its_neighbors() {
     let fixture = stage("site-context-timeout", &[("doc.md", BAD_TIMEOUT)]);
     let stderr = refused(&fixture, &["compose", "doc.md"]);
     assert!(stderr.contains("(parameters/invalid-value)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "doc.md:3:10").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "doc.md:3:10");
     assert_eq!(rows, BAD_TIMEOUT_ROWS, "{stderr}");
 }
 
@@ -772,9 +755,9 @@ fn a_live_proxied_targets_unreadable_timeout_shows_the_targets_value_between_its
     let fixture = stage("site-context-timeout-proxied", &[("router.md", PROXY_ROUTER), ("target.md", BAD_TIMEOUT)]);
     let stderr = refused(&fixture, &["compose", "router.md"]);
     assert!(stderr.contains("(parameters/invalid-value)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "target.md:3:10").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "target.md:3:10");
     assert_eq!(rows, BAD_TIMEOUT_ROWS, "{stderr}");
-    assert!(!stderr.contains("router.md:"), "the router holds no site: {stderr}");
+    assert!(!stderr.contains("┃ router.md"), "the router holds no site: {stderr}");
 }
 
 #[test]
@@ -793,7 +776,7 @@ fn a_live_proxied_targets_unreadable_timeout_the_router_supplied_shows_no_line_o
 fn a_live_sequence_prompt_tasks_unreadable_timeout_shows_its_value_between_its_neighbors() {
     let (stderr, handler) = refused_task("site-context-task-timeout", BAD_TIMEOUT, &[]);
     assert!(stderr.contains("(parameters/invalid-value)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "step.md:3:10").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "step.md:3:10");
     assert_eq!(rows, BAD_TIMEOUT_ROWS, "{stderr}");
     assert_eq!(handler, "line=3 column=10 code=parameters/invalid-value", "{stderr}");
 }
@@ -828,7 +811,7 @@ fn a_live_shell_tasks_unreadable_timeout_shows_its_value_in_the_sequence_file() 
     crate::common::write_shell_permissions(fixture.home(), "exact echo hi\n");
     let stderr = refused(&fixture, &["sequence", "seq.yaml", "--yolo"]);
     assert!(stderr.contains("(sequence/invalid-type)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "seq.yaml:9:14").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "seq.yaml:9:14");
     assert_eq!(rows, ["    - name: one", "      shell: echo hi", "▶     timeout: nope"], "{stderr}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("err.log")).unwrap().trim(), "line=9 column=14 code=sequence/invalid-type", "{stderr}");
 }
@@ -866,7 +849,7 @@ fn a_live_unapproved_sequence_source_command_shows_its_key_between_its_neighbors
     let fixture = stage("site-context-unapproved-source", &[("seq.yaml", SHELL_SOURCE)]);
     let stderr = refused(&fixture, &["sequence", "seq.yaml"]);
     assert!(stderr.contains("(shell/not-approved/non-interactive)"), "{stderr}");
-    let rows: Vec<String> = placed(&stderr, "seq.yaml:3:11").into_iter().filter(|row| row.trim() != "^").collect();
+    let rows = placed(&stderr, "seq.yaml:3:11");
     assert_eq!(rows, ["  kind: sequence", "  agent: goose", "▶ sequence: \"$(echo hi)\"", "  other: 1"], "{stderr}");
 }
 

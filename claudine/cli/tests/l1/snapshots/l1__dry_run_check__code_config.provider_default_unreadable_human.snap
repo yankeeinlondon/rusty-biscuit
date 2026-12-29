@@ -1,11 +1,13 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Info (config.provider_default_unreadable)
+  ┃
   ┃ Claude default model: skipped .claude/settings.json (`model` is not text)
   ┃
   ┃ .claude/settings.json

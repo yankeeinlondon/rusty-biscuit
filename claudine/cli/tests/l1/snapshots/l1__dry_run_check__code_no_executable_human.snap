@@ -5,15 +5,18 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task metadata (sequence[0])
+
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃
   ┃ This task declares no executable, so it would compose the body of
   ┃ `seq.yaml`, and a YAML file has no body. Add an executable that names a
   ┃ document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
-  ┃ seq.yaml:2:5
+  ┃ seq.yaml
+  ┃
   ┃   sequence:
   ┃ ▶   - name: metadata
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^
 
   ℹ not checked: provider, inputs (no executable)
 

@@ -651,7 +651,7 @@ pub(crate) fn run_child_stream_semantic(
             if occurrence.claim_terminal_delivery() {
                 let rendered = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None)
                     .with_timestamps(true).render(&termination_term);
-                stream_output.emit_stderr_line(&rendered);
+                stream_output.emit_stderr_line(&format!("\n{rendered}"));
             }
         } else if let Some(message) = early_termination_message(termination) {
             let rendered = Status::new(&message).state(StatusState::Warning).render(&termination_term);

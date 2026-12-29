@@ -245,17 +245,18 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
     frame
 }
 
-/// The excerpt marks exactly the `iteration` line, puts its one caret under the
+/// The excerpt marks exactly the `iteration` line, starts its highlight at the
 /// proven column (the expression's `{{`), and carries no line-number gutter.
-fn assert_only_the_proven_line_is_marked(plain: &str) {
+fn assert_only_the_proven_line_is_marked(frame: &CapturedFrame) {
+    let plain = &frame.plain;
     let body: Vec<&str> = plain.lines().filter_map(|line| line.trim_start().strip_prefix("┃")).collect();
     let marked: Vec<&str> = body.iter().copied().filter(|line| line.trim_start().starts_with('▶')).collect();
     let [marked] = marked.as_slice() else { panic!("exactly one marked line, got {marked:?}:\n{plain}") };
     assert!(marked.trim_start().starts_with("▶ iteration:"), "the proven receiving line is the marked one:\n{plain}");
-    let carets: Vec<&str> = body.iter().copied().filter(|line| line.trim() == "^").collect();
-    let [caret] = carets.as_slice() else { panic!("exactly one caret, got {carets:?}:\n{plain}") };
-    let column = |line: &str, needle: &str| line.find(needle).map(|byte| line[..byte].chars().count());
-    assert_eq!(column(caret, "^"), column(marked, "{{"), "the caret sits under the proven column:\n{plain}");
+    assert!(!body.iter().any(|line| line.trim().starts_with('^')), "a highlighted excerpt has no caret:\n{plain}");
+    let raw = frame.raw.lines().find(|line| line.contains('▶')).expect("the marked row");
+    let (before, _) = raw.split_once("{{").expect("the marked row holds the expression");
+    assert!(before.ends_with('m'), "the highlight starts at the proven column: {raw:?}");
     assert!(!plain.contains('│'), "an excerpt has no line-number gutter:\n{plain}");
 }
 
@@ -284,9 +285,9 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
     );
 
     assert!(frame.plain.contains("■ Error: Missing File for Transclusion: does-not-exist-spec.md (transclude/missing-file)"), "{}", frame.plain);
-    assert!(frame.plain.contains("plan.md:4:13"), "the proven receiving line and column: {}", frame.plain);
-    assert_only_the_proven_line_is_marked(&frame.plain);
-    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
+    assert!(frame.plain.contains("┃ plan.md"), "the file holding the proven line: {}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame);
+    assert!(frame.plain.contains("┃    spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
 
     // OSC8 hyperlink to the prompt file. macOS aliases `/var` to `/private/var`;
     // the binary embeds whichever spelling reaches it, so accept either form.
@@ -431,9 +432,9 @@ fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
         frame.plain
     );
 
-    assert!(frame.plain.contains("plan.md:7:13"), "{}", frame.plain);
-    assert_only_the_proven_line_is_marked(&frame.plain);
-    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
+    assert!(frame.plain.contains("┃ plan.md"), "{}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame);
+    assert!(frame.plain.contains("┃    spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
     assert!(!frame.plain.contains("$schema:"), "no line beyond two neighbors, and no frontmatter appendix: {}", frame.plain);
 
     assert_row_is_styled(&frame.raw, "■ Error", "schema-parent report");

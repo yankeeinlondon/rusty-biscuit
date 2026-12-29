@@ -3,7 +3,8 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Malformed Expression (expression/malformed)             [TIME]
+■ Error: Malformed Expression (expression/malformed) [TIME]
+┃
 ┃ The expression `name == ` is not valid expression syntax, so it cannot be
 ┃ evaluated.
 ┃
@@ -13,7 +14,8 @@ real entries:
 ┃ an operator needs a value after it, and every opening bracket needs its
 ┃ closing one.
 ┃
-┃ doc.md:5:1
+┃ doc.md
+┃
 ┃ ▶ ::block when="name == "
 ┃   ^
 ┃   Hello there.
@@ -23,7 +25,9 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Malformed Expression (expression/malformed)           [TIME]
+
+  ■ Error: Malformed Expression (expression/malformed) [TIME]
+  ┃
   ┃ The expression `name == ` is not valid expression syntax, so it cannot be
   ┃ evaluated.
   ┃
@@ -33,7 +37,8 @@ doc.md
   ┃ it: an operator needs a value after it, and every opening bracket needs its
   ┃ closing one.
   ┃
-  ┃ doc.md:5:1
+  ┃ doc.md
+  ┃
   ┃ ▶ ::block when="name == "
   ┃   ^
   ┃   Hello there.

@@ -5,7 +5,9 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Conflicting Session Settings (session/conflict)       [TIME]
+
+  ■ Error: Conflicting Session Settings (session/conflict) [TIME]
+  ┃
   ┃ `--timeout` cannot apply to an interactive session, which never ends on a
   ┃ timer.
   ┃
@@ -14,7 +16,7 @@ doc.md
   ┃
   ┃ The timeout was supplied by the command line (`--timeout 30s`).
   ┃
-  ┃ doc.md:3:1: interactive: from `interactive`
+  ┃ doc.md: interactive: from `interactive`
 
 doc.md uses Claude model default (provider default)
 

@@ -5,7 +5,7 @@ use std::{fs, process::Output};
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks_in, strip_ansi};
 
 const BODY: &str = "Review the patch.\n";
 const BLOCK: &str = "::block when=\"review\"\nReview the patch.\n::end-block\n";
@@ -135,7 +135,7 @@ fn live_task_reports_the_body_cause(
     }
     if let Some(line) = line {
         assert!(report.contains("- `review`") && !report.contains("`review` at line"), "{report}");
-        assert!(report.contains(&format!("{file}:{line}")), "the location link carries the line: {report}");
+        assert!(marks_in(fixture.cwd(), &strip_ansi(&String::from_utf8_lossy(&output.stderr)), &format!("{file}:{line}")), "the opener is marked: {report}");
     } else {
         assert!(!report.contains("its condition was false"), "{report}");
     }
@@ -220,7 +220,7 @@ fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case
     let report = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{report}");
     assert!(report.contains("- `review`") && !report.contains("`review` at line") && report.contains(BLOCK_HINT), "{report}");
-    assert!(report.contains(&format!("{CHILD}:{line}")), "the location link carries the line: {report}");
+    assert!(marks_in(fixture.cwd(), &strip_ansi(&String::from_utf8_lossy(&output.stderr)), &format!("{CHILD}:{line}")), "the opener is marked: {report}");
     assert!(!fixture.cwd().join("launches").exists(), "{report}");
 }
 
@@ -247,7 +247,7 @@ fn a_root_body_step_uses_the_condition_at_its_turn(#[case] review: bool, #[case]
     } else {
         assert!(report.contains("step 2/2 failed") && !report.contains("Sequence preflight found"), "{report}");
         assert!(!report.contains("`review` at line"), "{report}");
-        for expected in ["body-task", "body.md", CONDITION, "- `review`", "body.md:4", BLOCK_HINT] {
+        for expected in ["body-task", "body.md", CONDITION, "- `review`", "▶ ::block", BLOCK_HINT] {
             assert!(report.contains(expected), "missing {expected:?} in {report}");
         }
         assert!(!launches.join("launch-2.txt").exists());

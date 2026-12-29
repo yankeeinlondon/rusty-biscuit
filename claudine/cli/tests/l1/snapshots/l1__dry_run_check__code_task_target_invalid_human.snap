@@ -5,17 +5,20 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
+
   ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
     [TIME]
+  ┃
   ┃ `prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows
   ┃ with `sequence:` and its `-> offset` or `::operator`; a shell expansion is
   ┃ not a task target.
   ┃
-  ┃ seq.yaml:4:13
+  ┃ seq.yaml
+  ┃
   ┃   sequence:
   ┃     - name: review
   ┃ ▶     prompt: ./ask.md -> rows
-  ┃               ^
+  ┃               ^^^^^^^^^^^^^^^^
   ┃       with: { agent: claude }
 
   ℹ not checked: provider, inputs (the task could not be read)

@@ -1109,7 +1109,7 @@ fn execute_sequence_inner(
         };
         if let Some(report) = crate::commands::document_check::preflight_advisories(&state) {
             let launch_dir = prep_context.invocation.launch_cwd().to_path_buf();
-            log::message(&crate::commands::document_check::render_preflight_report(&report, None, &log::stderr_terminal(), Some(&launch_dir)));
+            crate::output::error_walker::deliver_entries(&crate::commands::document_check::render_preflight_report(&report, None, &log::stderr_terminal(), Some(&launch_dir)));
         }
     }
 

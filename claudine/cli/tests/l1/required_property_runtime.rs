@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks_in, strip_ansi};
 
 /// Every lifecycle event a test observes appends one line here.
 const EVENTS: &str = "events.log";
@@ -359,7 +359,8 @@ impl Stage {
 }
 
 /// The `candidates` a required-property warning names, sorted: each
-/// warning's first message line reads "The required property `<name>` …".
+/// warning's first message line, after the empty bar row, reads "The required
+/// property `<name>` …".
 fn warned_properties(stderr: &str, candidates: &[&str]) -> Vec<String> {
     let mut lines = stderr.lines();
     let mut found = Vec::new();
@@ -367,7 +368,7 @@ fn warned_properties(stderr: &str, candidates: &[&str]) -> Vec<String> {
         if !line.contains("Warning: Required Prompt Property") {
             continue;
         }
-        let message = lines.next().unwrap_or_default();
+        let message = lines.nth(1).unwrap_or_default();
         found.extend(
             candidates
                 .iter()
@@ -517,7 +518,7 @@ fn assert_refusal_placed_at(case: &str, document: &str, line: usize, marked: &st
     assert!(!run.success, "{case}: {}", run.stderr);
     assert_eq!(stage.launches(), 0, "{case}: {}", run.stderr);
     assert!(run.stderr.contains("Error: Required Prompt Property"), "{case}: {}", run.stderr);
-    assert!(run.stderr.contains(&format!("doc.md:{line}")), "{case}: at the declaration: {}", run.stderr);
+    assert!(marks_in(stage.fixture.cwd(), &run.stderr, &format!("doc.md:{line}")), "{case}: at the declaration: {}", run.stderr);
     assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with(marked.trim())), "{case}: the declaration is shown: {}", run.stderr);
 }
 
@@ -560,6 +561,6 @@ fn required_property_warning_is_placed_at_its_declaration() {
     let run = stage.run(&["compose", "doc.md"]);
 
     assert!(warns_about(&run.stderr, "revision"), "{}", run.stderr);
-    assert!(run.stderr.contains("doc.md:4"), "at the declaration: {}", run.stderr);
+    assert!(marks_in(stage.fixture.cwd(), &run.stderr, "doc.md:4"), "at the declaration: {}", run.stderr);
     assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with("revision: string(required)")), "{}", run.stderr);
 }

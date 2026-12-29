@@ -184,10 +184,10 @@ fn human_dry_run_and_live_report_locate_the_selected_occurrence() {
     };
     let dry = message(true);
     assert!(dry.contains("task outer → leaf ([0].incoming.tasks[0])"), "{dry}");
-    assert!(dry.contains("rows:2:43"), "{dry}");
+    assert!(dry.contains("rows ┃ ┃ - name: outer ┃ ▶ incoming: {tasks: [{name: leaf, prompt: ./missing.md}]} ┃ ^"), "{dry}");
     let live = message(false);
     assert!(live.contains("task outer → leaf ([0].incoming.tasks[0])"), "{live}");
-    assert!(live.contains("rows:2:43"), "{live}");
+    assert!(live.contains("rows ┃ ┃ - name: outer ┃ ▶ incoming: {tasks: [{name: leaf, prompt: ./missing.md}]} ┃ ^"), "{live}");
     assert!(live.contains("The run stopped at: prompt file `./missing.md` could not be resolved: file not found"), "{live}");
     assert!(!marker.exists());
 }

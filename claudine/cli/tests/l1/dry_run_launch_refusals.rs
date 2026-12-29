@@ -311,7 +311,7 @@ fn an_indented_blacklisted_body_shell_line_is_located_at_its_directive_in_a_live
     let output = command(&fixture).args(["sequence", "seq.yaml", "--yolo"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!((output.status.code(), launches(&fixture)), (Some(1), 0), "{stderr}");
-    assert!(stderr.lines().any(|line| line.trim_start_matches(['┃', ' ']).trim_end() == "child.md:8:3"), "{stderr}");
+    assert!(crate::common::marks_in(fixture.cwd(), &stderr, "child.md:8:3"), "{stderr}");
 }
 
 /// The root's `loop:`, which ends after two passes.

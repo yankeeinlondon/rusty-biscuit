@@ -5,8 +5,10 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Error: Shell Command Is Never Allowed (shell/not-approved/rejected)
     [TIME]
+  ┃
   ┃ The shell command `dd if=doc.md of=ran.txt` is on the built-in list of
   ┃ dangerous commands, so it never runs. No setting or approval overrides that
   ┃ list; remove the command, or do the work another way.

@@ -5,10 +5,12 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
     [TIME]
-  ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
-  ┃ the rule.
+  ┃
+  ┃ `topic` breaks a rule its declaration sets. Change the value so it meets the
+  ┃ rule.
   ┃
   ┃ The validator reported: `"python" is not one of "rust" or "go"`
   ┃
@@ -18,11 +20,12 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ doc.md:5:8
+  ┃ doc.md
+  ┃
   ┃   $schema:
   ┃     topic: enum(rust, go)
   ┃ ▶ topic: python
-  ┃          ^
+  ┃          ^^^^^^
   ┃   ---
 
 doc.md uses Claude model default (provider default)

@@ -1,11 +1,13 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of prompt.md (no commands run)
 
 prompt.md
+
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃
   ┃ This file has no `sequence` property, so it is not a sequence document. Add
   ┃ a `sequence:` list of tasks, or run the document with `claudine compose`.
   ┃

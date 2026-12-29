@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks, strip_ansi};
 
 /// Every lifecycle event a test observes appends one line here.
 const EVENTS: &str = "events.log";
@@ -195,7 +195,7 @@ fn required_property_sequence_barrier_refusal_is_placed_at_its_declaration() {
     let run = stage.run("seq.yaml");
 
     assert!(!run.success, "{}", run.stderr);
-    assert!(run.stderr.contains("needs.md:3"), "at the declaration: {}", run.stderr);
+    assert!(marks(&run.stderr, "needs.md:3", NEEDS) == 1, "at the declaration: {}", run.stderr);
     assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with("summary: string(required)")), "{}", run.stderr);
 }
 

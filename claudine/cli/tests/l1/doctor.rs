@@ -330,7 +330,7 @@ fn the_user_file_remedy_names_claudine_actions_which_prints_the_located_error() 
     let actions = run(fixture.command().env("COLUMNS", "300").arg("actions"));
 
     assert_eq!(actions.code, Some(1), "{}\n{}", actions.stdout, actions.stderr);
-    assert!(actions.stderr.contains("config.yaml:2:1") && actions.stderr.contains("not valid YAML"), "{}", actions.stderr);
+    assert!(actions.stderr.contains("config.yaml") && actions.stderr.contains("not valid YAML"), "{}", actions.stderr);
 }
 
 /// A load checks the configuration rules but never compiles a mapper:
@@ -442,7 +442,7 @@ fn the_repository_file_remedy_names_claudine_claude_which_stops_before_the_provi
     let launch = run(fixture.command().env("COLUMNS", "300").env("PROVIDER_MARKER", &marker).args(["claude", "hi"]));
 
     assert_eq!(launch.code, Some(1), "{}\n{}", launch.stdout, launch.stderr);
-    assert!(launch.stderr.contains("config.yaml:2:1") && launch.stderr.contains("not valid YAML"), "{}", launch.stderr);
+    assert!(launch.stderr.contains("config.yaml") && launch.stderr.contains("not valid YAML"), "{}", launch.stderr);
     assert!(!marker.exists(), "the provider never starts");
 }
 

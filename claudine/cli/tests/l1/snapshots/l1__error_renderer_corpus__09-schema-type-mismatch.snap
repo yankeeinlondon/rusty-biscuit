@@ -5,6 +5,7 @@ expression: report
 real entries:
 ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
   [TIME]
+┃
 ┃ `count` has the wrong type for its declaration. Change the value to the
 ┃ declared type.
 ┃
@@ -16,7 +17,8 @@ real entries:
 ┃
 ┃ The value comes from the document's frontmatter.
 ┃
-┃ doc.md:5:8
+┃ doc.md
+┃
 ┃   $schema:
 ┃     count: number
 ┃ ▶ count: abc
@@ -27,8 +29,10 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
     [TIME]
+  ┃
   ┃ `count` has the wrong type for its declaration. Change the value to the
   ┃ declared type.
   ┃
@@ -40,11 +44,12 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ doc.md:5:8
+  ┃ doc.md
+  ┃
   ┃   $schema:
   ┃     count: number
   ┃ ▶ count: abc
-  ┃          ^
+  ┃          ^^^
   ┃   ---
 
 doc.md uses Goose model default (provider default)

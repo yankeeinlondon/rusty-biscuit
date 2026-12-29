@@ -44,14 +44,29 @@ pub(crate) fn document_entries_text(records: &[Diagnostic], term: &Terminal) -> 
     if matches!(term.color_depth, ColorDepth::None) { strip_escape_codes(&text) } else { text }
 }
 
+/// Writes `entries`, or a report of them, to stderr under one blank line.
+///
+/// The one place that spacing is decided: an entry's text has no blank line
+/// around it, and a delivery adds none after it, so two in a row are always
+/// one line apart. Nothing is written for empty text.
+pub(crate) fn deliver_entries(entries: &str) {
+    if let Some(message) = delivered_text(entries) {
+        crate::log::message(&message);
+    }
+}
+
+/// `entries` as [`deliver_entries`] writes them, before the line's own newline.
+fn delivered_text(entries: &str) -> Option<String> {
+    let entries = entries.trim_end_matches('\n');
+    (!entries.is_empty()).then(|| format!("\n{entries}"))
+}
+
 /// Deliver an occurrence already retained by lifecycle handlers.
 pub(crate) fn emit_user_event(occurrence: &darkmatter::user_events::catalog::EventOccurrence, term: &Terminal) {
     if !occurrence.claim_terminal_delivery() { return; }
     let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
     let entry = darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir.as_deref()).with_timestamps(true);
-    crate::log::message("");
-    crate::log::message(&entry.render(term));
-    crate::log::message("");
+    deliver_entries(&entry.render(term));
 }
 
 /// Writes `records` to stderr as log entries, through the terminal gate so
@@ -60,9 +75,7 @@ pub(crate) fn emit_user_event(occurrence: &darkmatter::user_events::catalog::Eve
 pub(crate) fn emit_document_entries(records: &[Diagnostic]) {
     let records: Vec<_> = records.iter().filter(|record| record.event.occurrence().is_none_or(|event| event.claim_terminal_delivery())).cloned().collect();
     if records.is_empty() { return; }
-    let text = document_entries_text(&records, &crate::log::stderr_terminal());
-    crate::log::message(&text);
-    crate::log::message("");
+    deliver_entries(&document_entries_text(&records, &crate::log::stderr_terminal()));
 }
 
 /// Reports a document command's failure on stderr where it is caught, and
@@ -84,14 +97,11 @@ pub(crate) fn emit_document_failure(report: Report) -> Report {
         let stopped = cause.to_string();
         for record in findings.diagnostics() { if let Some(event) = record.event.occurrence() { event.claim_terminal_delivery(); } }
         let rendered = crate::commands::document_check::render_preflight_report(findings, Some(&stopped), &term, launch_dir.as_deref());
-        crate::log::message("");
-        crate::log::message(rendered.trim_end_matches('\n'));
-        crate::log::message("");
+        deliver_entries(&rendered);
         return report.wrap_err(DocumentDiagnosticEmitted);
     }
     let Some(error) = document_failure(root) else { return report };
     let records = terminal_failure_records(error, &ReportContext::default());
-    crate::log::message("");
     emit_document_entries(&records);
     report.wrap_err(DocumentDiagnosticEmitted)
 }
@@ -319,10 +329,7 @@ fn emit_evaluation_error(error: &CompositionError, term: &Terminal, document: Op
     let records = terminal_failure_records(error, &ReportContext::for_document(document));
     let records: Vec<_> = records.into_iter().filter(|record| record.event.occurrence().is_none_or(|event| event.claim_terminal_delivery())).collect();
     if records.is_empty() { return; }
-    crate::log::message("");
-    let rendered = document_entries_text(&records, term);
-    crate::log::message(&rendered);
-    crate::log::message("");
+    deliver_entries(&document_entries_text(&records, term));
 }
 
 /// Render a lifecycle evaluation error to stderr at its catch point (a

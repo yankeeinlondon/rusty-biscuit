@@ -1122,20 +1122,113 @@ pub fn assert_row_is_styled(raw: &str, needle: &str, what: &str) {
     );
 }
 
-/// `text` without the source excerpt rows of its report entries (a
-/// numbered authored line, `┃ 4 │ …`, and its caret row, `┃   │ ^`), so a
-/// test can match an entry's words in order whether or not it shows the
-/// line its location proved.
+/// `text` without the source excerpts of its report entries, so a test can
+/// match an entry's words in order whether or not it shows the line its
+/// location proved. Every row of an excerpt is indented or marked, which no
+/// prose paragraph or list is.
 pub fn without_excerpts(text: &str) -> String {
-    text.lines()
-        .filter(|line| {
-            let Some(rest) = line.trim_start().strip_prefix('┃') else { return true };
-            let rest = rest.trim_start();
-            let gutter = rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
-            !(gutter.starts_with('│') && (rest.len() != gutter.len() || rest.starts_with('│')))
-        })
+    let lines: Vec<&str> = text.lines().collect();
+    let indented = |line: &&str| line.trim_start().strip_prefix("┃ ").is_some_and(|row| row.starts_with("  ") || row.starts_with('▶'));
+    let blank = |line: &&str| line.trim_matches(['┃', ' ']).is_empty();
+    lines
+        .split_inclusive(blank)
+        .filter(|rows| rows.iter().all(blank) || !rows.iter().filter(|row| !blank(row)).all(indented))
+        .flatten()
+        .copied()
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Every excerpt `stderr` shows under a row naming `file`: its source rows
+/// and the `^` runs under the marked ones, without the entry's bar.
+fn excerpts(stderr: &str, file: &str) -> Vec<Vec<String>> {
+    let plain = strip_ansi(stderr);
+    let rows: Vec<Option<&str>> = plain
+        .lines()
+        .map(|line| line.trim_start().strip_prefix('┃').map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()))
+        .collect();
+    let names_file = |row: &str| row.strip_suffix(file).is_some_and(|before| before.is_empty() || before.ends_with('/'));
+    let source = |row: &&str| row.is_empty() || row.starts_with("  ") || row.starts_with("▶ ");
+    let mut found = Vec::new();
+    for at in (0..rows.len()).filter(|&at| rows[at].is_some_and(names_file)) {
+        if rows.get(at + 1) != Some(&Some("")) {
+            continue;
+        }
+        let mut shown: Vec<String> = rows[at + 2..].iter().map_while(|row| row.filter(|row| source(row))).map(str::to_string).collect();
+        while shown.last().is_some_and(String::is_empty) {
+            shown.pop();
+        }
+        if !shown.is_empty() {
+            found.push(shown);
+        }
+    }
+    found
+}
+
+fn is_caret_row(row: &str) -> bool {
+    row.contains('^') && row.trim().trim_matches('^').is_empty()
+}
+
+/// `FILE:LINE` or `FILE:LINE:COLUMN`, 1-based.
+fn site(at: &str) -> (&str, usize, Option<usize>) {
+    let (rest, last) = at.rsplit_once(':').expect("a file and a line");
+    let last = last.parse().expect("a number");
+    match rest.rsplit_once(':').and_then(|(file, line)| Some((file, line.parse().ok()?))) {
+        Some((file, line)) => (file, line, Some(last)),
+        None => (rest, last, None),
+    }
+}
+
+/// Whether the `^` run under row `marked` covers source column `column`.
+fn covers(excerpt: &[String], marked: usize, column: usize) -> bool {
+    let Some(carets) = excerpt.get(marked + 1).filter(|row| is_caret_row(row)) else { return false };
+    // Two cells hold the mark and the space after it.
+    let first = carets.chars().position(|ch| ch == '^').unwrap() - 1;
+    (first..first + carets.trim().len()).contains(&column)
+}
+
+/// The source rows of each excerpt `stderr` shows of `file`, without the `^`
+/// rows.
+pub fn all_placed(stderr: &str, file: &str) -> Vec<Vec<String>> {
+    excerpts(stderr, file).into_iter().map(|rows| rows.into_iter().filter(|row| !is_caret_row(row)).collect()).collect()
+}
+
+/// The source rows of the first excerpt `stderr` shows of the file `at` names,
+/// without the `^` rows. When `at` has a column, the `^` run must cover it.
+/// The rows themselves show the line, so a caller compares them.
+#[track_caller]
+pub fn placed(stderr: &str, at: &str) -> Vec<String> {
+    let (file, _, column) = site(at);
+    let shown = excerpts(stderr, file).into_iter().next().unwrap_or_else(|| panic!("no excerpt of `{file}`:\n{stderr}"));
+    if let Some(column) = column {
+        assert!((0..shown.len()).any(|row| shown[row].starts_with('▶') && covers(&shown, row, column)), "column {column} is not marked:\n{stderr}");
+    }
+    shown.into_iter().filter(|row| !is_caret_row(row)).collect()
+}
+
+/// How many excerpts in `stderr` mark the line `at` names, where `source` is
+/// its file's text. An entry never prints a line or column, so this is how a
+/// test proves where one points. With a column in `at`, the `^` run must cover
+/// it, unless the terminal wrapped the line.
+pub fn marks(stderr: &str, at: &str, source: &str) -> usize {
+    let (file, line, column) = site(at);
+    let line = source.lines().nth(line - 1).unwrap_or_else(|| panic!("`{at}` is past the end of the file")).trim_end();
+    let points_there = |shown: &Vec<String>| {
+        (0..shown.len()).any(|row| {
+            let Some(text) = shown[row].strip_prefix("▶ ").filter(|text| !text.is_empty()) else { return false };
+            let whole = text == line;
+            (whole || line.starts_with(text)) && column.is_none_or(|column| !whole || covers(shown, row, column))
+        })
+    };
+    excerpts(stderr, file).iter().filter(|shown| points_there(shown)).count()
+}
+
+/// Whether an excerpt in `stderr` marks the line `at` names, in the file as it
+/// stands under `dir`; see [`marks`].
+#[track_caller]
+pub fn marks_in(dir: &Path, stderr: &str, at: &str) -> bool {
+    let source = std::fs::read_to_string(dir.join(site(at).0)).expect("the marked file is readable");
+    marks(stderr, at, &source) > 0
 }
 
 /// Semantic text across wrapped entry rows, retaining excerpt content.

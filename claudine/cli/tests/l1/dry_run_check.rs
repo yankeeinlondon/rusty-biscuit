@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks_in, strip_ansi};
 
 struct Run {
     status: std::process::ExitStatus,
@@ -437,21 +437,24 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     assert_eq!(human.status.code(), Some(2), "stderr:\n{}", human.stderr);
     assert_eq!(stderr.matches("(frontmatter/malformed)").count(), 4, "{}", human.stderr);
     assert!(!stderr.contains("(internal/bug)"), "{}", human.stderr);
-    // Each parser's coordinate is the row's location, in the file's frame
-    // (`child.md`'s frontmatter starts on line 2).
     for expected in [
         "The file is not valid YAML",
         "duplicate entry with key \"name\" at line 3 column 5",
-        "child.yaml:3:5",
+        "child.yaml",
         "The file is not valid JSON or JSON5",
         "line 1 column 15 (char 14)",
-        "rows.json5:1:15",
+        "rows.json5",
         "The key `name` appears twice in the top-level object",
-        "rows.jsonl:3:23",
-        "child.md:4:5",
+        "rows.jsonl",
+        "child.md",
         "Previewed 1 of 2 tasks.",
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", human.stderr);
+    }
+    // Each parser's coordinate is marked in the file's own frame (`child.md`'s
+    // frontmatter starts on line 2).
+    for at in ["child.yaml:3:5", "rows.json5:1:15", "rows.jsonl:3:23", "child.md:4:5"] {
+        assert!(marks_in(fixture.cwd(), &human.stderr, at), "`{at}` is marked:\n{}", human.stderr);
     }
     assert!(human.stdout.contains("the control prompt"), "stdout:\n{}", human.stdout);
     assert!(!fixture.cwd().join("marker").exists(), "a dry run runs no command");
@@ -539,7 +542,7 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
     // Rows an expression computed have no proven place of their own.
     #[test]
     fn expression() {
-        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("seq.yaml"));
+        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", None);
     }
 
     fn assert_route(route: &str, root: &str, property: &str, at: Option<&str>) {
@@ -558,11 +561,12 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
             "This task declares more than one executable: shell, prompt.".to_string(),
             "Keep one, and move each of the others into a task of its own.".to_string(),
             "Previewed 2 of 3 tasks.".to_string(),
-        ].into_iter().chain(at.map(str::to_string)) {
+        ] {
             assert!(stderr.contains(&expected), "{route}: {expected:?} in stderr:\n{}", run.stderr);
         }
-        if route == "expression" {
-            assert!(!stderr.contains("seq.yaml:"), "{route} invented coordinates:\n{}", run.stderr);
+        match at {
+            Some(at) => assert!(marks_in(fixture.cwd(), &run.stderr, at), "{route}: `{at}` is marked:\n{}", run.stderr),
+            None => assert!(stderr.contains("seq.yaml") && !run.stderr.contains('▶'), "{route} invented a position:\n{}", run.stderr),
         }
         assert!(run.stdout.contains("first prompt") && run.stdout.contains("third prompt"), "{route} stdout:\n{}", run.stdout);
         assert!(!fixture.cwd().join("marker").exists(), "a dry run runs no command");
@@ -1668,7 +1672,7 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
     // JSON snapshot pins the text, and the human report its shape.
     let stderr = prose(&human.stderr);
     assert!(stderr.contains("task t (sequence[0])") && stderr.contains("(frontmatter/malformed)") && stderr.contains("The file is not valid YAML"), "{}", human.stderr);
-    assert!(stderr.contains("bad.yaml:3:1") && stderr.contains("The YAML parser reported:") && stderr.contains("must be quoted"), "{}", human.stderr);
+    assert!(stderr.contains("bad.yaml") && stderr.contains("The YAML parser reported:") && stderr.contains("must be quoted"), "{}", human.stderr);
     insta::assert_json_snapshot!("seq_site_yaml_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{rows:?}");

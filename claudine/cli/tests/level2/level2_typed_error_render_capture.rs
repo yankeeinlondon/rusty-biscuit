@@ -1005,7 +1005,7 @@ fn level2_schema_failure_renders_status_block_in_tmux() {
         capture.frame.plain
     );
     capture.assert_contains("/reviewers", "the offending property must be named");
-    capture.assert_contains("route.md:5", "the authored value must be located");
+    capture.assert_contains("▶ reviewers: \"not-a-number\"", "the authored value must be marked");
     capture.assert_contains("not-a-number", "the rejected value must be named");
     capture.assert_contains(
         "is not of type",
@@ -1052,7 +1052,7 @@ fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
         "Darkmatter's own hint must survive the Claudine wrapper",
     );
     capture.assert_contains("::file", "the hint names the directive that wrote the reference");
-    capture.assert_contains("route.md:4:1", "the entry locates the directive");
+    capture.assert_contains("┃ route.md", "the entry names the directive's file");
     capture.assert_contains(
         "▶ ::file ./missing-chapter.md",
         "the excerpt marks the directive, whose `./` reference is relative to the located document",

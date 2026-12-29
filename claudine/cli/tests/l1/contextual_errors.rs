@@ -79,7 +79,7 @@ fn compose_shell_expansion_failure_renders_rich_block() {
     );
     let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
     let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
-    assert_eq!(&lines[marked - 3..marked + 4], ["compose.md:7:1", "Pre.", "", "▶ ::shell rm -rf /", "^", "", "Post."], "{plain}");
+    assert_eq!(&lines[marked - 4..marked + 4], ["compose.md", "", "Pre.", "", "▶ ::shell rm -rf /", "^", "", "Post."], "{plain}");
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
@@ -132,8 +132,8 @@ fn compose_shell_execution_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr_raw);
 
     assert!(
-        plain.contains("compose.md:7:1"),
-        "expected file-relative line in diagnostic; got:\n{plain}"
+        plain.contains("compose.md"),
+        "expected the file in diagnostic; got:\n{plain}"
     );
     assert!(
         plain.contains("error:"),
@@ -142,7 +142,7 @@ fn compose_shell_execution_failure_renders_rich_block() {
     let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
     let placed = lines.iter().position(|line| *line == "┃ ▶ ::shell rustc --edition=invalid")
         .unwrap_or_else(|| panic!("expected the placed source line in diagnostic; got:\n{plain}"));
-    let location = lines.iter().position(|line| *line == "┃ compose.md:7:1")
+    let location = lines.iter().position(|line| *line == "┃ compose.md")
         .unwrap_or_else(|| panic!("expected the location above the excerpt; got:\n{plain}"));
     assert!(
         location < placed && lines[location + 1..placed].iter().all(|line| *line == "┃" || line.starts_with("┃   ")),
@@ -271,7 +271,7 @@ fn a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors() 
     assert_eq!(output.status.code(), Some(1), "{plain}");
     let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim()).collect();
     let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
-    assert_eq!(&lines[marked - 2..marked + 3], ["CLAUDE.md:5:1", "Before the command.", "▶ ::shell rm -rf /", "^", "After the command."], "{plain}");
+    assert_eq!(&lines[marked - 3..marked + 3], ["CLAUDE.md", "", "Before the command.", "▶ ::shell rm -rf /", "^", "After the command."], "{plain}");
     assert!(plain.contains("is on the built-in list of dangerous commands"), "{plain}");
 }
 
@@ -296,8 +296,8 @@ fn an_unapproved_command_in_a_loop_prompt_shows_its_marked_line_and_neighbors() 
     let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
     let marked = lines.iter().position(|line| *line == "▶ ::shell frobnicate now").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
     assert_eq!(
-        &lines[marked - 2..marked + 3],
-        ["loop.md:7:1", "Before the command.", "▶ ::shell frobnicate now", "^", "After the command."],
+        &lines[marked - 3..marked + 3],
+        ["loop.md", "", "Before the command.", "▶ ::shell frobnicate now", "^", "After the command."],
         "{plain}"
     );
 }

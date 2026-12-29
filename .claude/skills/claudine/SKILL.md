@@ -1387,12 +1387,16 @@ their original source when another document enriches the error. The mapper
 never attaches a wrapper's retained line to a different typed source file.
 A classified entry shows source only where its code's template places
 `::code`, cut from the site captured with the occurrence: the site's lines
-marked, an unmarked neighboring line on each side, a caret under a proven
-column, and no line numbers
+marked, unmarked neighboring lines, the problem highlighted (`^` under it
+without color), and no line numbers
 (`cli/tests/l1/contextual_errors.rs::a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors`).
-A record whose producer captured no site shows its `file:line:column` link
-alone; it has no automatic one-line excerpt and no frontmatter appendix. Only an unclassified `DiagnosticEntry` keeps the
-one-line excerpt with a caret for a proven column.
+A record whose producer captured no site shows its file name alone; it has no
+automatic one-line excerpt and no frontmatter appendix. Only an unclassified
+`DiagnosticEntry` keeps the one-line excerpt. No entry prints a line or
+column: they are in the JSON record, and a test checks the marked line with
+`common::{marks, marks_in, placed}`. Every entry reaches stderr through
+`output/error_walker.rs::deliver_entries`, the one place that writes its
+blank line.
 Supplied/inserted/transformed positions borrow no document excerpt;
 `display` metadata remains outside serialization and finding identity.
 

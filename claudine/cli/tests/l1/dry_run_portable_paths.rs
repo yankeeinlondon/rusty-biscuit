@@ -135,11 +135,11 @@ fn the_human_report_shows_nested_relative_paths_with_forward_slashes() {
     for expected in [
         "Dry run of renderers/_fleet.yaml",
         "resolved to renderers/parts/_frontmatter.md (relative to renderers/_fleet.yaml)",
-        "renderers/_fleet.yaml:12:15",
         "Create the document before a real run",
     ] {
         assert!(report.contains(expected), "missing `{expected}` in:\n{stderr}");
     }
+    assert!(crate::common::marks_in(fixture.cwd(), &stderr, "renderers/_fleet.yaml:12:15"), "{stderr}");
     // A suggestion is written absolute, so a long temporary path may wrap
     // inside it.
     let unwrapped: String = stderr.split_whitespace().collect();

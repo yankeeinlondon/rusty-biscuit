@@ -5,8 +5,10 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Error: Agent Does Not Support This Request (agent/unsupported)
     [TIME]
+  ┃
   ┃ The forwarded argument `-c x=y`, supplied on the command line before `--`,
   ┃ does not fit claude: the switch takes no value, but one was forwarded with
   ┃ it. Pass the provider arguments after `--` to forward them as written.

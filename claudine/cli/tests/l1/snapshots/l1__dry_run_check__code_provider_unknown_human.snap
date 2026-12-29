@@ -5,7 +5,9 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Unknown Agent: nosuch (agent/unknown)                 [TIME]
+
+  ■ Error: Unknown Agent: nosuch (agent/unknown) [TIME]
+  ┃
   ┃ `nosuch` is not a provider Claudine knows.
   ┃
   ┃ Check the spelling against the provider names Claudine accepts, such as

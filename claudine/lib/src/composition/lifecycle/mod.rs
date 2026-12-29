@@ -476,7 +476,7 @@ pub trait LifecycleEmitter: Sync {
         if !occurrence.claim_terminal_delivery() { return; }
         let occurrence = crate::diagnostics::user_events::attributed(occurrence);
         let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
-        crate::render::console::write_stderr_line(&entry.render(term));
+        crate::render::console::write_stderr_entry(&entry.render(term));
     }
 
     /// Write a styled `Info` status line to stderr.

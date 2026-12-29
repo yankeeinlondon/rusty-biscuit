@@ -5,16 +5,19 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task find (sequence[0])
+
   ■ Error: Sequence Target Is Missing: ./missing.md (sequence/missing-file)
     [TIME]
+  ┃
   ┃ The `prompt:` reference `./missing.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
-  ┃ seq.yaml:5:13
+  ┃ seq.yaml
+  ┃
   ┃   sequence:
   ┃     - name: find
   ┃ ▶     prompt: ./missing.md
-  ┃               ^
+  ┃               ^^^^^^^^^^^^
   ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)

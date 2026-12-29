@@ -5,7 +5,9 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run (no commands run)
 
 command line
-  ■ Error: Invalid Command Argument (command/invalid-value)      [TIME]
+
+  ■ Error: Invalid Command Argument (command/invalid-value) [TIME]
+  ┃
   ┃ No file was named. Give exactly one file, followed by any `key=value`
   ┃ setters.
 

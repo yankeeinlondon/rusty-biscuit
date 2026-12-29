@@ -5,9 +5,11 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Agent Is Not Installed: codex (agent/not-installed)   [TIME]
-  ┃ The `codex` provider is not installed: `codex` is not on `PATH`. Install
-  ┃ it, or choose an installed provider.
+
+  ■ Error: Agent Is Not Installed: codex (agent/not-installed) [TIME]
+  ┃
+  ┃ The `codex` provider is not installed: `codex` is not on `PATH`. Install it,
+  ┃ or choose an installed provider.
   ┃
   ┃ The places read for a provider, in order:
   ┃

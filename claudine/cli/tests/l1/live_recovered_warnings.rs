@@ -36,6 +36,18 @@ fn run(fixture: &CliProcessFixture, marker: &std::path::Path, command: &str) -> 
     (output.status.code(), strip_ansi(&String::from_utf8_lossy(&output.stderr)), launches)
 }
 
+/// Every entry is delivered under a blank line, and never two when what comes
+/// before it is another entry.
+fn assert_entry_spacing(stderr: &str) {
+    let lines: Vec<&str> = stderr.lines().map(str::trim_end).collect();
+    for at in (0..lines.len()).filter(|&at| lines[at].starts_with("■ Error: ") || lines[at].starts_with("■ Warning: ")) {
+        assert!(at > 0 && lines[at - 1].is_empty(), "a blank line above `{}`:\n{stderr}", lines[at]);
+        if lines[..at].iter().rfind(|line| !line.is_empty()).is_some_and(|line| line.starts_with('┃')) {
+            assert!(!lines[at - 2].is_empty(), "only one blank line above `{}`:\n{stderr}", lines[at]);
+        }
+    }
+}
+
 /// Runs `command` over `document` and asserts one warning naming `lines`
 /// (compared with the entry's wrapping and frame removed), then that writing
 /// `fix` leaves no warning. The fake provider edits nothing, so
@@ -55,6 +67,7 @@ fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&
         assert!(flat.contains(line), "missing {line:?}: {stderr}");
     }
     assert!(!stderr.contains("system/file/not-readable"), "{stderr}");
+    assert_entry_spacing(&stderr);
     if command == "inline-compose" {
         assert!(stderr.contains("(output/unchanged)"), "the fake provider leaves the body unchanged: {stderr}");
     } else {
@@ -76,7 +89,7 @@ fn compose_shows_the_hint_of_a_tolerated_missing_target() {
         &[
             "(transclude/missing-file)",
             "No file exists at `./clip.md`, which `::file` names. Create the file, or correct the reference.",
-            "doc.md:6:1",
+            "▶ ::file ./clip.md ^",
         ],
         ("clip.md", "Clip.\n"),
     );
@@ -91,7 +104,7 @@ fn inline_compose_shows_the_hint_of_a_tolerated_section_target() {
         &[
             "(transclude/missing-file)",
             "No file exists at `./clip.md`, which `prologue:` names. Create the file, or correct the reference.",
-            "doc.md:4:11",
+            "▶ prologue: ./clip.md ^",
         ],
         ("clip.md", "Clip.\n"),
     );
@@ -107,7 +120,7 @@ fn compose_shows_the_hint_of_a_tolerated_unsupported_target() {
             "(transclude/invalid-option)",
             "notes.txt` is not a file type that can be transcluded as Markdown.",
             "Include it with `::code` instead, or point the directive at a Markdown file.",
-            "doc.md:6:1",
+            "▶ ::file ./notes.txt ^",
         ],
         ("doc.md", "---\nignore_invalid: true\n---\n# Doc\n\n::code ./notes.txt\n"),
     );

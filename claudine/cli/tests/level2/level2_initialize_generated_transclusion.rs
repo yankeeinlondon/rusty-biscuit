@@ -347,9 +347,9 @@ fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create
         .map(|offset| report + offset)
         .unwrap_or_else(|| panic!("the report omits the transclusion finding:\n{frame}"));
     let location = flat[finding..]
-        .find("target.md:7:1")
+        .find("target.md")
         .map(|offset| finding + offset)
-        .unwrap_or_else(|| panic!("the finding is not located at target.md:7:1:\n{frame}"));
+        .unwrap_or_else(|| panic!("the finding is not located in target.md:\n{frame}"));
     assert!(
         flat[finding..location].contains(&squash("No file exists at `generated/notes.md`, which `::file` names")),
         "the finding names the authored reference and its directive:\n{frame}"

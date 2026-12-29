@@ -5,16 +5,19 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Document Is a Sequence (command/invalid-value)        [TIME]
-  ┃ `claudine inline-compose` cannot run this document: its `sequence` key
-  ┃ makes it an inline sequence, which runs its prompt once for each state. Run
-  ┃ it with `claudine sequence` instead.
+
+  ■ Error: Document Is a Sequence (command/invalid-value) [TIME]
   ┃
-  ┃ doc.md:4:11
+  ┃ `claudine inline-compose` cannot run this document: its `sequence` key makes
+  ┃ it an inline sequence, which runs its prompt once for each state. Run it
+  ┃ with `claudine sequence` instead.
+  ┃
+  ┃ doc.md
+  ┃
   ┃   agent: claude
   ┃   prompt: Review this draft.
   ┃ ▶ sequence: []
-  ┃             ^
+  ┃             ^^
   ┃   ---
 
   ℹ not checked: preview (the invocation's prompt declaration was refused)

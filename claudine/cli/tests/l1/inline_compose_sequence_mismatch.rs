@@ -220,11 +220,11 @@ fn piped_entry_marks_the_sequence_key_and_keeps_distant_frontmatter_out() {
         .filter_map(|line| line.trim_start().strip_prefix('┃'))
         .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end())
         .collect();
-    let link = rows.iter().position(|row| *row == "doc.md:6").unwrap_or_else(|| panic!("no location link:\n{stderr}"));
+    let link = rows.iter().position(|row| *row == "doc.md").unwrap_or_else(|| panic!("no location link:\n{stderr}"));
     assert_eq!(
         rows[link + 1..],
-        ["  owner: me", "  prompt: Do something", "▶ sequence:", "▶   - name: Hello", "  after: 1", "  later: 2"],
-        "the marked key, its value, and two lines on each side, with no caret:\n{stderr}"
+        ["", "  owner: me", "  prompt: Do something", "▶ sequence:", "  ^^^^^^^^^", "▶   - name: Hello", "  ^^^^^^^^^^^^^^^", "  after: 1", "  later: 2"],
+        "the marked key, its value, and two lines on each side:\n{stderr}"
     );
     for distant in ["secret-frontmatter-token", "title: Plan", "secret-trailing-token"] {
         assert!(!plain.contains(distant), "frontmatter outside the context stays out (`{distant}`):\n{plain}");

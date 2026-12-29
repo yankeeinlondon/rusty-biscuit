@@ -7,16 +7,20 @@ expression: "normalize(&stderr, &fixture)"
 ℹ Preflight: shell commands approved for all 1 step(s) in the sequence
 ℹ [1/1] starting write
 ⤫ step 1/1 failed
-■ Error: Missing Parameter: /topic (parameters/missing)          [TIME]
+
+■ Error: Missing Parameter: /topic (parameters/missing) [TIME]
+┃
 ┃ The schema requires `/topic`, but no value was given for it. Supply a value,
 ┃ or give its declaration a default.
 ┃
 ┃ The value was expected from the document's frontmatter.
 ┃
-┃ write.md:4
+┃ write.md
+┃
 ┃   agent: goose
 ┃   $schema:
 ┃ ▶   topic: string(required; eager)
+┃     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ┃   ---
 ┃
 ┃ property: topic

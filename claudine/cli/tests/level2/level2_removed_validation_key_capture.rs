@@ -176,15 +176,14 @@ fn level2_tmux_removed_key_renders_styled_diagnostic_with_yaml() {
     );
 
     // The excerpt flags the offending key's authored line once, below the
-    // location naming its file line (the frontmatter opener is line 1), with
-    // no line-number gutter.
+    // location naming its file, with no line-number gutter.
     let rows: Vec<&str> = frame.plain.lines().map(str::trim).collect();
-    let location = rows.iter().position(|row| *row == "┃ doc.md:2");
+    let location = rows.iter().position(|row| *row == "┃ doc.md");
     let flagged: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.contains(EXCERPT_ROW)).map(|(at, _)| at).collect();
     assert!(
         matches!((location, flagged.as_slice()), (Some(location), [flagged]) if location < *flagged)
-            && rows.iter().filter(|row| **row == "┃ doc.md:2").count() == 1,
-        "the authored `pre_checks:` line must be flagged once below `doc.md:2`.\nplain:\n{}",
+            && rows.iter().filter(|row| **row == "┃ doc.md").count() == 1,
+        "the authored `pre_checks:` line must be flagged once below `doc.md`.\nplain:\n{}",
         frame.plain,
     );
     assert!(

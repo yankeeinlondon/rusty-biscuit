@@ -726,7 +726,7 @@ fn level2_lifecycle_initialize_proxy_compose_error_renders_styled_block() {
         "the target's transclusion failure must render once; pane:\n{pane}"
     );
     assert!(
-        pane.contains("target.md:4:1") && pane.contains("::file _no_such_partial.md"),
+        pane.contains("┃ target.md") && pane.contains("▶ ::file _no_such_partial.md"),
         "the entry must locate the target's authored include; pane:\n{pane}"
     );
     assert!(
@@ -4502,7 +4502,8 @@ fn level2_lifecycle_proxy_target_lifecycle_parse_failure_fires_no_catch_events()
     assert!(
         pane.contains("Invalid Lifecycle Shape: success[0] (lifecycle/invalid-type)")
             && pane.contains("This `when` item guards nothing.")
-            && pane.contains("target.md:4"),
+            && pane.contains("┃ target.md")
+            && pane.contains("▶   - when: \"true\""),
         "the typed lifecycle-stack diagnostic must be rendered at the target's authored item; pane:\n{pane}"
     );
 }
@@ -7915,7 +7916,7 @@ const DIAG_PREPARATION_FAILURE: DiagnosticFixture = DiagnosticFixture {
     direct_setters: "",
     overlay: "{}",
     classification: "(transclude/missing-file)",
-    attribution: "target.md:4:1",
+    attribution: "┃ target.md",
 };
 
 /// One cell's observable outcome.

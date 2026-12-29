@@ -336,7 +336,7 @@ pub(super) fn run_sequence_steps(
             let status_error = if document_entries.is_some() || error_occurrence.is_some() { None } else { error.clone() };
             emit_step_status(step_index, total_steps, success, &status_error, &providers);
             if let Some(entries) = &document_entries {
-                log::message(entries);
+                crate::output::error_walker::deliver_entries(entries);
             }
             let subject = format!("step {}/{}", step_index + 1, total_steps);
             if document_entries.is_none() && let Some(occurrence) = error_occurrence {

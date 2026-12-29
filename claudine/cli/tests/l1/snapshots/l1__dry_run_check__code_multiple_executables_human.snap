@@ -5,18 +5,24 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task both (sequence[0])
-  ■ Error: Conflicting Sequence Executables (sequence/conflict)  [TIME]
+
+  ■ Error: Conflicting Sequence Executables (sequence/conflict) [TIME]
+  ┃
   ┃ This task declares more than one executable: shell, prompt. A task runs
   ┃ exactly one executable, or the document's body when it declares none. Keep
   ┃ one, and move each of the others into a task of its own.
   ┃
-  ┃ seq.yaml:2:5
+  ┃ seq.yaml
+  ┃
   ┃   sequence:
   ┃ ▶   - name: both
-  ┃       ^
+  ┃       ^^^^^^^^^^
   ┃ ▶     shell: "echo hi"
+  ┃   ^^^^^^^^^^^^^^^^^^^^
   ┃ ▶     prompt: ./ask.md
+  ┃   ^^^^^^^^^^^^^^^^^^^^
   ┃ ▶     with: { agent: claude }
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
   ℹ not checked: task (more than one executable)
 

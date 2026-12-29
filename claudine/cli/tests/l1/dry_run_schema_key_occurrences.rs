@@ -11,7 +11,9 @@ use std::fs;
 
 use serde_json::Value;
 
-use crate::common::CliProcessFixture;
+use crate::common::{CliProcessFixture, placed};
+#[cfg(feature = "test-fixtures")]
+use crate::common::marks_in;
 
 const PARITY_DOCUMENT: &str = include_str!("../../../lib/tests/fixtures/schema_keys/sequence.yaml");
 const PARITY_EXPECTED: &str = include_str!("../../../lib/tests/fixtures/schema_keys/expected.json");
@@ -1511,7 +1513,7 @@ fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let (report, cause) = stderr.split_once("The run stopped at:").unwrap_or_else(|| panic!("{stderr}"));
-    assert!(report.contains("rows:6:9"), "{stderr}");
+    assert!(marks_in(fixture.cwd(), report, "rows:6:9"), "{stderr}");
     assert!(report.contains("/setup` has been removed"), "{stderr}");
     assert!(cause.contains("rows") && cause.contains("uses the removed `setup` grammar"), "{stderr}");
     let selected: Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
@@ -1655,20 +1657,6 @@ fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
-}
-
-/// The excerpt rows the terminal report places under the location link
-/// `link`, without the caret row.
-fn placed(stderr: &str, link: &str) -> Vec<String> {
-    let rows: Vec<String> = stderr
-        .lines()
-        .map(|line| match line.trim_start().strip_prefix('┃') {
-            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
-            None => String::new(),
-        })
-        .collect();
-    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
-    rows[at + 1..].iter().take_while(|row| !row.is_empty()).filter(|row| row.trim() != "^").cloned().collect()
 }
 
 /// The terminal report of `claudine <args>`, which runs no provider.

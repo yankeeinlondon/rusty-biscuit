@@ -5,9 +5,11 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Warning: Ambiguous Parameter: spec (parameters/ambiguous)    [TIME]
-  ┃ `spec` names no file, so an interactive run asks which file to use. Pass
-  ┃ the file's path to run without the choice.
+
+  ■ Warning: Ambiguous Parameter: spec (parameters/ambiguous) [TIME]
+  ┃
+  ┃ `spec` names no file, so an interactive run asks which file to use. Pass the
+  ┃ file's path to run without the choice.
   ┃
   ┃ The candidates are:
   ┃

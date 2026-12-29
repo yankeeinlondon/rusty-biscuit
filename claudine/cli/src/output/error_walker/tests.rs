@@ -439,6 +439,30 @@ fn renders_frontmatter_parse_block_through_composition_error() {
     assert!(plain.contains("metadata.md"), "got:\n{plain}");
 }
 
+/// Entries of one delivery and entries of two deliveries read the same: one
+/// blank line above each, and never two.
+#[test]
+fn entries_are_one_blank_line_apart_within_and_across_deliveries() {
+    let records: Vec<Diagnostic> = ["first", "second"].iter().map(|message| {
+        Diagnostic::projected("body/empty", darkmatter::findings::Severity::Error, *message, None)
+    }).collect();
+    let term = Terminal::builder().width(80).color_depth(biscuit_terminal::discovery::detection::ColorDepth::None).build();
+    let written = |batches: &[&[Diagnostic]]| batches.iter()
+        .filter_map(|records| delivered_text(&document_entries_text(records, &term)))
+        .map(|message| message + "\n")
+        .collect::<String>();
+
+    let text = written(&[&records]);
+    assert_eq!(text, written(&[&records[..1], &records[1..]]));
+    let lines: Vec<&str> = text.lines().collect();
+    let headers: Vec<usize> = (0..lines.len()).filter(|&at| lines[at].starts_with("■ ")).collect();
+    assert_eq!(headers.len(), 2, "{text}");
+    for at in headers {
+        assert!(lines[at - 1].is_empty() && (at == 1 || !lines[at - 2].is_empty()), "{text}");
+    }
+    assert!(delivered_text("").is_none() && delivered_text("\n").is_none(), "nothing is written for no entries");
+}
+
 /// Acceptance criterion #7: the fence-mismatch path still reports the typed
 /// error and actionable hint in non-TTY / no-color output, but withholds
 /// the TTY-only frontmatter appendix and emits no ANSI escape bytes.
@@ -490,7 +514,7 @@ fn fence_mismatch_non_tty_has_no_ansi_and_no_appendix() {
     // The captured authored line remains visible without a terminal or file reread.
     let lines: Vec<&str> = rendered.lines().map(str::trim_end).collect();
     let placed = lines.iter().position(|line| *line == "┃ ▶ ----").unwrap_or_else(|| panic!("missing placed fence line: {rendered}"));
-    assert_eq!(lines[placed - 1], "┃ metadata.md:1:1", "{rendered}");
+    assert_eq!(lines[placed - 2..placed], ["┃ metadata.md", "┃"], "{rendered}");
     assert_eq!(lines[placed + 1], "┃   ^", "{rendered}");
     assert!(!rendered.contains('│'), "a placed excerpt has no gutter: {rendered}");
 }

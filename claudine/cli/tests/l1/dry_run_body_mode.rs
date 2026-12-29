@@ -1277,7 +1277,7 @@ fn selection_data_locates_the_template_in_live_advice() {
     ]);
     let live = sequence(&fixture, &[]);
     assert_eq!(live.status.code(), Some(0), "{live:?}");
-    assert!(String::from_utf8_lossy(&live.stderr).contains("seq.yaml:5:3"), "{live:?}");
+    assert!(crate::common::marks_in(fixture.cwd(), &String::from_utf8_lossy(&live.stderr), "seq.yaml:5:3"), "{live:?}");
     assert_eq!(launch(&fixture, 1).trim(), "Hi.");
 }
 
@@ -1290,7 +1290,7 @@ fn selection_data_locates_the_template_in_failed_preflight() {
     let live = sequence(&fixture, &[]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     let stderr = String::from_utf8_lossy(&live.stderr);
-    assert_eq!(stderr.matches("seq.yaml:5:3").count(), 2, "{stderr}");
+    assert_eq!(crate::common::marks(&stderr, "seq.yaml:5:3", &fs::read_to_string(fixture.cwd().join("seq.yaml")).unwrap()), 2, "{stderr}");
     assert_no_launch(&fixture, 1);
 }
 

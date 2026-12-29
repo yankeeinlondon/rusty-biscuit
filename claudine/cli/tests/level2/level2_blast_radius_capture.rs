@@ -75,8 +75,9 @@ fn level2_blast_radius_report_is_styled_in_tmux() {
 
     let marker = format!("BLAST_{}", std::process::id());
     let claudine = cargo_bin("claudine").display().to_string();
+    // `%s` keeps the echoed command line from reading as the finished marker.
     let script = format!(
-        "{} blast-radius --base head --depth 1 && printf '\\n{marker}:ok\\n' || printf '\\n{marker}:failed\\n'",
+        "{} blast-radius --base head --depth 1 && printf '\\n%s:ok\\n' {marker} || printf '\\n%s:failed\\n' {marker}",
         common::sh_quote(&claudine)
     );
     let home = workspace.path().to_string_lossy().into_owned();

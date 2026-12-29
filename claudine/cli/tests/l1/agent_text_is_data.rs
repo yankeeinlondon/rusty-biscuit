@@ -365,14 +365,14 @@ fn inline_agent_values_are_stored_as_data_and_read_back_exactly() {
 }
 
 /// Spec "inline, unrepairable YAML": a duplicate key or a malformed nested
-/// value names the line and the agent, and the rollback restores the pre-run
+/// value names what is wrong and the agent, and the rollback restores the pre-run
 /// bytes exactly.
 #[test]
-fn unrepairable_agent_frontmatter_names_the_line_and_rolls_back() {
+fn unrepairable_agent_frontmatter_names_the_fault_and_rolls_back() {
     let original = "---\ntitle: t\nprompt: write it\n---\nold body\n";
-    for (label, agent_wrote, line) in [
-        ("duplicate key", "---\ntitle: t\nprompt: write it\ntitle: again\n---\nnew body\n", 4),
-        ("bad nesting", "---\ntitle: t\nprompt: write it\nmeta:\n  a: b: c\n---\nnew body\n", 5),
+    for (label, agent_wrote, fault) in [
+        ("duplicate key", "---\ntitle: t\nprompt: write it\ntitle: again\n---\nnew body\n", "The key `title` appears more than once"),
+        ("bad nesting", "---\ntitle: t\nprompt: write it\nmeta:\n  a: b: c\n---\nnew body\n", "mapping values are not allowed"),
     ] {
         let fixture = CliProcessFixture::named("agent-text-inline-unrepairable");
         let md = fixture.cwd().join("doc.md");
@@ -384,7 +384,7 @@ fn unrepairable_agent_frontmatter_names_the_line_and_rolls_back() {
         assert_ne!(code, 0, "{label}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
         assert!(flat.contains("(output/invalid-value)"), "{label}: {stderr}");
-        assert!(flat.contains(&format!("doc.md:{line}")), "{label}: names the line:\n{stderr}");
+        assert!(flat.contains(fault) && stderr.contains("doc.md"), "{label}: names the fault:\n{stderr}");
         assert!(flat.contains("The agent wrote the line at fault during this run."), "{label}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{label}: rolled back");
     }
@@ -440,7 +440,7 @@ mod malformed_structured_agent_values_are_refused_not_saved_as_text {
         assert_ne!(code, 0, "{value}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
         assert!(flat.contains("(output/invalid-value)"), "{value}: {stderr}");
-        assert!(flat.contains("doc.md:4") && flat.contains("The value of `added` starts"), "{value}: names the line:\n{stderr}");
+        assert!(flat.contains("The value of `added` starts"), "{value}: names the key:\n{stderr}");
         assert!(flat.contains("The agent wrote the line at fault during this run."), "{value}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{value}: rolled back");
     }

@@ -122,7 +122,7 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
     // whole entry reached the pane.
     wait_for_pane_marker(
         harness,
-        "┃   prompt: Generate a replacement body",
+        "┃    prompt: Generate a replacement body",
         Duration::from_secs(15),
     );
     biscuit_test_harness::capture_settled(harness).expect("settled capture")
@@ -131,9 +131,8 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
 fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
     for needle in [
         "■ Error: Malformed Frontmatter (frontmatter/malformed)",
-        "malformed.md:1:1",
-        "┃ ▶ ----",
-        "┃   ^",
+        "┃ malformed.md",
+        "┃  ▶ ----",
         "a frontmatter fence must be exactly ---",
         "Change the fence",
     ] {
@@ -158,7 +157,7 @@ fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_malformed_frontmatter_renders_source_and_caret_in_tmux() {
+fn level2_malformed_frontmatter_renders_and_marks_its_source_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");

@@ -5,10 +5,12 @@ expression: report
 real entries:
 ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
   [TIME]
+┃
 ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
 ┃ correct the reference.
 ┃
-┃ doc.md:6:1
+┃ doc.md
+┃
 ┃   Summarize the notes below.
 ┃
 ┃ ▶ ::file ./missing.md
@@ -18,16 +20,19 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
     [TIME]
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
   ┃ correct the reference.
   ┃
-  ┃ doc.md:6:1
+  ┃ doc.md
+  ┃
   ┃   Summarize the notes below.
   ┃
   ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^
 
 doc.md uses Goose model default (provider default)
 

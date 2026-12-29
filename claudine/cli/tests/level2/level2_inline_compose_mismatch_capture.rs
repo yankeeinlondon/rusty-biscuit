@@ -151,14 +151,13 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         frame.plain,
     );
     // The authored `sequence` key and its value are marked, with the two
-    // frontmatter lines on each side and the line link; nothing proves a
-    // column, so there is no caret, and the rest of the block stays out.
+    // frontmatter lines on each side; the rest of the block stays out.
     let rows: Vec<&str> = frame.plain.lines().filter_map(|line| line.trim_start().strip_prefix('┃'))
-        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
-    let link = rows.iter().position(|row| row.ends_with("doc.md:3")).unwrap_or_else(|| panic!("no location link.\nplain:\n{}", frame.plain));
+        .map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    let link = rows.iter().position(|row| *row == " doc.md").unwrap_or_else(|| panic!("no location link.\nplain:\n{}", frame.plain));
     assert_eq!(
         rows[link + 1..],
-        ["  ---", "  # leading comment", "▶ sequence: &seq", "▶   - name: Hello", "▶   - name: Goodbye", "  prompt: |-", "    multi"],
+        ["    ---", "    # leading comment", "  ▶ sequence: &seq", "  ▶   - name: Hello", "  ▶   - name: Goodbye", "    prompt: |-", "      multi"],
         "the authored `sequence` excerpt.\nplain:\n{}",
         frame.plain,
     );

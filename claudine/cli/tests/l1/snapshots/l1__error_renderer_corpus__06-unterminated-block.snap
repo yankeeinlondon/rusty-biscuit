@@ -3,11 +3,13 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Unclosed Directive: ::block (directive/unclosed)        [TIME]
+■ Error: Unclosed Directive: ::block (directive/unclosed) [TIME]
+┃
 ┃ The region opened by `::block when="name == 'World'"` is never closed, so the
 ┃ document ends inside it. Add `::end-block` where the block should end.
 ┃
-┃ doc.md:5:1
+┃ doc.md
+┃
 ┃ ▶ ::block when="name == 'World'"
 ┃   ^
 ┃   Hello there.
@@ -16,11 +18,14 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Unclosed Directive: ::block (directive/unclosed)      [TIME]
+
+  ■ Error: Unclosed Directive: ::block (directive/unclosed) [TIME]
+  ┃
   ┃ The region opened by `::block when="name == 'World'"` is never closed, so
   ┃ the document ends inside it. Add `::end-block` where the block should end.
   ┃
-  ┃ doc.md:5:1
+  ┃ doc.md
+  ┃
   ┃ ▶ ::block when="name == 'World'"
   ┃   ^
   ┃   Hello there.

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, placed, strip_ansi};
 
 /// What the dry run concludes.
 enum Dry {
@@ -351,20 +351,6 @@ fn a_declared_nested_key_is_kept() {
     assert!(rows(&envelope).iter().all(|row| row["detail"]["consequence"] != "dropped"), "{stdout}");
     let real = run(&fixture, &["compose", "doc.md"], &[]);
     assert_eq!((real.status.code(), launches(&fixture)), (Some(0), 1), "{}", String::from_utf8_lossy(&real.stderr));
-}
-
-/// The excerpt rows placed under the location link `link`, without the
-/// caret row.
-fn placed(stderr: &str, link: &str) -> Vec<String> {
-    let rows: Vec<String> = stderr
-        .lines()
-        .map(|line| match line.trim_start().strip_prefix('┃') {
-            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
-            None => String::new(),
-        })
-        .collect();
-    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
-    rows[at + 1..].iter().take_while(|row| !row.is_empty()).filter(|row| row.trim() != "^").cloned().collect()
 }
 
 /// A root sequence whose own optional `settings` holds an undeclared key.

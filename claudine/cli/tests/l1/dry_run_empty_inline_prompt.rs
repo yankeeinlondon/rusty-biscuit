@@ -101,7 +101,7 @@ fn direct_inline_empty_prompt_describes_the_property(#[case] prompt: &str, #[cas
     write(&fixture, ROOT, &document(&fields, &format!("{BODY}More text.\n")));
     let live = refusal(&fixture, &["inline-compose", ROOT]);
     assert!(live.contains(reason) && live.contains("`prompt:`"), "{live}");
-    assert!(live.contains("root.md:3:9"), "{live}");
+    assert!(live.contains("root.md"), "{live}");
     assert!(!live.contains("after its frontmatter") && !live.contains("after the frontmatter"), "{live}");
 }
 
@@ -197,7 +197,7 @@ fn a_chained_block_keeps_its_file_line_and_body_hint() {
 #[test]
 fn a_chained_block_shows_the_lines_around_its_opener() {
     let fixture = stage(&[(ROOT, document("review: false\n", BLOCK))]);
-    let expected = "root.md:5:1 ▶ ::block when=\"review\" ^ Review it. ::end-block";
+    let expected = "root.md ▶ ::block when=\"review\" ^ Review it. ::end-block";
     for args in [&["compose", ROOT, "--dry-run"][..], &["compose", ROOT]] {
         let output = run(&fixture, args);
         let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -237,7 +237,7 @@ fn a_mixed_inline_prompt_keeps_its_authored_value_in_live_failure(#[case] throug
     let (fixture, command, file) = mixed_inline(through_sequence);
     let entry = if through_sequence { ROOT_TASK } else { ROOT };
     let live = refusal(&fixture, &[command, entry]);
-    assert!(live.contains(&format!("{file}:5:9")), "{live}");
+    assert!(live.contains(file), "{live}");
     assert!(live.contains("rendered to nothing") && live.contains(PROMPT_EDIT), "{live}");
     assert!(live.contains("`prompt:`") && !live.contains("every block"), "{live}");
 }
@@ -280,7 +280,7 @@ fn an_empty_inline_section_points_to_the_prompt_value(
     if live {
         let live = refusal(&fixture, &[command, input]);
         assert!(live.contains("rendered to nothing") && live.contains(PROMPT_EDIT), "{live}");
-        assert!(live.contains(&format!("{supplier}:3:9")), "{live}");
+        assert!(live.contains(supplier), "{live}");
         if supplier == "root.yaml" {
             assert!(live.contains("The run stopped at:"), "{live}");
         }

@@ -52,6 +52,12 @@ pub fn write_stderr_line(line: &str) {
     }
 }
 
+/// Print a rendered log entry to stderr under one blank line, which keeps it
+/// apart from whatever came before it.
+pub(crate) fn write_stderr_entry(entry: &str) {
+    write_stderr_line(&format!("\n{entry}"));
+}
+
 /// Print `line` and a newline to stdout, through the installed writer if any.
 pub fn write_stdout_line(line: &str) {
     match WRITER.get() {

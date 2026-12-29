@@ -5,7 +5,7 @@
 //! resolution, which only a real run performs, and a `loop` a setter
 //! supplies, which has no site in the document (L1).
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks, strip_ansi};
 
 /// Where the `loop:` block is written.
 #[derive(Clone, Copy)]
@@ -71,22 +71,12 @@ fn entry_lines(report: &str) -> Vec<&str> {
     report.lines().map(|line| line.trim_start_matches(['┃', ' ']).trim_end()).collect()
 }
 
-/// The report links `file:line:column` alone on its line, marks the line,
-/// and puts its one caret under the token.
+/// The report names `file` alone on its line and marks the token in it. A dry
+/// run can report the same token twice, once for the schema's own finding.
 fn assert_located(report: &str, file: &str, document: &str, case: &Case) {
     let (line, column) = position(document, case);
-    let link = format!("{file}:{line}:{column}");
-    assert!(entry_lines(report).contains(&link.as_str()), "`{link}` alone on its line: {report}");
-    let lines: Vec<&str> = report.lines().collect();
-    let marked = lines.iter().position(|line| line.split_once('▶').is_some_and(|(_, rest)| rest.trim() == case.marked))
-        .unwrap_or_else(|| panic!("`{}` is marked: {report}", case.marked));
-    let (source, caret) = (lines[marked].trim_end(), lines.get(marked + 1).copied().unwrap_or_default());
-    assert_eq!(caret.trim_start_matches(['┃', ' ']).trim_end(), "^", "one caret under the marked line: {report}");
-    assert_eq!(
-        caret.chars().position(|c| c == '^'),
-        Some(source.chars().count() - case.token.chars().count()),
-        "the caret is under `{}`: {report}", case.token
-    );
+    assert!(entry_lines(report).contains(&file), "`{file}` alone on its line: {report}");
+    assert!(marks(report, &format!("{file}:{line}:{column}"), document) > 0, "`{}` is marked: {report}", case.token);
 }
 
 /// The real run and the dry run both place `case`, written on `owner`.
@@ -95,10 +85,7 @@ fn both_runs_agree(name: &str, owner: Owner, case: &Case) {
     let fixture = CliProcessFixture::named(name);
     std::fs::write(fixture.cwd().join("seq.yaml"), &document).unwrap();
     assert_located(&report(&fixture, &["seq.yaml"]), "seq.yaml", &document, case);
-    let (line, column) = position(&document, case);
-    let link = format!("seq.yaml:{line}:{column}");
-    let dry = report(&fixture, &["seq.yaml", "--dry-run"]);
-    assert!(entry_lines(&dry).contains(&link.as_str()), "the dry run links `{link}` too: {dry}");
+    assert_located(&report(&fixture, &["seq.yaml", "--dry-run"]), "seq.yaml", &document, case);
 }
 
 macro_rules! rules {
@@ -170,22 +157,12 @@ mod a_cap_template {
     fn real_run_names_the_template(name: &str, template: &str) {
         let body = format!("\nuntil: \"true\"\nmax: \"{template}\"\n");
         let marked = format!("max: \"{template}\"");
-        let token = format!("\"{template}\"");
         let document = Owner::Root.document(&body);
         let fixture = CliProcessFixture::named(name);
         std::fs::write(fixture.cwd().join("seq.yaml"), &document).unwrap();
-        let (line, column) = (5, 8);
-        assert_eq!(document.lines().nth(line - 1).map(str::trim), Some(marked.as_str()));
+        assert_eq!(document.lines().nth(4).map(str::trim), Some(marked.as_str()));
         let report = report(&fixture, &["seq.yaml"]);
-        assert!(entry_lines(&report).contains(&format!("seq.yaml:{line}:{column}").as_str()), "{report}");
-        let lines: Vec<&str> = report.lines().collect();
-        let at = lines.iter().position(|line| line.split_once('▶').is_some_and(|(_, rest)| rest.trim() == marked))
-            .unwrap_or_else(|| panic!("`{marked}` is marked: {report}"));
-        assert_eq!(
-            lines[at + 1].chars().position(|c| c == '^'),
-            Some(lines[at].trim_end().chars().count() - token.chars().count()),
-            "the caret is under the template: {report}"
-        );
+        assert_eq!(marks(&report, "seq.yaml:5:8", &document), 1, "the template is marked: {report}");
     }
 
     #[test]
@@ -218,8 +195,7 @@ fn a_markdown_root_loop_without_a_condition_is_placed_in_its_frontmatter() {
     let fixture = CliProcessFixture::named("loop-site-markdown");
     std::fs::write(fixture.cwd().join("seq.md"), document).unwrap();
     assert_located(&report(&fixture, &["seq.md"]), "seq.md", document, &case);
-    let dry = report(&fixture, &["seq.md", "--dry-run"]);
-    assert!(entry_lines(&dry).contains(&"seq.md:4:1"), "the dry run links the same token: {dry}");
+    assert_located(&report(&fixture, &["seq.md", "--dry-run"]), "seq.md", document, &case);
 }
 
 /// The document's `loop:` line holds the value the setter displaced, so the

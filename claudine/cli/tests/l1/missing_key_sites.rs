@@ -7,7 +7,7 @@
 
 use serde_json::Value;
 
-use crate::common::{CliProcessFixture, strip_ansi};
+use crate::common::{CliProcessFixture, marks, strip_ansi};
 
 /// One refused mapping: the document, the 1-based line of the property that
 /// holds the mapping, that line's text, and the refusal's code.
@@ -75,24 +75,14 @@ impl Shape {
     }
 }
 
-/// The report names the property's key by line and column, marks its line,
-/// and points the caret at the key.
+/// The report names the file alone on its line and marks the property's key.
 fn assert_anchored(stderr: &str, shape: &Shape) {
     let plain = strip_ansi(stderr);
     let lines = entry_lines(stderr);
     assert!(plain.contains(&format!("({})", shape.code)), "{stderr}");
-    let link = format!("seq.yaml:{}:{}", shape.line, shape.column());
-    assert!(lines.contains(&link), "`{link}` alone on its line: {stderr}");
-    let marked = plain.lines().position(|line| line.split_once('▶').is_some_and(|(_, rest)| rest.trim() == shape.marked));
-    let marked = marked.unwrap_or_else(|| panic!("`{}` is marked: {stderr}", shape.marked));
-    let (source, caret) = (plain.lines().nth(marked).unwrap(), plain.lines().nth(marked + 1).unwrap_or_default());
-    let key = shape.marked.split(':').next().unwrap();
-    assert_eq!(caret.trim_start_matches(['┃', ' ']).trim_end(), "^", "one caret under the marked line: {stderr}");
-    assert_eq!(
-        caret.chars().position(|c| c == '^'),
-        source.find(key).map(|byte| source[..byte].chars().count()),
-        "the caret is under `{key}`: {stderr}"
-    );
+    assert!(lines.iter().any(|line| line == "seq.yaml"), "`seq.yaml` alone on its line: {stderr}");
+    let at = format!("seq.yaml:{}:{}", shape.line, shape.column());
+    assert_eq!(marks(stderr, &at, shape.document), 1, "the key of `{}` is marked: {stderr}", shape.marked);
 }
 
 fn dry_run_anchors(name: &str, shape: &Shape) {
