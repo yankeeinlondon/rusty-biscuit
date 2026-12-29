@@ -4,12 +4,22 @@ related:
     - 2026-12-26-test-once
 ---
 
-# Lessons from pushing pull request #171
+# Lessons from the "test once" pull requests
+
+This page covers the pull requests that brought in and settled "test once", in the
+order they were pushed. All times are Pacific, on 2026-12-28.
+
+| Pull request | First push to merge | Runs on GitHub | Why it took that long |
+| --- | --- | --- | --- |
+| [#171](#pull-request-171) | about 11 hours | 2 failed, then a bypass | Limits of GitHub's machines |
+| [#172](#pull-request-172) | 2 hours | 1, passed | A blocked push (21 minutes), then a 65-minute run |
+
+# Pull request #171
 
 Pull request #171 brought in "test once": one stored list of tests per commit,
 shared by every operating system. Its tests were sound, but getting it merged
 took most of a day. This page records what cost the time, what we changed, and
-what to do differently. All times are Pacific, on 2026-12-28.
+what to do differently.
 
 ## What happened
 
@@ -130,11 +140,114 @@ each fix repeated part of the wait.
 | Action | Lesson | State |
 | --- | --- | --- |
 | Link Linux test builds with Rust's bundled linker | 1 | done, in #171 |
-| Compile schema defaults on demand | 2 | committed, not yet pushed |
-| List each pull request's results before reading them | 3 | committed, not yet pushed; not yet run on the real store |
-| Set the job limit from measurements (150 minutes) | 2 | committed, not yet pushed |
+| Compile schema defaults on demand | 2 | done, in #172 |
+| List each pull request's results before reading them | 3 | done, in #172 |
+| Set the job limit from measurements (150 minutes) | 2 | done, in #172 |
 | Speed up reading Claudine's built-in schemas at launch | 2 | dropped: they are already prepared at build time, and reading them back takes about 0.1 s of a dry run |
-| Store build machines' results as evidence CI can use | 6 | not started |
+| Store build machines' results as evidence CI can use | 6 | Windows and WSL2 already worked; Linux and macOS are fixed in the third pull request |
 | Warn when a suite's time grows sharply between runs | 2 | proposed |
 | Save progress inside the step that copies results | 4 | proposed; decide after timing the faster version |
-| Find why `claudine-cli` fails on WSL2 before any test runs, and fix its 8 known Windows failures | none | not started |
+| Find why WSL2 jobs fail before any test runs, and fix the 10 known Windows failures of `claudine` and `claudine-cli` | [#172, lesson 3](#3-read-every-failure-on-main-not-the-first-one) | fixed in the third pull request; not yet run on GitHub |
+
+# Pull request #172
+
+It made `claudine` start faster, made copying results after a merge cheap enough to
+finish, and was the first to run with its list and results in Cloudflare R2.
+
+## What happened
+
+| Time | Event |
+| --- | --- |
+| 3:26 PM | First push. The Mac's checks all pass. |
+| 3:49 PM | The push is refused: its results cannot be stored. |
+| 4:05 PM | Second push goes through. |
+| 4:20 PM | The pull request opens and its only run starts. |
+| 4:42 PM | GitHub has chosen the work: 6 packages on Linux and nothing on macOS. |
+| 5:12 PM | The Linux build finishes. |
+| 5:22 PM | `ci-gate` passes. |
+| 5:24 PM | Merged, with no bypass. |
+| 5:44 PM | On `main`, copying results over takes 96 seconds. It ran 17 minutes without finishing after #171. |
+| 5:54 PM | `main` plans 88 checks: 56 on Windows, 21 on WSL2, and 11 on Linux that #172 had just passed. We cancel it, because the WSL2 jobs could not pass (lesson 3) and Linux was a repeat (lesson 5). |
+
+Of the run's 62 minutes to `ci-gate`, 22 went to starting up and choosing work, 30 to
+one build, and 10 to every test, lint, and compile check together. **The time is no
+longer in the tests.**
+
+## The lessons
+
+### 1. One odd test name held back six packages
+
+Darkmatter has a test called `r#try`, a legal Rust name. The client refused it as
+unsafe, and the hook then stored no proof for any of the six packages it was
+handling. All six had passed. The messages named the wrong problem ("no expected
+listing"), and the Mac had to run most of the checks again for the second push.
+
+Nothing had tried the client's limits on the repository's real test names. This is
+lesson 3 of #171 again: the first real use was the first use at full size.
+
+**Next time:** check a rule about names or sizes against everything the repository
+already has. One package's bad result should not discard another's good one.
+
+### 2. A result that is not stored is a test we run twice
+
+The Linux build machine passed three of these suites before the push. Two defects
+meant `just cross-check` recorded nothing for Linux, so GitHub ran them again. The
+command printed one line saying so, and it was easy to miss.
+
+**Next time:** after running a suite meant to save CI work, check that its result is
+in the store.
+
+### 3. Read every failure on `main`, not the first one
+
+`main`'s run of 2026-12-26 had 122 failed test jobs, and we had recorded it as "8
+known Windows failures, and WSL2 fails before any test". Reading all of them took
+minutes and showed four separate causes:
+
+| Cause | Jobs |
+| --- | --- |
+| The Windows and Linux builds hit their 3-hour limit, so later packages were never built | 71 |
+| A guest step run as root left a directory the test user could not write to | about 34 |
+| GitHub moved `ubuntu-latest` to Ubuntu 26.04, and the WSL2 guest was still 24.04 | about 16 |
+| Tests that really failed on Windows | 1, plus the canceled `claudine-cli` job |
+
+A mostly red run had hidden two defects that would have failed every WSL2 job no
+matter what was tested.
+
+The "8 known failures" were also only the start. That `claudine-cli` job was
+canceled a fifth of the way through. Run on our own Windows machine with the short
+folder name GitHub uses (`RUNNER~1`), 60 tests failed in the first half of the
+suite, nearly all from one defect in `claudine` itself. With it fixed, the whole
+suite passes there.
+
+**Next time:** group a red run's failures by message before naming a cause.
+
+### 4. Fixing startup time paid for itself at once
+
+`claudine-cli`'s suite on the Linux build machine went from 17.1 to 7.7 minutes, and
+its tests of 5 seconds or more from 455 to none. Raising the time limit, the first
+response, would have bought nothing.
+
+### 5. Merging quickly lost the results
+
+#172 merged 31 seconds after its run finished. GitHub lists only *open* pull
+requests on a run, so when the results were read minutes later, the run named no
+pull request and all of them were refused. The refusal was one line in the log of a
+job that still reported success.
+
+The Mac's results were not affected: the Mac stores its own, without GitHub.
+
+**Next time:** treat "nothing was stored" as a failure when a run had results to
+store. The merge that followed was the first place anyone could notice.
+
+## Follow-ups
+
+| Action | Lesson | State |
+| --- | --- | --- |
+| Accept raw Rust identifiers as test names | 1 | done, in #172 |
+| Keep one package's refused result from holding back the others | 1 | proposed |
+| Record a Linux or macOS build machine's results | 2 | done, in the third pull request |
+| Match the WSL2 guest to `ubuntu-latest`, and verify as the test user | 3 | done, in the third pull request; not yet run on GitHub |
+| Recognize a run whose pull request already merged | 5 | done, in the third pull request; its merge also recovers #172's results |
+| Fail the ingestion job when it stores none of a run's results | 5 | proposed |
+| Build Windows packages within the 3-hour limit when a backlog is large | 3 | open |
+| Publish a first client release, so runs stop building it (about 8 minutes each) | none | needs the author |

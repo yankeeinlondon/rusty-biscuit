@@ -3,7 +3,7 @@ kind: plan
 phase: 7
 total-phases: 6
 created: 2026-12-27
-status: planned
+status: implemented
 spec: 2026-12-26-test-once/spec.md
 source_files_during_phase_4:
     - .github/actions/setup-evidence-client/action.yml
@@ -368,14 +368,13 @@ Pre-approved: see [Approval](#approval).
 2. [x] Store #170's 22 packages as `main`'s first open list, for Windows and WSL2.
    A push to `main` also runs Linux, so Linux needed a starting point too: #170's
    merge commit, whose exact files had passed there.
-3. [ ] _(The authority file is changed in the working tree. The commit, push, and
-   pull request are not done.)_ Open the pull request that carries this fix and changes the authority from
+3. [x] Open the pull request that carries this fix and changes the authority from
    `notes` to `r2`. The authority is read from `main`, so the first pull
    request still runs under the old rules; the merge is the first run under
    the new ones. The push happens under `notes`, so the hook stores no list:
    run `just store-list` on the final head before step 4, or the merge fails.
-4. [ ] Merge it once `ci-gate` passes, and watch that merge. It must start only #170's list and this fix's own.
-5. [ ] After that merge, in a pull request of its own, remove the evidence that
+4. [x] _(Merged as #171 with the administrator bypass the author approved; the log says why.)_ Merge it once `ci-gate` passes, and watch that merge. It must start only #170's list and this fix's own.
+5. [x] After that merge, in a pull request of its own, remove the evidence that
    stays in Git notes until the switch: the hook's note
    (`scripts/ci-push/evidence.rs`), the rigs' note (`scripts/cross-check.sh`),
    `scripts/ci/local_evidence.py`, `observation_notes.py`,
