@@ -775,7 +775,7 @@ impl PassiveSession {
     }
 }
 
-pub(crate) use created::lexically_absolute;
+pub(crate) use created::{lexically_absolute, respelled_under};
 
 mod created {
     //! The identity of a file that does not exist yet.
@@ -900,6 +900,27 @@ mod created {
         }
     }
 
+    /// `path` in the spelling of `base`, when one names an existing folder at
+    /// or above the other through different text (a Windows short name,
+    /// `/var` for `/private/var`): the shared folder, by its OS identity, as
+    /// `base` spells it, then the rest of `path` as written. `None` when they
+    /// share no such folder, or when either is relative.
+    pub(crate) fn respelled_under(base: &Path, path: &Path) -> Option<PathBuf> {
+        if !base.is_absolute() || !path.is_absolute() {
+            return None;
+        }
+        let existing = |path: &Path| path.ancestors().find(|folder| std::fs::symlink_metadata(folder).is_ok()).map(Path::to_path_buf);
+        let same = |identity: &FileIdentity, folder: &Path| FileIdentity::of_path(folder, true).is_ok_and(|found| found == *identity);
+
+        let folder = existing(base)?;
+        let identity = FileIdentity::of_path(&folder, true).ok()?;
+        if let Some(alias) = path.ancestors().find(|ancestor| same(&identity, ancestor)) {
+            return Some(folder.join(path.strip_prefix(alias).ok()?));
+        }
+        let identity = FileIdentity::of_path(path, true).ok()?;
+        folder.ancestors().find(|ancestor| same(&identity, ancestor)).map(Path::to_path_buf)
+    }
+
     /// The absolute `path` with `.` and `..` folded; `None` when relative.
     pub(crate) fn lexically_absolute(path: &Path) -> Option<PathBuf> {
         if !path.is_absolute() {
@@ -987,7 +1008,8 @@ impl InitializerChange {
 /// The locations a write may reach when its destination cannot be resolved
 /// before the run: the destination's literal text in order, with anything
 /// between consecutive pieces (a value known only at launch). Matched
-/// against an absolute location with `.` and `..` folded, by text.
+/// against an absolute location with `.` and `..` folded, by text below the
+/// existing folder the two share, which either may spell its own way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WritePattern {
     pieces: Vec<String>,
@@ -1012,6 +1034,10 @@ impl WritePattern {
     /// a declared file's identity is.
     #[must_use]
     pub fn matches(&self, path: &std::path::Path) -> bool {
+        self.matches_text(path) || respelled_under(&self.start_folder(), path).is_some_and(|path| self.matches_text(&path))
+    }
+
+    fn matches_text(&self, path: &std::path::Path) -> bool {
         let fold = self.folds_case();
         let fit = |text: &str| {
             let text = separators_native(text);
@@ -1035,20 +1061,24 @@ impl WritePattern {
     /// compared without case where [`Self::matches`] is.
     #[must_use]
     pub fn may_lie_below(&self, folder: &std::path::Path) -> bool {
-        // The fixed start may end inside a name (`logs/run-`), so compare
-        // its folder.
-        let start_folder = if self.pieces[0].ends_with(std::path::MAIN_SEPARATOR) {
-            std::path::PathBuf::from(&self.pieces[0])
-        } else {
-            std::path::Path::new(&self.pieces[0]).parent().map_or_else(|| std::path::PathBuf::from(&self.pieces[0]), std::path::Path::to_path_buf)
-        };
+        let start_folder = self.start_folder();
         let fold = self.folds_case();
         let fit = |path: &std::path::Path| {
             let text = separators_native(&path.to_string_lossy());
             std::path::PathBuf::from(if fold { text.to_lowercase() } else { text })
         };
-        let (start_folder, folder) = (fit(&start_folder), fit(folder));
-        folder.starts_with(&start_folder) || start_folder.starts_with(&folder)
+        let on_one_branch = |folder: &std::path::Path| {
+            let (start_folder, folder) = (fit(&start_folder), fit(folder));
+            folder.starts_with(&start_folder) || start_folder.starts_with(&folder)
+        };
+        on_one_branch(folder) || respelled_under(&start_folder, folder).is_some_and(|folder| on_one_branch(&folder))
+    }
+
+    /// The folder of the fixed start, which may end inside a name
+    /// (`logs/run-`).
+    fn start_folder(&self) -> std::path::PathBuf {
+        let start = std::path::Path::new(&self.pieces[0]);
+        if self.pieces[0].ends_with(std::path::MAIN_SEPARATOR) { start } else { start.parent().unwrap_or(start) }.to_path_buf()
     }
 
     /// Whether the volume holding the pattern's start (the nearest existing

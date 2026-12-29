@@ -77,8 +77,11 @@ against that, never against `to_string_lossy()`.
    machine usually does not.** `current_dir()` reports the spelling it was
    given; `canonicalize` re-spells to long names. A test that mixes a
    canonical path with a fixture's raw one passes locally and fails in CI.
-   Model what the child reports (`launched_spelling` in
-   `claudine/cli/tests/l1/ctx_launch_anchor.rs`). To reproduce, read a TEMP
+   Claudine resolves its launch directory once at startup, so what it reports
+   is the long name on every machine; build an expectation the same way
+   (`launched_spelling` in `claudine/cli/tests/l1/ctx_launch_anchor.rs`). Code
+   that compares two paths by text still breaks when a document is named
+   through an alias: compare file identity instead. To reproduce, read a TEMP
    directory's short name (`for %I in ("<dir>") do @echo %~sI` in `cmd`) and
    run from PowerShell with `$env:TEMP`/`$env:TMP` set to it. On `build-win`
    that takes three non-obvious steps:

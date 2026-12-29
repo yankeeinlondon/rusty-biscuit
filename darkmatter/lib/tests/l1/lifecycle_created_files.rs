@@ -227,6 +227,41 @@ fn a_templated_target_is_placed_as_resolved_or_bounded_by_its_fixed_text() {
     assert!(!logs.may_lie_below(&dir.path().join("gen")));
 }
 
+/// A folder that exists is one folder however it is spelled (a link here, a
+/// short name on Windows), and only that folder gains the other spelling.
+#[test]
+fn an_unresolved_destination_matches_another_spelling_of_its_existing_folder() {
+    let dir = TempDir::new().unwrap();
+    let (real, alias) = (dir.path().join("real"), dir.path().join("alias"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir(dir.path().join("elsewhere")).unwrap();
+    crate::host_registration_snapshot::link_directory(&real, &alias);
+    crate::host_registration_snapshot::link_directory(&dir.path().join("elsewhere"), &real.join("away"));
+    let found = initialize(json!([{ "ensure_file": ["gen/{{ name }}.md", "x"] }]));
+
+    for (declared, read) in [(&real, &alias), (&alias, &real)] {
+        let context = biscuit_file::FileResolutionContext::new(declared).with_repository_root(declared);
+        let pattern = found[0].pattern(&declared.join("doc.md"), &context, declared).unwrap();
+
+        assert!(pattern.matches(&read.join("gen/notes.md")), "{}", read.display());
+        assert!(pattern.may_lie_below(read), "{}", read.display());
+        assert!(pattern.may_lie_below(&read.join("gen")), "{}", read.display());
+
+        for other in [
+            read.join("gen/notes.txt"),
+            read.join("other/notes.md"),
+            read.join("away/gen/notes.md"),
+            dir.path().join("elsewhere/gen/notes.md"),
+            dir.path().join("gen/notes.md"),
+            dir.path().join("missing/gen/notes.md"),
+        ] {
+            assert!(!pattern.matches(&other), "{}", other.display());
+        }
+        assert!(!pattern.may_lie_below(&read.join("other")), "{}", read.display());
+        assert!(!pattern.may_lie_below(&dir.path().join("elsewhere")));
+    }
+}
+
 /// An append changes an existing file's content but never whether it
 /// exists; `ensure_file` leaves an existing file as it is.
 #[test]

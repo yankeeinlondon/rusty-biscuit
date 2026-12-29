@@ -144,6 +144,7 @@ While not as directly involved in how to resolve CWD it must be mentioned that:
 - when Claudine starts up the CLI it immediately _changes the directory_ to the repo root before doing anything else
 - it DOES keep track of the directory in which the CLI was started in:
     - `ctx.cwd` directly reports on this
+    - it has its resolved spelling: a symbolic link, or a Windows junction or short name (`RUNNER~1`), shows the real folder
     - the ENV variable `${AGENT_CWD}` reports on this
     - the `ctx.area`, `ctx.package`, and  `ctx.package_area` context variables are derived from the real starting directory 
 - Why do we change to the repo root directory first (at least when the CLI is started in a repo)? Well because it's almost always the right thing to do from a permissions standpoint as well as helping the Agent to find skills, prompts, and other things.

@@ -26,6 +26,7 @@ use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredC
 use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row};
 
 use super::*;
+use crate::commands::wrap::env::canonical_or_self;
 
 mod marks;
 
@@ -987,7 +988,8 @@ fn preflight_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[
 
 /// Whether every record of the preparation's `error` is a reference failure
 /// the walk already reported: the same code, the same reference resolved to
-/// the same target, at the same authored line where both know one. The two
+/// the same target, at the same authored line of the same file (each may
+/// spell its path differently) where both know one. The two
 /// projections differ in the span they carry (and an inline prompt's
 /// failure in whether it names the file), so the sink's own equivalence
 /// would keep both.
@@ -998,8 +1000,9 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
             .as_ref()
             .map(|details| (details.reference.clone(), details.resolved.clone(), details.construct.clone()))
     };
+    let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.as_deref().map(canonical_or_self));
     let line = |diagnostic: &Diagnostic| {
-        diagnostic.source.as_ref().and_then(|source| source.line.map(|line| (source.file.clone(), line, source.column)))
+        diagnostic.source.as_ref().and_then(|source| source.line.map(|line| (file(diagnostic), line, source.column)))
     };
     let records = error_diagnostics(error.presented());
     // A `::toc-linking` chain no alternative of which resolves carries its
@@ -1008,7 +1011,6 @@ fn reported_by_walk(error: &CompositionError, walked: &[Diagnostic]) -> bool {
     // alternative, in the same file and at the same line where both know one.
     if let Some(first) = error.toc_linking_failure().and_then(|toc| toc.unresolved_targets()).and_then(<[String]>::first)
     {
-        let file = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.file.clone());
         let line = |diagnostic: &Diagnostic| diagnostic.source.as_ref().and_then(|source| source.line);
         return !records.is_empty()
             && records.iter().all(|record| {

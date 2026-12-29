@@ -135,7 +135,14 @@ pub fn cycle_chain<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> 
     let paths: Vec<_> = paths.into_iter().collect();
     let folder = paths.first().and_then(|first| first.parent());
     paths.iter().map(|path| {
-        let shown = folder.and_then(|folder| path.strip_prefix(folder).ok()).unwrap_or(path);
-        biscuit_file::to_forward_slash_string(shown)
+        let shown = folder.and_then(|folder| {
+            path.strip_prefix(folder).map(std::path::Path::to_path_buf).ok().or_else(|| {
+                // The first file is spelled as the caller reached it, the
+                // others as they resolved.
+                let respelled = crate::markdown::compose::passive::respelled_under(folder, path)?;
+                respelled.strip_prefix(folder).map(std::path::Path::to_path_buf).ok()
+            })
+        });
+        biscuit_file::to_forward_slash_string(shown.as_deref().unwrap_or(path))
     }).collect()
 }

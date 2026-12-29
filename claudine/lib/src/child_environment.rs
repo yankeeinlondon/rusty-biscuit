@@ -55,14 +55,27 @@ pub enum ChildEnvironmentError {
 ///
 /// Call this at the CLI entry boundary before any command can change the
 /// process directory or spawn a child. Repeated calls return the first result.
+///
+/// The directory has its resolved spelling on every OS. Windows reports the
+/// one the parent process used (an 8.3 short name, a junction), while the files
+/// a run resolves below it are spelled in full, so one file would have two
+/// paths.
 pub fn initialize_process_launch_directory(
     mode: LaunchDirectoryMode,
 ) -> Result<&'static Path, ChildEnvironmentError> {
     process_launch_directory_with(mode, || {
-        std::env::current_dir().map_err(|source| ChildEnvironmentError::CurrentDirectory {
+        std::env::current_dir().map(resolved_spelling).map_err(|source| ChildEnvironmentError::CurrentDirectory {
             source: Arc::new(source),
         })
     }, std::env::var_os(AGENT_CWD_ENV))
+}
+
+/// `directory` as the filesystem spells it; unchanged when that spelling is
+/// unusable as a working directory (a mapped network drive resolves to a
+/// verbatim share path).
+fn resolved_spelling(directory: PathBuf) -> PathBuf {
+    let verbatim = |path: &Path| matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim());
+    biscuit_file::canonicalize_simplified(&directory).ok().filter(|resolved| !verbatim(resolved)).unwrap_or(directory)
 }
 
 impl PartialEq for ChildEnvironmentError {
@@ -246,6 +259,21 @@ mod tests {
             capture_launch_directory(LaunchDirectoryMode::Ordinary, entry.clone(), Some(stale.as_os_str())).unwrap(),
             entry
         );
+    }
+
+    #[test]
+    fn a_launch_directory_reached_through_a_link_has_its_resolved_spelling() {
+        let temp = tempfile::tempdir().unwrap();
+        let (real, alias) = (temp.path().join("real"), temp.path().join("alias"));
+        std::fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&alias).arg(&real).status().unwrap().success());
+
+        assert_eq!(resolved_spelling(alias), biscuit_file::canonicalize_simplified(&real).unwrap());
+        let missing = temp.path().join("missing");
+        assert_eq!(resolved_spelling(missing.clone()), missing);
     }
 
     #[test]
