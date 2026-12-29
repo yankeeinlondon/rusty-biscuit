@@ -78,10 +78,6 @@ lint:
 # typecheck → test, for local use.
 check: typecheck test
 
-# Regenerate the frozen Python parity fixtures (`--check` compares instead).
-capture-parity *args="":
-    pnpm --dir "{{ justfile_directory() }}" exec tsx cli/capture-parity.ts "$@"
-
 # Read-only capacity inventory from notes, artifacts, and retained reports.
 inventory *args="":
     pnpm --dir "{{ justfile_directory() }}" exec tsx cli/inventory.ts "$@"

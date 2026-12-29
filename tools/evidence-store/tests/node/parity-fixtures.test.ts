@@ -1,10 +1,9 @@
 // Self-consistency of the frozen Python parity fixtures.
 //
-// `cli/capture-parity.ts` freezes what `scripts/ci/schema.py` answers; these
+// They hold what `scripts/ci/schema.py` answered when they were captured; these
 // tests need no TypeScript port. They prove the fixture set is complete and
 // internally coherent, so a later port can trust it as ground truth.
 
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -58,12 +57,6 @@ function listFiles(root: string): string[] {
 
 function isAscii(bytes: Uint8Array): boolean {
   return bytes.every((byte) => byte < 0x80);
-}
-
-function pythonAvailable(): boolean {
-  const python = process.platform === "win32" ? "python" : "python3";
-  const probe = spawnSync(python, ["--version"], { encoding: "utf-8", shell: false });
-  return probe.error === undefined && probe.status === 0;
 }
 
 describe("parity fixtures", () => {
@@ -144,21 +137,4 @@ describe("parity fixtures", () => {
       expect(entry.exception, entry.name).toMatch(/^[A-Za-z]+$/);
     }
   });
-
-  const python = pythonAvailable();
-  it.skipIf(!python)(
-    python
-      ? "matches what the Python contract answers today (capture-parity --check)"
-      : "matches what the Python contract answers today (SKIPPED: python3 is not on PATH)",
-    () => {
-      const cli = fileURLToPath(new URL("../../cli/capture-parity.ts", import.meta.url));
-      const result = spawnSync(process.execPath, ["--import", "tsx", cli, "--check"], {
-        cwd: fileURLToPath(new URL("../../", import.meta.url)),
-        encoding: "utf-8",
-        shell: false,
-        timeout: 20_000,
-      });
-      expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-    },
-  );
 });

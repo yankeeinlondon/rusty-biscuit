@@ -3,12 +3,14 @@
 //! publication, and every rule that blocks a push or withholds evidence.
 //!
 //! The fake planner answers with a fixture plan of the revision it is asked
-//! about, the Python helpers answer the way the real ones do on success
-//! (`verify` accepts nothing, `publish-receipt` publishes), the gates stage
-//! what `just ci-local` stages, and each failure is injected one step at a
-//! time. The validation receipt is recorded by the real recorder, and evidence
-//! is applied for real, over the frozen environments table each reviewed tree
-//! carries.
+//! about, the gates stage what `just ci-local` stages, and each failure is
+//! injected one step at a time. The validation receipt is recorded by the real
+//! recorder, and evidence is applied for real, over the frozen environments
+//! table each reviewed tree carries.
+//!
+//! The authority is `paused` unless a test sets another, so a publishable run
+//! ends as a pending bundle in the evidence directory; [`publishing`] is a push
+//! that has a place to publish to.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -23,6 +25,8 @@ use evidence_client::recording::capture::{CheckoutFacts, CheckoutInspector, Host
 use gix::ObjectId;
 use rstest::rstest;
 
+use super::bucket::pending_bundles;
+use super::capture::staged_records;
 use crate::ci_push::git::{GitError, HeadIdentity, RemoteTipError};
 use crate::ci_push::process::{CancelSignal, Completed, ProcessError, Termination};
 use crate::ci_push::python::PythonSelectionError;
@@ -92,9 +96,6 @@ pub(super) enum Call {
     Release,
     /// The planner's tree and request.
     Select { root: PathBuf, request: Box<ci_planner::SelectRequest> },
-    /// The helper's script file name, its subcommand or first flag, and
-    /// every argument.
-    Python { script: String, cwd: PathBuf, args: Vec<String> },
     Gates { cwd: PathBuf, selection: Vec<String>, variables: HashMap<String, String> },
 }
 
@@ -135,6 +136,9 @@ pub(super) struct Gates {
     pub(super) lint: bool,
     /// Under `lint`, the lint failed: a status and no completion record.
     pub(super) lint_fails: bool,
+    /// Under `lint`, the gates left the lint's argv, without which it cannot
+    /// be recorded.
+    pub(super) lint_argv: bool,
     /// Under proof staging, the gates also ran `alpha`'s check.
     pub(super) check: bool,
     /// Whether the host has `cargo-nextest`, so the build facts name it.
@@ -171,6 +175,7 @@ impl Default for Gates {
             build_env: "{}",
             lint: false,
             lint_fails: false,
+            lint_argv: true,
             check: false,
             nextest: true,
             lint_maintenance: false,
@@ -274,8 +279,7 @@ pub(super) struct Fake {
     pub(super) transition: Option<(&'static str, Transition)>,
     pub(super) head_unreadable: bool,
     pub(super) status_unreadable: bool,
-    /// The evidence store the host is configured for; none by default, so
-    /// the Git-note path is authoritative.
+    /// The evidence store the host is configured for; none by default.
     pub(super) store: EvidenceStore,
     /// The bucket behind `store`, for what a push left in it.
     pub(super) memory: Option<std::sync::Arc<super::bucket::MemoryStore>>,
@@ -288,12 +292,6 @@ pub(super) struct Fake {
     /// Under proof staging, the gates also stage `alpha`'s selected test
     /// listing, as `just ci-local` does.
     pub(super) public_listing: bool,
-    /// The receipt each `publish-receipt` was handed.
-    pub(super) published: Vec<Vec<u8>>,
-    /// The command records each `publish-receipt` was given, if any.
-    pub(super) published_commands: Vec<Vec<u8>>,
-    /// The raw plan each `verify` was handed.
-    pub(super) verified_plans: Vec<Vec<u8>>,
     /// Every reviewed plan, as rendered.
     pub(super) reviewed: Vec<Vec<u8>>,
     pub(super) checkout: FakeCheckout,
@@ -345,13 +343,10 @@ impl Fake {
             status_unreadable: false,
             store: EvidenceStore::Unconfigured,
             memory: None,
-            authority: super::bucket::reading("notes"),
+            authority: super::bucket::reading("paused"),
             pin: PinReading::Absent,
             runtime: Capabilities::runtime(),
             public_listing: false,
-            published: Vec::new(),
-            published_commands: Vec::new(),
-            verified_plans: Vec::new(),
             reviewed: Vec::new(),
             checkout: FakeCheckout::default(),
             emitted_before_gates: None,
@@ -373,17 +368,6 @@ impl Fake {
         self.home.join(".rusty-biscuit").join("ci-evidence")
     }
 
-    /// The helper calls, as `script subcommand` labels.
-    pub(super) fn helpers(&self) -> Vec<String> {
-        self.calls
-            .iter()
-            .filter_map(|call| match call {
-                Call::Python { script, args, .. } => Some(format!("{script} {}", args[1])),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub(super) fn gate_calls(&self) -> Vec<&Call> {
         self.calls.iter().filter(|call| matches!(call, Call::Gates { .. })).collect()
     }
@@ -403,24 +387,6 @@ impl Fake {
     pub(super) fn reviewed_field(&self, field: &str) -> serde_json::Value {
         let plan: serde_json::Value = serde_json::from_slice(&self.reviewed[0]).unwrap();
         plan[field].clone()
-    }
-
-    /// The one receipt `publish-receipt` was handed.
-    pub(super) fn published_receipt(&self) -> serde_json::Value {
-        let [receipt] = self.published.as_slice() else { panic!("{} receipts were published", self.published.len()) };
-        serde_json::from_slice(receipt).unwrap()
-    }
-
-    pub(super) fn python_args(&self, label: &str) -> Vec<Vec<String>> {
-        self.calls
-            .iter()
-            .filter_map(|call| match call {
-                Call::Python { script, args, .. } if format!("{script} {}", args[1]) == label => {
-                    Some(args.clone())
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     fn transition(&mut self, call: &'static str) {
@@ -451,6 +417,29 @@ impl Fake {
             _ => None,
         }
     }
+}
+
+/// A push of this repository's `feature` branch, which a run can publish for.
+pub(super) fn publishing() -> Fake {
+    let mut fake = Fake::new();
+    fake.url = Some(super::bucket::THIS_REPOSITORY.to_owned());
+    fake
+}
+
+/// The one test observation a push kept as a pending bundle, after the
+/// collection group that holds it. A cell is recorded once per input key.
+pub(super) fn kept_observation(fake: &Fake) -> (serde_json::Value, serde_json::Value) {
+    let mut kept: Vec<_> = staged_records(fake)
+        .iter()
+        .flat_map(|record| record["groups"].as_array().unwrap().clone())
+        .flat_map(|group| {
+            let observations = group["observations"].as_array().unwrap().clone();
+            observations.into_iter().map(move |observation| (group.clone(), observation))
+        })
+        .collect();
+    kept.dedup();
+    let [one] = <[_; 1]>::try_from(kept).unwrap_or_else(|kept| panic!("not one observation: {kept:#?}"));
+    one
 }
 
 /// `fixture` as the planner would select it for `request`: of the revision
@@ -525,11 +514,6 @@ fn policy_tree(root: &Path) {
     let directory = root.join(".github").join("ci");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("environments.json"), ENVIRONMENTS).unwrap();
-}
-
-pub(super) fn value<'a>(args: &'a [String], flag: &str) -> &'a str {
-    let at = args.iter().position(|arg| arg == flag).unwrap_or_else(|| panic!("no {flag} in {args:?}"));
-    &args[at + 1]
 }
 
 impl PushSession for Fake {
@@ -617,49 +601,6 @@ impl PushSession for Fake {
     fn release_tree(&mut self) -> Result<(), CleanupFailure> {
         self.calls.push(Call::Release);
         Ok(())
-    }
-
-    fn python(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, ProcessError> {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-        let script = Path::new(&args[0]).file_name().unwrap().to_string_lossy().into_owned();
-        self.calls.push(Call::Python {
-            script: script.clone(),
-            cwd: cwd.to_owned(),
-            args: args.clone(),
-        });
-        let step = match (script.as_str(), args[1].as_str()) {
-            ("local_evidence.py", "verify") => "verify",
-            ("observation_notes.py", "publish-receipt") => "publish-receipt",
-            other => panic!("unexpected helper {other:?}"),
-        };
-        if let Some(code) = self.step(step) {
-            return Ok(exited(code, Vec::new(), &format!("{step} refused")));
-        }
-        if let Some(signal) = self.cancelled.get() {
-            return Ok(Completed {
-                termination: Termination::Cancelled(signal),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-                incomplete: false,
-            });
-        }
-        let stdout: Vec<u8> = match step {
-            "verify" => {
-                self.verified_plans.push(std::fs::read(value(&args, "--plan")).unwrap());
-                std::fs::write(value(&args, "--rejections"), "[]").unwrap();
-                b"[]\n".to_vec()
-            }
-            _ => {
-                if args.iter().any(|arg| arg == "--receipt") {
-                    self.published.push(std::fs::read(value(&args, "--receipt")).unwrap());
-                }
-                if args.iter().any(|arg| arg == "--commands") {
-                    self.published_commands.push(std::fs::read(value(&args, "--commands")).unwrap());
-                }
-                Vec::new()
-            }
-        };
-        Ok(exited(0, stdout, ""))
     }
 
     fn tree_of(&mut self, _commit: ObjectId) -> Result<ObjectId, GitError> {
@@ -766,7 +707,9 @@ impl PushSession for Fake {
                 )
                 .unwrap();
             }
-            std::fs::write(commands.join("argv.json"), r#"["just","_lint","alpha"]"#).unwrap();
+            if gates.lint_argv {
+                std::fs::write(commands.join("argv.json"), r#"["just","_lint","alpha"]"#).unwrap();
+            }
             std::fs::create_dir_all(reports.join("companions")).unwrap();
             std::fs::write(
                 reports.join("companions").join("alpha-lint.json"),
@@ -863,6 +806,9 @@ impl PushSession for Fake {
         &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
         store: &EvidenceStore, request: &evidence_client::VerificationRequest,
     ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError> {
+        if self.step("verify").is_some() {
+            return Err(evidence_client::EvidenceError::InvalidInput("verify refused".to_owned()));
+        }
         let store = match store {
             EvidenceStore::Configured(store) => store.as_ref(),
             EvidenceStore::Invalid(problem) => return Err(evidence_client::EvidenceError::Unavailable(problem.clone())),
@@ -1058,7 +1004,7 @@ fn a_remote_main_tip_that_cannot_be_fetched_blocks() {
     let (outcome, fake) = push(fake, "auto", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 2);
     assert!(problem(&outcome).contains("not available locally even after fetching origin"));
-    assert!(fake.helpers().is_empty() && fake.selections().is_empty());
+    assert!(fake.selections().is_empty());
 }
 
 #[test]
@@ -1283,10 +1229,7 @@ fn the_planner_gets_the_committed_paths_and_no_constraint_store() {
     assert_eq!(planner.files, ["kept.rs"]);
     assert_eq!(planner.deleted, ["gone.rs"]);
     assert!(planner.constraints.is_none() && planner.prohibitions.is_empty());
-    // The evidence verifier reads the plan the planner selected, and the
-    // reviewed plan is it with no evidence applied.
-    let verify = &fake.python_args("local_evidence.py verify")[0];
-    assert!(value(verify, "--plan").ends_with("plan.json"), "{verify:?}");
+    // The reviewed plan is the planner's with no evidence applied.
     assert_eq!(fake.reviewed_field("head"), HEAD);
     assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
 }
@@ -1302,19 +1245,18 @@ fn a_planner_failure_blocks_naming_the_revision_and_its_error() {
     assert!(text.contains("the planner could not resolve the committed scope of 111111111 against 333333333"), "{text}");
     assert!(text.contains("plan refused"), "{text}");
     assert_eq!(outcome.reviews[0].status, ReviewStatus::Blocked);
-    assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty());
+    assert!(fake.gate_calls().is_empty());
 }
 
 #[test]
-fn a_verifier_failure_blocks_naming_the_revision_and_the_command() {
-    let mut fake = Fake::new();
+fn a_verifier_failure_blocks_naming_the_revision_and_its_error() {
+    let mut fake = super::bucket::bucket_fake(&super::bucket::MemoryStore::with_state("r2"));
     fake.fail = Some(("verify", 1, 3));
     let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 2);
     let text = problem(&outcome);
     assert!(text.contains("published evidence could not be verified against the resolved plan of 111111111"), "{text}");
-    assert!(text.contains("exited with status 3") && text.contains("verify refused"), "{text}");
-    assert!(text.contains("`python ") && text.contains(".py "), "{text}");
+    assert!(text.contains("verify refused"), "{text}");
     assert_eq!(outcome.reviews[0].status, ReviewStatus::Blocked);
     assert!(fake.gate_calls().is_empty() && fake.reviewed.is_empty());
 }
@@ -1339,7 +1281,7 @@ fn an_evidence_application_failure_blocks_naming_the_revision() {
 fn a_later_context_failure_publishes_nothing_and_runs_no_gate() {
     // The next update's review fails, so no gate may follow HEAD's own.
     let mut fake = Fake::new();
-    fake.fail = Some(("verify", 2, 1));
+    fake.fail = Some(("plan", 2, 1));
     let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
     let (outcome, fake) = push(fake, "strict", None, &input);
     assert_eq!(outcome.exit_code, 2);
@@ -1375,11 +1317,6 @@ fn a_revision_that_is_not_the_clean_checkout_is_reviewed_in_a_temporary_tree(
     let tree = fake.root.parent().unwrap().join("tree-1");
     let (root, _) = fake.selections()[0];
     assert_eq!(root, crate::ci_push::planner::planned_root(&tree));
-    let verify = fake.calls.iter().find_map(|call| match call {
-        Call::Python { script, args, .. } if script == "local_evidence.py" => Some(args[0].clone()),
-        _ => None,
-    });
-    assert!(Path::new(&verify.unwrap()).starts_with(&tree));
     // The tree is released after the update's last context.
     let position = |wanted: &Call| fake.calls.iter().position(|call| call == wanted).unwrap();
     assert!(position(&Call::Materialize(id(pushed))) < position(&Call::Release));
@@ -1418,7 +1355,7 @@ fn a_checkout_that_changes_before_tree_selection_is_not_reused(#[case] change: T
 #[test]
 fn a_temporary_tree_is_released_when_its_review_fails() {
     let mut fake = Fake::new();
-    fake.fail = Some(("verify", 1, 1));
+    fake.fail = Some(("plan", 1, 1));
     let (outcome, fake) = push(fake, "scope-only", None, &feature(OTHER));
     assert_eq!(outcome.exit_code, 2);
     assert_eq!(fake.calls.last(), Some(&Call::Release));
@@ -1427,7 +1364,7 @@ fn a_temporary_tree_is_released_when_its_review_fails() {
 #[test]
 fn a_signal_during_review_blocks_with_its_status_and_runs_nothing_after() {
     let mut fake = Fake::new();
-    fake.signal_during = Some(("verify", CancelSignal::Terminate));
+    fake.signal_during = Some(("plan", CancelSignal::Terminate));
     let (outcome, fake) = push(fake, "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 143);
     assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code: 143 });
@@ -1532,15 +1469,15 @@ fn a_checkout_that_changes_before_the_gates_replans_and_publishes_no_validation(
     #[case] change: Transition,
     #[case] reason: WithholdReason,
 ) {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.transition = Some(("render", change));
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.published.is_empty());
+    assert!(pending_bundles(&fake).is_empty());
 }
 
 fn gate_variables(fake: &Fake) -> HashMap<String, String> {
@@ -1552,7 +1489,7 @@ fn gate_variables(fake: &Fake) -> HashMap<String, String> {
 
 #[test]
 fn a_clean_head_feeds_its_reviewed_plan_to_the_gates_and_publishes_validation() {
-    let (outcome, fake) = push(Fake::new(), "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(publishing(), "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     let variables = gate_variables(&fake);
     let review = &variables["BISCUIT_CI_PLAN_IN"];
@@ -1560,23 +1497,19 @@ fn a_clean_head_feeds_its_reviewed_plan_to_the_gates_and_publishes_validation() 
     for name in ["BISCUIT_CI_SCOPE_OUT", "BISCUIT_CI_PLAN_OUT", "BISCUIT_CI_REPORTS_OUT"] {
         assert!(variables.contains_key(name), "{name}");
     }
-    // The receipt is recorded against the same context's raw plan and base.
-    let receipt = fake.published_receipt();
-    let raw = evidence_client::canonical::load_strict(&fake.verified_plans[0], usize::MAX).unwrap();
+    // The result is recorded against the same context's raw plan and base.
+    let raw = fixture_plan(MACOS_EXECUTING, fake.selections()[0].1).unwrap();
     let scope_identity = evidence_client::canonical::identity(&evidence_client::canonical::canonical(&raw));
-    assert_eq!(receipt["scope_identity"], scope_identity.as_str());
-    assert_eq!((receipt["base"].as_str(), receipt["head"].as_str(), receipt["tree"].as_str()), (Some(MAIN_TIP), Some(HEAD), Some(TREE)));
-    assert_eq!(receipt["environment"], "macos-latest");
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
-    assert_eq!(receipt["host"]["report_dir"], report_dir.to_string_lossy().as_ref());
-    assert_eq!(receipt["cells"][0]["report"], "alpha-L1.xml");
+    let (group, observation) = kept_observation(&fake);
+    assert_eq!(observation["scope_identity"], scope_identity.as_str());
+    assert_eq!((observation["base"].as_str(), group["head"].as_str(), group["tree"].as_str()), (Some(MAIN_TIP), Some(HEAD), Some(TREE)));
+    assert_eq!(group["environment"], "macos-latest");
+    assert_eq!(observation["cell"]["report"], "alpha-L1.xml");
+    let [bundle] = pending_bundles(&fake).try_into().expect("one bundle");
     assert_eq!(
         outcome.validation,
-        Some(Validation::Published {
-            environment: "macos-latest".to_owned(),
-            cells: Some(1),
-            report_dir: report_dir.clone(),
-        })
+        Some(Validation::Paused { environment: "macos-latest".to_owned(), report_dir: report_dir.clone(), bundle })
     );
     assert!(report_dir.join("alpha-L1.xml").is_file(), "reports are retained before the receipt");
     assert_eq!(outcome.diagnostics.last(), Some(&Diagnostic::GatesPassed));
@@ -1590,9 +1523,9 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
     #[case] dirty: bool,
     #[case] reason: WithholdReason,
 ) {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.dirty = dirty;
-    let (outcome, fake) = push(fake, "strict", selection, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", selection, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     let Call::Gates { selection: selectors, variables, .. } = fake.gate_calls()[0].clone() else { panic!() };
     assert!(!variables.contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
@@ -1600,7 +1533,7 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
         assert_eq!(selectors, ["alpha", "beta"]);
     }
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.published.is_empty());
+    assert!(pending_bundles(&fake).is_empty());
     // The override narrows the gates only, never the review.
     assert_eq!(fake.selections().len(), 1);
     assert!(fake.selections()[0].1.environments.is_empty() && fake.selections()[0].1.files == ["kept.rs"]);
@@ -1609,7 +1542,7 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
 #[test]
 fn a_push_that_does_not_carry_head_reviews_its_revision_and_withholds_validation() {
     let input = line("refs/heads/main", OTHER, "refs/heads/main", MAIN_TIP);
-    let (outcome, fake) = push(Fake::new(), "strict", None, &input);
+    let (outcome, fake) = push(publishing(), "strict", None, &input);
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.reviews[0].trigger, id(OTHER));
     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"));
@@ -1618,30 +1551,30 @@ fn a_push_that_does_not_carry_head_reviews_its_revision_and_withholds_validation
 
 #[test]
 fn a_strict_failure_publishes_its_complete_evidence_then_blocks() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.gates.code = 3;
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 3);
     assert_eq!(blocked(&outcome), &BlockReason::GateFailed { exit_code: 3 });
     let verdict = fake.emitted.last().unwrap();
     assert!(verdict.contains("validation failed (exit 3)") && verdict.contains("--no-verify"), "{verdict}");
-    assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
-    assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
+    assert_eq!(pending_bundles(&fake).len(), 1);
+    assert!(matches!(outcome.validation, Some(Validation::Paused { .. })));
     // Publication comes before the verdict.
-    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Info(text) if text.starts_with("Published 1"))).unwrap();
+    let published = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Advisory(text) if text.contains("retained locally as pending bundle"))).unwrap();
     let verdict = outcome.diagnostics.iter().position(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(_))).unwrap();
     assert!(published < verdict);
 }
 
 #[test]
 fn warn_lets_an_ordinary_failure_through_and_still_publishes_it() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.gates.code = 1;
-    let (outcome, _) = push(fake, "warn", None, &main_push(MAIN_TIP));
+    let (outcome, _) = push(fake, "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.diagnostics.last(), Some(&Diagnostic::WarnedFailure { exit_code: 1 }));
     assert!(outcome.diagnostics.last().unwrap().to_string().contains("--no-verify"));
-    assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
+    assert!(matches!(outcome.validation, Some(Validation::Paused { .. })));
 }
 
 #[rstest]
@@ -1650,13 +1583,13 @@ fn warn_lets_an_ordinary_failure_through_and_still_publishes_it() {
 #[case::hook_signalled(Gates { signal: Some(CancelSignal::Hangup), ..Gates::default() }, 129)]
 fn an_interrupted_run_blocks_even_in_warn_and_withholds_validation(#[case] gates: Gates, #[case] exit_code: u8) {
     for mode in ["warn", "strict"] {
-        let mut fake = Fake::new();
+        let mut fake = publishing();
         fake.gates = gates.clone();
-        let (outcome, fake) = push(fake, mode, None, &main_push(MAIN_TIP));
+        let (outcome, fake) = push(fake, mode, None, &feature(HEAD));
         assert_eq!(outcome.exit_code, exit_code, "{mode}");
         assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code });
         assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::Interrupted)));
-        assert!(fake.published.is_empty());
+        assert!(pending_bundles(&fake).is_empty());
         assert!(!fake.evidence_root().exists(), "nothing is retained for an interrupted run");
     }
 }
@@ -1666,12 +1599,12 @@ fn an_interrupted_run_blocks_even_in_warn_and_withholds_validation(#[case] gates
 #[case::no_plan(Gates { plan: false, ..Gates::default() }, WithholdReason::NoLocalPlan)]
 #[case::no_manifest(Gates { manifest: false, ..Gates::default() }, WithholdReason::EmptyManifest)]
 fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gates, #[case] reason: WithholdReason) {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.gates = gates;
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
-    assert!(fake.published.is_empty());
+    assert!(pending_bundles(&fake).is_empty());
     assert!(fake.emitted.iter().any(|line| line.starts_with("No validation receipt:")));
 }
 
@@ -1682,16 +1615,16 @@ fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gate
 #[case::passing(true, "pass")]
 #[case::failing(false, "fail")]
 fn a_companion_only_run_is_recorded_from_its_case_results(#[case] pass: bool, #[case] outcome: &str) {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
     fake.gates = Gates {
         manifest: false, report: None, maintenance: true, cases_pass: pass, plan_document: Some(MACOS_COMPANION_ONLY),
         ..Gates::default()
     };
-    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
-    let receipt = fake.published_receipt();
-    let cell = &receipt["cells"][0];
+    let (pushed, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert!(matches!(pushed.validation, Some(Validation::Paused { .. })), "{:#?}", pushed.diagnostics);
+    let (_, observation) = kept_observation(&fake);
+    let cell = &observation["cell"];
     assert_eq!(cell["report"], "companions/L1/alpha/companions.json");
     assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some(outcome), Some("complete")));
     assert_eq!(cell["counts"]["total"], 2);
@@ -1704,23 +1637,24 @@ fn a_companion_only_run_is_recorded_from_its_case_results(#[case] pass: bool, #[
 /// records the companion-only cell `partial` and failing.
 #[test]
 fn a_companion_only_run_without_case_results_is_recorded_partial() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
     fake.gates = Gates {
         manifest: false, report: None, maintenance: true, plan_document: Some(MACOS_COMPANION_ONLY), ..Gates::default()
     };
     fake.gates.results_missing = true;
-    let (pushed, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert!(matches!(pushed.validation, Some(Validation::Published { cells: Some(1), .. })), "{:#?}", pushed.diagnostics);
-    let cell = &fake.published_receipt()["cells"][0];
+    let (pushed, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert!(matches!(pushed.validation, Some(Validation::Paused { .. })), "{:#?}", pushed.diagnostics);
+    let (_, observation) = kept_observation(&fake);
+    let cell = &observation["cell"];
     assert_eq!((cell["outcome"].as_str(), cell["completion"].as_str()), (Some("fail"), Some("partial")));
 }
 
 #[test]
 fn a_host_without_a_ci_environment_withholds_validation() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.environment = None;
-    let (outcome, _) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, _) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::UnsupportedOs)));
 }
 
@@ -1728,11 +1662,11 @@ fn a_host_without_a_ci_environment_withholds_validation() {
 
 #[test]
 fn retry_reports_overlay_the_durable_directory() {
-    let fake = Fake::new();
+    let fake = publishing();
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
     std::fs::create_dir_all(&report_dir).unwrap();
     std::fs::write(report_dir.join("reused-L2.xml"), "earlier").unwrap();
-    let (outcome, _fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, _fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(std::fs::read_to_string(report_dir.join("reused-L2.xml")).unwrap(), "earlier");
     assert!(report_dir.join("alpha-L1.xml").is_file());
@@ -1740,24 +1674,24 @@ fn retry_reports_overlay_the_durable_directory() {
 
 #[test]
 fn a_relative_evidence_root_resolves_against_the_checkout() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.variables.insert("BISCUIT_CI_EVIDENCE_DIR".to_owned(), "evidence".into());
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     let expected = fake.root.join("evidence").join(HEAD).join("macos-latest");
-    assert!(matches!(&outcome.validation, Some(Validation::Published { report_dir, .. }) if *report_dir == expected));
+    assert!(matches!(&outcome.validation, Some(Validation::Paused { report_dir, .. }) if *report_dir == expected));
     assert!(expected.join("alpha-L1.xml").is_file());
 }
 
 #[test]
 fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     let blocker = fake.root.parent().unwrap().join("not-a-directory");
     std::fs::write(&blocker, "").unwrap();
     fake.variables.insert("BISCUIT_CI_EVIDENCE_DIR".to_owned(), blocker.into_os_string());
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::ReportRetentionFailed)));
-    assert!(fake.published.is_empty());
+    assert!(pending_bundles(&fake).is_empty());
     let kept = fake
         .emitted
         .iter()
@@ -1768,33 +1702,17 @@ fn reports_that_cannot_be_retained_publish_no_receipt_and_stay_readable() {
     std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
 }
 
-#[rstest]
-#[case::recorded_locally(("publish-receipt", 1, 4), "RecordedLocally")]
-#[case::publish_failed(("publish-receipt", 1, 2), "PublishFailed")]
-fn a_publication_failure_is_advisory_and_keeps_the_reports(
-    #[case] fail: (&'static str, usize, i32),
-    #[case] expected: &str,
-) {
-    let mut fake = Fake::new();
-    fake.fail = Some(fail);
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.exit_code, 0);
-    let validation = format!("{:?}", outcome.validation.unwrap());
-    assert!(validation.starts_with(expected), "{validation}");
-    assert!(fake.evidence_root().join(HEAD).join("macos-latest").join("alpha-L1.xml").is_file());
-}
-
 /// The recorder refuses a staging manifest it cannot read: no receipt is
 /// published, the advisory names the refusal, and the reports stay retained.
 #[test]
 fn a_refused_recording_is_advisory_and_keeps_the_reports() {
-    let mut fake = Fake::new();
+    let mut fake = publishing();
     fake.gates.manifest_text = Some("{\"cell\": \"alpha\"}\n");
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
     assert_eq!(outcome.validation, Some(Validation::RecordFailed { report_dir: report_dir.clone() }));
-    assert!(fake.published.is_empty());
+    assert!(pending_bundles(&fake).is_empty());
     assert!(
         fake.emitted.iter().any(|line| line.contains("record-cells refused the staged reports") && line.contains("tier is absent")),
         "{:#?}",

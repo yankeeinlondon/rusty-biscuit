@@ -1,9 +1,8 @@
 //! `ci-planner`: the command-line front end of the `ci-planner` library.
 //!
 //! Stdout carries exactly one JSON document per successful run, printed as
-//! the retired Python planner printed it (`notes-helper` prints one per
-//! request, and `select --candidate-plan`
-//! nothing, instead); every diagnostic goes to stderr. A refused
+//! the retired Python planner printed it (`select --candidate-plan` prints
+//! nothing instead); every diagnostic goes to stderr. A refused
 //! request (a flag combination or argument the parser rejects) exits 2, and
 //! any other failure (an unreadable or invalid input, a tool failure) exits 1,
 //! as the reference's `SystemExit` and `RuntimeError` did.
@@ -80,13 +79,6 @@ enum Command {
         /// Also write the recomputed plan's canonical text here.
         #[arg(long, value_name = "FILE")]
         plan_out: Option<String>,
-    },
-    /// Answer gate-input identity requests, one JSON object per stdin line,
-    /// until stdin ends.
-    NotesHelper {
-        /// The repository to read (default: the current directory).
-        #[arg(long, value_name = "DIR")]
-        repo: Option<String>,
     },
     /// Print the compatibility report an install check pins against.
     Compatibility {
@@ -278,7 +270,6 @@ fn main() -> ExitCode {
         Command::Project { plan, resolved_plan, plan_out } => {
             (project(&plan, resolved_plan, plan_out.as_deref()), "usage: ci-planner project --plan FILE")
         }
-        Command::NotesHelper { repo } => (notes_helper(repo.as_deref()), "usage: ci-planner notes-helper [--repo DIR]"),
         Command::Compatibility { json } => (compatibility(json), "usage: ci-planner compatibility --json"),
     };
     match result {
@@ -571,10 +562,6 @@ fn project(path: &str, resolved_plan: bool, plan_out: Option<&str>) -> Result<()
         output::write_plan(out, &outcome.plan)?;
     }
     output::print_document(if resolved_plan { &outcome.plan } else { &outcome.stdout })
-}
-
-fn notes_helper(repo: Option<&str>) -> Result<(), PlanError> {
-    ci_planner::notes::serve(&checkout_root(repo)?, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 /// The `ci_planner_compatibility` version-1 report a pinned install is

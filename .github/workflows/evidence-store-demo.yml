@@ -92,7 +92,7 @@ jobs:
           pnpm install --frozen-lockfile --filter @rusty-biscuit/evidence-store...
 
       # The junit and completion artifact names are derived from the
-      # observation's, as `scripts/ci/hosted_observations.py` derives them. A
+      # observation's, as `evidence-client hosted emit` derives them. A
       # failing cell has no completion artifact; the assembler requires one
       # only when the observation's proof cites a completion record.
       - name: Download the cell's retained artifacts

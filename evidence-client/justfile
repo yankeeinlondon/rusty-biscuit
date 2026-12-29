@@ -96,12 +96,9 @@ all:
 
 # ----------------------------------------------------------------------------
 
-# Compare the frozen parity, qualification, and differential corpora with today's Python, and the Just dumps with the installed `just` (POSIX hosts)
+# Compare the frozen Just dumps with the installed `just` (POSIX hosts)
 fixtures-check:
     @python3 -I tests/fixtures/just/capture.py --check
-    @python3 -I tests/fixtures/capture_parity.py --check
-    @python3 -I tests/fixtures/qualification/capture.py --check
-    @python3 -I tests/fixtures/differential/capture.py --check
 
 # Print what the route index finds at each commit, and how long it took (release build)
 route-index +revs="HEAD":
@@ -113,11 +110,6 @@ route-index +revs="HEAD":
     done
     EVIDENCE_CLIENT_ROUTE_INDEX="$commits" cargo nextest run --release -p evidence-client \
         -E 'test(=input_routes::route_index_report)' --run-ignored only --no-capture
-
-# Recapture the differential fixture from this repository's notes, then rewrite its report (POSIX hosts)
-differential:
-    @python3 -I tests/fixtures/differential/capture.py
-    @just differential-report
 
 # Reclassify the differential fixture's expected changes and rewrite its report.json from the Rust comparison
 differential-report:
@@ -132,9 +124,8 @@ differential-report:
     EVIDENCE_CLIENT_DIFFERENTIAL_OUT="$out" cargo nextest run -p evidence-client -E "$filter" --no-fail-fast
     python3 -I tests/fixtures/differential/capture.py --report "$out"
 
-# Check the differential fixture: today's Python replays its decisions, and the Rust comparison has zero unexplained mismatches
+# Check that the Rust comparison with the frozen Python decisions has zero unexplained mismatches
 differential-check:
-    @python3 -I tests/fixtures/differential/capture.py --check
     @cargo nextest run -p evidence-client -E 'test(/^differential::/)'
 
 # install CLI binary

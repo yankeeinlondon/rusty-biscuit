@@ -10,8 +10,7 @@
 #                                          package's unchanged dependents
 #
 # A fed plan decides which of these run: only this environment's cells. A check
-# is recorded like a lint, unless the authority is `notes`: a Git note carries
-# lints alone.
+# is recorded like a lint.
 #
 # The lint gate deliberately builds without features: that is CI's invocation,
 # and it is where incomplete `terminal-tests`/`daemon-tests`-style gating
@@ -123,9 +122,7 @@
 # record of a lint lists only the companion suites that passed here; CI runs
 # the others without Clippy. The hook
 # turns those into local command observations
-# (`evidence-client/docs/recording.md#local-commands`). `1` stages everything
-# a bucket proof cites; `commands` stages lints alone, which is all a Git note
-# carries.
+# (`evidence-client/docs/recording.md#local-commands`).
 # When the hook names a reports directory
 # (`BISCUIT_CI_REPORTS_OUT`), the recipe also writes `build-facts.json` there:
 # the rustc release and host target, the nextest version, the Cargo profile
@@ -368,8 +365,7 @@ ci-local *args="":
     scope_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-scope.XXXXXX")"
     plan_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-plan.XXXXXX")"
     accepted_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-accepted.XXXXXX")"
-    rejected_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-rejected.XXXXXX")"
-    trap 'rm -f "${scope_file}" "${plan_file}" "${accepted_file}" "${rejected_file}"' EXIT
+    trap 'rm -f "${scope_file}" "${plan_file}" "${accepted_file}"' EXIT
 
     # One calculation serves both documents: `--plan-out` writes the canonical
     # resolved plan the gate loop reads each package's facts and cells from,
@@ -399,7 +395,6 @@ ci-local *args="":
     if (( show_plan == 1 )) && [[ -z "${plan_in}" ]] && [[ -f scripts/ci/evidence_client.py ]]; then
         preview_authority="$("${python[@]}" scripts/ci/evidence_client.py authority)" || preview_authority="paused"
         case "${preview_authority}" in
-            notes) preview_credit="true" ;;
             r2)
                 decision="$("${python[@]}" scripts/ci/evidence_client.py activation 2> /dev/null \
                     | "${python[@]}" -c 'import json, sys; d = json.load(sys.stdin); print(d["authority"], d["state"], d["reason"], d["plan_generation"], "true" if d["credit"] else "false")' \
@@ -542,10 +537,9 @@ ci-local *args="":
     # necessarily any committed head's, so nothing can be verified against it.
     # The run that does consume evidence is the one fed a plan (`--plan-in`),
     # whose caller — the hook — verified and overlaid the evidence already, so
-    # `merge_base` is empty and this block is skipped for it. The verifier
-    # follows the evidence authority read above: `notes` is
-    # `local_evidence.py` and the historical accepted-cell overlay; `paused`
-    # or a withheld credit reuses nothing. On `r2` the overlay is BOUND, as
+    # `merge_base` is empty and this block is skipped for it. Only an evidence
+    # authority of `r2` reuses anything, and not when credit is withheld. The
+    # overlay is BOUND, as
     # the scope job's is: `evidence-client verify --output json`'s whole
     # decision, read at this branch's results and `main`'s, goes to `apply --verification` with this
     # preview's own planning context, and the planner reuses a cell only when
@@ -553,27 +547,12 @@ ci-local *args="":
     # tree, that scope, and every cell in order. A verifier or binding
     # that fails leaves the pristine plan in place, reuses nothing, and says
     # why.
-    # `--all` and named packages have no diff, so their results are looked up
-    # over the branch's own commits, or on `main` over the last merge's: that
-    # range holds the pull request's local evidence. The bound `r2` overlay
-    # needs a planning context only a diff has.
-    evidence_base="${merge_base}"
-    if (( show_plan == 1 )) && [[ -z "${merge_base}" && -z "${plan_in}" && "${preview_authority}" == "notes" ]]; then
-        evidence_base="$(git merge-base "${base}" HEAD 2>/dev/null || true)"
-        if [[ "${evidence_base}" == "$(git rev-parse HEAD)" ]]; then
-            evidence_base="$(git rev-parse -q --verify HEAD^1 || true)"
-        fi
-    fi
-    if (( show_plan == 1 )) && [[ -n "${evidence_base}" ]] && [[ -n "${preview_authority}" ]]; then
+    # `--all` and named packages have no diff, and the overlay needs a
+    # planning context only a diff has.
+    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -n "${preview_authority}" ]]; then
         head_sha="$(git rev-parse HEAD)"
-        verifier=()
         bound=0
         case "${preview_authority}" in
-            notes)
-                if [[ -f scripts/ci/local_evidence.py ]]; then
-                    verifier=("${python[@]}" scripts/ci/local_evidence.py verify --cells)
-                fi
-                ;;
             r2)
                 if [[ "${preview_credit}" == "true" ]]; then
                     bound=1
@@ -638,22 +617,6 @@ ci-local *args="":
                 sed 's/^/  /' "${verify_errors}" >&2
             fi
             rm -f "${verify_errors}" "${context_file}" "${decision_file}" "${applied_plan}" "${applied_view}"
-        elif (( ${#verifier[@]} > 0 )); then
-            verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
-            verify_status=0
-            "${verifier[@]}" --plan "${plan_view}" --base "${evidence_base}" --head "${head_sha}" \
-                --rejections "${rejected_file}" > "${accepted_file}" 2> "${verify_errors}" || verify_status=$?
-            if (( verify_status == 0 )); then
-                planner calc apply --selection "${plan_file}" \
-                    --accepted-cells "${accepted_file}" \
-                    --evidence-rejections "${rejected_file}" \
-                    ${generation_args[@]+"${generation_args[@]}"} \
-                    --resolved-plan --plan-out "${plan_file}" > "${scope_file}"
-            else
-                echo "ci-local: warning: evidence verification failed (exit ${verify_status}); the preview reuses no evidence." >&2
-                sed 's/^/  /' "${verify_errors}" >&2
-            fi
-            rm -f "${verify_errors}"
         fi
     fi
 
@@ -853,7 +816,7 @@ ci-local *args="":
     reports_dir="${BISCUIT_CI_REPORTS_OUT:-}"
     if [[ -z "${reports_dir}" ]]; then
         reports_dir="$(mktemp -d "${TMPDIR:-/tmp}/biscuit-ci-local-reports.XXXXXX")"
-        trap 'rm -f "${scope_file}" "${plan_file}" "${accepted_file}" "${rejected_file}"; rm -rf "${reports_dir}"' EXIT
+        trap 'rm -f "${scope_file}" "${plan_file}" "${accepted_file}"; rm -rf "${reports_dir}"' EXIT
     fi
     mkdir -p "${reports_dir}"
     rm -f \
@@ -1004,11 +967,9 @@ ci-local *args="":
     # builds as CI's lint job does, with `-D warnings` in RUSTFLAGS (the
     # evidence client's `LINT_FLAGS`), so the recorded build is the planned one.
     proof_staging=0
-    lint_staging=0
     lint_rustflags="${RUSTFLAGS:-}"
-    if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" =~ ^(1|commands)$ && -n "${BISCUIT_CI_REPORTS_OUT:-}" && -n "${plan_in}" ]]; then
-        [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF}" == "1" ]] && proof_staging=1
-        lint_staging=1
+    if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" == "1" && -n "${BISCUIT_CI_REPORTS_OUT:-}" && -n "${plan_in}" ]]; then
+        proof_staging=1
         lint_rustflags="${RUSTFLAGS:+${RUSTFLAGS} }-D warnings"
     fi
     # The planned companion suites of this host's `<package>/<gate>` cell,
@@ -1029,7 +990,7 @@ ci-local *args="":
     run_companions() {
         local gate="$1" package="$2" suites out
         local -a install=()
-        (( proof_staging == 1 )) || { (( lint_staging == 1 )) && [[ "${gate}" == "lint" ]]; } || return 0
+        (( proof_staging == 1 )) || return 0
         [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] && install=(--install-node)
         suites="$(jq -c --arg p "${package}" --arg e "${local_environment}" --arg g "${gate}" '[.cells[]
             | select(.package == $p and .environment == $e and .gate == $g)
@@ -1057,7 +1018,7 @@ ci-local *args="":
         local -a command_only=()
         [[ -n "${BISCUIT_CI_RUN_ID:-}" ]] || return 0
         if [[ "${gate}" == "lint" ]]; then
-            (( lint_staging == 1 )) || return 0
+            (( proof_staging == 1 )) || return 0
             [[ "$(jq -r --arg p "${package}" --arg e "${local_environment}" 'any(.cells[];
                 .package == $p and .gate == "lint" and .environment == $e and .execution == "execute"
                 and .companions_only != true)' "${plan_file}")" == "true" ]] || return 0
@@ -1369,7 +1330,7 @@ ci-local *args="":
         if (( run_lint == 1 )) && [[ " ${gates} " == *" lint "* ]] && [[ "${companions_only}" != "true" ]] && cell_runs_here "${package}" lint; then
             lint_argv="$(jq -cn --arg p "${package}" '["just", "_lint", $p]')"
             lint_env=()
-            if (( lint_staging == 1 )); then
+            if (( proof_staging == 1 )); then
                 lint_env=(env "RUSTFLAGS=${lint_rustflags}")
             fi
             lint_started=${SECONDS}
@@ -1582,8 +1543,7 @@ test-evidence *args:
 
 # Store the one list of tests of a commit that has none yet
 #
-# A push stores it; this is for a commit pushed without the hook, or while
-# evidence was still in Git notes. The commit is the HEAD of `--repo`
+# A push stores it; this is for a commit pushed without the hook. The commit is the HEAD of `--repo`
 # (default: this checkout), which must be clean, compared with its merge base
 # with `--base` (default: origin/main).
 # Usage: just store-list [--base <ref>] [--repo <dir>]

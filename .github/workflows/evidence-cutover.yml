@@ -11,7 +11,7 @@ on:
         description: Cutover operation to run.
         type: choice
         required: true
-        options: [acceptance, export-rehearsal, inventory, import, compare, export]
+        options: [acceptance, export-rehearsal, inventory, import, export]
       setup-receipt-ref:
         description: Commit holding .github/ci/evidence-setup-receipt.json (acceptance).
         type: string
@@ -19,10 +19,7 @@ on:
         description: SHA-256 of that setup receipt (acceptance).
         type: string
       inventory-run-id:
-        description: Successful inventory dispatch at expected-main (import, compare, export).
-        type: string
-      import-run-id:
-        description: Successful import dispatch citing that inventory (compare).
+        description: Successful inventory dispatch at expected-main (import, export).
         type: string
 
 permissions:
@@ -44,7 +41,6 @@ jobs:
       EXPECTED_MAIN: ${{ inputs.expected-main }}
       OPERATION: ${{ inputs.operation }}
       INVENTORY_RUN_ID: ${{ inputs.inventory-run-id }}
-      IMPORT_RUN_ID: ${{ inputs.import-run-id }}
       SETUP_RECEIPT_REF: ${{ inputs.setup-receipt-ref }}
       SETUP_RECEIPT_SHA256: ${{ inputs.setup-receipt-sha256 }}
       GH_TOKEN: ${{ github.token }}
@@ -84,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/evidence_cutover.py --operation "$OPERATION" --expected-main "$EXPECTED_MAIN" \
-            --inventory-run-id "$INVENTORY_RUN_ID" --import-run-id "$IMPORT_RUN_ID" \
+            --inventory-run-id "$INVENTORY_RUN_ID" \
             --setup-receipt-ref "$SETUP_RECEIPT_REF" --setup-receipt-sha256 "$SETUP_RECEIPT_SHA256" \
             --output "$RUNNER_TEMP/cutover"
       - name: Run the protected write
@@ -98,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/evidence_cutover.py --operation "$OPERATION" --expected-main "$EXPECTED_MAIN" \
-            --inventory-run-id "$INVENTORY_RUN_ID" --import-run-id "$IMPORT_RUN_ID" \
+            --inventory-run-id "$INVENTORY_RUN_ID" \
             --setup-receipt-ref "$SETUP_RECEIPT_REF" --setup-receipt-sha256 "$SETUP_RECEIPT_SHA256" \
             --output "$RUNNER_TEMP/cutover"
       - name: Keep the operation receipt

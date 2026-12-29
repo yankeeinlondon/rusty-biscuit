@@ -37,7 +37,7 @@ pub const BACKEND_EXECUTIONS_FILE: &str = "backend-executions.jsonl";
 /// File name, inside the staging directory, of the per-backend verdict
 /// `backend-proof verify` writes for `scripts/ci/completion.py
 /// --backend-proofs`: `{"<backend>": {"executed": <run count>, "proven": <bool>}}`
-/// for every required backend. Mirrored by `scripts/ci/local_evidence.py`.
+/// for every required backend.
 pub const BACKEND_PROOFS_FILE: &str = "backend-proofs.json";
 
 /// Staging-root path relative to the workspace root, used when

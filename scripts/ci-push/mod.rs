@@ -26,8 +26,8 @@
 //!
 //! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
 //! before the review, and decides how steps 2, 3, and 5 reuse and publish
-//! evidence: through the Git-note helpers (`notes`), not at all (`paused`),
-//! or through the in-process evidence client (`r2`). The activation read
+//! evidence: not at all (`paused`), or through the in-process evidence client
+//! (`r2`). The activation read
 //! with it from the same main commit selects the plan generation and the
 //! cell-record generation, and refuses credit and new writes when main's pin
 //! enables generations this build does not write.
@@ -138,8 +138,7 @@ pub trait PushSession {
     /// status reports, or a file the index hides from status
     /// (assume-unchanged, or skip-worktree and present).
     fn is_dirty(&mut self) -> Result<bool, GitError>;
-    /// Proves one Python interpreter for every later [`PushSession::python`]
-    /// call and for the gates.
+    /// Proves one Python interpreter for the gates.
     fn select_python(&mut self) -> Result<(), PythonSelectionError>;
     /// The tip of `branch` on the remote, present locally (cached per branch).
     fn remote_tip(&mut self, branch: &str) -> Result<ObjectId, RemoteTipError>;
@@ -164,8 +163,6 @@ pub trait PushSession {
     fn materialize(&mut self, commit: ObjectId) -> Result<PathBuf, CreateError>;
     /// Removes the tree [`PushSession::materialize`] made, if any.
     fn release_tree(&mut self) -> Result<(), CleanupFailure>;
-    /// Runs the selected interpreter with `args` in `cwd`, output captured.
-    fn python(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, ProcessError>;
     /// The resolved plan rendered for the terminal; display only.
     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String>;
     /// Runs `just pre-push <selection...>` in `cwd` (the checkout, or the
@@ -223,7 +220,7 @@ pub trait PushSession {
 }
 
 /// A Python interpreter proven to run, and the arguments that select it
-/// (`py -3` is `py` with prefix `["-3"]`). Every direct Python child uses it.
+/// (`py -3` is `py` with prefix `["-3"]`). The gates' helpers use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonCommand {
     pub executable: PathBuf,
@@ -446,9 +443,8 @@ pub enum Diagnostic {
     NothingToReview,
     /// Narration of the review and the gates.
     Info(String),
-    /// Output a helper wrote to stderr, or the planner's diagnostics, relayed
-    /// after it finished.
-    HelperOutput(String),
+    /// The planner's diagnostics, relayed after it finished.
+    PlannerOutput(String),
     /// A failure that does not itself decide the push's outcome: validation
     /// publication, or cleanup of a temporary tree.
     Advisory(String),
@@ -479,7 +475,7 @@ impl fmt::Display for Diagnostic {
             Diagnostic::NothingToReview => formatter.write_str(
                 "This push updates no branch, so it triggers no run and there is no plan to review.",
             ),
-            Diagnostic::Info(text) | Diagnostic::HelperOutput(text) | Diagnostic::Advisory(text) => {
+            Diagnostic::Info(text) | Diagnostic::PlannerOutput(text) | Diagnostic::Advisory(text) => {
                 formatter.write_str(text)
             }
             Diagnostic::NoGateRuns => formatter.write_str(
@@ -689,14 +685,13 @@ fn reviewed_push(
         flow.say(Diagnostic::NothingLeftToRun);
         return Ok(());
     }
-    run_and_publish(&mut flow, &request.remote_name, mode, selection, &review, staging)
+    run_and_publish(&mut flow, mode, selection, &review, staging)
 }
 
 /// Runs the gates of the reviewed plan, stores what they proved, and reports
 /// the outcome.
 fn run_and_publish(
     flow: &mut Flow<'_, '_>,
-    remote_name: &str,
     mode: PushMode,
     selection: &[String],
     review: &review::PushReview,
@@ -705,7 +700,6 @@ fn run_and_publish(
     let (gates, capture) = run_gates(flow, mode, selection, review, staging.path())?;
     let retained = evidence::publish_validation(
         flow,
-        remote_name,
         review,
         &gates,
         &capture,
@@ -792,72 +786,6 @@ impl Flow<'_, '_> {
             None => Ok(()),
         }
     }
-
-    /// Runs one Python helper. Its stderr is relayed on success and becomes
-    /// the failure's detail otherwise, prefixed by the exact command.
-    fn helper(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, HelperError> {
-        let mut command = String::from("python");
-        for arg in args {
-            command.push(' ');
-            command.push_str(&arg.to_string_lossy());
-        }
-        let result = self.session.python(cwd, args);
-        if let Some(signal) = self.session.cancelled() {
-            return Err(HelperError::Interrupted(signal.exit_code()));
-        }
-        let completed = result.map_err(|error| {
-            HelperError::failed(format!("`{command}` could not be started: {error}"))
-        })?;
-        let stderr = String::from_utf8_lossy(&completed.stderr).trim_end().to_owned();
-        let status = match completed.termination {
-            process::Termination::Exited(status) if status.success() => {
-                if !stderr.is_empty() {
-                    self.say(Diagnostic::HelperOutput(stderr));
-                }
-                return Ok(completed);
-            }
-            process::Termination::Exited(status) => match status.code() {
-                Some(code) => format!("exited with status {code}"),
-                None => "was killed by a signal".to_owned(),
-            },
-            process::Termination::TimedOut => "timed out".to_owned(),
-            process::Termination::Cancelled(signal) => {
-                return Err(HelperError::Interrupted(signal.exit_code()));
-            }
-        };
-        let code = match completed.termination {
-            process::Termination::Exited(status) => status.code(),
-            _ => None,
-        };
-        let detail = if stderr.is_empty() {
-            format!("`{command}` {status}")
-        } else {
-            format!("`{command}` {status}:\n{stderr}")
-        };
-        Err(HelperError::Failed { code, detail })
-    }
-}
-
-/// Why a Python helper produced no usable result.
-enum HelperError {
-    /// A catchable signal ended it (or arrived while it ran).
-    Interrupted(u8),
-    Failed { code: Option<i32>, detail: String },
-}
-
-impl HelperError {
-    fn failed(detail: String) -> Self {
-        HelperError::Failed { code: None, detail }
-    }
-
-    /// The block this failure causes in a review step: an interruption, or
-    /// the step's own reason built from the failure's detail.
-    fn block(self, failed: impl FnOnce(String) -> BlockReason) -> BlockReason {
-        match self {
-            HelperError::Interrupted(exit_code) => BlockReason::Interrupted { exit_code },
-            HelperError::Failed { detail, .. } => failed(detail),
-        }
-    }
 }
 
 fn run_gates(
@@ -921,15 +849,9 @@ fn run_gates(
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
     }
 
-    // A Git note carries lint commands and no other proof; a bucket bundle
-    // cites the listings and companion results too.
-    let staged = match flow.bucket.authority() {
-        Authority::Notes => Some("commands"),
-        _ if flow.bucket.activation().writes() => Some("1"),
-        _ => None,
-    };
-    if let Some(staged) = staged.filter(|_| plan_in.is_some()) {
-        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), staged.into()));
+    // A bundle cites the gates' listings and companion results.
+    if plan_in.is_some() && flow.bucket.activation().writes() {
+        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
     }
 
     // Only a run of the reviewed plan can earn reuse, so only it is

@@ -5,9 +5,9 @@
 //! The library is async; this is the one blocking facade around it, a
 //! current-thread runtime that lives for one push. The authority decides
 //! which path every later step takes (`evidence-client/docs/cutover.md`):
-//! `notes` keeps the Python Git-note helpers, `paused` reuses and uploads
-//! nothing, and `r2` uses only the library. Validation receipts are recorded
-//! through the library under every authority. Under `r2` the activation
+//! `paused` reuses and uploads nothing, and `r2` reuses and stores. An
+//! authority document that still says `notes` is handled as `paused`, because
+//! no Git-note path is left. Under `r2` the activation
 //! (`evidence-client/docs/cutover.md#activate-the-attempt-proof-generations`)
 //! selects the generations written, or refuses credit and new writes.
 
@@ -90,8 +90,12 @@ impl Bucket {
         }
     }
 
+    /// `R2` or `Paused`: a document naming the retired `notes` pauses.
     pub(super) fn authority(&self) -> Authority {
-        self.reading.authority
+        match self.reading.authority {
+            Authority::Notes | Authority::Paused => Authority::Paused,
+            Authority::R2 => Authority::R2,
+        }
     }
 
     pub(super) fn activation(&self) -> &Activation {
@@ -100,7 +104,11 @@ impl Bucket {
 
     /// Where the reading came from, for the messages that explain it.
     pub(super) fn source(&self) -> String {
-        format!("{}: {}", self.reading.source_name(), self.reading.reason())
+        let retired = match self.reading.authority {
+            Authority::Notes => "the authority is notes, which is retired; ",
+            Authority::Paused | Authority::R2 => "",
+        };
+        format!("{}: {retired}{}", self.reading.source_name(), self.reading.reason())
     }
 
     pub(super) fn evaluate(

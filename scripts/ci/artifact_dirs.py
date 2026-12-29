@@ -80,7 +80,7 @@ ANCHOR_MEMBER = "download-anchor.json"
 #: again; 100 pages of 100 hold several full attempts while still bounding
 #: the API calls one listing costs. Kept
 #: equal to `PAGE_SIZE` and `ARTIFACT_MAX_PAGES` in evidence-client's
-#: `hosted.rs` and to `hosted_observations.py`'s bounds.
+#: `hosted.rs`.
 PAGE_SIZE = 100
 MAX_PAGES = 100
 

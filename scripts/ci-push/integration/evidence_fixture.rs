@@ -4,12 +4,10 @@
 //!
 //! The checkout is the Cargo workspace of [`crate::workspace`], which the
 //! planner `ci-push` runs in process plans for real, with only the host's
-//! CI environment scheduled unless a test names another. It also commits
-//! the real evidence helpers `ci-push` runs (`scripts/ci/local_evidence.py`,
-//! `observation_notes.py`, and the helper modules they import) and the
-//! gate-input policy `local_evidence.py` reads beside itself
-//! (`scripts/ci/gate-input-policy.json`). `main` is on a bare `origin.git`;
-//! `feature` is checked out one commit ahead.
+//! CI environment scheduled unless a test names another. `main` is on a bare
+//! `origin.git`; `feature` is checked out one commit ahead. The evidence
+//! authority is `paused`, so a push that records its results keeps them as a
+//! pending bundle under the fixture's evidence directory ([`Evidence::kept`]).
 //!
 //! `ci-push` runs with a cleared environment: `PATH` is the stub directory
 //! (`just`, `gh`, `sniff`, and `cargo` copies of `ci-push-test-tool`; the
@@ -37,6 +35,9 @@ pub const ZERO: &str = "0000000000000000000000000000000000000000";
 /// A GitHub-shaped URL for the remote argument; transport still goes to
 /// `origin`, which is the bare fixture remote.
 pub const GITHUB_URL: &str = "git@github.com:acme/widgets.git";
+/// This repository's own URL for the remote argument: the hook records
+/// results only for a push to it. Transport still goes to `origin`.
+pub const REPOSITORY_URL: &str = "git@github.com:yankeeinlondon/rusty-biscuit.git";
 /// The reason every whole-environment prohibition here states.
 pub const PROHIBITION_REASON: &str = "do not rerun WSL for this branch";
 
@@ -44,8 +45,6 @@ pub const PROHIBITION_REASON: &str = "do not rerun WSL for this branch";
 /// push otherwise starts `git maintenance run --auto` on both ends, two
 /// more processes (20–50 ms each on Windows) that no assertion reads.
 const FIXTURE_GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
-
-const GATE_INPUT_POLICY: &str = include_str!("../../ci/gate-input-policy.json");
 
 /// The host's CI environment, as `ci-push` derives it.
 pub fn host_environment() -> &'static str {
@@ -177,22 +176,13 @@ pub fn real_python() -> PathBuf {
             return candidate;
         }
     }
-    panic!("python3 (3.10 or newer) must be on PATH: this L1 test runs the real evidence helpers");
+    panic!("python3 (3.10 or newer) must be on PATH: this L1 test runs the hook with a real interpreter");
 }
 
 /// The start every repository fixture copies: `repo/` with `main` checked
-/// out and on the bare `origin.git/`, its helpers' bytecode in
-/// `scripts/ci/__pycache__` (which the checkout ignores). Built once per
-/// build of this test binary, interpreter, and set of helper sources, and
-/// shared by its test processes (nextest runs each test in a process of its
-/// own): building it starts an interpreter and writes some forty files,
-/// about 0.4 s on native Windows, against tens of milliseconds to copy.
-///
-/// `ci-push` runs its helpers with `PYTHONDONTWRITEBYTECODE=1`, which stops
-/// them writing bytecode but not reading it: without it, every helper start
-/// recompiles thousands of lines, about 55 ms each on native Windows. The
-/// bytecode is hash-checked, so a module a test rewrites is recompiled by the
-/// interpreter that runs it, never run stale.
+/// out and on the bare `origin.git/`. Built once per build of this test
+/// binary and shared by its test processes (nextest runs each test in a
+/// process of its own).
 ///
 /// It lives beside the binary, keyed by the binary and every input, one
 /// subdirectory per set of `scheduled` environments (the one input that
@@ -200,13 +190,9 @@ pub fn real_python() -> PathBuf {
 /// and renames it into place (a racing process's copy is discarded), and
 /// removes other keys' templates. `origin`'s URL in
 /// it names the build directory; [`Evidence::with_feature`] repoints it.
-fn repository_template(python: &Path, scheduled: &[&str]) -> PathBuf {
+fn repository_template(scheduled: &[&str]) -> PathBuf {
     use std::hash::Hasher as _;
-    let mut files = ci_helpers();
-    files.push(("scripts/ci/gate-input-policy.json".to_owned(), GATE_INPUT_POLICY.to_owned()));
-    // The helpers' bytecode must never dirty the tree.
-    files.push((".gitignore".to_owned(), "__pycache__/\n".to_owned()));
-    files.push(("README.md".to_owned(), "base\n".to_owned()));
+    let mut files = vec![("README.md".to_owned(), "base\n".to_owned())];
     files.extend(crate::workspace::files(scheduled));
     let exe = std::env::current_exe().unwrap();
     let metadata = std::fs::metadata(&exe).unwrap();
@@ -221,7 +207,6 @@ fn repository_template(python: &Path, scheduled: &[&str]) -> PathBuf {
     field(exe.as_os_str().as_encoded_bytes());
     field(&metadata.len().to_le_bytes());
     field(&modified.as_nanos().to_le_bytes());
-    field(python.as_os_str().as_encoded_bytes());
     // The environments table follows from `scheduled`, which names the
     // template within the key.
     for (relative, text) in files.iter().filter(|(relative, _)| relative != ".github/ci/environments.json") {
@@ -249,23 +234,6 @@ fn repository_template(python: &Path, scheduled: &[&str]) -> PathBuf {
     git.remote("origin", origin.to_str().unwrap()).unwrap();
     push(&git, &["refs/heads/main:refs/heads/main"]);
     drop(git);
-    let compiled = Command::new(python)
-        .args([
-            "-c",
-            "import compileall, py_compile, sys\n\
-             sys.exit(0 if compileall.compile_dir(sys.argv[1], quiet=1, \
-             invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH) else 1)\n",
-        ])
-        .arg(repo.join("scripts").join("ci"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "{} could not compile the helpers: {}",
-        python.display(),
-        String::from_utf8_lossy(&compiled.stderr)
-    );
     let built = building.keep();
     if std::fs::rename(&built, &template).is_err() {
         assert!(template.is_dir(), "the repository template could not be put in place at {template:?}");
@@ -364,27 +332,6 @@ pub struct GateOutcome {
     pub reports: BTreeMap<String, String>,
 }
 
-/// What `local_evidence.py verify --cells` decided.
-#[derive(Debug)]
-pub struct Verified {
-    pub accepted: Vec<Value>,
-    pub rejections: Vec<String>,
-}
-
-impl Verified {
-    pub fn accepts(&self, package: &str) -> bool {
-        self.accepted.iter().any(|cell| cell["package"] == package)
-    }
-
-    #[track_caller]
-    pub fn assert_rejects(&self, prefix: &str) {
-        assert!(
-            self.rejections.iter().any(|rejection| rejection.starts_with(prefix)),
-            "no rejection starts with {prefix:?}: {self:#?}"
-        );
-    }
-}
-
 /// One direct run of the real recipe ([`Evidence::run_recipe`]).
 pub struct RecipeRun {
     pub run: Run,
@@ -407,8 +354,6 @@ pub struct Evidence {
     pub main: git2::Oid,
     behaviors: RefCell<Map<String, Value>>,
     extra_path: RefCell<Vec<PathBuf>>,
-    /// How many [`Evidence::helpers`] runs have started.
-    helper_runs: std::cell::Cell<usize>,
 }
 
 impl Evidence {
@@ -418,9 +363,9 @@ impl Evidence {
         Self::with_feature("pkg/alpha/src/lib.rs", "work")
     }
 
-    /// `make_publishing_repo <file> <content>`: `main` holds the helpers, a
-    /// README, and the workspace, and is on `origin`; `feature` writes
-    /// `file` and is checked out.
+    /// `make_publishing_repo <file> <content>`: `main` holds a README
+    /// and the workspace, and is on `origin`; `feature` writes `file` and is
+    /// checked out.
     pub fn with_feature(file: &str, content: &str) -> Self {
         Self::with_features(&[(file, content)], &[host_environment()])
     }
@@ -457,7 +402,7 @@ impl Evidence {
         std::fs::write(root.path().join("gitconfig"), FIXTURE_GITCONFIG).unwrap();
 
         let python = real_python();
-        let template = repository_template(&python, scheduled);
+        let template = repository_template(scheduled);
         copy_tree(&template.join("repo"), &repo);
         copy_tree(&template.join("origin.git"), &origin);
         let git = git2::Repository::open(&repo).unwrap();
@@ -494,7 +439,7 @@ impl Evidence {
         let mut behaviors = Map::new();
         behaviors.insert("just".into(), json!({ "exit": 0 }));
         behaviors.insert("gh".into(), json!({ "stdout": "[]" }));
-        behaviors.insert("ci-planner".into(), json!({ "notes_helper": true, "exit": 99 }));
+        behaviors.insert("ci-planner".into(), json!({ "exit": 99 }));
         behaviors.insert(
             "sniff".into(),
             json!({ "stdout": sniff_os_json(environment) }),
@@ -520,7 +465,6 @@ impl Evidence {
             main,
             behaviors: RefCell::new(behaviors),
             extra_path: RefCell::new(Vec::new()),
-            helper_runs: std::cell::Cell::new(0),
         };
         fixture.write_behaviors();
         fixture
@@ -652,6 +596,7 @@ impl Evidence {
                 "$BISCUIT_CI_REPORTS_OUT/L1/alpha.xml": junit("alpha", failing),
                 "$BISCUIT_CI_REPORTS_OUT/manifest.jsonl":
                     manifest_line("alpha", u8::from(failing), self.environment),
+                BUILD_FACTS_OUT: build_facts(self.environment),
             },
             "exit": exit,
         })
@@ -715,7 +660,7 @@ impl Evidence {
     }
 
     fn ci_push(&self, mode: Option<&str>, url: &str) -> Command {
-        seed_notes_authority(&self.home);
+        seed_paused_authority(&self.home);
         let mut command = self.command(biscuit_test_harness::bin_exe!("ci-push"));
         offline_authority(&mut command);
         command.args(["origin", url]).current_dir(&self.repo);
@@ -737,10 +682,10 @@ impl Evidence {
         self.tools.path()
     }
 
-    /// The default push: `feature` created on `origin` from the checkout.
+    /// The default push: `feature` created on `origin` from the checkout,
+    /// under this repository's URL, so its results may be recorded.
     pub fn push_feature(&self, mode: Option<&str>) -> Run {
-        let url = self.origin_url();
-        self.push(mode, &url, &self.creating_feature_line())
+        self.push(mode, REPOSITORY_URL, &self.creating_feature_line())
     }
 
     pub fn origin_url(&self) -> String {
@@ -778,19 +723,7 @@ impl Evidence {
             .env("BISCUIT_CI_EVIDENCE_DIR", &self.evidence)
             .env("BISCUIT_CI_CONSTRAINTS_DIR", &self.constraints)
             .env("BISCUIT_CI_TARGET_DIR", self.root().join("target"))
-            // The planner `local_evidence.py` asks for gate-input identities.
-            .env("BISCUIT_CI_PLANNER", self.tools.tool("ci-planner"))
             .env(RECIPE_PLANNER_LOG, self.recipe_planner_log_path());
-        command
-    }
-
-    /// The real Python under the fixture environment, for checks the shell
-    /// suite made with `python3`.
-    pub fn python_command(&self) -> Command {
-        let mut command = self.command(&self.python);
-        command
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("PYTHONUTF8", "1");
         command
     }
 
@@ -882,28 +815,52 @@ impl Evidence {
             .any(|call| call.starts_with(prefix))
     }
 
-    /// The validation ref of this host's environment.
-    pub fn validation_ref(&self) -> String {
-        format!("refs/notes/ci-local/{}", self.environment)
+    /// What the push kept in its pending bundle, as one view: the commit,
+    /// tree, environment, base, and scope identity its observations share,
+    /// the host, and the recorded cells sorted by package and gate. `None`
+    /// when the fixture's evidence directory holds no bundle.
+    pub fn kept(&self) -> Option<Value> {
+        use evidence_client::{RepositoryContext, pending::PendingStore};
+        let store = PendingStore::open(&self.evidence, &RepositoryContext::rusty_biscuit()).ok()?;
+        let mut bundles = store.bundles().unwrap();
+        assert!(bundles.len() <= 1, "one push kept {} bundles", bundles.len());
+        let bundle = bundles.pop()?;
+        // A cell is recorded once per input key, with the same observation.
+        let mut observations = BTreeMap::new();
+        for target in &bundle.manifest().targets {
+            let record: Value = serde_json::from_slice(&bundle.member(&target.record).unwrap()).unwrap();
+            for group in record["groups"].as_array().unwrap() {
+                for observation in group["observations"].as_array().unwrap() {
+                    let id = observation["observation_id"].as_str().unwrap().to_owned();
+                    let shared = json!({
+                        "head": group["head"],
+                        "tree": group["tree"],
+                        "environment": group["environment"],
+                        "base": observation["base"],
+                        "scope_identity": observation["scope_identity"],
+                        "producer": observation["producer"],
+                    });
+                    observations.insert(id, (shared, observation["cell"].clone()));
+                }
+            }
+        }
+        let mut view = observations.values().next().expect("a bundle records an observation").0.clone();
+        for (shared, _) in observations.values() {
+            assert_eq!(*shared, view, "one push recorded two contexts");
+        }
+        let mut cells: Vec<Value> = observations.into_values().map(|(_, cell)| cell).collect();
+        cells.sort_by_key(|cell| (cell["package"].to_string(), cell["gate"].to_string()));
+        view["cells"] = Value::Array(cells);
+        Some(view)
     }
 
-    /// The validation note on `commit` in the checkout.
-    pub fn local_validation(&self, commit: git2::Oid) -> Option<Value> {
-        note(&self.repo, &self.validation_ref(), commit)
-    }
-
-    /// The validation note on `commit` as it sits on the bare remote.
-    pub fn remote_validation(&self, commit: git2::Oid) -> Option<Value> {
-        note(&self.origin, &self.validation_ref(), commit)
-    }
-
-    /// The retired scope-note ref exists neither in the checkout nor on the
-    /// remote: a push publishes its selection through the evidence inbox.
+    /// The hook writes no Git note, in the checkout or on the remote.
     #[track_caller]
-    pub fn assert_no_scope_note(&self) {
-        let retired = format!("refs/notes/ci-local/{}", "scope");
-        assert!(!self.local_has_ref(&retired), "{retired} was written locally");
-        assert!(!self.remote_has_ref(&retired), "{retired} reached the remote");
+    pub fn assert_no_git_notes(&self) {
+        for repository in [self.git(), git2::Repository::open_bare(&self.origin).unwrap()] {
+            let notes = repository.references_glob("refs/notes/*").unwrap().names().count();
+            assert_eq!(notes, 0, "{} holds Git notes", repository.path().display());
+        }
     }
 
     pub fn remote_has_ref(&self, name: &str) -> bool {
@@ -911,10 +868,6 @@ impl Evidence {
             .unwrap()
             .find_reference(name)
             .is_ok()
-    }
-
-    pub fn local_has_ref(&self, name: &str) -> bool {
-        self.git().find_reference(name).is_ok()
     }
 
     /// No temporary worktree outlived the run: Git lists none and the
@@ -942,23 +895,10 @@ impl Evidence {
         );
     }
 
-    /// `schema.identity(schema.canonical(plan))` of the plan file `plan`,
-    /// from the checkout's committed (real) `schema.py`.
+    /// The canonical identity of the plan file `plan`.
     pub fn plan_identity(&self, plan: &Path) -> String {
-        let output = self
-            .python_command()
-            .arg("-c")
-            .arg("import json, sys; sys.path.insert(0, sys.argv[2]); import schema; print(schema.identity(schema.canonical(json.load(open(sys.argv[1])))))")
-            .arg(plan)
-            .arg(self.repo.join("scripts").join("ci"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        let plan = evidence_client::plan_contract::load_document(&std::fs::read(plan).unwrap()).unwrap();
+        evidence_client::canonical::identity(&evidence_client::canonical::canonical(&plan))
     }
 
     /// The `ci-local` harness (`stage_ci_local_harness`): the real recipe
@@ -992,7 +932,7 @@ impl Evidence {
         // test has no built `ci-planner`, so the stand-in logs the call,
         // refuses anything but the projection of a fed plan, and projects
         // with a `ci-push-test-tool` copy that links the planner library.
-        self.set_tool("ci-planner", json!({ "project_plan": true, "notes_helper": true }));
+        self.set_tool("ci-planner", json!({ "project_plan": true }));
         let planner = self.tools.tool("ci-planner");
         write(
             &harness,
@@ -1137,15 +1077,15 @@ impl Evidence {
         GateOutcome { code, reports }
     }
 
-    /// `just pre-push` without the real recipe: stages `outcome`'s reports,
-    /// writes back the plan it was fed as the recipe does, and exits with
+    /// `just pre-push` without the real recipe: stages `outcome`'s reports
+    /// and the build facts every hook-fed run records, writes back the plan it was fed as the recipe does, and exits with
     /// `outcome`'s status. Each outcome a test models this way is one case
     /// of `the_real_recipe_stages_the_modeled_outcome_of_a_fed_plan`, which
     /// pins it against the real recipe. The run is recorded for
     /// [`Self::gate_start`] and [`Self::fed_plan`].
     pub fn model_gate(&self, outcome: &GateOutcome) {
         use repo_deps::ci_push::python::{PYTHON_ARGS_FILE_VARIABLE, PYTHON_VARIABLE};
-        let staged: Map<String, Value> = outcome
+        let mut staged: Map<String, Value> = outcome
             .reports
             .iter()
             .map(|(path, content)| {
@@ -1155,6 +1095,7 @@ impl Evidence {
                 )
             })
             .collect();
+        staged.insert(BUILD_FACTS_OUT.to_owned(), json!(build_facts(self.environment)));
         let fed = self.fed_plan_path().to_str().unwrap().to_owned();
         let prefix = self.fed_prefix_path().to_str().unwrap().to_owned();
         self.set_tool(
@@ -1176,8 +1117,8 @@ impl Evidence {
         );
     }
 
-    /// A [`Self::model_gate`] that stages nothing, so `ci-push` publishes no
-    /// validation receipt: for a test whose question is only what the gates
+    /// A [`Self::model_gate`] that stages no report, so `ci-push` records
+    /// nothing: for a test whose question is only what the gates
     /// are started with.
     pub fn capture_gate(&self) {
         self.model_gate(&GateOutcome {
@@ -1313,138 +1254,8 @@ impl Evidence {
             .unwrap_or_else(|error| panic!("the planner could not plan {base}..{head}: {error}"))
     }
 
-    /// `local_evidence.py verify --cells` of `plan` for `base`..`head` in the
-    /// checkout, as the review runs it.
-    pub fn verify(&self, plan: &Path, base: git2::Oid, head: git2::Oid) -> Verified {
-        let rejections = self.root().join(format!("rejections-{head}.json"));
-        let mut args = vec!["verify".to_owned(), "--cells".to_owned(), "--plan".to_owned(), path_text(plan)];
-        args.extend(["--base", &base.to_string(), "--head", &head.to_string(), "--rejections"].map(str::to_owned));
-        args.push(path_text(&rejections));
-        let accepted = self.helpers(&[HelperCall::new("local_evidence", args)]).remove(0);
-        Verified {
-            accepted: serde_json::from_slice(&accepted).expect("verify prints a JSON array"),
-            rejections: serde_json::from_slice(&std::fs::read(&rejections).unwrap())
-                .expect("verify writes a JSON array of rejections"),
-        }
-    }
-
-    /// Runs each call's `main()` from the checkout's `scripts/ci`, in order,
-    /// in one process of the real Python started as `ci-push` starts a
-    /// helper (in the checkout, with its environment), so a test pays one
-    /// interpreter start for several; returns each call's stdout. A call
-    /// that exits nonzero fails the test.
-    fn helpers(&self, calls: &[HelperCall]) -> Vec<Vec<u8>> {
-        let id = self.helper_runs.get();
-        self.helper_runs.set(id + 1);
-        let directory = self.root().join(format!("helpers-{id}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        let outputs: Vec<PathBuf> = (0..calls.len())
-            .map(|index| directory.join(format!("stdout-{index}")))
-            .collect();
-        let spec = json!({
-            "scripts": path_text(&self.repo.join("scripts").join("ci")),
-            "calls": calls.iter().zip(&outputs).map(|(call, stdout)| json!({
-                "module": call.module,
-                "argv": call.args,
-                "stdout": path_text(stdout),
-                "copies": call.stdout_to.iter().map(|file| path_text(file)).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>(),
-        });
-        let spec_file = directory.join("calls.json");
-        std::fs::write(&spec_file, spec.to_string()).unwrap();
-        let driver = directory.join("driver.py");
-        std::fs::write(&driver, HELPER_DRIVER).unwrap();
-        let output = self
-            .python_command()
-            .current_dir(&self.repo)
-            .arg(&driver)
-            .arg(&spec_file)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{calls:#?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        outputs.iter().map(|stdout| std::fs::read(stdout).unwrap()).collect()
-    }
-
-    /// Records `outcome` as the validation evidence a hook push of `head`
-    /// (reviewed against `base` for `event`) leaves, without a push: the
-    /// reports retained under the evidence root, then the Python recorder
-    /// `local_evidence.py record-cells` over the checkout planner's plan and
-    /// `observation_notes.py publish-receipt` to `origin`. `ci-push` records
-    /// the receipt in-process with the evidence client's recorder instead;
-    /// `seeded_evidence_is_what_a_hook_push_records` pins that both write the
-    /// same note for ordinary Cargo cells.
-    pub fn record_evidence(&self, event: &str, base: git2::Oid, head: git2::Oid, outcome: &GateOutcome) {
-        self.record_runs(&[(event, base, head, outcome)]);
-    }
-
-    /// [`Self::record_evidence`] of each `(event, base, head, outcome)` in
-    /// order, in one interpreter.
-    pub fn record_runs(&self, runs: &[(&str, git2::Oid, git2::Oid, &GateOutcome)]) {
-        let mut calls = Vec::new();
-        for &(event, base, head, outcome) in runs {
-            let staging = self.root().join(format!("seed-{head}"));
-            let reports = staging.join(REPORTS_DIRECTORY);
-            let retained = self.evidence.join(head.to_string()).join(self.environment);
-            std::fs::create_dir_all(&reports).unwrap();
-            for (path, content) in &outcome.reports {
-                write(&reports, path, content);
-                write(&retained, path, content);
-            }
-            let plan = self.planned(event, base, head);
-            let receipt = staging.join("receipt.json");
-            let prior = staging.join("prior-receipt.json");
-            std::fs::write(&prior, "").unwrap();
-            let (plan, base, head) = (path_text(&plan), base.to_string(), head.to_string());
-            calls.push(
-                HelperCall::new(
-                    "local_evidence",
-                    [
-                        "record-cells", "--plan", &plan, "--stage", &path_text(&reports),
-                        "--base", &base, "--head", &head, "--environment", self.environment,
-                        "--report-dir", &path_text(&retained), "--prior-receipt",
-                        &path_text(&prior),
-                    ]
-                    .map(str::to_owned)
-                    .to_vec(),
-                )
-                .with_stdout_to(&receipt),
-            );
-            calls.push(HelperCall::new(
-                "observation_notes",
-                [
-                    "publish-receipt", "--receipt", &path_text(&receipt), "--plan", &plan,
-                    "--head", &head, "--environment", self.environment, "--remote", "origin",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-            ));
-        }
-        let outputs = self.helpers(&calls);
-        for receipt in outputs.iter().step_by(2) {
-            assert!(!receipt.is_empty(), "record-cells printed no receipt");
-        }
-        self.reset_logs();
-    }
-
-    /// Removes this environment's validation notes, in the checkout and on
-    /// the remote, and every retained report.
-    pub fn forget_validation_evidence(&self) {
-        let reference = self.validation_ref();
-        for repository in [self.git(), git2::Repository::open_bare(&self.origin).unwrap()] {
-            if let Ok(mut found) = repository.find_reference(&reference) {
-                found.delete().unwrap();
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.evidence);
-    }
-
-    /// The reports retained for `head` are exactly `outcome`'s: no file more
-    /// or less, byte for byte.
+    /// The reports retained for `head` are exactly `outcome`'s and the build
+    /// facts: no file more or less, byte for byte.
     #[track_caller]
     pub fn assert_retained_reports(&self, head: git2::Oid, outcome: &GateOutcome) {
         let directory = self
@@ -1452,7 +1263,9 @@ impl Evidence {
             .join(head.to_string())
             .join(self.environment);
         assert!(directory.is_dir(), "{} was not retained", directory.display());
-        assert_eq!(read_tree(&directory), outcome.reports);
+        let mut retained = read_tree(&directory);
+        assert_eq!(retained.remove("build-facts.json"), Some(build_facts(self.environment)));
+        assert_eq!(retained, outcome.reports);
     }
 
     /// `ci-local` ran the planner exactly once, for the projection.
@@ -1545,34 +1358,7 @@ pub fn policy_today() -> evidence_client::plan_contract::PolicyDate {
 /// The variable the `ci-local` harness's planner logs its calls to.
 pub const RECIPE_PLANNER_LOG: &str = "CI_PUSH_RECIPE_PLANNER_LOG";
 
-/// The receipt projection the shell suite's assertions read: the cells of
-/// every observation no later observation retries (sorted by package and
-/// gate), with the first observation's base, scope identity, and host.
-pub fn receipt_view(note: &Value) -> Value {
-    let observations = note["observations"].as_array().cloned().unwrap_or_default();
-    let retried: Vec<&Value> = observations
-        .iter()
-        .map(|observation| &observation["retry_of"])
-        .collect();
-    let mut cells: Vec<Value> = observations
-        .iter()
-        .filter(|observation| !retried.contains(&&observation["observation_id"]))
-        .map(|observation| observation["cell"].clone())
-        .collect();
-    cells.sort_by_key(|cell| (cell["package"].to_string(), cell["gate"].to_string()));
-    let first = observations.first().cloned().unwrap_or(Value::Null);
-    json!({
-        "head": note["head"],
-        "tree": note["tree"],
-        "environment": note["environment"],
-        "base": first["base"],
-        "scope_identity": first["scope_identity"],
-        "host": first["producer"]["host"],
-        "cells": cells,
-    })
-}
-
-/// `"package/gate"` for each cell of a receipt view.
+/// `"package/gate"` for each cell of an [`Evidence::kept`] view.
 pub fn cell_names(view: &Value) -> Vec<String> {
     view["cells"]
         .as_array()
@@ -1588,12 +1374,6 @@ pub fn cell_names(view: &Value) -> Vec<String> {
         .collect()
 }
 
-fn note(repository: &Path, reference: &str, commit: git2::Oid) -> Option<Value> {
-    let repository = git2::Repository::open(repository).unwrap();
-    let note = repository.find_note(Some(reference), commit).ok()?;
-    Some(serde_json::from_str(note.message().expect("a UTF-8 note")).expect("a JSON note"))
-}
-
 fn junit(package: &str, failing: bool) -> String {
     if failing {
         format!(
@@ -1604,6 +1384,27 @@ fn junit(package: &str, failing: bool) -> String {
             "<?xml version=\"1.0\"?><testsuites><testsuite name=\"{package}\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"><testcase classname=\"{package}\" name=\"one\"/><testcase classname=\"{package}\" name=\"two\"/></testsuite></testsuites>"
         )
     }
+}
+
+const BUILD_FACTS_OUT: &str = "$BISCUIT_CI_REPORTS_OUT/build-facts.json";
+
+/// The `build-facts.json` `just ci-local` writes for a hook-fed run on
+/// `environment`.
+fn build_facts(environment: &str) -> String {
+    let target = match environment {
+        "macos-latest" => "aarch64-apple-darwin",
+        "windows-latest" => "x86_64-pc-windows-msvc",
+        _ => "x86_64-unknown-linux-gnu",
+    };
+    json!({
+        "rust": "1.97.1",
+        "target": target,
+        "nextest": "cargo-nextest 0.9.100",
+        "profile": "test",
+        "lint_rustflags": "-D warnings",
+        "env": {},
+    })
+    .to_string()
 }
 
 fn manifest_line(package: &str, exit_code: u8, environment: &str) -> String {
@@ -1634,50 +1435,6 @@ pub const GATE_VARIABLES: [&str; 4] = [
     "BISCUIT_CI_SCOPE_OUT",
     "BISCUIT_CI_REPORTS_OUT",
 ];
-
-/// One helper `main()` for [`Evidence::helpers`]: the module in the
-/// checkout's `scripts/ci` and its arguments.
-#[derive(Debug)]
-struct HelperCall {
-    module: &'static str,
-    args: Vec<String>,
-    /// Where `ci-push` would have written the call's stdout, if anywhere.
-    stdout_to: Option<PathBuf>,
-}
-
-impl HelperCall {
-    fn new(module: &'static str, args: Vec<String>) -> Self {
-        Self { module, args, stdout_to: None }
-    }
-
-    fn with_stdout_to(mut self, file: &Path) -> Self {
-        self.stdout_to = Some(file.to_path_buf());
-        self
-    }
-}
-
-/// Runs helper modules' `main()` in turn, each with its own `sys.argv` and
-/// captured stdout (written where the spec says, and also wherever a later
-/// call reads it from), as [`Evidence::helpers`] describes.
-const HELPER_DRIVER: &str = r#"import contextlib, importlib, io, json, sys
-with open(sys.argv[1], encoding="utf-8") as handle:
-    spec = json.load(handle)
-sys.path.insert(0, spec["scripts"])
-for call in spec["calls"]:
-    module = importlib.import_module(call["module"])
-    sys.argv = [module.__file__, *call["argv"]]
-    out = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out):
-            module.main()
-    except SystemExit as exit:
-        if exit.code not in (None, 0):
-            sys.stderr.write(f"{call['module']} {call['argv']}: exited {exit.code!r}\n")
-            raise
-    for target in [call["stdout"], *call.get("copies", [])]:
-        with open(target, "w", encoding="utf-8", newline="") as handle:
-            handle.write(out.getvalue())
-"#;
 
 fn path_text(path: &Path) -> String {
     path.to_str().expect("a UTF-8 fixture path").to_owned()
@@ -1768,41 +1525,6 @@ fn init(path: &Path) -> git2::Repository {
     git
 }
 
-/// The real helpers `ci-push` calls (`local_evidence.py` and
-/// `observation_notes.py`) and every helper module they import, found by
-/// following their `import` statements, each as its checkout path and text.
-/// The rest of `scripts/ci` is never run from the checkout, and every
-/// committed file costs a fresh write, read, and object on Windows (about
-/// 15 ms each there).
-fn ci_helpers() -> Vec<(String, String)> {
-    let helpers = biscuit_test_harness::manifest_dir!().join("ci");
-    let mut pending = vec!["local_evidence".to_owned(), "observation_notes".to_owned()];
-    let mut copied = std::collections::BTreeSet::new();
-    let mut files = Vec::new();
-    while let Some(module) = pending.pop() {
-        if !copied.insert(module.clone()) {
-            continue;
-        }
-        let file = format!("{module}.py");
-        let text = std::fs::read_to_string(helpers.join(&file))
-            .unwrap_or_else(|error| panic!("read helper {file}: {error}"));
-        for line in text.lines() {
-            let statement = line.trim_start();
-            let imported = statement
-                .strip_prefix("import ")
-                .or_else(|| statement.strip_prefix("from "))
-                .and_then(|rest| rest.split([' ', ',', '.']).next());
-            if let Some(name) = imported {
-                if helpers.join(format!("{name}.py")).is_file() {
-                    pending.push(name.to_owned());
-                }
-            }
-        }
-        files.push((format!("scripts/ci/{file}"), text));
-    }
-    files
-}
-
 pub fn write(root: &Path, relative: &str, content: &str) {
     let path = root.join(relative);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1877,7 +1599,7 @@ fn offline_proxy() -> &'static str {
     })
 }
 
-pub(super) fn seed_notes_authority(home: &Path) {
+pub(super) fn seed_paused_authority(home: &Path) {
     use evidence_client::git_inputs::ObjectId;
     use evidence_client::migration::{Authority, AuthorityCache, MainAuthority, MainFileError, read_authority};
     use evidence_client::RepositoryContext;
@@ -1889,11 +1611,11 @@ pub(super) fn seed_notes_authority(home: &Path) {
             Ok(ObjectId("a".repeat(40)))
         }
         async fn file(&self, _: &RepositoryContext, _: &ObjectId, _: &str) -> Result<Vec<u8>, MainFileError> {
-            Ok(br#"{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"hermetic notes fixture"}"#.to_vec())
+            Ok(br#"{"kind":"cutover_state","schema_version":1,"state":"paused","reason":"hermetic paused fixture"}"#.to_vec())
         }
     }
     let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
     let cache = AuthorityCache::under(home);
     let reading = runtime.block_on(read_authority(&Main, &RepositoryContext::rusty_biscuit(), Some(&cache)));
-    assert_eq!(reading.authority, Authority::Notes);
+    assert_eq!(reading.authority, Authority::Paused);
 }

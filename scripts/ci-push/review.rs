@@ -24,7 +24,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ci_planner::request::ApplyRequest;
@@ -171,7 +170,7 @@ pub(super) fn review_push(
         flow.interruption()?;
         return Err(BlockReason::Review {
             update: None,
-            problem: format!("the evidence helpers and the gates need Python: {error}"),
+            problem: format!("the gates need Python: {error}"),
         });
     }
     let activation = flow.bucket.activation().clone();
@@ -691,7 +690,6 @@ fn review_context(
         }
     };
     write(&files.raw_plan, selection.as_bytes()).map_err(blocked)?;
-    let checkout = flow.session.root().to_path_buf();
     let unverified = |detail: String| {
         blocked(format!(
             "published evidence could not be verified against the resolved plan of {}: {detail}",
@@ -706,32 +704,9 @@ fn review_context(
     };
     let mut failed_before = BTreeMap::new();
     let reviewed = match flow.bucket.authority() {
-        Authority::Notes => {
-            let verify: Vec<OsString> = vec![
-                target.root.join("scripts").join("ci").join("local_evidence.py").into(),
-                "verify".into(),
-                "--cells".into(),
-                "--plan".into(),
-                files.raw_plan.clone().into(),
-                "--base".into(),
-                base.to_string().into(),
-                "--head".into(),
-                target.trigger.to_string().into(),
-                "--rejections".into(),
-                files.rejected.clone().into(),
-            ];
-            let accepted = flow
-                .helper(&checkout, &verify)
-                .map_err(|error| error.block(unverified))?;
-            let rejections = std::fs::read(&files.rejected)
-                .map_err(|error| unverified(format!("cannot read {}: {error}", files.rejected.display())))?;
-            carried(flow, &selection, accepted.stdout, rejections, today).map_err(unapplied)?
-        }
         // Both announced once when the review began.
-        Authority::Paused => carried(flow, &selection, NO_ACCEPTED.into(), NO_REJECTIONS.into(), today).map_err(unapplied)?,
-        Authority::R2 if !flow.bucket.activation().credit() => {
-            carried(flow, &selection, NO_ACCEPTED.into(), NO_REJECTIONS.into(), today).map_err(unapplied)?
-        }
+        Authority::Notes | Authority::Paused => without_reuse(flow, &selection, today).map_err(unapplied)?,
+        Authority::R2 if !flow.bucket.activation().credit() => without_reuse(flow, &selection, today).map_err(unapplied)?,
         Authority::R2 => {
             let scope = reader_scope(review, context, target);
             verify_in_bucket(flow, &selection, review.keeps_lists.then_some(&mut failed_before), target.trigger, scope, today, &unverified, &unapplied)?
@@ -845,25 +820,19 @@ fn plan_context(
     flow.interruption()?;
     let outcome = selected.map_err(|error| unresolved(error.to_string()))?;
     if !outcome.diagnostics.is_empty() {
-        flow.say(super::Diagnostic::HelperOutput(outcome.diagnostics.join("\n")));
+        flow.say(super::Diagnostic::PlannerOutput(outcome.diagnostics.join("\n")));
     }
     Ok(canonical_plan(&outcome.plan))
 }
 
-/// The plan with `accepted` and `rejections` (the verifier projections, as
-/// `local_evidence.py verify` prints them) applied.
-fn carried(
-    flow: &Flow<'_, '_>,
-    selection: &str,
-    accepted: Vec<u8>,
-    rejections: Vec<u8>,
-    today: PolicyDate,
-) -> Result<Outcome, String> {
+/// The reviewed plan of `selection` with every planned cell scheduled: the
+/// projections of a verification that accepted and rejected nothing, applied.
+fn without_reuse(flow: &Flow<'_, '_>, selection: &str, today: PolicyDate) -> Result<Outcome, String> {
     ci_planner::apply_carried_evidence(&ApplyRequest {
         today: Some(today),
         plan: selection.as_bytes().to_vec(),
-        accepted_cells: Some(accepted),
-        evidence_rejections: Some(rejections),
+        accepted_cells: Some(b"[]".to_vec()),
+        evidence_rejections: Some(b"[]".to_vec()),
         plan_generation: plan_generation(flow),
         resolved_plan: true,
         ..ApplyRequest::default()
@@ -875,7 +844,6 @@ fn carried(
 struct ContextFiles {
     arguments: PathBuf,
     raw_plan: PathBuf,
-    rejected: PathBuf,
     review_plan: PathBuf,
 }
 
@@ -884,7 +852,6 @@ impl ContextFiles {
         ContextFiles {
             arguments: directory.join("arguments"),
             raw_plan: directory.join("plan.json"),
-            rejected: directory.join("rejected.json"),
             review_plan: directory.join("review.json"),
         }
     }
@@ -958,7 +925,7 @@ pub(super) fn verify_in_bucket(
                 "Evidence could not be read ({error}); no cell is reused, so every planned cell of {} is scheduled.",
                 short(trigger)
             )));
-            return carried(flow, selection, NO_ACCEPTED.into(), NO_REJECTIONS.into(), today).map_err(unapplied);
+            return without_reuse(flow, selection, today).map_err(unapplied);
         }
         (Err(error), None) => return Err(unverified(error.to_string())),
     };
@@ -990,11 +957,6 @@ fn reopen_failures(result: &mut VerificationResult, environment: &str) -> BTreeM
     }
     found
 }
-
-/// The projections of a verification that reused nothing, as the Python
-/// verifier prints them.
-const NO_ACCEPTED: &str = "[]\n";
-const NO_REJECTIONS: &str = "[]";
 
 pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))

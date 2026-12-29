@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """The derived halves of the plan documents the CI suites write by hand.
 
-`test_evidence_reuse`, `test_ci_local`, `test_local_evidence`, and the
-`just ci-local` stub planner all assemble a resolved plan literally, because
+`test_ci_local` and the `just ci-local` stub planner both assemble a resolved plan literally, because
 what they test is what happens *after* planning. Every generation of the schema
 adds fields that follow mechanically from the cells — build records at version
 3, the nextest profile and the skip-policy snapshot at version 7 — and
-hand-writing them in four places would guarantee they drift from the cells they
+hand-writing them in two places would guarantee they drift from the cells they
 claim to serve.
 
 [`finalize_plan`] derives all of them from the cells, the same way

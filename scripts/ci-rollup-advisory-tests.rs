@@ -199,7 +199,7 @@ fn no_bucket_reports_the_durable_source_not_configured() {
 #[test]
 fn the_notes_and_paused_authorities_mark_evidence_unavailable_whatever_the_artifact() {
     for (authority, reason, says) in [
-        ("notes", "authority-notes", "scheduling reuses Git-note evidence as before"),
+        ("notes", "authority-notes", "no evidence is reused or published"),
         ("paused", "authority-paused", "every attempt is retained"),
     ] {
         let report = summarize(

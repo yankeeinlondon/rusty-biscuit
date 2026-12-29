@@ -588,10 +588,9 @@ pub fn inherited_probe(projection: &Object, inherited: &BTreeSet<(String, String
 /// `paused`, or when the client cannot answer, every cell is blocked: an
 /// unreadable authority adds work and never removes it.
 ///
-/// Departure: under `notes` the reference reads Git notes in-process
-/// (`local_evidence.blocking_evidence`). That reader is retired with the
-/// notes authority, so `notes` blocks every cell as `paused` does, which is
-/// the conservative direction.
+/// Departure: under `notes` the reference reads Git notes in-process. That
+/// authority is retired, so `notes` blocks every cell as `paused` does, which
+/// is the conservative direction.
 ///
 /// # Errors
 ///

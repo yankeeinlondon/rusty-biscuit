@@ -378,7 +378,7 @@ impl HookRepository {
         // from GitHub. Left live, each push waited on the network (6 s idle on
         // `build-win`, 2026-11-23) and its reading depended on GitHub's
         // anonymous rate limit; the parity fixtures' cached reading answers it.
-        crate::evidence_fixture::seed_notes_authority(&self.home());
+        crate::evidence_fixture::seed_paused_authority(&self.home());
         crate::evidence_fixture::offline_authority(&mut command);
         command
             .stdin(Stdio::null())
@@ -655,26 +655,11 @@ fn the_real_ci_push_lets_a_tag_push_through_and_blocks_an_invalid_mode() {
     assert_eq!(modes, [Value::Null, json!("bogus")]);
 }
 
-/// The evidence stand-in: `verify` rejects nothing.
-const LOCAL_EVIDENCE: &str = r#"import json, sys
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-if args[0] != "verify":
-    sys.exit("unexpected " + args[0])
-with open(value("--rejections"), "w") as rejections:
-    rejections.write("[]")
-print("[]")
-"#;
-
 /// The real hook over the fixture workspace ([`workspace::files`], with
-/// only this host's environment scheduled) and the evidence stand-in.
+/// only this host's environment scheduled).
 fn real_ci_push_repository() -> HookRepository {
     let workspace = workspace::files(&[host_environment()]);
-    let mut files: Vec<(&str, &str)> = vec![
-        (HOOK, include_str!("../../../.githooks/pre-push")),
-        ("scripts/ci/local_evidence.py", LOCAL_EVIDENCE),
-    ];
+    let mut files: Vec<(&str, &str)> = vec![(HOOK, include_str!("../../../.githooks/pre-push"))];
     files.extend(workspace.iter().map(|(path, text)| (path.as_str(), text.as_str())));
     HookRepository::new(include_str!("../../../.githooks/pre-push-dispatcher"), &files)
 }

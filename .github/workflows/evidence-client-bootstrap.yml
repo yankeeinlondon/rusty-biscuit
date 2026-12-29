@@ -1,13 +1,14 @@
 name: Evidence client bootstrap
 
-# RETIRED AT CUTOVER. The one-time publication of evidence-client-cli-v0.1.0,
+# The one-time publication of evidence-client-cli-v0.1.0,
 # the release that bootstraps the evidence client. Every later release is
 # authorized by that client through `release-publication.yml`; the client
 # cannot authorize its own first release, so this workflow proves it from the
-# Git-note evidence that is authoritative until cutover, and is removed then.
+# stored evidence, read by the client built from this checkout. It is removed
+# once that release is pinned.
 #
 #   distribute-binaries.yml (mode bootstrap, on main)  builds the five assets
-#     -> Verify bootstrap evidence   checks the notes, CI, and that bundle,
+#     -> Verify bootstrap evidence   checks the evidence, CI, and that bundle,
 #                                    then stores the certificate
 #     -> Publish bootstrap release   tags and releases the client alone
 #   distribute-binaries.yml (release: published)       attaches the
@@ -16,8 +17,7 @@ name: Evidence client bootstrap
 # The certificate (`client-bootstrap-certificate`) is stored as this run's
 # artifact before anything is tagged: `distribute-binaries.yml` finds this run
 # through the GitHub API, requires both jobs below to have succeeded, and
-# uploads only assets whose digests the certificate names. Nothing here runs
-# the evidence client. The operational guide is `docs/distribution.md`.
+# uploads only assets whose digests the certificate names. The operational guide is `docs/distribution.md`.
 #
 # It shares `release-publication.yml`'s `r2-release-publication` group with
 # cancellation disabled, so it never interleaves with another publication.
@@ -87,9 +87,9 @@ jobs:
           fi
           echo "commit=${head}" >> "$GITHUB_OUTPUT"
 
-      # The bootstrap is proved by Git notes, so it runs only while they are
-      # authoritative.
-      - name: Require the Git-note authority
+      # The bootstrap is proved by the results in Cloudflare R2, so it runs
+      # only while they are authoritative.
+      - name: Require the R2 authority
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -104,8 +104,8 @@ jobs:
             exit 1
           fi
           authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=unreadable
-          if [ "${authority}" != notes ]; then
-            echo "::error title=client bootstrap::the evidence authority is ${authority}; the bootstrap runs only while notes are authoritative"
+          if [ "${authority}" != r2 ]; then
+            echo "::error title=client bootstrap::the evidence authority is ${authority}; the bootstrap runs only while it is r2"
             exit 1
           fi
 
@@ -136,27 +136,25 @@ jobs:
             --base 0000000000000000000000000000000000000000 --head "${GITHUB_SHA}" \
             --plan-out "${RUNNER_TEMP}/bootstrap/plan.json" > /dev/null
 
-      - name: Verify the Git-note evidence
+      # No released client exists yet, so this builds the one at this commit.
+      - name: Verify the evidence on main
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/bootstrap"
-          git fetch --no-tags origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
-          git for-each-ref --format='%(refname)@%(objectname)' refs/notes/ci-local/ > "${work}/note-refs.txt"
-          if [ ! -s "${work}/note-refs.txt" ]; then
-            echo "::error title=client bootstrap::no refs/notes/ci-local/* ref exists"
-            exit 1
-          fi
-          python3 scripts/ci/local_evidence.py verify --cells \
+          python3 scripts/ci/evidence_client.py verify \
             --plan "${work}/plan.json" \
             --base 0000000000000000000000000000000000000000 --head "${GITHUB_SHA}" \
-            --artifact-repo "${GITHUB_REPOSITORY}" \
             --rejections "${work}/rejections.json" > "${work}/accepted.json"
 
-      # Lint and check cells are not note-recorded; main's successful
-      # post-merge CI run at this commit proves them.
+      # Main's successful post-merge CI run at this commit proves the lint and
+      # check cells.
       - name: Read the post-merge CI run
         shell: bash
         env:
@@ -208,10 +206,8 @@ jobs:
           set -euo pipefail
           work="${RUNNER_TEMP}/bootstrap"
           mkdir -p "${RUNNER_TEMP}/certificate"
-          refs=()
-          while IFS= read -r ref; do refs+=(--note-ref "${ref}"); done < "${work}/note-refs.txt"
           "${PYTHON}" scripts/ci/distribution.py bootstrap-certificate --selection "${work}/selection.json" \
-            --plan "${work}/plan.json" --accepted "${work}/accepted.json" "${refs[@]}" \
+            --plan "${work}/plan.json" --accepted "${work}/accepted.json" \
             --ci-run "${work}/ci-run.json" --bundle "${RUNNER_TEMP}/bundle" \
             --run-id "${GITHUB_RUN_ID}" --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --output "${RUNNER_TEMP}/certificate/certificate.json"

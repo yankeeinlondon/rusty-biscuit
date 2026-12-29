@@ -1,7 +1,6 @@
 //! The shared gate-input policy, `scripts/ci/gate-input-policy.json`.
 //!
-//! `scripts/ci/local_evidence.py` loads the global-path tables from the same
-//! file, and `ci-planner` hashes it into the planning context. It is embedded at compile
+//! `ci-planner` hashes it into the planning context. It is embedded at compile
 //! time rather than read from the checkout a caller happens to run in: a
 //! decision is only reproducible against the policy this build was made with,
 //! and [`policy_digest`] names exactly those bytes.

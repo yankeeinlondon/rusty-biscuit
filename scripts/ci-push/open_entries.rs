@@ -64,7 +64,7 @@ fn run(request: &OpenEntriesRequest, session: &mut dyn PushSession, outcome: &mu
     let bucket = Bucket::read(session);
     let mut flow = Flow { session, report: Report { outcome }, bucket, purpose: Purpose::OpenEntries };
     match review(&mut flow, request, staging.path()) {
-        Ok(Some(review)) => run_and_publish(&mut flow, REMOTE, PushMode::Strict, &[], &review, staging),
+        Ok(Some(review)) => run_and_publish(&mut flow, PushMode::Strict, &[], &review, staging),
         Ok(None) => Ok(()),
         Err(reason) => {
             flow.block(reason);

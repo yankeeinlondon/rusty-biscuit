@@ -153,30 +153,6 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
-  "test_evidence_reuse.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
-  "test_hosted_observations.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
-  "test_local_evidence.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
   "test_permission_scope.py": {
     "owner": "repo-deps",
     "kind": "companion",

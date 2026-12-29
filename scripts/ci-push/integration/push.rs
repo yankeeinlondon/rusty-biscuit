@@ -1,11 +1,7 @@
-//! The `ci-push` binary over a real repository: real Git (gix reads, git2
-//! notes, the Git CLI transport to a bare remote), the real Python
-//! interpreter `ci-push` selects, the planner in process over the fixture
-//! workspace ([`workspace::files`]), and a compiled `just` stub as the gates.
-//!
-//! The reviewed revision commits a stand-in evidence helper under
-//! `scripts/ci/`, as every revision of this repository commits the real
-//! one; it records its argv so the test can see what the review handed it.
+//! The `ci-push` binary over a real repository: real Git (gix reads, the Git
+//! CLI transport to a bare remote), the real Python interpreter `ci-push`
+//! selects, the planner in process over the fixture workspace
+//! ([`workspace::files`]), and a compiled `just` stub as the gates.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,26 +13,11 @@ use crate::evidence_fixture::{host_environment, real_python};
 use crate::fixture::{Fixture, same_path};
 use crate::workspace;
 
-/// `verify`, which rejects nothing.
-const LOCAL_EVIDENCE: &str = r#"import json, os, sys
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-if args[0] != "verify":
-    sys.exit("unexpected " + args[0])
-with open(value("--rejections"), "w") as rejections:
-    rejections.write("[]")
-print("[]")
-with open(os.environ["CI_PUSH_STANDIN_LOG"], "a") as log:
-    log.write(json.dumps({"script": "local_evidence.py", "argv": args, "python": sys.executable}) + "\n")
-"#;
-
 struct Repository {
     _root: tempfile::TempDir,
     checkout: PathBuf,
     remote: PathBuf,
     home: PathBuf,
-    log: PathBuf,
 }
 
 fn commit(repository: &git2::Repository, message: &str) -> git2::Oid {
@@ -64,9 +45,7 @@ fn repository() -> (Repository, git2::Oid, git2::Oid) {
     let checkout = root.path().join("checkout with space");
     let remote = root.path().join("remote.git");
     let home = root.path().join("home");
-    std::fs::create_dir_all(checkout.join("scripts").join("ci")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(checkout.join("scripts").join("ci").join("local_evidence.py"), LOCAL_EVIDENCE).unwrap();
     workspace::write_files(&checkout, &workspace::files(&[host_environment()]));
 
     let git = git2::Repository::init(&checkout).unwrap();
@@ -83,14 +62,12 @@ fn repository() -> (Repository, git2::Oid, git2::Oid) {
         .unwrap();
     std::fs::write(checkout.join("pkg/alpha/src/lib.rs"), "second\n").unwrap();
     let second = commit(&git, "second");
-    let log = root.path().join("standins.jsonl");
     (
         Repository {
             _root: root,
             checkout,
             remote,
             home,
-            log,
         },
         first,
         second,
@@ -125,7 +102,7 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
     let mut path = vec![gates.bin()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let url = repository.remote.to_str().unwrap();
-    super::evidence_fixture::seed_notes_authority(&repository.home);
+    super::evidence_fixture::seed_paused_authority(&repository.home);
     let mut command = Command::new(biscuit_test_harness::bin_exe!("ci-push"));
     super::evidence_fixture::offline_authority(&mut command);
     let mut child = command
@@ -139,7 +116,6 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
         .env("BISCUIT_CI_CONSTRAINTS_DIR", repository.home.join("constraints"))
         .env("BISCUIT_CI_EVIDENCE_DIR", repository.home.join("evidence"))
         .env("BISCUIT_CI_PLAN_IN", repository.home.join("inherited-plan.json"))
-        .env("CI_PUSH_STANDIN_LOG", &repository.log)
         .env("RUSTY_BISCUIT_PRE_PUSH", "strict")
         .env_remove("RUSTY_BISCUIT_PRE_PUSH_AREAS")
         // Host bucket credentials would make the hook read its real
@@ -166,18 +142,6 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
     let output = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-
-    // Every helper ran under one interpreter, against the committed diff.
-    let standins: Vec<Value> = std::fs::read_to_string(&repository.log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let steps: Vec<String> = standins
-        .iter()
-        .map(|record| format!("{} {}", record["script"].as_str().unwrap(), record["argv"][0].as_str().unwrap()))
-        .collect();
-    assert_eq!(steps, ["local_evidence.py verify"]);
 
     // The planner read the checkout and planned the committed diff.
     let cargo_calls: Vec<Value> = gates
@@ -208,11 +172,11 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
         "{stderr}"
     );
 
-    // No scope receipt exists any more, so no scope note reaches either end.
-    let scope_ref = format!("refs/notes/ci-local/{}", "scope");
+    // The hook writes no Git note at either end.
     for repository in [&repository.remote, &repository.checkout] {
         let git = git2::Repository::open(repository).unwrap();
-        assert!(git.find_reference(&scope_ref).is_err(), "{} holds {scope_ref}", repository.display());
+        let notes = git.references_glob("refs/notes/*").unwrap().names().count();
+        assert_eq!(notes, 0, "{} holds Git notes", repository.display());
     }
 
     // The gates got the reviewed plan (not the inherited one), the selected
@@ -225,11 +189,6 @@ fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
     assert!(plan_in.ends_with("review.json"), "{plan_in}");
     let python = gate["env"]["BISCUIT_CI_PYTHON"].as_str().unwrap();
     assert!(Path::new(python).is_absolute(), "{python}");
-    // `sys.executable` is what a launcher or shim resolved to, so compare
-    // the helpers with each other: one interpreter ran them all.
-    let interpreters: std::collections::BTreeSet<&str> =
-        standins.iter().filter_map(|record| record["python"].as_str()).collect();
-    assert_eq!(interpreters.len(), 1, "{interpreters:?}");
     assert!(gate["env"]["BISCUIT_CI_PYTHON_ARGS_FILE"].is_string());
     assert_eq!(gate["env"]["GIT_DIR"], Value::Null);
 

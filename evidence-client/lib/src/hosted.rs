@@ -66,7 +66,7 @@ pub const MAX_PAGES: usize = 10;
 /// 1,144 artifacts (four from each executing L1 cell) before lint and check
 /// proofs, builds, and area results, and a rerun uploads its jobs' artifacts
 /// again, so 100 pages hold several full attempts. Kept equal to the bounds
-/// of `scripts/ci/artifact_dirs.py` and `scripts/ci/hosted_observations.py`.
+/// of `scripts/ci/artifact_dirs.py`.
 pub const ARTIFACT_MAX_PAGES: usize = 100;
 /// The one workflow whose runs are imported.
 pub const WORKFLOW_FILE: &str = "ci.yml";

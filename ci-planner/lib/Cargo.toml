@@ -54,7 +54,6 @@ test-toolkit = { path = "../../tools/test-toolkit" }
 tempfile = "3"
 # `canonicalize_simplified`: a fixture checkout's root as the CLI resolves it.
 biscuit-file = { path = "../../biscuit-file/lib", default-features = false }
-# Edited `notes-helper` requests, built and read by a reader of its own.
 serde_json = "1"
 
 [[test]]

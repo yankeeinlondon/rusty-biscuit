@@ -442,9 +442,6 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
         Ok(reading) => reading,
         Err(error) => return failed(&error),
     };
-    if reading.authority == Authority::Notes {
-        return failed(&not_authoritative(&reading, "publish-receipt"));
-    }
     let context = RepositoryContext::rusty_biscuit();
     let bundle = match pending_store(&context).and_then(|pending| pending.bundle(&bundle_id)) {
         Ok(Some(bundle)) => bundle,
@@ -458,7 +455,7 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
             head.0, args.environment
         )));
     }
-    let outcome = if reading.authority == Authority::Paused {
+    let outcome = if reading.authority != Authority::R2 {
         Err(not_authoritative(&reading, "publish-receipt").to_string())
     } else {
         store_once(&bundle).await
@@ -898,9 +895,6 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     };
 
     let reading = authority().await.map_err(Rig::Refused)?;
-    if reading.authority == Authority::Notes {
-        return Err(Rig::Refused(not_authoritative(&reading, "publish-receipt")));
-    }
 
     let chain = match &args.retry_of {
         Some(predecessor) => {
@@ -967,7 +961,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
             return Err(declined.into());
         }
     };
-    if reading.authority == Authority::Paused {
+    if reading.authority != Authority::R2 {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
     Ok(match store_once(&finished.bundle).await {

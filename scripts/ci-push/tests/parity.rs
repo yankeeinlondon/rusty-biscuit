@@ -169,11 +169,8 @@ fn areas_override_is_passed_through() {
     assert_eq!(selection, ["biscuit-file", "sniff"]);
     assert!(said(&fake, "Running pre-push validation for: biscuit-file sniff"));
     // The override narrows the gates only, never the plan the push triggers.
-    for call in &fake.calls {
-        if let Call::Python { args, .. } = call {
-            assert!(!args.iter().any(|arg| arg.contains("biscuit-file")), "{args:?}");
-        }
-    }
+    let (_, request) = fake.selections()[0];
+    assert!(!format!("{request:?}").contains("biscuit-file"), "{request:?}");
 }
 
 // ----------------------------------------------------------- constraints --
@@ -439,7 +436,7 @@ fn a_pull_request_into_a_branch_this_push_deletes_is_refused(#[case] child_first
     assert!(text.contains("the base of pull request #12 into parent cannot be established"), "{text}");
     assert!(text.contains("this push also deletes parent (refs/heads/parent)"), "{text}");
     assert!(text.contains("--no-verify"), "{text}");
-    assert!(fake.helpers().is_empty(), "no plan was resolved");
+    assert!(fake.selections().is_empty(), "no plan was resolved");
     // The deletion itself is still skipped by name.
     assert!(said(&fake, "Not reviewing (delete) -> refs/heads/parent: a deletion triggers no run."));
 }
@@ -447,7 +444,7 @@ fn a_pull_request_into_a_branch_this_push_deletes_is_refused(#[case] child_first
 #[test]
 fn each_update_is_reviewed_against_its_own_pull_requests_base() {
     let mut fake = Fake::new();
-    fake.url = Some(GITHUB.to_owned());
+    fake.url = Some(super::bucket::THIS_REPOSITORY.to_owned());
     fake.gh_by_branch.insert("feature".to_owned(), r#"[{"number": 1, "baseRefName": "main"}]"#);
     fake.gh_by_branch.insert("second".to_owned(), r#"[{"number": 2, "baseRefName": "develop"}]"#);
     fake.tips.insert("develop".to_owned(), id(BASE_TIP));
@@ -462,5 +459,5 @@ fn each_update_is_reviewed_against_its_own_pull_requests_base() {
     // input, and the validation receipt.
     let plan_in = outcome.gates.as_ref().unwrap().plan_in.clone().unwrap();
     assert!(plan_in.ends_with(std::path::Path::new("context-1").join("review.json")), "{plan_in:?}");
-    assert_eq!(fake.published_receipt()["base"], MAIN_TIP);
+    assert_eq!(super::orchestration::kept_observation(&fake).1["base"], MAIN_TIP);
 }

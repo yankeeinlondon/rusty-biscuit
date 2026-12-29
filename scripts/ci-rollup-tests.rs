@@ -2828,7 +2828,7 @@ fn plan_cell_json(
     cell
 }
 
-/// The accepted-cell record `local_evidence.py verify --cells` publishes.
+/// The accepted-cell record `ci-planner apply --accepted-cells` reads.
 fn receipt_evidence(package: &str, gate: &str, outcome: &str, passed: u32, failed: u32) -> serde_json::Value {
     serde_json::json!({
         "package": package,

@@ -125,8 +125,7 @@ jobs:
           esac
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
           case "$authority" in
-            notes) echo "::notice title=evidence ingestion::the Git-note path is authoritative; ci.yml publishes notes and nothing is ingested" ;;
-            paused) echo "::notice title=evidence ingestion::the evidence authority is paused; the run's artifacts are kept for recovery" ;;
+            notes|paused) echo "::notice title=evidence ingestion::the evidence authority is ${authority}; the run's artifacts are kept for recovery" ;;
           esac
 
   # Every same-repository pull-request run is ingested into its pull

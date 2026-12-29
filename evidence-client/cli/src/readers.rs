@@ -18,7 +18,7 @@ use evidence_client::{CellKey, EvidenceError, Forge, RepositoryContext, Scope};
 use renderable::tree::{ColumnAlign, RenderNode};
 
 use crate::forge::GitHubForge;
-use crate::support::{OutputArgs, Rendered, authority, configured_store, env, heading, paragraph, parse, read, require_r2, row, run, store, strong};
+use crate::support::{OutputArgs, Rendered, configured_store, env, heading, paragraph, parse, read, require_r2, row, run, strong};
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
@@ -41,7 +41,7 @@ pub struct VerifyArgs {
     /// The head every cell is decided at.
     #[arg(long)]
     head: String,
-    /// Accepted for `local_evidence.py verify --cells` callers; always on.
+    /// Accepted for older callers; always on.
     #[arg(long)]
     cells: bool,
     /// Also write the coded rejection reasons here, as the Python did.
@@ -57,13 +57,10 @@ pub struct VerifyArgs {
     /// Also read this branch's evidence (`refs/heads/<name>`).
     #[arg(long, value_name = "REF")]
     branch: Option<String>,
-    /// Compare staged main evidence during a paused cutover, without inbox reuse.
-    #[arg(long, conflicts_with_all = ["pull_request", "branch"])]
-    migration_comparison: bool,
     /// Also write the `ci-evidence-advisory` document of the same
     /// evaluation here (a reporting plan only). Failing to write it is a
     /// warning; the decision and exit status do not change.
-    #[arg(long, value_name = "FILE", conflicts_with = "migration_comparison")]
+    #[arg(long, value_name = "FILE")]
     advisory: Option<PathBuf>,
     #[command(flatten)]
     output: OutputArgs,
@@ -153,24 +150,8 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
     let git = GixObjects::open(&args.repo)?;
     let tree = head_tree(&git, &head).await?;
 
-    let result = if args.migration_comparison {
-        use evidence_client::migration::{Authority, AuthoritySource};
-        let reading = authority().await?;
-        if reading.authority != Authority::Paused
-            || !matches!(reading.source, AuthoritySource::CanonicalMain(_))
-            || reading.commit.as_ref() != Some(&head)
-        {
-            return Err(EvidenceError::InvalidInput(
-                "migration comparison requires live paused authority at the requested main head".to_owned(),
-            ));
-        }
-        let storage = store()?;
-        let forge = GitHubForge::from_env(&context.full_name, env)?;
-        evaluate_sources(&context, &git, &forge, Some(&storage), &request, None).await?
-    } else {
-        require_r2("verify").await?;
-        verify_authoritative(args, &context, &git, &head, &request).await?
-    };
+    require_r2("verify").await?;
+    let result = verify_authoritative(args, &context, &git, &head, &request).await?;
     if let Some(path) = &args.rejections {
         std::fs::write(path, rejections_file_text(&result))
             .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))?;
