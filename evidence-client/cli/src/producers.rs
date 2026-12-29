@@ -679,6 +679,13 @@ fn captured_facts(
     if pending::MemberRef::of(&plan).sha256 != document.plan_sha256 {
         return Err(Declined("the remote captured its run under another plan than the one this leg shipped".to_owned()));
     }
+    if document.tree == tree.0 && document.head != head.0 {
+        return Err(Declined(format!(
+            "the remote tested commit {}, whose files are the same as this head's, but not this head {}: push the head, then run this again",
+            short(&document.head),
+            short(&head.0)
+        )));
+    }
     if document.head != head.0 || document.tree != tree.0 {
         return Err(Declined(format!(
             "the remote tested tree {} is not this head's tree {}; a patched or older tree is not evidence for this head",

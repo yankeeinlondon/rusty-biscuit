@@ -359,6 +359,25 @@ fn an_incomplete_remote_capture_publishes_nothing() {
 }
 
 #[test]
+fn a_leg_at_another_commit_of_the_same_files_is_told_to_push_the_head() {
+    let mut host = Host::new();
+    let tree = host.git(&["rev-parse", "HEAD^{tree}"]);
+    let shipped = host.git(&["commit-tree", &tree, "-m", "shipped to the rig"]);
+    host.git(&["checkout", "--quiet", "--detach", &shipped]);
+    let head = std::mem::replace(&mut host.head, shipped);
+    let rig = RigPlan::new(&host);
+    let cell = format!("alpha/{}/L1", rig.environment);
+    let before = rig.capture(&host, "before", &cell, &[]);
+    let after = rig.capture(&host, "after", &cell, &[]);
+    host.head = head;
+    let output = rig.publish(&host, "alpha", rig.environment, &[
+        "--capture-session", &before, "--capture-after", &after, "--proof-writes", "attempt-proof",
+    ]);
+    declined(&output, rig.environment, "whose files are the same as this head's");
+    assert!(stderr(&output).contains("push the head"), "{}", stderr(&output));
+}
+
+#[test]
 fn a_smoke_capture_never_publishes_and_a_native_wsl2_leg_is_smoke() {
     let host = Host::new();
     let rig = RigPlan::new(&host);

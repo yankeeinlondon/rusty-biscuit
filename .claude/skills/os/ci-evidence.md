@@ -110,6 +110,9 @@ Which reader decides depends on the evidence authority
   observation - <reason>`. Typical reasons:
   - `the remote tested tree … is not this head's tree`: the leg shipped an
     uncommitted throwaway tree, which is most rig runs;
+  - `the remote tested commit …, whose files are the same as this head's`: the
+    head is not pushed, so the rig tested a throwaway commit of the same files;
+    push, then run the leg again;
   - `… has no verified scope …`: a detached checkout of an unmerged head;
     switch to its branch first. An unmerged branch leg is branch evidence
     its pull request reads, never `main`'s until it lands;
