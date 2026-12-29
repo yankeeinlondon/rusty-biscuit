@@ -188,7 +188,7 @@ impl Change {
 impl Tools for Change {
     /// What `cargo metadata` prints for the head, from its manifests as the
     /// route index reads them; that reader is compared with Cargo itself in
-    /// `evidence-client`.
+    /// `cargo_workspace`.
     fn cargo_metadata(&self, root: &Path) -> Result<Output> {
         let root = root.to_str().expect("a UTF-8 root");
         let view = GitTreeView::of_files(self.head.files.clone());

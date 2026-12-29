@@ -34,3 +34,5 @@ path = "tests/l1/main.rs"
 
 [package.metadata.ci.tests]
 tiers = ["L1"]
+# `select` runs `cargo metadata`, which the WSL2 guest cannot.
+requires-toolchain = true
