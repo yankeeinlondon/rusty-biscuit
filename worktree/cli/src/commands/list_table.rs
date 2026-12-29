@@ -26,6 +26,7 @@ use biscuit_terminal::discovery::detection::ColorMode;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::block_constraint::visible_width;
 use biscuit_terminal::utils::color::{BasicColor, Color, RgbColor};
+use biscuit_terminal::utils::layout::{Length, TargetValue};
 use biscuit_terminal::utils::wrap_policy::WordWrap;
 use worktree::default_target::DefaultTarget;
 
@@ -486,16 +487,21 @@ pub fn assemble(sections: Sections<'_>) -> String {
 /// [`Note::copyable`] text is never broken by the wrap: it moves to the next
 /// line whole, and a run too long for any line gets a line of its own that
 /// the terminal soft-wraps. Prose would otherwise break it at whitespace or a
-/// `-`, or force-break it with an inserted `-`, and a copied path or command
-/// would no longer be the one `wt` means.
+/// `-`, and a copied path or command would no longer be the one `wt` means.
 fn notes_list(notes: &[Note], terminal: &Terminal) -> String {
-    // A continuation line holds the terminal's width less the bullet and the
-    // hanging indent (two columns each). The wrap breaks only at a space it
-    // finds within the line, so a run must leave room for the one after it
-    // and for a glued punctuation mark: then it fits on any line of a note.
+    // Every line gets a leading space below, so the list wraps one column
+    // narrower than the terminal.
+    let empty_list = || {
+        let mut list = UnorderedList::empty();
+        list.layout_mut().margin.right = TargetValue::universal(Length::ch(1));
+        list
+    };
+    // A line also holds the bullet or its indent (two columns), and a run must
+    // leave room for the spaces around a command badge and for a glued
+    // punctuation mark: then it fits on any line of a note.
     let line_width = terminal.width().saturating_sub(6).max(1) as usize;
     let mut originals = Vec::new();
-    let mut list = UnorderedList::empty();
+    let mut list = empty_list();
     for note in notes {
         list.add(Prose::new(note.wrap_markup(line_width, &mut originals)));
     }
@@ -503,7 +509,7 @@ fn notes_list(notes: &[Note], terminal: &Terminal) -> String {
         // Unreachable while Prose keeps every non-whitespace character in
         // order; correct text matters more than an unbroken command.
         debug_assert!(false, "Prose changed the number of {KEEP:?} stand-ins");
-        let mut list = UnorderedList::empty();
+        let mut list = empty_list();
         for note in notes {
             list.add(Prose::new(note.to_markup()));
         }
