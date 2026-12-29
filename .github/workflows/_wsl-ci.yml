@@ -482,6 +482,11 @@ jobs:
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
+          # As `biscuit`: listing the archive creates `target/nextest`, and a
+          # root-owned one refuses the reports the next steps stage there.
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
           # The 9p workspace, before the `cd`: `$GITHUB_OUTPUT` is a Windows
           # path this guest cannot write, so every measurement the host needs
           # crosses back as a file the status step reads (the same reason the

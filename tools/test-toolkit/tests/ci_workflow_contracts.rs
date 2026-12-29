@@ -9654,6 +9654,24 @@ fn the_wsl2_guest_consumes_the_same_build_as_native_linux() {
     );
 }
 
+/// Nextest creates `target/nextest` even when it only lists an archive, so the
+/// first guest step to run it decides who may write the reports.
+#[test]
+fn every_guest_step_that_runs_nextest_is_unprivileged() {
+    let guest = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    for name in [
+        "Verify the build in the guest",
+        "List this cell's expected tests",
+        "Run Level 1 tests from the archive",
+    ] {
+        let script = run_script(required_step(&guest, "_wsl-ci.yml wsl", name));
+        assert!(
+            script.contains("exec runuser -u biscuit --"),
+            "`{name}` must run as the user that stages the reports"
+        );
+    }
+}
+
 /// The consumers report what they ran, so a reader can confirm the claim.
 #[test]
 fn every_archive_consumer_reports_its_planned_key_and_realized_digest() {
