@@ -74,9 +74,9 @@ on:
         type: string
         required: true
       distribution:
-        description: "WSL distribution to provision."
+        description: "WSL distribution to provision. It runs what `ubuntu-latest` built, so its glibc must be at least as new: raise it when GitHub moves `ubuntu-latest` to a newer Ubuntu."
         type: string
-        default: Ubuntu-24.04
+        default: Ubuntu-26.04
       evidence-proof:
         description: "`legacy` (the default) records nothing. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
         type: string
