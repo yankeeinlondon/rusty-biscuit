@@ -261,7 +261,7 @@ fn the_text_fallback_renders_exactly_with_its_note() {
     // `Note:` bold, the bracketed id dim and the id italic (here the
     // wrap falls between `id:` and the id).
     assert!(output.contains("\x1b[1mNote:\x1b[0m"), "{output:?}");
-    assert!(output.contains("[\x1b[2mid:\n"), "{output:?}");
+    assert!(output.contains("[\x1b[2mid:\x1b[0m\n"), "{output:?}");
     assert!(output.contains(&format!("\x1b[3m{PARTIAL_NOTE_ID}")), "{output:?}");
     // Unwrapped, the italic id sits inside the dim run.
     let wide = diagram.render(&styled_no_images(200));
