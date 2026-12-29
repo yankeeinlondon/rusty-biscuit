@@ -49,7 +49,7 @@ struct Session<'w> {
 impl<'w> Session<'w> {
     fn start(workspace: &'w LspWorkspace) -> Self {
         let fixture = Fixture::new(workspace.path());
-        let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+        let mut lsp = LspFixture::start_unpresented(workspace, fixture.snapshot());
         lsp.initialize(initialize_params(&fixture.repo()));
         Self { fixture, lsp }
     }
@@ -258,7 +258,7 @@ fn task_guards_local_kind_keeps_registered_globals_out() {
         &fixture.repo().join("claudine/schemas/sequence.yaml"),
         "kind: yaml-schema\n$schema:\n  kind: literal(sequence; required)\n  sequence: unknown[]\n  when: expression\n",
     );
-    let mut lsp = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut lsp = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     lsp.initialize(initialize_params(&fixture.repo()));
     let mut session = Session { fixture, lsp };
     let text = format!("kind: sequence\nsequence: []\nwhen: {GUARD}\n");

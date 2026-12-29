@@ -414,7 +414,7 @@ mod resume_pacing {
     impl<'w> Session<'w> {
         fn start(workspace: &'w LspWorkspace) -> Self {
             let fixture = Fixture::new(workspace.path());
-            let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+            let mut lsp = LspFixture::start_unpresented(workspace, fixture.snapshot());
             lsp.initialize(initialize_params(&fixture.repo()));
             Self { fixture, lsp }
         }

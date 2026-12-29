@@ -322,7 +322,7 @@ fn sequence_session(workspace: &LspWorkspace) -> Session<'_> {
     fixture.document("owner.md", "---\nsequence: ./rows.yaml\n---\nReview {{ seq.name }}.\n");
     let root = fixture.repo().join("claudine/lib/tasks");
     write(&root.join("control.md"), CONTROL);
-    let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+    let mut lsp = LspFixture::start_unpresented(workspace, fixture.snapshot());
     lsp.initialize(claudine::initialize_params(&fixture.repo()));
     let mut session = Session { fixture: lsp, control: uri(&root.join("control.md")), root };
     session.open("control.md");

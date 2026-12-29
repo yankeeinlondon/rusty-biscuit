@@ -145,7 +145,9 @@ fn answers(host: Host, text: &str, asks: &[Ask]) -> Vec<Value> {
     };
     let before = tree(&repo);
 
-    let mut session = LspFixture::start_with_snapshot(&workspace, snapshot);
+    let hovers = asks.iter().any(|ask| matches!(ask, Ask::Hover(_)));
+    let start = if hovers { LspFixture::start_with_snapshot } else { LspFixture::start_unpresented };
+    let mut session = start(&workspace, snapshot);
     session.initialize(initialize_params(&repo));
     let uri = uri_of(&document);
     open(&session, &uri, text);
