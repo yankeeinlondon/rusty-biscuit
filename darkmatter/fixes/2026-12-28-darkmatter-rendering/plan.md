@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-28
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -53,6 +53,186 @@ skills_files_updated_during_phase_1:
 packages:
     - darkmatter
     - darkmatter-cli
+    - biscuit-terminal
+    - biscuit-visualized
+    - claudine
+    - claudine-cli
+    - git-wt-cli
+    - observed-mqtt-cli
+    - tree-hugger-cli
+source_files_during_phase_2:
+    - biscuit-terminal/lib/src/components/prose/parity.rs
+    - biscuit-terminal/lib/src/components/status_block.rs
+    - biscuit-terminal/lib/src/components/table/table.rs
+    - biscuit-terminal/lib/src/components/two_column.rs
+    - biscuit-terminal/lib/src/render_tree/render.rs
+    - biscuit-terminal/lib/src/utils/block_constraint.rs
+    - biscuit-terminal/lib/src/utils/layout.rs
+    - biscuit-terminal/lib/tests/l1/main.rs
+    - biscuit-terminal/lib/tests/l1/prose_wrap_containers.rs
+    - biscuit-terminal/lib/tests/l1/status_block_parity.rs
+    - biscuit-visualized/src/src/tests/component_fallback_tests.rs
+    - claudine/cli/tests/l1/required_property_runtime.rs
+    - claudine/cli/tests/level2/level2_blast_radius_capture.rs
+    - claudine/lib/src/render/task_stream/tests.rs
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/reference_report.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/presentation/mod.rs
+    - darkmatter/lib/src/layout/page/tests.rs
+    - darkmatter/lib/src/markdown/output/code_excerpt.rs
+    - darkmatter/lib/src/markdown/output/code_excerpt/tests.rs
+    - darkmatter/lib/src/markdown/output/mod.rs
+    - darkmatter/lib/src/markdown/render_tree/code_renderer.rs
+    - darkmatter/lib/tests/l1/diagnostic_entry.rs
+    - darkmatter/lib/tests/l1/findings.rs
+    - darkmatter/lib/tests/l1/mermaid_text_line_numbers.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - observed-mqtt/cli/src/output/text.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - worktree/cli/src/commands/list_table.rs
+docs_updated_during_phase_2:
+    - biscuit-terminal/docs/components/list.md
+    - biscuit-terminal/docs/components/status.md
+    - biscuit-terminal/docs/output.md
+    - tree-hugger/docs/symbol-reports/terminal-output.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/biscuit-terminal/components.md
+    - .claude/skills/biscuit-terminal/render-tree.md
+    - .claude/skills/darkmatter/rendering.md
+source_files_during_phase_3:
+    - biscuit-terminal/lib/src/components/status_block.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/output/error_report.rs
+    - claudine/cli/src/output/error_walker.rs
+    - claudine/cli/src/output/error_walker/tests.rs
+    - claudine/cli/tests/common/mod.rs
+    - claudine/cli/tests/l1/agent_text_is_data.rs
+    - claudine/cli/tests/l1/authored_site_context.rs
+    - claudine/cli/tests/l1/compose_cli.rs
+    - claudine/cli/tests/l1/config_yaml_wiring.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/darkmatter_config_gate.rs
+    - claudine/cli/tests/l1/doctor.rs
+    - claudine/cli/tests/l1/dry_run_authored_trails.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_check.rs
+    - claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+    - claudine/cli/tests/l1/dry_run_empty_inline_prompt.rs
+    - claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+    - claudine/cli/tests/l1/dry_run_launch_refusals.rs
+    - claudine/cli/tests/l1/dry_run_portable_paths.rs
+    - claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs
+    - claudine/cli/tests/l1/effective_diagnostic_render.rs
+    - claudine/cli/tests/l1/error_renderer_corpus.rs
+    - claudine/cli/tests/l1/inline_completion_lifecycle.rs
+    - claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs
+    - claudine/cli/tests/l1/inline_prompt_shell_preflight.rs
+    - claudine/cli/tests/l1/launch_refusal_blocks.rs
+    - claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs
+    - claudine/cli/tests/l1/lifecycle_call_form_invocation.rs
+    - claudine/cli/tests/l1/live_recovered_warnings.rs
+    - claudine/cli/tests/l1/loop_refusal_sites.rs
+    - claudine/cli/tests/l1/missing_key_sites.rs
+    - claudine/cli/tests/l1/required_property_dry_run.rs
+    - claudine/cli/tests/l1/required_property_runtime.rs
+    - claudine/cli/tests/l1/required_property_sequence.rs
+    - claudine/cli/tests/l1/section_value_origin.rs
+    - claudine/cli/tests/l1/sequence_containers.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_live_empty_prompt.rs
+    - claudine/cli/tests/l1/sequence_preflight_baselines.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/level2/level2_initialize_generated_transclusion.rs
+    - claudine/cli/tests/level2/level2_inline_compose_mismatch_capture.rs
+    - claudine/cli/tests/level2/level2_invalid_file_reference_capture.rs
+    - claudine/cli/tests/level2/level2_lifecycle_control.rs
+    - claudine/cli/tests/level2/level2_malformed_frontmatter_capture.rs
+    - claudine/cli/tests/level2/level2_removed_validation_key_capture.rs
+    - claudine/cli/tests/level2/level2_schema_parse_capture.rs
+    - claudine/cli/tests/level2/level2_typed_error_render_capture.rs
+    - claudine/lib/src/composition/lifecycle/mod.rs
+    - claudine/lib/src/composition/preflight/tests.rs
+    - claudine/lib/src/harness/report.rs
+    - claudine/lib/src/render/console.rs
+    - darkmatter/cli/src/output/report.rs
+    - darkmatter/cli/tests/common/mod.rs
+    - darkmatter/cli/tests/l1/approval_prompt.rs
+    - darkmatter/cli/tests/l1/clean_fidelity.rs
+    - darkmatter/cli/tests/l1/collection_blocks.rs
+    - darkmatter/cli/tests/l1/compose_body_excerpt_context.rs
+    - darkmatter/cli/tests/l1/compose_call_warnings.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/compose_data_output.rs
+    - darkmatter/cli/tests/l1/compose_diagnostic_identity.rs
+    - darkmatter/cli/tests/l1/compose_edit_action.rs
+    - darkmatter/cli/tests/l1/compose_expression_failures.rs
+    - darkmatter/cli/tests/l1/compose_file_interpolate.rs
+    - darkmatter/cli/tests/l1/compose_file_predicates.rs
+    - darkmatter/cli/tests/l1/compose_host_scope.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_grammar_refusals.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
+    - darkmatter/cli/tests/l1/compose_loader_wiring.rs
+    - darkmatter/cli/tests/l1/compose_member_warnings.rs
+    - darkmatter/cli/tests/l1/compose_portable_paths.rs
+    - darkmatter/cli/tests/l1/compose_report_diagnostics.rs
+    - darkmatter/cli/tests/l1/compose_schema_enhancements.rs
+    - darkmatter/cli/tests/l1/compose_unknown_identifiers.rs
+    - darkmatter/cli/tests/l1/compose_value_provenance.rs
+    - darkmatter/cli/tests/l1/diagnostic_positions.rs
+    - darkmatter/cli/tests/l1/error_renderer_corpus.rs
+    - darkmatter/cli/tests/l1/host_registration.rs
+    - darkmatter/cli/tests/l1/invalid_trigger_warnings.rs
+    - darkmatter/cli/tests/l1/link_titles.rs
+    - darkmatter/cli/tests/l1/list_data.rs
+    - darkmatter/cli/tests/l1/load_data.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/policy_verbs.rs
+    - darkmatter/cli/tests/l1/reference_report.rs
+    - darkmatter/cli/tests/l1/render_style_acceptance.rs
+    - darkmatter/cli/tests/l1/render_style_carried_warnings.rs
+    - darkmatter/cli/tests/l1/schema_key_hints.rs
+    - darkmatter/cli/tests/l1/schema_recursive.rs
+    - darkmatter/cli/tests/l1/schema_triggers.rs
+    - darkmatter/cli/tests/l1/standalone_baseline.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/cli/tests/level2/level2_reference_report.rs
+    - darkmatter/lib/src/findings/mod.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/presentation/generic.rs
+    - darkmatter/lib/src/findings/presentation/mod.rs
+    - darkmatter/lib/src/findings/presentation/reference.rs
+    - darkmatter/lib/src/findings/report.rs
+    - darkmatter/lib/src/markdown/reference/report.rs
+    - darkmatter/lib/src/style/layer.rs
+    - darkmatter/lib/src/user_events/presentation.rs
+    - darkmatter/lib/src/user_events/source.rs
+    - darkmatter/lib/tests/l1/diagnostic_entry.rs
+    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+    - darkmatter/lib/tests/l1/findings.rs
+    - darkmatter/lib/tests/l1/findings_portable_paths.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/user_event_occurrences.rs
+    - darkmatter/lib/tests/l1/user_event_presentation.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/errors.md
+    - .claude/skills/darkmatter/user-events.md
 ---
 
 # Darkmatter Rendering Implementation Plan
@@ -268,7 +448,7 @@ of existing results.
 
 ### Wave 2
 
-- [ ] **Container Wrapping**
+- [x] **Container Wrapping**
   - Implement Rules 4–6 and the writer changes in Rule 15. Keep width accounting and wrapping in
     `Writer` and the existing wrap utility. Use `sanitize_wrapped_lines` before prefixes so
     continuation rows begin unstyled through nested list indent, quote rail, and page margin. Keep
@@ -277,13 +457,13 @@ of existing results.
     fences, top-level fences, nested quotes, disclosures, tables, and `TwoColumn`. Assert exact
     cell widths and escape closure/reopening with ANSI/OSC 8, including hyperlinks crossing wrap
     boundaries and marked long URLs in fixed cells.
-- [ ] **Status Frame**
+- [x] **Status Frame**
   - Implement Rule 9 and the marked timestamp behavior in Rule 10. Give the header its normal
     terminal word wrap and semantic portable typography, append the timestamp outside the emphasis
     nodes, and keep the terminal marker-to-body join tight.
   - Verify the terminal and plain empty rail, Markdown/HTML without empty spacer nodes, and legacy
     custom-border and `⤫` behavior in `status_block.rs` and `status_block_parity.rs`.
-- [ ] **Excerpt Renderer**
+- [x] **Excerpt Renderer**
   - Implement Rule 14 and the Darkmatter code-renderer dispatch in Rule 15. Keep excerpt hint data
     and raw node value consistent with Rule 13 and use existing theme and syntax-set loading.
   - Exercise the hook with explicit terminal contexts and a browser fragment at widths 54, 80, and
@@ -296,7 +476,7 @@ of existing results.
 
 ### Wave 3
 
-- [ ] **Entry Projection**
+- [x] **Entry Projection**
   - Own `user_events/{source,presentation}.rs` and `findings/presentation/entry.rs`. Implement
     Rules 10, 11, 13 and 16 on both entry types. Give `DiagnosticEntry` an additive
     `markdown(&self) -> String` method and a `BrowserRenderable` implementation through the same
@@ -307,7 +487,7 @@ of existing results.
     styling, file-only links, portable heading anchors, no duplicate labels, paragraph links and
     code pills, and preservation of literal data. Assert the direct portable fragment contains a
     structural code block and the plain entry retains its aligned carets.
-- [ ] **Report Layout**
+- [x] **Report Layout**
   - Own `findings/presentation/{reference,generic}.rs`, `findings/{report,mod}.rs`,
     `markdown/reference/report.rs`, and Claudine delivery callers. Apply Rules 10–12 to grouped/reference reports and Claudine's
     `output/error_walker.rs`, including standalone, grouped preflight through
