@@ -335,7 +335,7 @@ scheduled, not what they check, so it no longer counts.
 ### 6. `main` tested Windows and WSL2 properly for the first time, and it paid off
 
 Earlier runs on `main` failed before most of these suites could start. This one ran
-them, and seven suites failed:
+them, and six suites had failing tests:
 
 | Suites | Failed tests | Cause |
 | --- | --- | --- |
@@ -346,11 +346,11 @@ them, and seven suites failed:
 | `ci-planner-cli` and `evidence-client`, WSL2 | 7 | The tests run Cargo, which the WSL2 guest does not have. |
 
 Two were real defects in our tools: the unresolved directory and the `sniff.exe`
-help text. The others were in the tests or their setup. Two more jobs failed because
+help text. The others were in the tests or their setup. Three more jobs failed because
 the Windows build had stopped before reaching their packages.
 
-We reproduced all the Windows failures except the slow `darkmatter-lsp` ones on our
-own machine. That took a temporary directory with a short name, and a copy of the
+We reproduced the `darkmatter-cli` failures and the six Git ones on our own Windows
+machine. That took a temporary directory with a short name, and a copy of the
 two-build Git layout, in which exactly GitHub's six Git tests failed. A plain run on
 that machine shows neither.
 
