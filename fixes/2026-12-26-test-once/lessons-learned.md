@@ -7,12 +7,13 @@ related:
 # Lessons from the "test once" pull requests
 
 This page covers the pull requests that brought in and settled "test once", in the
-order they were pushed. All times are Pacific, on 2026-12-28.
+order they were pushed. All times are Pacific, on 2026-12-28 and the night after it.
 
 | Pull request | First push to merge | Runs on GitHub | Why it took that long |
 | --- | --- | --- | --- |
 | [#171](#pull-request-171) | about 11 hours | 2 failed, then a bypass | Limits of GitHub's machines |
 | [#172](#pull-request-172) | 2 hours | 1, passed | A blocked push (21 minutes), then a 65-minute run |
+| [#173](#pull-request-173) | about 7 hours | 1, passed | Five pushes from the Mac: passing results that could not be stored, or did not count |
 
 # Pull request #171
 
@@ -144,10 +145,10 @@ each fix repeated part of the wait.
 | List each pull request's results before reading them | 3 | done, in #172 |
 | Set the job limit from measurements (150 minutes) | 2 | done, in #172 |
 | Speed up reading Claudine's built-in schemas at launch | 2 | dropped: they are already prepared at build time, and reading them back takes about 0.1 s of a dry run |
-| Store build machines' results as evidence CI can use | 6 | Windows and WSL2 already worked; Linux and macOS are fixed in the third pull request |
+| Store build machines' results as evidence CI can use | 6 | Windows and WSL2 already worked; Linux and macOS are fixed in #173 |
 | Warn when a suite's time grows sharply between runs | 2 | proposed |
 | Save progress inside the step that copies results | 4 | proposed; decide after timing the faster version |
-| Find why WSL2 jobs fail before any test runs, and fix the 10 known Windows failures of `claudine` and `claudine-cli` | [#172, lesson 3](#3-read-every-failure-on-main-not-the-first-one) | fixed in the third pull request; not yet run on GitHub |
+| Find why WSL2 jobs fail before any test runs, and fix the 10 known Windows failures of `claudine` and `claudine-cli` | [#172, lesson 3](#3-read-every-failure-on-main-not-the-first-one) | fixed in #173 |
 
 # Pull request #172
 
@@ -245,9 +246,100 @@ store. The merge that followed was the first place anyone could notice.
 | --- | --- | --- |
 | Accept raw Rust identifiers as test names | 1 | done, in #172 |
 | Keep one package's refused result from holding back the others | 1 | proposed |
-| Record a Linux or macOS build machine's results | 2 | done, in the third pull request |
-| Match the WSL2 guest to `ubuntu-latest`, and verify as the test user | 3 | done, in the third pull request; not yet run on GitHub |
-| Recognize a run whose pull request already merged | 5 | done, in the third pull request; its merge also recovers #172's results |
+| Record a Linux or macOS build machine's results | 2 | done, in #173 |
+| Match the WSL2 guest to `ubuntu-latest`, and verify as the test user | 3 | done, in #173 |
+| Recognize a run whose pull request already merged | 5 | done, in #173 |
 | Fail the ingestion job when it stores none of a run's results | 5 | proposed |
 | Build Windows packages within the 3-hour limit when a backlog is large | 3 | open |
 | Publish a first client release, so runs stop building it (about 8 minutes each) | none | needs the author |
+
+# Pull request #173
+
+It made results from a Linux or macOS build machine count, kept passes valid from
+one commit to the next, and fixed the known Windows and WSL2 failures.
+
+## What happened
+
+| Time | Event |
+| --- | --- |
+| 6:24 PM | First push. The Mac's 24 checks pass over 89 minutes, and the push is refused: their results cannot be stored. |
+| 7:57 PM | Second push. It lands at 9:04 PM. Asking the planner shows that three of the Mac's results do not count. |
+| 9:40 PM | Third push. It is refused at once: GitHub's allowance for anonymous requests is used up. |
+| 10:05 PM | Fourth push. It lands at 10:58 PM, and every macOS result counts. Two Linux results do not. |
+| 11:14 PM | Fifth push. It lands at 11:33 PM, and everything counts. |
+| 11:34 PM | The pull request opens and its only run starts. |
+| 11:51 PM | GitHub has chosen the work: nothing on macOS, and no Linux suite our machine had passed. |
+| 12:45 AM | The Linux build finishes after 53 minutes. |
+| 1:18 AM | `ci-gate` passes: 35 jobs, no failure. |
+| 1:35 AM | All 20 results are stored, and #173 is merged. |
+| 2:13 AM | `main` repeats one Linux package, `repo-deps`, and no other. |
+
+**No push was refused for a failing test.** Every repeat came from storing results or
+deciding whether they count.
+
+## The lessons
+
+### 1. Check that a result can be stored before spending an hour on it
+
+The first push ran every check and only then learned that the client refused the
+names of tests inside a program (`package::bin/name`). The names were known before
+the first test started. The original listings had not been kept either, so the
+results could not be repaired, and the suites ran again.
+
+**Next time:** ask the client to accept a suite's listing before running the suite,
+and keep the listing until its result is stored.
+
+### 2. "Stored" does not mean "counts"
+
+The second push reported "passed" and "stored" for three results the planner then
+refused. `claudine-cli` declared stand-in programs that only a GitHub job could
+provide. `repo-deps` stored its result without its `sweep` check, because the hook
+did not read the folder where that check is recorded.
+
+We found this only by running `just test-evidence --verbose` before opening the pull
+request. That takes about a minute and saved a run.
+
+**Next time:** right after storing a result, ask the verifier whether it counts, and
+say so in the push's output.
+
+### 3. Test reuse in the case it exists for
+
+A pass from an archived build was accepted only at the commit it was built from,
+because the commit is part of the build's key. Every merge makes a new commit, so
+`main` would have repeated every such Linux suite after every merge. #172's 11
+repeated Linux checks had another cause (its lesson 5), which hid this one.
+
+Reuse had tests, but each used one commit for both the pass and the question.
+
+**Next time:** a test of reuse needs two commits with the same inputs.
+
+### 4. An error message must name what went wrong
+
+The hook read `main`'s settings from GitHub without logging in, which GitHub limits
+to 60 requests an hour. When it was refused, it said "this checkout's tools are too
+old". Following that advice would have changed nothing.
+
+### 5. A limit outlives its reason
+
+`claudine`'s tests were held to four at a time for GitHub's four-core machines. The
+same setting applied on our 16-core Linux machine. Removing it took the suite there
+from 385 seconds to 132.
+
+Changing that setting used to discard every package's stored test results, because
+`.config/nextest.toml` counted as an input to every test. It decides how tests are
+scheduled, not what they check, so it no longer counts.
+
+## Follow-ups
+
+| Action | Lesson | State |
+| --- | --- | --- |
+| Keep an archived build's pass when only the commit changes | 3 | done, in #173 |
+| Read GitHub with the host's `gh` login, and name the real cause when it refuses | 4 | done, in the fourth pull request |
+| Remove `claudine`'s four-test limit, and stop counting `.config/nextest.toml` as an input | 5 | done, in the fourth pull request |
+| Stop `repo-deps`'s suite leaving a file that voids its result on GitHub | 2 | done, in the fourth pull request |
+| Check that results can be stored before running the tests | 1 | proposed |
+| Say after storing whether each result counts | 2 | proposed |
+| Count a script check that ran inside a lint job, so `repo-deps`'s lint is not repeated (about 3 minutes) | 2 | open: the rule is deliberate |
+| Remove the unused `ai-provider-stubs` setting | 2 | open |
+| Give the inbox cleanup job its missing token; it fails after every run, without losing results | none | needs the author |
+| Find why GitHub stops the nightly fuzz job while it compiles | none | open |
