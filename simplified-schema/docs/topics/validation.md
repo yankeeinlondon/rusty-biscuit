@@ -45,7 +45,8 @@ text, resolves its named types and imports, and lowers it to JSON Schema; a
 definition that cannot be lowered is kept as an error rather than failing the
 build. The first validation then prepares it: it compiles the validators
 (through a process-wide cache shared by equal schemas), the conversion plan,
-and the default plan (every default the schema declares, read once). That
+and the default plan (which compiles each part of the schema when a value
+first reaches it). That
 preparation, or its error, is kept and reused by every later validation
 until a layering call changes the definition.
 
@@ -460,12 +461,15 @@ A host that compiles its own validators applies defaults through the same
 engine, never a second walk of its own. `simplified_schema::defaults` holds
 it:
 
-- `DefaultPlan::compile(schema, &cache)` reads a lowered or raw JSON Schema
-  once. It fails with `ConflictingDefaults`, or with `RecursiveDefault`
+- `DefaultPlan::compile(schema, &cache)` checks the defaults of a lowered or
+  raw JSON Schema. It fails with `ConflictingDefaults`, or with `RecursiveDefault`
   (whose `path` is `None`) for a `$ref` chain that loops without describing
   a child value. `DefaultPlan::for_identity(identity, &schema, &cache)`
   keeps one plan per `SchemaIdentity` for the process, and
-  `DefaultPlan::is_empty()` says the schema declares no default.
+  `DefaultPlan::is_empty()` says the schema declares no default. The plan
+  compiles an object location only when a value first reaches it, and keeps
+  it: a union-heavy schema has thousands, and compiling them all was most of
+  a `claudine sequence --dry-run`.
 - `prepare_defaults(&plan, value, &templates)` returns a
   `DefaultPreparation { candidate, defaults }`; `candidate` is borrowed
   exactly when `defaults` is empty. Values at or below a path in

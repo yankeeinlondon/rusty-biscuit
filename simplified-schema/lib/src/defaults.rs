@@ -3,8 +3,9 @@
 //!
 //! Preparing defaults and validating are separate steps. Preparation builds
 //! the completed candidate; validation then judges that candidate and sets
-//! nothing. [`DefaultPlan::compile`] reads a lowered schema (or a raw JSON
-//! Schema) once, and [`prepare_defaults`] applies the plan to each value.
+//! nothing. [`DefaultPlan::compile`] checks a lowered schema (or a raw JSON
+//! Schema) once, and [`prepare_defaults`] applies the plan to each value,
+//! compiling the locations a value is the first to reach.
 //! [`crate::Prepared`] and a host's own compiled schema (Darkmatter's
 //! `EffectiveSchema`) hold a plan beside their validators.
 //!
@@ -30,7 +31,7 @@
 //!   matches it with one of its own patterns. Together they are the key's
 //!   one property definition: its default, `required`, default check, and
 //!   children come from all of them at once. A literal name's definition is
-//!   merged when the plan compiles; any other key's is merged from the key
+//!   merged when its location compiles; any other key's is merged from the key
 //!   itself, at preparation, where two of its schemas declaring different
 //!   defaults is [`SchemaError::ConflictingDefaults`]. Only a key that is
 //!   there, or that some schema names, is prepared: a pattern or catch-all
@@ -201,7 +202,9 @@ const CHECKED_CAPACITY: usize = 256;
 /// The [`written_digest`]s of documents [`check_declarations`] has
 /// accepted: hosts lower one baseline again and again, and the check reads
 /// the whole lowered document. A refusal is not remembered.
-static CHECKED: LazyLock<Mutex<std::collections::HashSet<u64>>> = LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+///
+/// Each holds whether the document declares any default.
+static CHECKED: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) fn reset_process_caches() {
     PLAN_CACHE.lock().expect("default plan cache poisoned").clear();
@@ -223,15 +226,21 @@ fn key_pattern(source: &str) -> Option<Arc<TextPattern>> {
     compiled
 }
 
-/// The defaults one schema declares, per object location, compiled once
-/// and applied to every value by [`prepare_defaults`].
+/// The defaults one schema declares, per object location, applied to every
+/// value by [`prepare_defaults`].
+///
+/// A location is compiled when a value first reaches it, and kept: a
+/// union-heavy schema (the lifecycle baseline) has many thousands of
+/// locations, of which one document reaches a few.
 pub struct DefaultPlan {
     schema: Arc<Value>,
     /// Compiles the structural validators that check a used default.
     cache: ValidatorCache,
-    /// Object locations; `None` when the schema declares no structure.
-    root: Option<usize>,
-    scopes: Vec<Scope>,
+    root: Child,
+    /// The locations reached so far.
+    scopes: Arena<Scope>,
+    /// Each reached location by what it was compiled from.
+    known: Mutex<HashMap<ScopeKey, usize>>,
     /// Whether any location declares a default.
     declares_defaults: bool,
     /// The structural validator of each schema (a declaration's owner or
@@ -248,10 +257,72 @@ impl std::fmt::Debug for DefaultPlan {
     }
 }
 
+/// An append-only list whose elements keep their address, so a location can
+/// be borrowed while others are added.
+struct Arena<T> {
+    /// Bucket `n` holds `2^n` elements.
+    buckets: [OnceLock<Box<[OnceLock<T>]>>; usize::BITS as usize],
+    len: Mutex<usize>,
+}
+
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Arena { buckets: std::array::from_fn(|_| OnceLock::new()), len: Mutex::new(0) }
+    }
+}
+
+impl<T> Arena<T> {
+    fn slot(index: usize) -> (usize, usize) {
+        let bucket = (index + 1).ilog2() as usize;
+        (bucket, index + 1 - (1 << bucket))
+    }
+
+    fn push(&self, value: T) -> usize {
+        let mut len = self.len.lock().expect("location arena poisoned");
+        let index = *len;
+        let (bucket, at) = Self::slot(index);
+        let slots = self.buckets[bucket].get_or_init(|| (0..1usize << bucket).map(|_| OnceLock::new()).collect());
+        assert!(slots[at].set(value).is_ok(), "an arena slot is filled once");
+        *len += 1;
+        index
+    }
+
+    fn len(&self) -> usize {
+        *self.len.lock().expect("location arena poisoned")
+    }
+}
+
+impl<T> std::ops::Index<usize> for Arena<T> {
+    type Output = T;
+
+    fn index(&self, index: usize) -> &T {
+        let (bucket, at) = Self::slot(index);
+        self.buckets[bucket].get().and_then(|slots| slots[at].get()).expect("an index the arena returned")
+    }
+}
+
+/// A schema node by pointer, and the arm it is reached through.
+type Node = (String, Arc<Arm>);
+
+/// What a location is compiled from: its nodes in order, and the
+/// alternative unions expanded there.
+type ScopeKey = (Vec<Node>, Vec<String>);
+
+/// The location of a value below another, compiled on first use from the
+/// nodes describing it.
+#[derive(Default)]
+struct Child {
+    nodes: Vec<Node>,
+    /// `None` inside when none of the nodes describes an object or array.
+    location: OnceLock<Option<usize>>,
+}
+
 /// One object location: the merge of every schema node that can describe
 /// the value there.
 #[derive(Default)]
 struct Scope {
+    /// Every node expanded here that describes an object or array.
+    nodes: Vec<Node>,
     /// The first node's JSON Pointer, naming the location in an error.
     pointer: String,
     /// Every literal property name, each with every schema that selects it.
@@ -263,9 +334,9 @@ struct Scope {
     /// The `additionalProperties` schema of every node that has one.
     catch_alls: Vec<CatchAll>,
     /// The location of each leading array item.
-    prefix: Vec<Option<usize>>,
+    prefix: Vec<Child>,
     /// The location of every array item after `prefix`.
-    rest: Option<usize>,
+    rest: Child,
     /// The alternative unions (`anyOf`/`oneOf`) expanded here, by pointer:
     /// a declaration reached through one of their members was chosen by the
     /// value at this location.
@@ -274,7 +345,7 @@ struct Scope {
 
 /// What a set of schemas selecting one key says about its value.
 struct Entry {
-    child: Option<usize>,
+    child: Child,
     default: Option<Declared>,
     /// Every schema selecting the key, by which a used default is judged
     /// from its declaring arm (see [`Fill::accepts`]).
@@ -360,10 +431,11 @@ struct Declared {
 }
 
 impl DefaultPlan {
-    /// Reads every default `schema` declares, a lowered or raw JSON Schema,
+    /// Checks every default `schema` declares, a lowered or raw JSON Schema,
     /// following local `$ref`s, `allOf`, `anyOf`, `oneOf`, properties,
     /// `patternProperties`, `additionalProperties`, and array items.
-    /// Recursive references compile once. A used default is checked by
+    /// [`prepare_defaults`] compiles a location when a value first reaches
+    /// it. A used default is checked by
     /// structural validators compiled through `cache`.
     ///
     /// ## Errors
@@ -375,14 +447,17 @@ impl DefaultPlan {
     /// [`SchemaError::RecursiveDefault`] when a `$ref` chain returns to itself
     /// without describing a child value.
     pub fn compile(schema: Arc<Value>, cache: &ValidatorCache) -> Result<Self, SchemaError> {
-        let (root, scopes) = Compiler::run(&schema)?;
-        let declares_defaults = scopes.iter().any(|scope| {
-            scope.properties.iter().map(|property| &property.entry)
-                .chain(scope.patterns.iter().map(|pattern| &pattern.entry))
-                .chain(scope.catch_alls.iter().map(|catch_all| &catch_all.entry))
-                .any(|entry| entry.default.is_some())
-        });
-        Ok(Self { schema, cache: cache.clone(), root, scopes, declares_defaults, validators: Mutex::default() })
+        let declares_defaults = check_declarations(&schema)?;
+        let root = Child { nodes: vec![(String::new(), Arc::default())], location: OnceLock::new() };
+        Ok(Self {
+            schema,
+            cache: cache.clone(),
+            root,
+            scopes: Arena::default(),
+            known: Mutex::default(),
+            declares_defaults,
+            validators: Mutex::default(),
+        })
     }
 
     /// [`Self::compile`] for a schema whose identity the caller knows (the
@@ -403,6 +478,18 @@ impl DefaultPlan {
         }
         plans.insert(identity, Arc::clone(&plan));
         Ok(plan)
+    }
+
+    /// The location of `child`, compiled on first use.
+    fn locate(&self, child: &Child) -> Result<Option<usize>, SchemaError> {
+        if let Some(location) = child.location.get() {
+            return Ok(*location);
+        }
+        let location = Compiler::new(&self.schema, true).location(&child.nodes)?.map(|scope| {
+            let key = (scope.nodes.clone(), scope.unions.clone());
+            *self.known.lock().expect("known locations poisoned").entry(key).or_insert_with(|| self.scopes.push(scope))
+        });
+        Ok(*child.location.get_or_init(|| location))
     }
 
     /// Whether the schema declares any default at all, so preparation has
@@ -432,7 +519,8 @@ pub fn prepare_defaults<'input>(
     instance: Cow<'input, Value>,
     templates: &NestedTemplates,
 ) -> Result<DefaultPreparation<'input>, SchemaError> {
-    let Some(root) = plan.root.filter(|_| !plan.is_empty()) else {
+    let root = if plan.is_empty() { None } else { plan.locate(&plan.root)? };
+    let Some(root) = root else {
         return Ok(DefaultPreparation { candidate: instance, defaults: Vec::new() });
     };
     let mut fill = Fill { plan, templates, active: Vec::new(), out: Vec::new(), trail: Vec::new(), depths: Vec::new() };
@@ -547,6 +635,9 @@ struct Compiler<'s> {
     expansions: IdMap<Reached, Arc<[Reached]>>,
     /// Whether union members record their choice in the arm.
     track_arms: bool,
+    /// Whether [`Self::scope`] compiles the locations below the one it is
+    /// given.
+    descend: bool,
     /// The alternative unions each location expands, by location id, as
     /// pointer ids: merged across every list of nodes reaching it, so kept
     /// apart from `scopes`, which [`Self::scope`] writes once at its end.
@@ -555,14 +646,44 @@ struct Compiler<'s> {
 
 impl<'s> Compiler<'s> {
     /// Compiles every location of `root`.
-    fn run(root: &'s Value) -> Result<(Option<usize>, Vec<Scope>), SchemaError> {
+    fn run(root: &'s Value) -> Result<Vec<Scope>, SchemaError> {
         let mut compiler = Self::new(root, true);
-        let root_scope = compiler.root_scope()?;
-        let Compiler { mut scopes, unions, pointers, .. } = compiler;
-        for (scope, unions) in scopes.iter_mut().zip(unions) {
-            scope.unions = unions.into_iter().map(|union| pointers[union as usize].text.clone()).collect();
+        compiler.root_scope()?;
+        Ok(compiler.scopes)
+    }
+
+    /// The one location described by `nodes`, without those below it; `None`
+    /// when none of them describes an object or array.
+    fn location(mut self, nodes: &[Node]) -> Result<Option<Scope>, SchemaError> {
+        self.descend = false;
+        let reached: Vec<Reached> = nodes
+            .iter()
+            .map(|(pointer, arm)| {
+                let mut choices: ArmKey = arm.iter().map(|(union, index)| (self.pointer(union.clone(), None), *index)).collect();
+                choices.sort_unstable();
+                Reached { pointer: self.pointer(pointer.clone(), self.root.pointer(pointer)), arm: self.arm(choices) }
+            })
+            .collect();
+        if self.scope(&reached)?.is_none() {
+            return Ok(None);
         }
-        Ok((root_scope, scopes))
+        let mut scope = self.scopes.swap_remove(0);
+        scope.unions = self.unions[0].iter().map(|union| self.text(*union).to_string()).collect();
+        Ok(Some(scope))
+    }
+
+    /// The location below the one being compiled that `reached` describes,
+    /// compiled now only when descending.
+    fn child(&mut self, reached: &[Reached]) -> Result<Child, SchemaError> {
+        if self.descend {
+            self.scope(reached)?;
+            return Ok(Child::default());
+        }
+        Ok(Child { nodes: self.spelled_nodes(reached), location: OnceLock::new() })
+    }
+
+    fn spelled_nodes(&mut self, reached: &[Reached]) -> Vec<Node> {
+        reached.iter().map(|&Reached { pointer, arm }| (self.text(pointer).to_string(), self.spell(arm))).collect()
     }
 
     /// A compiler for `root`. Without `arms` every node keeps the root's
@@ -572,6 +693,7 @@ impl<'s> Compiler<'s> {
         Compiler {
             root,
             track_arms: arms,
+            descend: true,
             scopes: Vec::new(),
             known: IdMap::default(),
             entered: IdMap::default(),
@@ -911,6 +1033,7 @@ impl<'s> Compiler<'s> {
             );
         }
         let location = self.text(nodes[0].pointer).to_string();
+        let spelled = if self.descend { Vec::new() } else { self.spelled_nodes(&nodes) };
         let mut properties = Vec::with_capacity(declared.len());
         for (name, definitions) in declared {
             let entry = self.entry(&location, name, definitions)?;
@@ -931,11 +1054,12 @@ impl<'s> Compiler<'s> {
         for index in 0..longest {
             let at: Vec<Reached> =
                 arrays.iter().filter_map(|(prefix, items)| prefix.get(index).or(items.as_ref()).copied()).collect();
-            prefix.push(if at.is_empty() { None } else { self.scope(&at)? });
+            prefix.push(self.child(&at)?);
         }
         let rest: Vec<Reached> = arrays.into_iter().filter_map(|(_, items)| items).collect();
-        let rest = if rest.is_empty() { None } else { self.scope(&rest)? };
+        let rest = self.child(&rest)?;
         self.scopes[id] = Scope {
+            nodes: spelled,
             pointer: location,
             properties,
             required,
@@ -951,7 +1075,7 @@ impl<'s> Compiler<'s> {
     /// The child location and the one default of the schemas at
     /// `definitions`, which all select the key `name` at `location`.
     fn entry(&mut self, location: &str, name: &str, definitions: Vec<Reached>) -> Result<Entry, SchemaError> {
-        let child = self.scope(&definitions)?;
+        let child = self.child(&definitions)?;
         let default = self.declared(location, name, &definitions)?;
         let definitions = definitions
             .into_iter()
@@ -1022,16 +1146,16 @@ impl<'s> Compiler<'s> {
 }
 
 /// Checks that `schema` declares at most one default per property at each
-/// object location: the compile-time half of [`DefaultPlan::compile`], for
-/// lowering and export.
+/// object location, for [`DefaultPlan::compile`], lowering, and export.
+/// Returns whether it declares any.
 ///
 /// ## Errors
 ///
 /// As [`DefaultPlan::compile`].
-pub(crate) fn check_declarations(schema: &Value) -> Result<(), SchemaError> {
+pub(crate) fn check_declarations(schema: &Value) -> Result<bool, SchemaError> {
     let digest = written_digest(schema);
-    if CHECKED.lock().expect("checked declarations poisoned").contains(&digest) {
-        return Ok(());
+    if let Some(&declares) = CHECKED.lock().expect("checked declarations poisoned").get(&digest) {
+        return Ok(declares);
     }
     // Arms only decide which definitions a used default is checked against,
     // which is preparation's step. Without them each location is compiled
@@ -1042,15 +1166,19 @@ pub(crate) fn check_declarations(schema: &Value) -> Result<(), SchemaError> {
     // one depends on how often it meets a node; a loop or any refusal is
     // therefore decided, and reported, by the compilation with arms.
     let mut compiler = Compiler::new(schema, false);
-    if compiler.root_scope().is_err() || compiler.loops() {
-        Compiler::run(schema)?;
-    }
+    let scopes = if compiler.root_scope().is_err() || compiler.loops() { Compiler::run(schema)? } else { compiler.scopes };
+    let declares = scopes.iter().any(|scope| {
+        scope.properties.iter().map(|property| &property.entry)
+            .chain(scope.patterns.iter().map(|pattern| &pattern.entry))
+            .chain(scope.catch_alls.iter().map(|catch_all| &catch_all.entry))
+            .any(|entry| entry.default.is_some())
+    });
     let mut checked = CHECKED.lock().expect("checked declarations poisoned");
     if checked.len() >= CHECKED_CAPACITY {
         checked.clear();
     }
-    checked.insert(digest);
-    Ok(())
+    checked.insert(digest, declares);
+    Ok(declares)
 }
 
 /// XXH64 of `schema`'s JSON text in its own key order, streamed into the
@@ -1132,15 +1260,22 @@ struct Selection<'a> {
 
 impl Selection<'_> {
     /// The locations describing the key's value.
-    fn children(&self) -> Vec<usize> {
-        let mut children: Vec<usize> = Vec::with_capacity(self.entries.len());
-        for child in self.entries.iter().filter_map(|entry| entry.child) {
-            if !children.contains(&child) {
-                children.push(child);
-            }
-        }
-        children
+    fn children(&self, plan: &DefaultPlan) -> Result<Vec<usize>, SchemaError> {
+        located(plan, self.entries.iter().map(|entry| &entry.child))
     }
+}
+
+/// The locations of `children`, each once.
+fn located<'c>(plan: &DefaultPlan, children: impl Iterator<Item = &'c Child>) -> Result<Vec<usize>, SchemaError> {
+    let mut locations: Vec<usize> = Vec::new();
+    for child in children {
+        if let Some(location) = plan.locate(child)?
+            && !locations.contains(&location)
+        {
+            locations.push(location);
+        }
+    }
+    Ok(locations)
 }
 
 impl<'a> Fill<'a> {
@@ -1189,16 +1324,7 @@ impl<'a> Fill<'a> {
             }
             Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
-                    let mut at: Vec<usize> = Vec::with_capacity(locations.len());
-                    let found = scopes().filter_map(|scope| match scope.prefix.get(index) {
-                        Some(at) => *at,
-                        None => scope.rest,
-                    });
-                    for location in found {
-                        if !at.contains(&location) {
-                            at.push(location);
-                        }
-                    }
+                    let at = located(plan, scopes().map(|scope| scope.prefix.get(index).unwrap_or(&scope.rest)))?;
                     if at.is_empty() {
                         continue;
                     }
@@ -1244,7 +1370,7 @@ impl<'a> Fill<'a> {
         steps.push(Step::Key(key.to_string()));
         let result = match written {
             Some(value) if !value.is_null() => {
-                let children = selection.children();
+                let children = selection.children(self.plan)?;
                 if children.is_empty() { Ok(()) } else { self.visit(&children, value, steps) }
             }
             written => self.fill(locations, key, &selection, written.is_some(), steps),
@@ -1290,7 +1416,7 @@ impl<'a> Fill<'a> {
         }
         let sites = if unique.len() < 2 { Vec::new() } else { unique.into_iter().map(|site| self.judged(site, steps.len())).collect() };
         self.out.push(Insertion { steps: steps.clone(), value: first.value.clone(), pointer: first.pointer.clone(), sites });
-        let children = selection.children();
+        let children = selection.children(self.plan)?;
         if !children.is_empty() {
             let depth = self.active.len();
             self.active.extend(declared.iter().map(|other| other.pointer.as_str()));
@@ -1793,9 +1919,9 @@ mod tests {
         for schema in schemas {
             let mut without_arms = Compiler::new(&schema, false);
             assert!(without_arms.root_scope().is_err() || without_arms.loops(), "{schema}");
-            let compiled = DefaultPlan::compile(Arc::new(schema.clone()), &ValidatorCache::new()).map(|_| ());
+            let compiled = Compiler::run(&schema).map(|_| ());
 
-            assert_eq!(format!("{:?}", check_declarations(&schema)), format!("{compiled:?}"), "{schema}");
+            assert_eq!(format!("{:?}", check_declarations(&schema).map(|_| ())), format!("{compiled:?}"), "{schema}");
         }
     }
 
@@ -1826,5 +1952,63 @@ mod tests {
             }
             other => panic!("expected ConflictingDefaults, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_the_locations_a_value_reaches_are_compiled() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "used": { "type": "object", "properties": { "n": { "type": "number", "default": 1 } } },
+                "unused": { "type": "object", "properties": { "n": { "type": "number", "default": 2 } } },
+            },
+        });
+        let plan = DefaultPlan::compile(Arc::new(schema), &ValidatorCache::new()).unwrap();
+        let input = json!({ "used": {} });
+
+        for _ in 0..2 {
+            let prepared = prepare_defaults(&plan, Cow::Borrowed(&input), &NestedTemplates::default()).unwrap();
+            assert_eq!(pointers(&prepared), ["used.n"]);
+        }
+
+        let compiled: Vec<&str> = (0..plan.scopes.len()).map(|at| plan.scopes[at].pointer.as_str()).collect();
+        assert_eq!(compiled, ["", "/properties/used"]);
+    }
+
+    #[test]
+    fn a_default_is_judged_by_a_defaultless_schema_selecting_the_same_key() {
+        let schema = json!({
+            "type": "object",
+            "patternProperties": {
+                "^a": { "type": "object", "properties": { "n": { "default": 1 } } },
+                "b$": { "type": "object", "properties": { "n": { "type": "string" } } },
+            },
+        });
+
+        let refused = prepare(schema.clone(), &json!({ "ab": {} })).unwrap_err();
+        let accepted = json!({ "a": {} });
+
+        assert!(matches!(refused, SchemaError::InvalidDefault { .. }), "{refused:?}");
+        assert_eq!(pointers(&prepare(schema, &accepted).unwrap()), ["a.n"]);
+    }
+
+    #[test]
+    fn a_recursive_union_fills_every_depth_from_one_location() {
+        let schema = json!({
+            "$defs": { "step": { "anyOf": [
+                { "type": "object", "properties": { "quiet": { "type": "boolean", "default": false } } },
+                { "type": "object", "properties": { "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } } } },
+            ] } },
+            "type": "object",
+            "properties": { "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } } },
+        });
+        let plan = DefaultPlan::compile(Arc::new(schema), &ValidatorCache::new()).unwrap();
+        let input = json!({ "steps": [{ "steps": [{ "steps": [{}] }] }] });
+
+        let prepared = prepare_defaults(&plan, Cow::Borrowed(&input), &NestedTemplates::default()).unwrap();
+
+        let paths = pointers(&prepared);
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(plan.scopes.len() <= 6, "{}", plan.scopes.len());
     }
 }

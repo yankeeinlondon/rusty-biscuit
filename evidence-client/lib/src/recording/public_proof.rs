@@ -15,6 +15,8 @@ fn invalid(detail: &str) -> EvidenceError {
 
 pub(crate) fn test_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 512 && name.split("::").all(|part| {
+        // A test named with a Rust keyword is listed as `r#try`.
+        let part = part.strip_prefix("r#").unwrap_or(part);
         !part.is_empty() && part.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'@')
         })
@@ -32,8 +34,11 @@ pub(crate) fn relative_name(name: &str) -> bool {
 const PUBLIC_FILTER_LIMIT: usize = TEST_FILTER_LIMIT + 1024;
 
 pub(crate) fn public_filter(filter: &str) -> bool {
+    // A `/…/` matcher escapes the `#` of a raw identifier. No other
+    // backslash is public: it could be a Windows path's.
+    let filter = &filter.replace(r"\#", "#");
     if filter.is_empty() || filter.len() > PUBLIC_FILTER_LIMIT || !filter.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || b" :_-.+()[]&|!*/^$=~".contains(&byte)
+        byte.is_ascii_alphanumeric() || b" :_-.+()[]&|!*/^$=~#".contains(&byte)
     }) {
         return false;
     }
@@ -383,4 +388,27 @@ pub fn project_public_command(
     };
     let observation = CommandObservation::new(body).map_err(|error| error.into_input_error("public command observation"))?;
     Ok(super::CommandEvidence { observation, status, completion })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{public_filter, test_name};
+    use crate::plan_contract::selectors::{Selector, selector_filter};
+
+    #[test]
+    fn a_test_named_with_a_rust_keyword_may_be_recorded_and_selected() {
+        assert!(test_name("darkmatter::l1::rows::r#try"));
+        for selector in [Selector::exact("darkmatter::l1", "rows::r#try"), Selector::family("darkmatter::l1", "rows::r#try")] {
+            let filter = selector_filter(&[selector]);
+            assert!(public_filter(&filter), "{filter}");
+        }
+    }
+
+    #[test]
+    fn a_number_sign_elsewhere_or_a_path_is_still_refused() {
+        for name in ["alpha::l1::r#", "alpha::l1::a#b", "alpha::l1::##a", "alpha::C:\\Users"] {
+            assert!(!test_name(name), "{name}");
+        }
+        assert!(!public_filter(r"test(=C:\Users\someone)"));
+    }
 }

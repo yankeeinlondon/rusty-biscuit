@@ -30,9 +30,17 @@ Two runs in the middle band took 66 and 83 min, so give the band as the
 estimate and allow about 1.5 h before treating a run as stuck.
 
 A run that tests all of `claudine-cli`'s L1 suite is outside these bands. Its
-7,290 tests need about 2.3 hours on GitHub's 4-core Linux runner and 3.5 on
-Windows (projected from jobs cut off at 45 minutes, 2026-12), after a build of
-about an hour.
+7,290 tests should need about 1 hour on GitHub's 4-core Linux runner and 1.5 on
+Windows, after a build of about an hour. Both are projections, not completed
+runs: jobs cut off at 45 minutes (2026-12) projected 2.3 and 3.5 hours, and
+compiling schema defaults on demand then made a 180-test sample 2.4 times
+faster on 4 Linux cores (307 to 127 s). Replace them once a run finishes.
+
+Most of what is left is `claudine` launches: a typical slow test starts it two
+or three times, at 0.4 to 0.8 CPU seconds each on a fast Mac. Building
+`claudine`, `claudine-cli`, `darkmatter`, `biscuit-file`, and `sniff` with
+`opt-level = 1` is not worth it: the same sample took 115 s instead of 127, and
+the build 763 s instead of 267.
 
 Across all outcomes in that period, pull requests had a median of 34 min (p90
 83) and pushes to `main` 40 min (p90 78). Those pushes predate the scoped
