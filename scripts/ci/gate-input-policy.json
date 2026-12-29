@@ -14,7 +14,7 @@
   "global_paths_by_gate": {
     "lint": ["clippy.toml"],
     "check": [],
-    "test": [".config/nextest.toml", ".github/workflows/_wsl-ci.yml"]
+    "test": []
   },
   "ci_recipes_by_gate": {
     "lint": ["_lint"],

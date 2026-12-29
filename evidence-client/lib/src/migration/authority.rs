@@ -238,12 +238,7 @@ pub(crate) fn github_main(
     env: impl Fn(&str) -> Option<String>, home: Option<&Path>,
 ) -> Result<(GitHubMain, Option<AuthorityCache>), String> {
     let hosted = env("GITHUB_ACTIONS").as_deref() == Some("true");
-    let nonempty = |name| env(name).filter(|token| !token.is_empty());
-    let token = if hosted {
-        nonempty("GITHUB_TOKEN")
-    } else {
-        nonempty("GH_TOKEN").or_else(|| nonempty("GITHUB_TOKEN"))
-    };
+    let token = main_token(&env, hosted, crate::github::gh_token);
     let cache = if hosted { None } else { home.map(AuthorityCache::under) };
     match GitHubMain::new(token) {
         Ok(forge) => Ok((forge, cache)),
@@ -253,9 +248,38 @@ pub(crate) fn github_main(
     }
 }
 
+/// The credential main is read with. A host without a token in its environment
+/// uses its `gh` login: GitHub answers only 60 anonymous requests an hour.
+fn main_token(
+    env: impl Fn(&str) -> Option<String>, hosted: bool, host_login: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let nonempty = |name| env(name).filter(|token| !token.is_empty());
+    if hosted {
+        return nonempty("GITHUB_TOKEN");
+    }
+    nonempty("GH_TOKEN").or_else(|| nonempty("GITHUB_TOKEN")).or_else(host_login)
+}
+
 pub fn not_authoritative(reading: &AuthorityReading, operation: &str) -> EvidenceError {
     EvidenceError::Unavailable(format!(
         "{operation} refused: the evidence authority is {} ({}): {}",
         reading.authority.as_str(), reading.source_name(), reading.reason(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_token;
+
+    #[test]
+    fn main_is_read_with_the_hosts_login_only_where_no_token_is_set() {
+        let both = |name: &str| matches!(name, "GH_TOKEN" | "GITHUB_TOKEN").then(|| name.to_lowercase());
+        let none = |_: &str| None;
+        let login = || Some("gh-login".to_owned());
+        assert_eq!(main_token(both, false, || panic!("a token was set")).as_deref(), Some("gh_token"));
+        assert_eq!(main_token(none, false, login).as_deref(), Some("gh-login"));
+        assert_eq!(main_token(none, false, || None), None);
+        assert_eq!(main_token(both, true, || panic!("a workflow has no login")).as_deref(), Some("github_token"));
+        assert_eq!(main_token(none, true, || panic!("a workflow has no login")), None);
+    }
 }

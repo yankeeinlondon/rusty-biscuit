@@ -5614,6 +5614,9 @@ fn create_test_repo() -> (tempfile::TempDir, PathBuf) {
     let mut config = repo.config().unwrap();
     config.set_str("user.email", "test@test.com").unwrap();
     config.set_str("user.name", "Test").unwrap();
+    // Git for Windows turns it on system-wide; libgit2's checkout would then
+    // write line endings that `sniff`, run without that configuration, reports.
+    config.set_bool("core.autocrlf", false).unwrap();
 
     let sig = repo.signature().unwrap();
     let tree_id = repo.index().unwrap().write_tree().unwrap();

@@ -97,10 +97,9 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 - **Test worker budgets** follow the shared policy in the `rust-devops` skill
   ([ci-cd.md](../rust-devops/ci-cd.md)): on CI, all cores up to four. Per
   runner that means L1 uses 4 on Linux/Windows and 3 on macOS; L2 uses 2 on
-  `ubuntu-latest` and 1 on `macos-latest`. Resource groups in
-  `.config/nextest.toml` still cap Claudine L1 at four and Sniff Windows L1 at
-  one; never add a package-wide Claudine CLI L1 cap, which would serialize
-  thousands of tests on every runner.
+  `ubuntu-latest` and 1 on `macos-latest`. A resource group in
+  `.config/nextest.toml` still caps Sniff Windows L1 at one; never add a
+  package-wide Claudine cap, which slows thousands of tests on every runner.
 - **Caches do not warm across runs.** The 10 GB repository cache quota cannot
   hold per-package, per-environment caches, so only the build owner, `check`,
   and `lint` cache; test tiers consume a verified archive and restore nothing.

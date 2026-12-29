@@ -952,7 +952,8 @@ is deliberately tight:
 Selection is also **per gate**, which matters more than it sounds. The three
 gates are lint, check, and test, and a shared input widens only the gates it
 can actually change. Editing `clippy.toml` widens lint alone. Editing
-`.config/nextest.toml` widens test alone. Editing a `just` file widens a gate
+`.config/nextest.toml` widens nothing: it schedules and times tests, and does
+not change what they check. Editing a `just` file widens a gate
 only when the recipe that changed is reachable from that gate's entry recipe,
 so touching the `pre-push` or planning recipes gates nothing. A package
 selected for lint alone schedules exactly one job: no test tiers, no

@@ -139,10 +139,6 @@ filter = 'all()'
 setup = 'exec-preflight'
 
 [test-groups]
-# Claudine's L1 library tests repeatedly perform repository discovery, so CI
-# keeps their concurrency bounded on contended runners. Local runs use the
-# normal scheduler so developer machines are not capped at four tests.
-claudine-l1 = { max-threads = 4 }
 # Sniff exercises shared Windows host-network APIs from both direct tests and
 # spawned CLI processes. Windows may fail-fast a changing test process when
 # full network detections overlap, so CI runs them one process at a time. Local
@@ -456,10 +452,6 @@ junit = { path = "test-results.xml" }
 [[profile.ci.overrides]]
 filter = 'test(/level2_/)'
 retries = 0
-
-[[profile.ci.overrides]]
-filter = 'package(claudine) & !test(/(^|::)level2_/) & !test(/(^|::)level3_/) & !test(/(^|::)browser_/) & !test(/(^|::)real_/) & !test(/(^|::)slow_/)'
-test-group = 'claudine-l1'
 
 [[profile.ci.overrides]]
 platform = { host = "cfg(windows)" }

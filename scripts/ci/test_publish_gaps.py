@@ -421,6 +421,7 @@ class CommandFixture(unittest.TestCase):
         return subprocess.run(
             [
                 sys.executable,
+                "-B",  # `env` may drop PYTHONDONTWRITEBYTECODE, and a stray __pycache__ voids the run's stored pass
                 str(MODULE),
                 "--plan",
                 str(self.plan_path),

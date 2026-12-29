@@ -939,6 +939,8 @@ Two details make this example robust:
 - **The path is absolute.** `ctx.cwd` is the directory the command was
   launched from, so `file_exists` and `edit` name the same file wherever the
   prompt itself is stored.
+  Links and Windows short names (`RUNNER~1`) are resolved, so the path may be
+  spelled differently from the one you typed.
 - **`create_new: true` is the real guarantee.** `file_exists` only chooses the
   friendly branch; another process could create the file between the check
   and the edit. `create_new` makes the action fail, without opening an editor,

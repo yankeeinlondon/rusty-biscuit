@@ -213,6 +213,16 @@ fn a_run_with_no_capturable_cell_withholds_validation() {
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::CaptureUnavailable)));
 }
 
+#[test]
+fn a_run_whose_results_cannot_be_recorded_is_blocked_before_the_first_test() {
+    let mut fake = under("r2");
+    fake.tree_problem = Some("the disk is full");
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 1, "{:#?}", outcome.diagnostics);
+    assert!(fake.gate_calls().is_empty(), "no test ran");
+    assert!(matches!(blocked(&outcome), BlockReason::NotStored { problem } if problem.contains("no test was run") && problem.contains("the disk is full")), "{:#?}", outcome.diagnostics);
+}
+
 /// `r2` with a pin that advertises every generation this build does.
 fn activated() -> Fake {
     let mut fake = under("r2");

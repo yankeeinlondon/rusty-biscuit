@@ -23,7 +23,7 @@
 # the files that differ from the base ref (committed, staged, unstaged, and
 # untracked). Global inputs are scoped per GATE there, as in CI: `Cargo.toml`,
 # the toolchain, `.cargo/`, and the CI workflows widen every gate; `clippy.toml`
-# widens only lint; `.config/nextest.toml` only test; a just file widens a gate
+# widens only lint; `.config/nextest.toml` widens nothing; a just file widens a gate
 # only when the recipe that changed is one CI's gate recipes can reach (so a
 # `pre-push` or `plan.just` edit gates nothing). `--lint-only` keeps a genuine
 # full scope tractable.

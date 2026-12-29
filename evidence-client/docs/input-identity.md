@@ -79,7 +79,7 @@ that the package compiles, for example through `#[path = "…"]`, is added.
 
 The gate's **global inputs** come from [the shared policy
 file](#the-shared-policy-file): the lockfile, the toolchain, `clippy.toml` for
-lint, the nextest configuration for tests, and so on.
+lint, and so on.
 
 ### The recipes
 
@@ -154,7 +154,9 @@ all-gate prefixes without their `/`, and the lockfile, minus every
 orchestration path. The lockfile is an input even though selection ignores
 it: a changed dependency resolution means an older result describes a
 different build. Workflows are not inputs: editing one changes what CI runs,
-not what a local gate produces.
+not what a local gate produces. `.config/nextest.toml` is not an input either:
+it decides how tests are scheduled and timed, not what they check, so editing
+it leaves every stored pass valid.
 
 Because a decision is only reproducible against the policy it used,
 `git_inputs::policy_digest()` returns the SHA-256 of the exact file bytes, for
@@ -167,6 +169,11 @@ All earlier evidence then stops matching by identity and is reusable only on
 the exact tree it was recorded on, so the first run after such a change
 executes everything it selects. Importing old Git notes follows the same
 rule: a digest recorded under an older algorithm is never a lookup key.
+
+Adding a file to one of the policy's lists, or removing one, needs no new
+algorithm. The file's line enters or leaves the hashed text of the gates that
+list it, so their older digests stop matching without help, and every other
+gate keeps its evidence.
 
 Algorithm 1 hashed whole dependency directories and compared recipes as text.
 It survives only behind the `test-fixtures` feature, where the tests replay

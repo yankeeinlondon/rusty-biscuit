@@ -515,3 +515,34 @@ fn malformed_refined_inputs_are_refused_where_they_are() {
         }
     }
 }
+
+#[test]
+fn a_lint_cell_whose_clippy_is_satisfied_runs_only_companions_its_row_names() {
+    let trimmed = |companions: Value, evidence: bool| {
+        let mut plan = v11();
+        plan["schema_version"] = json!(15);
+        let cell = index_of(&plan, "cells", |cell| cell["gate"] == "lint" && cell["execution"] == "execute");
+        let (package, environment) =
+            (plan["cells"][cell]["package"].as_str().unwrap().to_owned(), plan["cells"][cell]["environment"].as_str().unwrap().to_owned());
+        row(&mut plan, &package, &environment, "lint")["coverage"]["companions"] = json!(["guard", "sweep"]);
+        let cell = plan["cells"][cell].as_object_mut().unwrap();
+        cell.insert("companions".into(), companions);
+        cell.insert("target_kinds".into(), json!([]));
+        cell.insert("companions_only".into(), json!(true));
+        if evidence {
+            cell.insert("clippy_evidence".into(), json!({"outcome": "pass"}));
+        }
+        plan
+    };
+    let guard = json!([{"name": "guard"}]);
+    read(&trimmed(guard.clone(), true)).expect("Clippy is proved, and one companion is left");
+    for (case, plan) in [
+        ("a companion the row does not name", trimmed(json!([{"name": "other"}]), true)),
+        ("no evidence for Clippy", trimmed(guard, false)),
+    ] {
+        match read(&plan) {
+            Err(EvidenceError::InvalidInput(message)) => assert!(message.contains("differs from the cell's reporting"), "{case}: {message}"),
+            other => panic!("{case}: expected a refusal, got {other:?}"),
+        }
+    }
+}
