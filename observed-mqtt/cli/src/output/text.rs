@@ -50,10 +50,9 @@ pub fn visible_lines(text: &str) -> String {
 /// Prepare text for lines of at most `columns`, so that what a person copies
 /// from the terminal is what was meant.
 ///
-/// The renderer hyphenates a word that is too long for a line, and cuts such a
-/// line of code without a mark. Here the word or line runs over the edge, where
-/// the terminal continues it on the next row without changing it. Commands stay
-/// in one piece as well. The marks are zero-width characters that the terminal
+/// The renderer cuts a line of code that is too long without a mark. Here the
+/// line runs over the edge, where the terminal continues it on the next row
+/// without changing it. Commands and words stay in one piece as well. The marks are zero-width characters that the terminal
 /// renderer removes, so this must not be used for any other output. [`visible`]
 /// spells them out where they are part of the data.
 pub fn keep_whole(node: &mut RenderNode, columns: u32) {
