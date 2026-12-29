@@ -306,6 +306,47 @@ fn every_capturing_job_writes_no_python_bytecode() {
     assert!(sites > 0, "no workflow job runs `capture begin`; the scan found nothing");
 }
 
+/// A native Windows `jq` ends every line with CRLF, and `read` keeps the CR, so
+/// `--rust` reaches the client as an argument it does not know. The recording
+/// steps are `continue-on-error`: the cell passes and its result is never stored.
+#[test]
+fn capture_facts_carry_no_carriage_returns() {
+    let source = workflow("_package-ci.yml");
+    let writes: Vec<&str> = source
+        .lines()
+        .filter(|line| line.contains(">\"$capture/facts\""))
+        .map(str::trim)
+        .collect();
+    assert_eq!(writes.len(), 3, "the check, test, and lint jobs each write one facts file");
+    for write in writes {
+        assert_eq!(write, "} | tr -d '\\r' >\"$capture/facts\"");
+    }
+}
+
+/// The guest clone belongs to `biscuit`, and the client refuses a repository
+/// another user owns, whatever `safe.directory` says. A capture step left as
+/// root records nothing while its cell passes.
+#[test]
+fn every_guest_capture_step_runs_as_the_clones_owner() {
+    let source = workflow("_wsl-ci.yml");
+    let mut client_steps = 0;
+    for job in jobs(&source) {
+        for step in steps(&job) {
+            let Some(client) = step.find("capture=/home/biscuit/capture") else {
+                continue;
+            };
+            client_steps += 1;
+            let drop = step.find("exec runuser -u biscuit --");
+            assert!(
+                drop.is_some_and(|drop| drop < client),
+                "`{}` must switch to `biscuit` before it uses the evidence client",
+                step_name(&step)
+            );
+        }
+    }
+    assert_eq!(client_steps, 3, "install, begin, and record");
+}
+
 /// Measuring compiler work changes no cell, artifact, or gate.
 ///
 /// The switch defaults off on every path, and its steps publish a measurement

@@ -131,7 +131,9 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   - Native `jq.exe -r` ends lines with CRLF, so a value read back keeps a
     `\r` and matches nothing (for example a PR base of `main\r`). Use
     `jq --binary`; `just ci-local` does when `OS=Windows_NT` (the pre-push
-    hook's `ci-push` reads JSON in Rust and runs no `jq`). Cygwin's `jq` writes LF and hides this.
+    hook's `ci-push` reads JSON in Rust and runs no `jq`). Cygwin's `jq` writes LF and hides this,
+    on `BUILD_WIN` too: put the released `jq-windows-amd64.exe` first on `PATH` to
+    reproduce a hosted failure.
   - `subprocess.run([bash, "-c", script])` lets MSYS/Cygwin bash re-split the
     script at nested quotes and run only the first fragment, exiting 0. Write
     the script to a file and run `bash <file>`.

@@ -303,6 +303,7 @@ jobs:
             --output target --output ci-artifacts --output node_modules \
             --staging "$capture/staging" | jq -r '.session')"
           # `cargo check` builds the `dev` profile; no planned argument selects another.
+          # The runner's native Windows `jq` ends lines with CRLF; every facts file strips it.
           observed="$(evidence-client capture observe --plan "$plan" --cell "$CELL" \
             --checkout "$GITHUB_WORKSPACE" --profile dev)"
           {
@@ -310,7 +311,7 @@ jobs:
             jq -r '"--rust", .rust, "--target", .target, "--profile", .profile, "--rustflags", .rustflags,
               "--cargo-config", (.cargo_config | tojson), "--linker", .linker,
               (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
-          } >"$capture/facts"
+          } | tr -d '\r' >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome.
       - name: Check compilation of declared targets
         id: check
@@ -1016,7 +1017,7 @@ jobs:
             jq -r 'if has("rust") then "--rust", .rust, "--target", .target, "--profile", .profile,
               "--rustflags", .rustflags, "--cargo-config", (.cargo_config | tojson), "--linker", .linker
               else empty end, (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
-          } >"$capture/facts"
+          } | tr -d '\r' >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome. The
       # recipe comes from the cell contract, so the gate-to-recipe mapping
       # lives in one place rather than in three near-identical jobs.
@@ -1697,7 +1698,7 @@ jobs:
             jq -r 'if has("rust") then "--rust", .rust, "--target", .target, "--profile", .profile,
               "--rustflags", .rustflags, "--cargo-config", (.cargo_config | tojson), "--linker", .linker
               else empty end, (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
-          } >"$capture/facts"
+          } | tr -d '\r' >"$capture/facts"
       # Gate commands. Their outcomes are both producer and cell outcomes.
       #
       # The COMMAND is timed, not the job: the job also carries checkout,
