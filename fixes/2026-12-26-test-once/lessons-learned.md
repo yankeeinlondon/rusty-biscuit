@@ -32,15 +32,16 @@ pull request.
 | #172 | 65 | 99 | 24 | passed |
 | #173 | 106 | 228 | 35 | passed |
 | #174 | 85 | 186 | 32 | passed |
+| #175 | 62 | 75 | 17 | passed |
 | `main` after #170 | 277 | 797 | 206 | canceled |
 | `main` after #173 | 370 | 1,132 | 106 | 9 jobs failed |
 
 Do not read this as a speed trend: the pull requests changed different packages. #171
 is the only one that ran before stored results counted fully.
 
-**Fewer tests is what helped most.** On #172, #173, and #174 the test jobs took 10,
-32, and 30 minutes of machine time in total, because our machines had already passed most
-of them.
+**Fewer tests is what helped most.** On #172, #173, #174, and #175 the test jobs took
+10, 32, 30, and 8 minutes of machine time in total, because our machines had already
+passed most of them.
 
 ## Where the time goes now
 
@@ -604,3 +605,46 @@ found, so older passes no longer match. It happens once per such change.
 | Record WSL2 results as the checkout's owner, strip carriage returns from the recorded facts, and check the Zed extension on a copy | 4 | done, in the next pull request |
 | Report each check that passed without storing a result | 4 | proposed |
 | Skip runs already read in full when recovering results (16 minutes on every merge) | 1 | proposed |
+
+# Pull request #175
+
+It fixed the three defects that lost `main`'s WSL2 passes and its Windows lint and
+compile passes ([#174, lesson 4](#4-main-passed-its-wsl2-suites-and-windows-lints-and-recorded-none-of-them)).
+
+## What happened
+
+| Time | Event |
+| --- | --- |
+| 12:40 PM | The pull request opens. The Mac had already passed its checks in 17 minutes, before the pull request existed. |
+| 1:00 PM | GitHub has chosen the work: nothing on macOS, 6 checks on Linux. |
+| 1:36 PM | The Linux build finishes after 35 minutes, and those checks start. |
+| 1:40 PM | `ci-gate` passes: 17 jobs, no failure, on the first run. |
+| 1:54 PM | All 6 Linux results are stored, and #175 is merged 18 seconds later, with no bypass. |
+
+## The lessons
+
+### 1. The checks took 4 minutes of a 62-minute run
+
+The six checks ran side by side and finished within 4 minutes. Most of the rest went to
+building the test programs (35 minutes), choosing the work (14), and admitting the
+request (6). Testing less cannot shorten this run further. The first items in
+[what to fix next](#what-to-fix-next-in-order) can.
+
+### 2. Proving the Mac's share before opening the pull request worked
+
+One push, one run, no restart. The hook had nothing left to run, so its connection to
+GitHub did not time out as it did in #174.
+
+### 3. A check that passed on our Linux machine still could not be stored
+
+`test-toolkit`'s Linux suite passed on our machine, but one of the smaller checks that
+go with it reported success and "recorded no outcome". The result was refused and GitHub
+ran the suite again. It cost 2 minutes here, but is the same pattern as before: a pass
+that does not count.
+
+## Follow-ups
+
+| Action | Lesson | State |
+| --- | --- | --- |
+| Find why `test-audit-typecheck` records no outcome in `just cross-check` | 3 | proposed |
+| Confirm that `main`'s run stores its WSL2 suites and its Windows lint and compile checks | – | waiting for that run |
