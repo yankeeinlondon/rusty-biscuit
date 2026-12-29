@@ -662,7 +662,8 @@ fn read_gap(value: &Json, pointer: &str, problems: &mut Vec<Problem>) -> Option<
 ///
 /// A field the cell carries must equal the requirement's; an executing cell
 /// also carries every execution input the requirement names. A reused or
-/// omitted cell may have shed them.
+/// omitted cell may have shed them. A lint cell with `clippy_evidence` runs
+/// only companions the requirement names, without its target kinds.
 fn check_dispatch(
     root: &Object,
     cells: &[PlannedCell],
@@ -687,16 +688,22 @@ fn check_dispatch(
         let mut differs = |name: &str| {
             problem(problems, &child_pointer(&at, name), "differs from the cell's reporting requirement");
         };
-        if planned.target_kinds != coverage.target_kinds {
-            differs("target_kinds");
-        }
         let mut companions: Vec<&str> = planned.companions.iter().map(|companion| companion.name.as_str()).collect();
         companions.sort_unstable();
-        if companions != coverage.companions.iter().map(String::as_str).collect::<Vec<_>>() {
-            differs("companions");
-        }
-        if raw.get("companions_only").and_then(Json::as_bool).unwrap_or(false) != coverage.companions_only {
-            differs("companions_only");
+        if raw.contains("clippy_evidence") {
+            if !companions.iter().all(|name| coverage.companions.iter().any(|required| required == name)) {
+                differs("companions");
+            }
+        } else {
+            if planned.target_kinds != coverage.target_kinds {
+                differs("target_kinds");
+            }
+            if companions != coverage.companions.iter().map(String::as_str).collect::<Vec<_>>() {
+                differs("companions");
+            }
+            if raw.get("companions_only").and_then(Json::as_bool).unwrap_or(false) != coverage.companions_only {
+                differs("companions_only");
+            }
         }
         let gap = raw.get("gap").map(|gap| identity(&canonical(gap)));
         if gap.as_deref() != coverage.gap.as_ref().map(|gap| gap.identity.as_str()) {
