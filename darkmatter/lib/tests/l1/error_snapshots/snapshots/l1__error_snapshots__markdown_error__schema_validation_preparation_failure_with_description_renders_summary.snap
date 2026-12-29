@@ -1,5 +1,5 @@
 ---
-source: darkmatter/lib/tests/error_snapshots/markdown_error.rs
+source: darkmatter/lib/tests/l1/error_snapshots/markdown_error.rs
 expression: out
 ---
 ⤫ MarkdownError: schema validation failed
@@ -8,5 +8,5 @@ expression: out
 ┃ Planner prompt
 ┃ schema could not be prepared: could not resolve ./missing.yaml
 ┃ 
-┃ Check that the document's $schema (or the baseline schema) is well-
-┃ formed and resolvable.
+┃ Check that the document's $schema (or the baseline schema) is well-formed
+┃ and resolvable.

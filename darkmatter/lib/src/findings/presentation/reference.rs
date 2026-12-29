@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 use biscuit_terminal::render_tree::render_terminal_output;
 use renderable::output::OutputOptions;
-use renderable::output::link_metadata::{LinkMetadata, QueryParams};
 use renderable::tree::{Document, RenderNode, RenderStrictness, TreeRenderable};
 
 use biscuit_terminal::components::renderable::TerminalRenderable as _;
@@ -20,7 +19,7 @@ use renderable::Width;
 use super::super::Diagnostic;
 use super::super::report::indent_lines;
 use super::entry::DiagnosticEntry;
-use super::{INDENT, LinkStyle, PathDisplay, dim, file_name, indented, markup, noun, rows_table};
+use super::{INDENT, LinkStyle, PathDisplay, dim, file_name, highlighted_page, indented, markup, noun, rows_table};
 use crate::markdown::compose::report_diagnostics;
 use crate::markdown::compose::ComposeSource;
 use crate::markdown::reference::types::{ReferenceOrigin, ReferenceSyntax, ReferenceTrailStep};
@@ -142,6 +141,12 @@ impl ReferencePresentation {
         self.document(LinkStyle::Portable)
     }
 
+    /// The `html` output: the [`as_prose`](Self::as_prose) page with its source
+    /// excerpts highlighted.
+    pub fn render_html(&self, options: &OutputOptions) -> Option<String> {
+        highlighted_page(&self.as_prose(), options)
+    }
+
     /// The `terminal` and `plain` output for `options`, or `None` when the
     /// tree cannot be folded: the title, each document's heading with its
     /// issues as log entries, the listing, and the summary.
@@ -177,7 +182,7 @@ impl ReferencePresentation {
                     indent_lines(&text, INDENT as usize)
                 })
                 .collect();
-            sections.push(format!("{heading}\n{}", entries.join("\n\n")));
+            sections.push(format!("{heading}\n\n{}", entries.join("\n\n")));
         }
         if self.listing {
             for section in self.listing_sections(LinkStyle::Terminal) {
@@ -291,9 +296,12 @@ impl ReferencePresentation {
         };
         let mut children = vec![RenderNode::strong(vec![name])];
         if !group.trail.is_empty() {
-            let steps: Vec<String> = group.trail.iter().map(trail_step_text).collect();
             children.push(RenderNode::text(" "));
-            children.extend(dim(&format!("(transcluded at {})", steps.join(" → "))));
+            for (index, step) in group.trail.iter().enumerate() {
+                children.extend(dim(if index == 0 { "(transcluded at " } else { " → " }));
+                children.push(self.trail_step_node(step, links));
+            }
+            children.extend(dim(")"));
         }
         RenderNode::paragraph(children)
     }
@@ -335,40 +343,26 @@ impl ReferencePresentation {
         rows
     }
 
-    /// The source document's position as one link. A document with no file
-    /// names itself instead, and a position the provenance could not prove is
-    /// left out rather than guessed.
+    fn trail_step_node(&self, step: &ReferenceTrailStep, links: LinkStyle) -> RenderNode {
+        match &step.file {
+            ComposeSource::File(path) => self.paths.path_link(path, links, dim(&file_name(path))),
+            other => RenderNode::span(Vec::new(), dim(&other.display())),
+        }
+    }
+
+    /// The source document as one link that names the file and never a
+    /// position in it. A document with no file names itself instead.
     fn location_node(&self, origin: &ReferenceOrigin, links: LinkStyle) -> RenderNode {
         let ComposeSource::File(path) = &origin.source else {
             return RenderNode::text(origin.source.display());
         };
-        let mut query = QueryParams::new();
-        let mut label = vec![RenderNode::text(file_name(path))];
-        if let Some(authored) = &origin.authored {
-            label.extend(dim(&format!(":{}:{}", authored.line, authored.column)));
-            query.insert("line", authored.line as u64);
-            query.insert("column", authored.column as u64);
+        let label = vec![RenderNode::text(file_name(path))];
+        match (links, &origin.section) {
+            (LinkStyle::Portable, Some(section)) => {
+                RenderNode::link(format!("{}#{section}", self.paths.portable_destination(path)), None, label)
+            }
+            _ => self.paths.path_link(path, links, label),
         }
-        let mut link = match links {
-            LinkStyle::Portable => {
-                let mut destination = self.paths.portable_destination(path);
-                if let Some(section) = &origin.section {
-                    destination.push('#');
-                    destination.push_str(section);
-                }
-                RenderNode::link(destination, None, label)
-            }
-            // `heading` travels as a parameter, not a fragment, so a link
-            // printed beside its text (`-v`) stays the bare file URI.
-            LinkStyle::Terminal => {
-                if let Some(section) = &origin.section {
-                    query.insert("heading", section.as_str());
-                }
-                RenderNode::link(self.paths.file_uri(path), None, label)
-            }
-        };
-        link.attrs.set_link_metadata(LinkMetadata { query });
-        link
     }
 
     fn listing_sections(&self, links: LinkStyle) -> Vec<Vec<RenderNode>> {
@@ -505,15 +499,4 @@ fn construct_node(syntax: ReferenceSyntax) -> RenderNode {
         },
     };
     RenderNode::emphasis(children)
-}
-
-fn trail_step_text(step: &ReferenceTrailStep) -> String {
-    let name = match &step.file {
-        ComposeSource::File(path) => file_name(path),
-        other => other.display().into_owned(),
-    };
-    match step.line {
-        Some(line) => format!("{name}:{line}"),
-        None => name,
-    }
 }

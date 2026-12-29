@@ -24,6 +24,7 @@
 
 mod ast;
 pub(crate) mod code_block;
+pub(crate) mod code_excerpt;
 pub mod command;
 pub mod html;
 mod string;

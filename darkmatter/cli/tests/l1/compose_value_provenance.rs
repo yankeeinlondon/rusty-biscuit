@@ -88,7 +88,7 @@ fn authored_malformed_template_still_names_the_document() {
         .assert()
         .failure()
         .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(expression/malformed\)$").unwrap())
-        .stderr(predicate::str::contains("authored.md:2:"))
+        .stderr(predicate::str::contains("┃ authored.md\n┃\n┃   ---\n┃ ▶ note: "))
         .stderr(predicate::str::contains("authored.md"))
         .stderr(predicate::str::contains("command-line override").not());
 }
@@ -115,7 +115,7 @@ fn missing_link_inside_inserted_text_warns() {
         .success()
         .stderr(predicate::str::is_match(r"(?m)^■ Warning: [^\n]+ \(link/missing-file\)$").unwrap())
         .stderr(predicate::str::contains("hyperlink destination `./nope.md`"))
-        .stderr(predicate::str::contains("┃ data-link.md:4:5"))
+        .stderr(predicate::str::contains("┃ data-link.md\n"))
         // Inserted text is not the document's: no authored line is shown.
         .stderr(predicate::str::contains(" │ ").not());
 
@@ -350,6 +350,6 @@ fn malformed_literal_token_fails_with_its_location() {
     assert!(stderr.contains("(expression/malformed)"), "stderr: {stderr}");
     assert!(stderr.contains("literal token in the frontmatter is malformed"), "stderr: {stderr}");
     assert!(stderr.contains("its version `v2` is not one this build reads"), "stderr: {stderr}");
-    assert!(stderr.contains("┃ bad.md:3:8"), "stderr: {stderr}");
+    assert_eq!(common::shown_sites(&stderr, "bad.md", &std::fs::read_to_string(&md_path).unwrap()), [(3, 8)], "stderr: {stderr}");
     assert!(!stderr.contains("parse error"), "stderr: {stderr}");
 }

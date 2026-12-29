@@ -31,7 +31,7 @@ fn an_undeclared_member_composes_with_a_located_warning() {
     assert_eq!(stdout.trim_end(), "x", "the missing member renders empty; stderr: {stderr}");
     assert_eq!(stderr.matches(&format!("■ Warning: Undefined Member: nmae of server ({CODE})")).count(), 1, "one warning entry: {stderr}");
     assert!(stderr.contains("A substitution reads `nmae` of `server`, but `server` is declared as `{name: string,port: number} | null`, which has no such member."), "{stderr}");
-    assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
+    assert_eq!(common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", DOCUMENT), [(6, 13)], "the selector's position: {stderr}");
 }
 
 /// The warning's entry on a pinned-width plain stderr: its header, message,
@@ -56,7 +56,7 @@ fn the_warning_is_one_plain_entry_on_stderr() {
     let rows: Vec<&str> = stderr.lines().collect();
     assert_eq!(rows.first().copied(), Some(format!("■ Warning: Undefined Member: nmae of server ({CODE})").as_str()), "{stderr}");
     assert!(rows.contains(&"┃ A substitution reads `nmae` of `server`, but `server` is declared as `{name: string,port: number} | null`, which has"), "{stderr}");
-    assert!(rows.contains(&"┃ doc.md:6:13"), "{stderr}");
+    assert!(rows.contains(&"┃ doc.md"), "{stderr}");
 }
 
 fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
@@ -72,7 +72,7 @@ fn assert_denied_without_a_document(fixture_name: &str, selector: &str) {
     assert_eq!(stderr.matches(&format!("■ Warning: Undefined Member: nmae of server ({CODE})")).count(), 1, "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
     assert!(stderr.contains("Undefined Member: nmae of server"), "the message is unchanged: {stderr}");
-    assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
+    assert_eq!(common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", DOCUMENT), [(6, 13)], "the selector's position: {stderr}");
 }
 
 #[test]

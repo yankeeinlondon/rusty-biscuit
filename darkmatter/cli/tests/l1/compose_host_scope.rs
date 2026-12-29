@@ -236,8 +236,8 @@ fn a_registration_notice_keeps_both_catalog_declarations_in_data_and_plain_outpu
         let output = fixture.command().args(["compose", "plain.md", "--output", "markdown"]).output().unwrap();
         assert!(output.status.success());
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains(&format!("functions.yaml:{}:{}", later.0, later.1)), "{stderr}");
-        assert!(stderr.contains(&format!("functions.yaml:{}:{}", earlier.0, earlier.1)), "{stderr}");
+        // One entry names the file twice: as its location and as the earlier declaration.
+        assert_eq!(stderr.matches("functions.yaml").count(), 2, "{stderr}");
     }
 }
 

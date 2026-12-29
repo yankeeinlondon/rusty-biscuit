@@ -64,9 +64,9 @@ fn render_human_link_title_warnings_keep_both_locations() {
     assert!(!stderr.contains('\x1b'), "{stderr:?}");
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({LEGACY})"))).count(), 1, "{stderr}");
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({MALFORMED})"))).count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:5:1\n┃ ▶ [Docs]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md\n┃\n┃ ▶ [Docs]").count(), 1, "{stderr}");
     assert_eq!(
-        stderr.matches("┃ doc.md:7:6\n┃   [Docs](https://example.com/a \"class='x'\")\n┃\n┃ ▶ Then [Bad]").count(),
+        stderr.matches("┃ doc.md\n┃\n┃   [Docs](https://example.com/a \"class='x'\")\n┃\n┃ ▶ Then [Bad]").count(),
         1,
         "{stderr}"
     );
@@ -83,8 +83,9 @@ fn human_link_title_warnings(command: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("[Docs]") && stdout.contains("[Bad]"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("┃ doc.md:5:1\n").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:7:6\n").count(), 1, "{stderr}");
+    let mut sites = common::shown_sites(&stderr, "doc.md", BOTH_TITLES);
+    sites.sort_unstable();
+    assert_eq!(sites, [(5, 1), (7, 6)], "{stderr}");
     assert_eq!(stderr.matches("removed `key=value` form").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("is not a JSON5 object").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
@@ -138,9 +139,9 @@ fn render_denied_link_title_warning(code: &str) {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({code})"))).count(), 1, "{raw}");
     assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
-    for location in ["doc.md:5:1", "doc.md:7:6"] {
-        assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
-    }
+    let mut sites = common::shown_sites(&raw, "doc.md", BOTH_TITLES);
+    sites.sort_unstable();
+    assert_eq!(sites, [(5, 1), (7, 6)], "{stderr}");
     // Each entry's title names its link's destination.
     for destination in ["https://example.com/a", "https://example.com/b"] {
         assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.contains(destination)).count(), 1, "{raw}");
@@ -165,9 +166,9 @@ fn denied_link_title_warning(command: &str, code: &str) {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({code})"))).count(), 1, "{raw}");
     assert_eq!(raw.matches("■ ").count(), 2, "{raw}");
-    for location in ["doc.md:5:1", "doc.md:7:6"] {
-        assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
-    }
+    let mut sites = common::shown_sites(&raw, "doc.md", BOTH_TITLES);
+    sites.sort_unstable();
+    assert_eq!(sites, [(5, 1), (7, 6)], "{stderr}");
     // Each entry's title names its link's destination.
     for destination in ["https://example.com/a", "https://example.com/b"] {
         assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.contains(destination)).count(), 1, "{raw}");

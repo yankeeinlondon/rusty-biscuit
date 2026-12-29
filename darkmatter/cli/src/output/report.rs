@@ -649,7 +649,7 @@ mod tests {
         let plain = super::super::document_entries_text(&records, Some(std::path::Path::new("/work")), &environment.stderr_entry_terminal(true));
         assert!(!plain.contains('\x1b'), "{plain:?}");
         assert!(plain.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)"), "{plain}");
-        assert!(plain.contains("doc.md:1"), "{plain}");
+        assert!(plain.contains("┃ doc.md"), "{plain}");
     }
 
     #[test]

@@ -12,7 +12,7 @@ const DOCUMENT: &str = "---\n$schema:\n  name: string\n  setup: \"removed(use a 
 /// The advice's placed site in [`ADVICE`]: its link, then the marked key
 /// between the frontmatter lines around it.
 const ADVICE_SITE: &str =
-    "┃ doc.md:6:1\n┃     \"<string>\": unknown\n┃     $advise-unknown-keys: [agent]\n┃ ▶ promt: x\n┃   agent: y\n┃   colour: blue\n";
+    "┃ doc.md\n┃\n┃     \"<string>\": unknown\n┃     $advise-unknown-keys: [agent]\n┃ ▶ promt: x\n┃   ^^^^^^^^\n┃   agent: y\n┃   colour: blue\n";
 const ADVICE: &str = "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: y\ncolour: blue\n---\nBody\n";
 
 #[test]
@@ -120,9 +120,9 @@ fn compose_reports_a_removed_key_from_its_shipped_template_in_plain_and_json() {
     assert_eq!(stderr.matches("■ Error: Removed Parameter: /setup (parameters/removed)\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches(&format!("┃ {REMEDY}\n")).count(), 1, "{stderr}");
     assert_eq!(stderr.matches(&format!("┃ The schema says to use instead: {REPLACEMENT}\n")).count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:7:1\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md\n").count(), stderr.matches("■ ").count(), "{stderr}");
     assert_eq!(stderr.matches("┃ ▶ setup: true\n").count(), 1, "{stderr}");
-    let (location, line) = (stderr.find("┃ doc.md:7:1\n").unwrap(), stderr.find("┃ ▶ setup: true\n").unwrap());
+    let (location, line) = (stderr.find("┃ doc.md\n").unwrap(), stderr.find("┃ ▶ setup: true\n").unwrap());
     assert!(stderr.find(REMEDY).unwrap() < location && location < line, "{stderr}");
     assert!(!stderr.contains('│'), "no line-number gutter: {stderr}");
     assert!(!stderr.contains("could not be prepared") && !stderr.contains("::code"), "{stderr}");
@@ -168,7 +168,7 @@ fn compose_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Body");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:6:1\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ Did you mean:\n┃\n┃ - `prompt`\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
     assert_eq!(stderr.replace("\r\n", "\n").matches(ADVICE_SITE).count(), 1, "{stderr}");
@@ -187,7 +187,7 @@ fn denied_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("(parameters/unknown)").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("doc.md:6:1").count(), 1, "{stderr}");
+    assert_eq!(common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", ADVICE), [(6, 1)], "{stderr}");
     assert_eq!(stderr.matches("Did you mean:- `prompt`").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
     let framed = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
@@ -225,8 +225,8 @@ fn nested_unknown_and_removed_keys_mark_their_own_lines() {
 
     let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:8:3\n┃       $constraints: { closed: true }\n┃   meta:\n┃ ▶   nmae: x\n┃     old: 1\n┃   tail: y\n").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:9:3\n┃   meta:\n┃     nmae: x\n┃ ▶   old: 1\n┃   tail: y\n┃   ---\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md\n┃\n┃       $constraints: { closed: true }\n┃   meta:\n┃ ▶   nmae: x\n┃     ^^^^^^^\n┃     old: 1\n┃   tail: y\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md\n┃\n┃   meta:\n┃     nmae: x\n┃ ▶   old: 1\n┃     ^^^^^^\n┃   tail: y\n┃   ---\n").count(), 1, "{stderr}");
     // Each record names the key itself with the schema's advice, never `meta`.
     for kept in [
         "■ Error: Removed Parameter: /meta/old (parameters/removed)\n", "┃ `/meta/old` has been removed from this schema.",

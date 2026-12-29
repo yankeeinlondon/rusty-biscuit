@@ -39,6 +39,39 @@ pub fn unwrapped(stderr: &str) -> String {
         .collect()
 }
 
+/// The 1-based `(line, column)` each entry's excerpt marks in `file`, read
+/// back out of `source`, the text that file holds.
+///
+/// An entry names only its file, so this is how a test proves the entry
+/// points at the right place: the marked row must be a line of `source` (or
+/// the start of one, when the terminal wrapped it) and the column is where the
+/// `^` run under it begins.
+pub fn shown_sites(stderr: &str, file: &str, source: &str) -> Vec<(usize, usize)> {
+    let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(stderr).replace("\r\n", "\n");
+    let rows: Vec<&str> = plain.lines().map(|row| row.trim_start().strip_prefix('┃').unwrap_or("■")).collect();
+    let names_file = |row: &str| row.trim().strip_suffix(file).is_some_and(|before| before.is_empty() || before.ends_with('/'));
+    let mut sites = Vec::new();
+    for (at, _) in rows.iter().enumerate().filter(|(_, row)| names_file(row)) {
+        match rows.get(at + 1).copied() {
+            None | Some("■") => continue,
+            after => assert_eq!(after, Some(""), "a blank bar follows the file:\n{plain}"),
+        }
+        let entry: Vec<&str> = rows[at + 2..].iter().take_while(|row| **row != "■").copied().collect();
+        let marks = |at: usize| entry[at].starts_with(" ▶ ");
+        let caret_under = |at: usize| entry.get(at + 1).is_some_and(|row| row.contains('^') && row.trim().trim_matches('^').is_empty());
+        let Some(marked) = (0..entry.len()).find(|&at| marks(at) && caret_under(at)).or((0..entry.len()).find(|&at| marks(at))) else {
+            continue;
+        };
+        let text = entry[marked][" ▶ ".len()..].trim_end();
+        let lines: Vec<usize> =
+            source.lines().enumerate().filter(|(_, line)| line.trim_end().starts_with(text)).map(|(index, _)| index + 1).collect();
+        assert_eq!(lines.len(), 1, "the marked row {text:?} is one line of {file}:\n{plain}");
+        let caret = entry.get(marked + 1).and_then(|row| row.chars().position(|ch| ch == '^'));
+        sites.push((lines[0], caret.unwrap_or_else(|| panic!("no caret under {text:?}:\n{plain}")) - 2));
+    }
+    sites
+}
+
 /// The per-file records of one `md schema validate --output json` report.
 pub fn schema_validate_records(stdout: &[u8]) -> Vec<serde_json::Value> {
     let text = String::from_utf8_lossy(stdout);

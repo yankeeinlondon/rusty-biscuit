@@ -22,12 +22,15 @@ use biscuit_terminal::components::prose::InlineProse;
 use biscuit_terminal::components::table::{Table, TableColumn};
 use biscuit_terminal::utils::layout::{Layout, WordWrap};
 use renderable::layout::{Edges, Length, TargetValue, Width as LayoutWidth};
-use renderable::tree::{RenderNode, SequenceJoin, TreeRenderable};
+use renderable::output::OutputOptions;
+use renderable::tree::render::{BrowserRenderOptions, render_browser_document_html};
+use renderable::tree::{Document, RenderNode, SequenceJoin, TreeRenderable};
 
 use super::Severity;
 
+use entry::entry_code_renderer;
 pub use entry::DiagnosticEntry;
-pub(crate) use entry::PlacedExcerpt;
+pub(crate) use entry::{PlacedExcerpt, entry_frame, entry_layout, plain_terminal, render_frame, visible_char};
 pub use generic::FindingPresentation;
 pub use reference::{ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
 
@@ -35,12 +38,24 @@ pub use reference::{ReferencePresentation, ReferenceRecords, ReferenceReportVisi
 /// terminal.
 const INDENT: u32 = 2;
 
+/// `document` as an HTML page whose code blocks are highlighted, as a leaf
+/// entry's own page shows them. `None` leaves the page to the default fold,
+/// which reports why it failed.
+fn highlighted_page(document: &Document, options: &OutputOptions) -> Option<String> {
+    let options = BrowserRenderOptions {
+        width: options.width,
+        code_renderer: Some(entry_code_renderer()),
+        ..BrowserRenderOptions::default()
+    };
+    render_browser_document_html(document, &options).ok().map(|page| page.output)
+}
+
 /// Which outputs a built document serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinkStyle {
     /// Markdown, MarkdownPlus, and HTML: absolute paths, section fragments.
     Portable,
-    /// `terminal` and `plain`: bare `file://` URIs, section as a parameter.
+    /// `terminal` and `plain`: bare `file://` URIs.
     Terminal,
 }
 

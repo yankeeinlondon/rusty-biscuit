@@ -10,7 +10,7 @@ use renderable::tree::{Document, RenderNode, TreeRenderable};
 
 use super::super::report::{FindingReport, HumanLayout, finding_details, not_checked_text};
 use super::super::{Diagnostic, Severity};
-use super::{LinkStyle, dim, glyph_markup, indented, markup};
+use super::{DiagnosticEntry, LinkStyle, dim, glyph_markup, highlighted_page, indented, markup};
 
 /// How far a finding's row sits under its subject heading.
 const ROW_INDENT: u32 = 2;
@@ -114,6 +114,7 @@ impl FindingPresentation<'_> {
         for detail in finding_details(self.launch_dir.as_deref(), diagnostic) {
             blocks.push(detail_block(vec![RenderNode::text(detail)], links));
         }
+        blocks.extend(DiagnosticEntry::new(diagnostic, self.launch_dir.as_deref()).portable_excerpt());
         if let Some(hint) = &diagnostic.hint {
             let mut children = dim("hint:");
             children.push(RenderNode::text(format!(" {hint}")));
@@ -137,6 +138,10 @@ impl CommandOutput for FindingPresentation<'_> {
 
     fn render_terminal(&self, options: &OutputOptions) -> Option<String> {
         FindingPresentation::render_terminal(self, options)
+    }
+
+    fn render_html(&self, options: &OutputOptions) -> Option<String> {
+        highlighted_page(&self.as_prose(), options)
     }
 }
 

@@ -43,7 +43,7 @@ fn an_unbindable_call_fails_compose_with_the_type_error() {
         "(expression/arguments/invalid-type)",
         "Wrong Argument Type: number",
         "argument 1 (`x`) expects numberlike but is text; the value does not convert",
-        "┃ doc.md:4:",
+        "┃ doc.md\n",
         "┃ ▶ {{ number(\"pear\") }}",
     ] {
         assert!(stderr.contains(part), "{part:?} missing from:\n{stderr}");
@@ -73,7 +73,7 @@ fn a_proven_bad_call_in_a_dead_branch_rejects_before_any_evaluation() {
     let stderr = biscuit_test_harness::strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document on stdout: {}", String::from_utf8_lossy(&output.stdout));
-    for part in ["Wrong Argument Type: min", "argument 1 (`a`) expects number but is boolean", "true ? 'ok' : min(flag, 5)", "┃ doc.md:7:"] {
+    for part in ["Wrong Argument Type: min", "argument 1 (`a`) expects number but is boolean", "true ? 'ok' : min(flag, 5)", "┃ doc.md\n"] {
         assert!(stderr.contains(part), "{part:?} missing from:\n{stderr}");
     }
     assert!(!sentinel.exists(), "the frontmatter command ran before the rejection");

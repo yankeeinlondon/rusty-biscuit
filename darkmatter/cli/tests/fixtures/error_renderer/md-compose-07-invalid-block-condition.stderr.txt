@@ -1,4 +1,5 @@
 ■ Error: Malformed Expression (expression/malformed)
+┃
 ┃ The expression `name == ` is not valid expression syntax, so it cannot be
 ┃ evaluated.
 ┃
@@ -8,7 +9,8 @@
 ┃ an operator needs a value after it, and every opening bracket needs its
 ┃ closing one.
 ┃
-┃ doc.md:5:1
+┃ doc.md
+┃
 ┃ ▶ ::block when="name == "
 ┃   ^
 ┃   Hello there.

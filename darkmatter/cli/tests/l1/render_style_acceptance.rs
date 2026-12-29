@@ -190,16 +190,16 @@ fn a_style_finding_shows_the_authored_key_of_its_own_layer() {
     let document = run(&fixture, &["render", "doc.md", "--output", "plain"]);
     let shown = rows(&document);
     assert_eq!(document.status.code(), Some(1), "{shown:#?}");
-    let invalid = ["┃ doc.md:5:5", "┃   style:", "┃     page:", "┃ ▶     margin-left: banana", "┃       bogus-key: 1", "┃   author: me"];
+    let invalid = ["┃ doc.md", "┃", "┃   style:", "┃     page:", "┃ ▶     margin-left: banana", "┃       ^^^^^^^^^^^^^^^^^^^", "┃       bogus-key: 1", "┃   author: me"];
     assert_eq!(blocks(&shown, &invalid), 1, "{shown:#?}");
-    let unknown = ["┃ doc.md:6:5", "┃     page:", "┃       margin-left: banana", "┃ ▶     bogus-key: 1", "┃   author: me", "┃   ---"];
+    let unknown = ["┃ doc.md", "┃", "┃     page:", "┃       margin-left: banana", "┃ ▶     bogus-key: 1", "┃       ^^^^^^^^^^^^", "┃   author: me", "┃   ---"];
     assert!(blocks(&shown, &unknown) >= 1, "{shown:#?}");
     assert!(!shown.iter().any(|row| row.contains("# Body")), "the body is no context of a frontmatter key: {shown:#?}");
 
     let file = run(&fixture, &["render", "plain.md", "--style", "theme.yaml", "--output", "plain"]);
     let shown = rows(&file);
     assert_eq!(file.status.code(), Some(1), "{shown:#?}");
-    let invalid = ["┃ theme.yaml:2:16", "┃   page:", "┃ ▶   margin-left: banana", "┃                  ^", "┃     other: 2"];
+    let invalid = ["┃ theme.yaml", "┃", "┃   page:", "┃ ▶   margin-left: banana", "┃                  ^", "┃     other: 2"];
     assert_eq!(blocks(&shown, &invalid), 1, "{shown:#?}");
 
     let setter = run(&fixture, &["render", "plain.md", "style.page.margin-left=banana", "--output", "plain"]);

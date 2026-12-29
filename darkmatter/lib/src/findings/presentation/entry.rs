@@ -1,38 +1,49 @@
-//! One terminal log entry per finding: a [`StatusBlock`] with the rectangle
-//! marker, whose title is the record's severity and code and whose body is
-//! the record's message, evidence, location with its authored line, related
+//! One log entry per finding: a [`StatusBlock`] with the rectangle marker,
+//! whose header is the record's severity and code and whose body is the
+//! record's message, evidence, location with its authored source, related
 //! locations, and hint.
 //!
 //! Every reported document finding in a terminal report is drawn here, so a
 //! record reads the same whichever command printed it. Authored text enters
 //! the body as literal text nodes: it cannot style the entry, make a link,
-//! or reach the terminal as a control sequence. Only the location the
-//! application proved becomes a link. See
+//! or reach the terminal as a control sequence. Only the record's own message
+//! may hold code spans and web links. A location names its file and never a
+//! line or column; the excerpt below it shows where to look. See
 //! `darkmatter/docs/errors/README.md` for the layout.
 
 use std::any::Any;
+use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
-use biscuit_terminal::components::prose::InlineProse;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::block_constraint::visible_width;
-use biscuit_terminal::utils::layout::{Edges, Layout};
-use renderable::output::link_metadata::{LinkMetadata, QueryParams};
-use renderable::tree::RenderNode;
+use biscuit_terminal::utils::layout::{Edges, Layout, WordWrap};
+use biscuit_terminal::utils::word_wrap::word_wrap;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use renderable::browser::BrowserRenderable;
+use renderable::browser::fragment::{BrowserFragment, Ready};
+use renderable::layout::{Length, TargetValue};
+use renderable::tree::render::CodeRenderer;
+use renderable::tree::{MarkdownRenderOptions, RenderNode, TreeRenderable, render_markdown_node};
+use renderable::{OutputOptions, TerminalProfile, Width};
 
 use super::super::report::{launch_relative, reference_evidence};
 use super::super::{Diagnostic, DiagnosticSource, Severity};
-use crate::user_events::source::{CapturedSite, excerpt};
+use crate::markdown::highlighting::{CodeBlockMode, ThemePair, themes::inline_code_colors};
+use crate::markdown::language_grammar::LanguageGrammar;
+use crate::markdown::output::code_excerpt::{CodeExcerptHint, CodeExcerptLineHint, EXCERPT_MAX_WIDTH};
+use crate::markdown::render_tree::code_renderer::{CODE_HINTS, EXCERPT_HINT};
+use crate::user_events::source::{CapturedSite, EventAnchor, excerpt};
 
-/// The cells a tab advances to, measured from the start of the shown line.
-const TAB_STOP: usize = 4;
-/// The cells the body bar and its gap take from the entry's width.
-const BAR_CELLS: u32 = 2;
-/// The fewest cells a clipped excerpt keeps for its text.
-const MIN_EXCERPT_CELLS: usize = 8;
+/// The cells a tab takes in prose.
+const TAB_CELLS: usize = 4;
+
+/// The header's marker and the space after it.
+const MARKER_CELLS: u32 = 2;
 
 /// A finding as one terminal log entry.
 ///
@@ -43,64 +54,63 @@ const MIN_EXCERPT_CELLS: usize = 8;
 #[derive(Debug, Clone)]
 pub struct DiagnosticEntry {
     severity: Severity,
-    title: String,
-    message: Vec<String>,
-    evidence: Vec<String>,
+    code: String,
+    message: String,
+    evidence: Vec<Row>,
     descriptions: Vec<String>,
     location: Option<EntryLocation>,
-    excerpt: Option<PreparedExcerpt>,
+    excerpt: Option<PlacedExcerpt>,
     related: Vec<RelatedRow>,
-    context: Vec<String>,
+    context: Option<Row>,
     hint: Option<Vec<String>>,
     layout: Layout,
 }
 
+/// A file an entry names, and nothing about the position in it.
 #[derive(Debug, Clone)]
 struct EntryLocation {
     label: String,
-    /// The `file://` URI and its `line`/`column` parameters, for a local
-    /// file the record names by an absolute path.
-    destination: Option<(String, QueryParams)>,
-    portable_destination: Option<(String, QueryParams)>,
+    /// The `file://` URI, for a local file the record names by an absolute
+    /// path.
+    destination: Option<String>,
+    /// The path as a Markdown or HTML destination, with its section.
+    portable_destination: Option<String>,
+}
+
+/// One line of an entry: literal text and the files it names.
+type Row = Vec<Piece>;
+
+#[derive(Debug, Clone)]
+enum Piece {
+    Text(String),
+    File(EntryLocation),
 }
 
 /// A related location and why it matters; `at` is left out once a placed
 /// excerpt already links that site.
 #[derive(Debug, Clone)]
 struct RelatedRow {
-    at: Option<String>,
+    at: Option<EntryLocation>,
     message: String,
 }
 
 impl RelatedRow {
-    fn rows(&self) -> Vec<String> {
-        match &self.at {
-            Some(at) => visible_rows(&format!("{at}: {}", self.message)),
-            None => visible_rows(&self.message),
-        }
+    fn rows(&self) -> Vec<Row> {
+        let Some(at) = &self.at else { return literal_rows(&self.message) };
+        let mut rows = literal_rows(&format!(": {}", self.message));
+        rows[0].insert(0, Piece::File(at.clone()));
+        rows
     }
 }
 
-/// An excerpt a user-event template placed: no line-number gutter, every
-/// marked line flagged, and the site's location link above it unless an
-/// earlier placement of the same site already showed it.
+/// A source excerpt under the file it was cut from, unless an earlier
+/// placement of the same site already named that file.
 #[derive(Debug, Clone)]
 pub(crate) struct PlacedExcerpt {
     location: Option<EntryLocation>,
-    lines: Vec<(bool, PreparedExcerpt)>,
-}
-
-/// The flag on a marked line of a placed excerpt; other lines keep its width.
-const MARKED: &str = "▶ ";
-const UNMARKED: &str = "  ";
-
-/// An authored line ready to draw: each shown character's cells, with the
-/// caret's cell when the column is proven.
-#[derive(Debug, Clone)]
-struct PreparedExcerpt {
-    line: usize,
-    units: Vec<String>,
-    caret: Option<usize>,
+    language: String,
+    code: String,
+    hint: CodeExcerptHint,
 }
 
 impl DiagnosticEntry {
@@ -111,8 +121,7 @@ impl DiagnosticEntry {
     }
 
     /// The entry of `diagnostic` whose location label comes from `label`, for
-    /// a report that shows paths its own way; `context_shown` says that the
-    /// report's heading already names how the problem was reached.
+    /// a report that shows paths its own way.
     pub(crate) fn with_labels(
         diagnostic: &Diagnostic,
         launch_dir: Option<&Path>,
@@ -124,39 +133,37 @@ impl DiagnosticEntry {
         if let Some(failure) = diagnostic.reference_details.as_ref().and_then(|details| details.failure.as_deref()) {
             evidence.push(format!("failure: {failure}"));
         }
+        let mut evidence: Vec<Row> = evidence.iter().flat_map(|line| literal_rows(line)).collect();
         if let Some(data) = &diagnostic.data_location {
-            let mut at = label(Path::new(&data.file));
-            for coordinate in [data.line, data.column].into_iter().flatten() {
-                at.push_str(&format!(":{coordinate}"));
-            }
+            let mut row = vec![Piece::Text("data: ".into()), Piece::File(EntryLocation::of(Path::new(&data.file), None, label))];
             if let Some(pointer) = &data.pointer {
-                at.push_str(&format!(" ({pointer})"));
+                row.push(Piece::Text(visible_text(&format!(" ({pointer})"))));
             }
-            evidence.push(format!("data: {at}"));
+            evidence.push(row);
         }
         let primary = diagnostic.source.as_ref().and_then(|source| location(source, label));
-        let excerpt = diagnostic.excerpt().map(|excerpt| PreparedExcerpt::new(excerpt.line(), excerpt.text(), excerpt.caret()));
+        let excerpt = diagnostic.excerpt().map(|line| match line.site() {
+            Some(site) => PlacedExcerpt::cut(site, 0, None),
+            None => PlacedExcerpt::cut(&CapturedSite::from_excerpt(line), 0, None),
+        });
         let related = diagnostic
             .related
             .iter()
-            .map(|related| RelatedRow {
-                at: location(&related.source, label).map(|at| at.label),
-                message: related.message.clone(),
-            })
+            .map(|related| RelatedRow { at: location(&related.source, label), message: related.message.clone() })
             .collect();
         let context = inclusion_context(diagnostic, label);
         Self {
             severity: diagnostic.severity,
-            title: format!("{} ({})", severity_label(diagnostic.severity), diagnostic.code),
-            message: visible_rows(&diagnostic.message),
-            evidence: evidence.iter().flat_map(|line| visible_rows(line)).collect(),
+            code: diagnostic.code.to_string(),
+            message: visible_rows(&diagnostic.message).join("\n"),
+            evidence,
             descriptions: diagnostic.display.descriptions.iter().flat_map(|text| visible_rows(text)).collect(),
             location: primary,
             excerpt,
             related,
             context,
             hint: diagnostic.hint.as_deref().map(|hint| visible_rows(&format!("hint: {hint}"))),
-            layout: Layout { margin: Edges::default(), ..Layout::default() },
+            layout: entry_layout(),
         }
     }
 
@@ -164,7 +171,7 @@ impl DiagnosticEntry {
     /// already prints it.
     #[must_use]
     pub(crate) fn without_context(mut self) -> Self {
-        self.context.clear();
+        self.context = None;
         self
     }
 
@@ -176,7 +183,7 @@ impl DiagnosticEntry {
         self
     }
 
-    /// Leaves out the one-line excerpt: a classified entry shows source text
+    /// Leaves out the excerpt: a classified entry shows source text
     /// only where its template places it.
     #[must_use]
     pub(crate) fn without_excerpt(mut self) -> Self {
@@ -203,22 +210,14 @@ impl DiagnosticEntry {
     }
 
     /// Evidence shared with classified event entries, excluding the legacy message.
-    pub(crate) fn evidence_nodes(&self, width: Option<usize>, portable: bool) -> Vec<RenderNode> {
-        self.body_for_target(width, portable).into_iter().skip(1).collect()
-    }
-
-    /// The body blocks for a body `width` cells wide (`None`: unlimited).
-    fn body(&self, width: Option<usize>) -> Vec<RenderNode> {
-        self.body_for_target(width, false)
-    }
-
-    fn body_for_target(&self, width: Option<usize>, portable: bool) -> Vec<RenderNode> {
-        let mut blocks = vec![rows_block(&self.message)];
+    pub(crate) fn evidence_nodes(&self, portable: bool) -> Vec<RenderNode> {
+        let mut blocks = Vec::new();
         if !self.evidence.is_empty() {
-            blocks.push(rows_block(&self.evidence));
+            blocks.push(rows_block(&self.evidence, portable));
         }
         if !self.descriptions.is_empty() {
-            let mut descriptions = rows_block(&self.descriptions);
+            let rows: Vec<Row> = self.descriptions.iter().map(|text| vec![Piece::Text(text.clone())]).collect();
+            let mut descriptions = rows_block(&rows, portable);
             descriptions.attrs.set_style(&renderable::style::Style {
                 emphasis: renderable::style::TextEmphasis {
                     dim: true,
@@ -229,51 +228,159 @@ impl DiagnosticEntry {
             });
             blocks.push(descriptions);
         }
-        if self.location.is_some() || self.excerpt.is_some() {
-            let mut children = Vec::new();
-            if let Some(location) = &self.location {
-                children.push(location.node(portable));
-            }
-            if let Some(excerpt) = &self.excerpt {
-                for row in excerpt.rows(width) {
-                    if !children.is_empty() {
-                        children.push(RenderNode::hard_break());
-                    }
-                    let (number, text) = row.split_once('│').expect("excerpt row has a numbered or blank gutter");
-                    let mut gutter = RenderNode::span(Vec::new(), vec![RenderNode::text(format!("{number}│"))]);
-                    gutter.attrs.set_style(&renderable::style::Style {
-                        emphasis: renderable::style::TextEmphasis { dim: true, ..Default::default() },
-                        ..Default::default()
-                    });
-                    children.push(gutter);
-                    children.push(RenderNode::text(text));
-                }
-            }
-            blocks.push(RenderNode::paragraph(children));
+        if let Some(location) = &self.location {
+            blocks.push(RenderNode::paragraph(vec![location.node(portable)]));
+        }
+        if let Some(excerpt) = &self.excerpt {
+            blocks.extend(excerpt.nodes(portable));
         }
         if !self.related.is_empty() {
-            blocks.push(rows_block(&self.related.iter().flat_map(RelatedRow::rows).collect::<Vec<_>>()));
+            blocks.push(rows_block(&self.related.iter().flat_map(RelatedRow::rows).collect::<Vec<_>>(), portable));
         }
-        if !self.context.is_empty() {
-            blocks.push(rows_block(&self.context));
+        if let Some(context) = &self.context {
+            blocks.push(rows_block(std::slice::from_ref(context), portable));
         }
         if let Some(hint) = &self.hint {
-            blocks.push(rows_block(hint));
+            let rows: Vec<Row> = hint.iter().map(|text| vec![Piece::Text(text.clone())]).collect();
+            blocks.push(rows_block(&rows, portable));
         }
         blocks
+    }
+
+    /// The excerpt's blocks for Markdown and HTML, for a report that words the
+    /// rest of the record itself.
+    pub(super) fn portable_excerpt(&self) -> Vec<RenderNode> {
+        self.excerpt.iter().flat_map(|excerpt| excerpt.nodes(true)).collect()
+    }
+
+    /// The entry for `term`, or for Markdown and HTML without one.
+    fn frame(&self, term: Option<&Terminal>) -> StatusBlock {
+        let mut body = vec![RenderNode::paragraph(message_nodes(&self.message))];
+        body.extend(self.evidence_nodes(term.is_none()));
+        entry_frame(self.state(), severity_label(self.severity).to_string(), &self.code, body, None, &self.layout, term)
+    }
+
+    /// A Markdown view of the same entry, its excerpt as a fenced block.
+    pub fn markdown(&self) -> String {
+        render_markdown_node(&self.render_tree(), &MarkdownRenderOptions::default())
+            .map(|rendered| rendered.output)
+            .unwrap_or_else(|_| self.render(&plain_terminal()))
+    }
+}
+
+/// The layout both entry kinds start from: no margin, and text that wraps at
+/// spaces (in HTML, instead of staying on one line).
+pub(crate) fn entry_layout() -> Layout {
+    Layout { margin: Edges::default(), word_wrap: WordWrap::WrapProse(Some(8), None), ..Layout::default() }
+}
+
+/// A terminal with no width limit, color, or links.
+pub(crate) fn plain_terminal() -> Terminal {
+    Terminal::from_output_options(&OutputOptions::new(Width::Unlimited, TerminalProfile::plain()))
+}
+
+/// The hook that draws an entry's source as highlighted code, in the reader's
+/// own light or dark mode.
+// The adapter is the only type the hook accepts today.
+#[allow(deprecated)]
+pub(super) fn entry_code_renderer() -> Rc<dyn CodeRenderer> {
+    use crate::markdown::render_tree::code_renderer::TerminalCodeRenderer;
+    Rc::new(TerminalCodeRenderer::new_with_code_block_mode(CodeBlockMode::Same))
+}
+
+/// The frame both entry kinds share: `title` in bold, `(code)` in italics,
+/// and a body whose code blocks draw as highlighted source. `timestamp` ends
+/// the header unstyled. `term` chooses the colors of inline code; Markdown and
+/// HTML have none.
+pub(crate) fn entry_frame(
+    state: StatusState,
+    title: String,
+    code: &str,
+    body: Vec<RenderNode>,
+    timestamp: Option<String>,
+    layout: &Layout,
+    term: Option<&Terminal>,
+) -> StatusBlock {
+    let mut block = StatusBlock::new(state)
+        .with_rectangle_marker()
+        .with_code_renderer(entry_code_renderer())
+        .header_nodes(header_nodes(&title, code, timestamp.as_deref(), term.and_then(Terminal::columns)))
+        .body_nodes(body);
+    if let Some(timestamp) = timestamp {
+        block = block.header_timestamp(timestamp);
+    }
+    if let Some(term) = term {
+        let (foreground, background) = inline_code_colors(ThemePair::OneHalf, term.color_mode());
+        block = block.with_inline_code_colors(foreground, background);
+    }
+    *block.layout_mut() = layout.clone();
+    block
+}
+
+/// The header's title and code. Within `columns` it breaks at spaces alone,
+/// because a reader copies the code and the paths in a title, and later rows
+/// start under the title. A `timestamp`, which the frame draws after these
+/// nodes, moves to such a row when the last one has no room for it.
+fn header_nodes(title: &str, code: &str, timestamp: Option<&str>, columns: Option<u32>) -> Vec<RenderNode> {
+    let code = format!("({code})");
+    let indent = " ".repeat(MARKER_CELLS as usize);
+    let mut rows = match columns {
+        Some(columns) => word_wrap(
+            format!("{title} {code}"),
+            WordWrap::BespokeProse(None, vec![' '], None),
+            columns.saturating_sub(MARKER_CELLS).max(1),
+        ),
+        None => vec![format!("{title} {code}")],
+    };
+    // A code has no space, so it is never split across rows.
+    let last = rows.pop().unwrap_or_default();
+    let crowded = columns.zip(timestamp).is_some_and(|(columns, timestamp)| {
+        MARKER_CELLS + visible_width(&last) + 1 + visible_width(timestamp) > columns
+    });
+    let last = last.strip_suffix(&code).unwrap_or_default().to_string();
+    let mut nodes = Vec::new();
+    for row in rows {
+        nodes.push(RenderNode::strong(vec![RenderNode::text(row)]));
+        nodes.push(RenderNode::hard_break());
+        nodes.push(RenderNode::text(&indent));
+    }
+    let title = last.trim_end();
+    if !title.is_empty() {
+        nodes.extend([RenderNode::strong(vec![RenderNode::text(title)]), RenderNode::text(" ")]);
+    }
+    nodes.push(RenderNode::emphasis(vec![RenderNode::text(code)]));
+    if crowded {
+        // The frame writes the space before the timestamp.
+        nodes.extend([RenderNode::hard_break(), RenderNode::text(&indent[1..])]);
+    }
+    nodes
+}
+
+/// `block` drawn for `term`, with no blank line at its end. A blank body row
+/// is the bar alone, with no trailing gap.
+pub(crate) fn render_frame(block: &StatusBlock, term: &Terminal) -> String {
+    block.render(term).trim_end_matches('\n').lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+}
+
+impl TreeRenderable for DiagnosticEntry {
+    fn render_tree(&self) -> RenderNode {
+        self.frame(None).render_tree()
+    }
+}
+
+impl BrowserRenderable for DiagnosticEntry {
+    fn render_html_fragment(&self) -> BrowserFragment<Ready> {
+        self.frame(None).render_html_fragment()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
 impl TerminalRenderable for DiagnosticEntry {
     fn render(&self, term: &Terminal) -> String {
-        let width = term.columns().map(|columns| columns.saturating_sub(BAR_CELLS).max(1) as usize);
-        let mut block = StatusBlock::new(self.state())
-            .with_rectangle_marker()
-            .header(InlineProse::escape_text(&self.title))
-            .body_nodes(self.body(width));
-        *block.layout_mut() = self.layout.clone();
-        // A blank body row is the bar alone, with no trailing gap.
-        block.render(term).trim_end_matches('\n').lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+        render_frame(&self.frame(Some(term)), term)
     }
 
     fn layout(&self) -> &Layout {
@@ -294,119 +401,37 @@ impl TerminalRenderable for DiagnosticEntry {
 }
 
 impl EntryLocation {
+    /// `file`, shown as `label` gives it, with `section` kept in the portable
+    /// destination only.
+    fn of(file: &Path, section: Option<&str>, label: &dyn Fn(&Path) -> String) -> Self {
+        let absolute = Some(file).filter(|file| file.is_absolute());
+        Self {
+            label: visible_text(&label(file)),
+            destination: absolute.and_then(|file| url::Url::from_file_path(file).ok()).map(String::from),
+            portable_destination: absolute.map(|file| {
+                let path = super::PathDisplay { launch_dir: None }.portable_destination(file);
+                match section {
+                    Some(section) => format!("{path}#{section}"),
+                    None => path,
+                }
+            }),
+        }
+    }
+
     fn node(&self, portable: bool) -> RenderNode {
         let text = RenderNode::text(self.label.clone());
-        let destination = if portable { &self.portable_destination } else { &self.destination };
-        match destination {
-            Some((uri, query)) => {
-                let mut link = RenderNode::link(uri.clone(), None, vec![text]);
-                link.attrs.set_link_metadata(LinkMetadata { query: query.clone() });
-                link
-            }
+        match if portable { &self.portable_destination } else { &self.destination } {
+            Some(destination) => RenderNode::link(destination.clone(), None, vec![text]),
             None => text,
         }
     }
 }
 
-impl PreparedExcerpt {
-    /// `text` as drawn: a tab advances to the next four-cell stop from the
-    /// line's start, and a control character shows as its escape.
-    fn new(line: usize, text: &str, caret: Option<usize>) -> Self {
-        let mut units = Vec::new();
-        let mut cells = 0usize;
-        let mut caret_unit = None;
-        for (byte, ch) in text.char_indices() {
-            if caret == Some(byte) {
-                caret_unit = Some(units.len());
-            }
-            let unit = if ch == '\t' {
-                " ".repeat(TAB_STOP - cells % TAB_STOP)
-            } else {
-                visible_char(ch)
-            };
-            cells += visible_width(&unit) as usize;
-            units.push(unit);
-        }
-        if caret == Some(text.len()) {
-            caret_unit = Some(units.len());
-        }
-        Self { line, units, caret: caret_unit }
-    }
-
-    /// The numbered source row and, when the column is proven, the caret row
-    /// under it, cut to one slice that holds the caret when the line is wider
-    /// than `width`.
-    fn rows(&self, width: Option<usize>) -> Vec<String> {
-        let number = self.line.to_string();
-        self.framed_rows(width, &format!("{number} │ "), &format!("{} │ ", " ".repeat(number.len())))
-    }
-
-    /// The rows of [`Self::rows`] behind `gutter`, with `blank` before the
-    /// caret row.
-    fn framed_rows(&self, width: Option<usize>, gutter: &str, blank: &str) -> Vec<String> {
-        let cells: Vec<usize> = self.units.iter().map(|unit| visible_width(unit) as usize).collect();
-        let total: usize = cells.iter().sum();
-        let budget = width.map(|width| width.saturating_sub(visible_width(gutter) as usize).max(MIN_EXCERPT_CELLS));
-        let (start, end) = match budget {
-            Some(budget) if total > budget => self.window(&cells, budget),
-            _ => (0, self.units.len()),
-        };
-        let mut shown = String::new();
-        let mut caret_cells = 0usize;
-        if start > 0 {
-            shown.push('…');
-            caret_cells += 1;
-        }
-        for (index, unit) in self.units[start..end].iter().enumerate() {
-            if self.caret.is_some_and(|caret| caret > start + index) {
-                caret_cells += cells[start + index];
-            }
-            shown.push_str(unit);
-        }
-        if end < self.units.len() {
-            shown.push('…');
-        }
-        let mut rows = vec![format!("{gutter}{shown}").trim_end().to_string()];
-        if self.caret.is_some() {
-            rows.push(format!("{blank}{}^", " ".repeat(caret_cells)));
-        }
-        rows
-    }
-
-    /// The units `[start, end)` that fit `budget` cells with an ellipsis at
-    /// each clipped edge, keeping the caret's unit; a line with no caret keeps
-    /// its left edge.
-    fn window(&self, cells: &[usize], budget: usize) -> (usize, usize) {
-        let caret = self.caret.unwrap_or(0).min(self.units.len());
-        let fits = |start: usize, end: usize| {
-            let ellipses = usize::from(start > 0) + usize::from(end < cells.len());
-            cells[start..end].iter().sum::<usize>() + ellipses <= budget
-        };
-        let mut start = if self.caret.is_some() { caret.saturating_sub(budget / 3) } else { 0 };
-        while start > 0 && !fits(start, (caret + 1).min(cells.len())) {
-            start += 1;
-            if start > caret {
-                start = caret;
-                break;
-            }
-        }
-        while start < caret && !fits(start, (caret + 1).min(cells.len())) {
-            start += 1;
-        }
-        let mut end = (caret + 1).min(cells.len()).max(start);
-        while end < cells.len() && fits(start, end + 1) {
-            end += 1;
-        }
-        (start, end)
-    }
-}
-
 impl PlacedExcerpt {
     /// `context` lines around `site`, with paths under `launch_dir` shown
-    /// relative to it; `linked` says whether to show the site's location.
-    /// `proven` is a location the record proves inside the site: the link
-    /// keeps its section and, when it has a column, names its line and
-    /// column, since only the excerpt drops numbers.
+    /// relative to it; `linked` says whether to name the site's file.
+    /// `proven` is a location the record proves inside the site, whose
+    /// section the link keeps.
     pub(crate) fn new(
         site: &CapturedSite,
         context: usize,
@@ -414,47 +439,73 @@ impl PlacedExcerpt {
         linked: bool,
         proven: Option<&DiagnosticSource>,
     ) -> Self {
-        let cut = excerpt(site, context);
+        let proven = proven.filter(|source| site.proves(source.file.as_deref(), source.line));
         let location = linked
             .then(|| {
-                let proven = proven.filter(|source| site.proves(source.file.as_deref(), source.line));
-                let positioned = proven.filter(|source| source.column.is_some());
                 let source = DiagnosticSource {
                     file: site.file().map(Path::to_path_buf),
-                    line: Some(positioned.and_then(|source| source.line).unwrap_or(cut.link_line)),
-                    column: positioned.and_then(|source| source.column),
+                    line: Some(site.line()),
+                    column: None,
                     section: proven.and_then(|source| source.section.clone()),
                     inserted: false,
                 };
                 location(&source, &|path| launch_relative(path, launch_dir))
             })
             .flatten();
-        let lines = cut
-            .lines
-            .iter()
-            .map(|line| (line.marked, PreparedExcerpt::new(0, &line.text, line.caret)))
-            .collect();
-        Self { location, lines }
+        Self::cut(site, context, location)
     }
 
-    /// One block: the location link, then each line behind its flag, clipped
-    /// to a body `width` cells wide.
-    pub(crate) fn node(&self, width: Option<usize>, portable: bool) -> RenderNode {
-        let mut children = Vec::new();
-        if let Some(location) = &self.location {
-            children.push(location.node(portable));
+    /// A control character other than a tab becomes its escape here, because
+    /// the Markdown view prints the code as it is.
+    fn cut(site: &CapturedSite, context: usize, location: Option<EntryLocation>) -> Self {
+        let escaped = |text: &str| -> String {
+            text.chars().map(|ch| if ch == '\t' { ch.to_string() } else { visible_char(ch) }).collect()
+        };
+        let mut code = Vec::new();
+        let mut lines = Vec::new();
+        for line in excerpt(site, context).lines {
+            let moved = |at: usize| escaped(&line.text[..at]).len();
+            lines.push(CodeExcerptLineHint {
+                marked: line.marked,
+                highlight: line.highlight.as_ref().map(|range| moved(range.start)..moved(range.end)),
+                caret: line.caret.map(moved),
+            });
+            code.push(escaped(&line.text));
         }
-        for (marked, line) in &self.lines {
-            let gutter = if *marked { MARKED } else { UNMARKED };
-            for row in line.framed_rows(width, gutter, UNMARKED) {
-                if !children.is_empty() {
-                    children.push(RenderNode::hard_break());
-                }
-                children.push(RenderNode::text(row));
-            }
-        }
-        RenderNode::paragraph(children)
+        Self { location, language: excerpt_language(site), code: code.join("\n"), hint: CodeExcerptHint { lines } }
     }
+
+    /// The file's link, when this placement names it, then the source lines
+    /// as one code node.
+    pub(crate) fn nodes(&self, portable: bool) -> Vec<RenderNode> {
+        let mut code = RenderNode::code(Some(self.language.clone()), None, self.code.clone());
+        code.attrs.set_layout(&Layout {
+            max_width: Some(TargetValue::universal(Length::ch(EXCERPT_MAX_WIDTH))),
+            word_wrap: WordWrap::WrapProse(None, None),
+            ..Layout::default()
+        });
+        let hint = serde_json::to_value(&self.hint).expect("byte offsets serialize");
+        code.attrs.set_hint(CODE_HINTS, EXCERPT_HINT, hint);
+        let location = self.location.as_ref().map(|location| RenderNode::paragraph(vec![location.node(portable)]));
+        location.into_iter().chain([code]).collect()
+    }
+}
+
+/// The language `site`'s lines are written in: its file's, except that
+/// frontmatter is YAML whatever Markdown file holds it.
+fn excerpt_language(site: &CapturedSite) -> String {
+    let extension = site.file().and_then(Path::extension).and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+    let grammar = match extension.as_deref() {
+        Some("json" | "json5" | "jsonl") => LanguageGrammar::json(),
+        Some("toml") => LanguageGrammar::toml(),
+        _ if matches!(site.anchor(), EventAnchor::Property(_)) || site.in_frontmatter() => LanguageGrammar::yaml(),
+        Some(extension) => LanguageGrammar::from_extension(extension).unwrap_or_else(|_| LanguageGrammar::text()),
+        None => {
+            let name = site.file().and_then(Path::file_name).map(|name| name.to_string_lossy());
+            name.and_then(|name| LanguageGrammar::from_filename(name).ok()).unwrap_or_else(LanguageGrammar::text)
+        }
+    };
+    grammar.to_string()
 }
 
 fn severity_label(severity: Severity) -> &'static str {
@@ -465,80 +516,109 @@ fn severity_label(severity: Severity) -> &'static str {
     }
 }
 
-/// `source` as a location line: the shown path with the line and column it
-/// proves, linked to the file when it is a local absolute path.
+/// `source` as the file it names. `None` when it names neither a file nor a
+/// position.
 fn location(source: &DiagnosticSource, label: &dyn Fn(&Path) -> String) -> Option<EntryLocation> {
-    let shown = match &source.file {
-        Some(file) => visible_text(&label(file)),
-        None if source.line.is_some() => "(unnamed input)".to_string(),
-        None => return None,
-    };
-    let mut query = QueryParams::new();
-    let label = match (source.line, source.column) {
-        (Some(line), Some(column)) => {
-            query.insert("line", line as u64);
-            query.insert("column", column as u64);
-            format!("{shown}:{line}:{column}")
-        }
-        (Some(line), None) => {
-            query.insert("line", line as u64);
-            format!("{shown}:{line}")
-        }
-        _ => shown,
-    };
-    if let Some(section) = &source.section {
-        query.insert("heading", section.as_str());
+    match &source.file {
+        Some(file) => Some(EntryLocation::of(file, source.section.as_deref(), label)),
+        None => source.line.map(|_| EntryLocation {
+            label: "(unnamed input)".to_string(),
+            destination: None,
+            portable_destination: None,
+        }),
     }
-    let portable_destination = source.file.as_ref().filter(|file| file.is_absolute()).map(|file| {
-        let mut destination = super::PathDisplay { launch_dir: None }.portable_destination(file);
-        if let Some(section) = &source.section { destination.push('#'); destination.push_str(section); }
-        let mut portable_query = QueryParams::new();
-        if let Some(line) = source.line { portable_query.insert("line", line as u64); }
-        if let Some(column) = source.column { portable_query.insert("column", column as u64); }
-        (destination, portable_query)
-    });
-    let destination = source
-        .file
-        .as_ref()
-        .filter(|file| file.is_absolute())
-        .and_then(|file| url::Url::from_file_path(file).ok())
-        .map(|uri| (String::from(uri), query));
-    Some(EntryLocation { label, destination, portable_destination })
 }
 
 /// The inclusions that reached the problem, outermost first, when the
-/// record carries any: `included from a.md:3 → b.md:7`.
-fn inclusion_context(diagnostic: &Diagnostic, label: &dyn Fn(&Path) -> String) -> Vec<String> {
-    let steps = diagnostic.trail.included_steps();
-    if steps.is_empty() {
-        return Vec::new();
+/// record carries any: `included from a.md → b.md`.
+fn inclusion_context(diagnostic: &Diagnostic, label: &dyn Fn(&Path) -> String) -> Option<Row> {
+    let mut row = Row::new();
+    for step in diagnostic.trail.included_steps() {
+        row.push(Piece::Text(if row.is_empty() { "included from " } else { " → " }.into()));
+        row.push(match &step.file {
+            crate::markdown::compose::ComposeSource::File(path) => Piece::File(EntryLocation::of(path, None, label)),
+            other => Piece::Text(visible_text(&other.display())),
+        });
     }
-    let shown: Vec<String> = steps
-        .iter()
-        .map(|step| {
-            let name = match &step.file {
-                crate::markdown::compose::ComposeSource::File(path) => label(path),
-                other => other.display().into_owned(),
-            };
-            match step.line {
-                Some(line) => format!("{name}:{line}"),
-                None => name,
-            }
-        })
-        .collect();
-    visible_rows(&format!("included from {}", shown.join(" → ")))
+    (!row.is_empty()).then_some(row)
 }
 
-/// One literal block of `rows`, each on its own line.
-fn rows_block(rows: &[String]) -> RenderNode {
-    let mut children = Vec::with_capacity(rows.len() * 2);
+/// One block of `rows`, each on its own line.
+fn rows_block(rows: &[Row], portable: bool) -> RenderNode {
+    let mut children = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         if index > 0 {
             children.push(RenderNode::hard_break());
         }
-        children.push(RenderNode::text(row.clone()));
+        children.extend(row.iter().map(|piece| match piece {
+            Piece::Text(text) => RenderNode::text(text.clone()),
+            Piece::File(location) => location.node(portable),
+        }));
     }
     RenderNode::paragraph(children)
+}
+
+/// `text`'s lines as rows of literal text.
+fn literal_rows(text: &str) -> Vec<Row> {
+    visible_rows(text).into_iter().map(|line| vec![Piece::Text(line)]).collect()
+}
+
+/// A record's own `message`, with its code spans and web links as nodes and
+/// every other character as literal text.
+fn message_nodes(message: &str) -> Vec<RenderNode> {
+    let mut nodes = Vec::new();
+    let mut copied = 0;
+    let mut link: Option<(String, Vec<RenderNode>)> = None;
+    for (event, range) in Parser::new_ext(message, Options::empty()).into_offset_iter() {
+        let node = match (event, &mut link) {
+            (Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }), None) if is_web_url(&dest_url) => {
+                link = Some((dest_url.into_string(), Vec::new()));
+                continue;
+            }
+            (Event::End(TagEnd::Link), Some(_)) => {
+                let (url, children) = link.take().expect("matched as open");
+                RenderNode::link(url, None, children)
+            }
+            (Event::Code(code), Some((_, children))) => {
+                children.push(RenderNode::inline_code(code.into_string()));
+                continue;
+            }
+            (Event::Text(text) | Event::InlineHtml(text), Some((_, children))) => {
+                children.push(RenderNode::text(text.into_string()));
+                continue;
+            }
+            (Event::SoftBreak | Event::HardBreak, Some((_, children))) => {
+                children.push(RenderNode::text(" "));
+                continue;
+            }
+            (Event::Code(code), None) => RenderNode::inline_code(code.into_string()),
+            _ => continue,
+        };
+        push_literal(&mut nodes, message, copied..range.start);
+        nodes.push(node);
+        copied = range.end;
+    }
+    push_literal(&mut nodes, message, copied..message.len());
+    nodes
+}
+
+/// Appends `message[range]` as literal text with its line breaks kept.
+fn push_literal(nodes: &mut Vec<RenderNode>, message: &str, range: Range<usize>) {
+    for (index, line) in message[range].split('\n').enumerate() {
+        if index > 0 {
+            nodes.push(RenderNode::hard_break());
+        }
+        if !line.is_empty() {
+            nodes.push(RenderNode::text(line));
+        }
+    }
+}
+
+/// Whether a link to `destination` can be followed from anywhere the message
+/// is read. A relative path has no base there, and any other scheme is not one
+/// a message should open.
+fn is_web_url(destination: &str) -> bool {
+    url::Url::parse(destination).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
 }
 
 /// `text`'s lines, each with its controls made visible.
@@ -552,7 +632,7 @@ pub(crate) fn visible_text(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch == '\t' {
-            shown.push_str(&" ".repeat(TAB_STOP));
+            shown.push_str(&" ".repeat(TAB_CELLS));
         } else {
             shown.push_str(&visible_char(ch));
         }
@@ -562,66 +642,11 @@ pub(crate) fn visible_text(text: &str) -> String {
 
 /// `ch`, or the escape that shows it when it is an ESC, C0, DEL, or C1
 /// control.
-fn visible_char(ch: char) -> String {
+pub(crate) fn visible_char(ch: char) -> String {
     match ch {
         '\u{1b}' => "\\e".to_string(),
         '\u{0}'..='\u{1f}' | '\u{7f}' => format!("\\x{:02x}", ch as u32),
         '\u{80}'..='\u{9f}' => format!("\\u{{{:x}}}", ch as u32),
         _ => ch.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rows(text: &str, caret: Option<usize>, width: Option<usize>) -> Vec<String> {
-        PreparedExcerpt::new(4, text, caret).rows(width)
-    }
-
-    #[test]
-    fn a_caret_marks_the_proven_byte() {
-        assert_eq!(rows("Hello {{ x }}.", Some(6), None), vec!["4 │ Hello {{ x }}.", "  │       ^"]);
-    }
-
-    #[test]
-    fn a_line_only_excerpt_has_no_caret_row() {
-        assert_eq!(rows("Hello", None, None), vec!["4 │ Hello"]);
-    }
-
-    #[test]
-    fn tabs_expand_to_four_cell_stops_from_the_line_start() {
-        assert_eq!(rows("a\tb", Some(2), None), vec!["4 │ a   b", "  │     ^"]);
-        assert_eq!(rows("\tx", Some(1), None), vec!["4 │     x", "  │     ^"]);
-    }
-
-    #[test]
-    fn wide_characters_move_the_caret_by_their_cells() {
-        assert_eq!(rows("日本 x", Some("日本 ".len()), None), vec!["4 │ 日本 x", "  │      ^"]);
-    }
-
-    #[test]
-    fn controls_show_as_escapes_and_count_their_cells() {
-        assert_eq!(rows("\u{1b}[31mX", Some(5), None), vec!["4 │ \\e[31mX", "  │       ^"]);
-    }
-
-    #[test]
-    fn a_narrow_width_keeps_one_slice_holding_the_caret() {
-        let text = format!("{}TARGET{}", "a".repeat(40), "b".repeat(40));
-        let shown = rows(&text, Some(40), Some(24));
-        assert_eq!(shown.len(), 2);
-        let source = &shown[0];
-        let caret = &shown[1];
-        assert!(source.contains('…'), "{source}");
-        assert!(visible_width(source) as usize <= 24, "{source}");
-        let caret_cell = visible_width(caret) as usize - 1;
-        let marked: String = source.chars().skip(caret_cell).take(6).collect();
-        assert_eq!(marked, "TARGET", "{shown:?}");
-    }
-
-    #[test]
-    fn a_narrow_line_only_excerpt_keeps_its_left_edge() {
-        let shown = rows(&"x".repeat(60), None, Some(20));
-        assert_eq!(shown, vec![format!("4 │ {}…", "x".repeat(15))]);
     }
 }

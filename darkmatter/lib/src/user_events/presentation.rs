@@ -8,20 +8,19 @@ use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::terminal::Terminal;
-use biscuit_terminal::utils::layout::{Edges, Layout};
+use biscuit_terminal::utils::layout::Layout;
 use biscuit_terminal::utils::color::{Color, Tailwind};
 use chrono::{FixedOffset, Local};
 use renderable::browser::BrowserRenderable;
 use renderable::browser::fragment::{BrowserFragment, Ready};
 use renderable::tree::{MarkdownRenderOptions, NodeKind, RenderNode, TreeRenderable, render_markdown_node};
-use renderable::{OutputOptions, TerminalProfile, Width};
 use serde::{Serialize, Serializer};
 
 use super::catalog::EventOccurrence;
 use super::source::CapturedSite;
 use super::template::PlanBlock;
 use super::{EventSeverity, UserEvent};
-use crate::findings::presentation::PlacedExcerpt;
+use crate::findings::presentation::{PlacedExcerpt, entry_frame, entry_layout, plain_terminal, render_frame};
 use crate::findings::{Diagnostic, DiagnosticEntry, DiagnosticRelated, DiagnosticSource, Severity};
 
 /// A finished event and the display evidence captured by its producer.
@@ -81,10 +80,9 @@ impl LogEntry {
                         PlanBlock::Excerpt { target, context } => {
                             let Some(site) = occurrence.source_for(*target) else { continue };
                             let first = !linked.iter().any(|shown| Arc::ptr_eq(shown, &site) || **shown == *site);
-                            let proving = || diagnostic.source.iter()
+                            let proven = diagnostic.source.iter()
                                 .chain(diagnostic.related.iter().map(|related| &related.source))
-                                .filter(|source| site.proves(source.file.as_deref(), source.line));
-                            let proven = proving().find(|source| source.column.is_some()).or_else(|| proving().next());
+                                .find(|source| site.proves(source.file.as_deref(), source.line));
                             body.push(BodyPart::Excerpt(PlacedExcerpt::new(&site, *context, launch_dir, first, proven)));
                             if first { linked.push(site); }
                         }
@@ -107,7 +105,7 @@ impl LogEntry {
         Self {
             event, body, evidence,
             timestamps: false, time_offset: None,
-            layout: Layout { margin: Edges::default(), ..Layout::default() },
+            layout: entry_layout(),
         }
     }
 
@@ -128,53 +126,41 @@ impl LogEntry {
     #[allow(missing_docs)]
     pub fn event(&self) -> &Arc<UserEvent> { &self.event }
 
-    fn frame(&self, width: Option<u32>, portable: bool) -> StatusBlock {
+    /// The entry for `term`, or for Markdown and HTML without one.
+    fn frame(&self, term: Option<&Terminal>) -> StatusBlock {
+        let portable = term.is_none();
         let (state, severity) = match self.event.severity() {
             EventSeverity::Error => (StatusState::Error, "Error"),
             EventSeverity::Warn => (StatusState::Warning, "Warning"),
             EventSeverity::Info => (StatusState::Info, "Info"),
             EventSeverity::Debug => (StatusState::Info, "Debug"),
         };
-        let body_width = width.map(|columns| columns.saturating_sub(2).max(1) as usize);
         let mut body = Vec::new();
         for part in &self.body {
             match part {
                 BodyPart::Prose(nodes) => body.extend(nodes.iter().cloned()),
-                BodyPart::Excerpt(excerpt) => body.push(excerpt.node(body_width, portable)),
+                BodyPart::Excerpt(excerpt) => body.extend(excerpt.nodes(portable)),
             }
         }
-        body.extend(self.evidence.evidence_nodes(body_width, portable));
-        let title = format!("{severity}: {} ({})", self.event.title(), self.event.facts().classification);
-        let rows = match width {
-            Some(width) => biscuit_terminal::utils::word_wrap::word_wrap(title, biscuit_terminal::utils::wrap_policy::WordWrap::BespokeProse(None, vec![' '], None), width.saturating_sub(2).max(1)),
-            None => vec![title],
-        };
-        let mut header = Vec::new();
-        for (index, row) in rows.into_iter().enumerate() {
-            if index != 0 { header.push(RenderNode::hard_break()); header.push(RenderNode::text("  ")); }
-            header.push(RenderNode::text(row));
-        }
-        let mut block = StatusBlock::new(state).with_rectangle_marker()
-            .header_nodes(header)
-            .body_nodes(body);
-        if self.event.severity() == EventSeverity::Debug {
-            block = block.border_color(Color::Tailwind(Tailwind::Gray500));
-        }
-        if self.timestamps {
+        body.extend(self.evidence.evidence_nodes(portable));
+        let title = format!("{severity}: {}", self.event.title());
+        let timestamp = self.timestamps.then(|| {
             let at = self.event.facts().at;
-            let timestamp = match self.time_offset {
+            match self.time_offset {
                 Some(offset) => at.with_timezone(&offset).format("%H:%M:%S %:z").to_string(),
                 None => at.with_timezone(&Local).format("%H:%M:%S %:z").to_string(),
-            };
-            block = block.header_timestamp(timestamp);
+            }
+        });
+        let block = entry_frame(state, title, self.event.facts().classification.as_str(), body, timestamp, &self.layout, term);
+        match self.event.severity() {
+            EventSeverity::Debug => block.border_color(Color::Tailwind(Tailwind::Gray500)),
+            _ => block,
         }
-        *block.layout_mut() = self.layout.clone();
-        block
     }
 
     /// A plain editor view, with no terminal control sequences or active markup.
     pub fn plain(&self) -> String {
-        self.render(&Terminal::from_output_options(&OutputOptions::new(Width::Unlimited, TerminalProfile::plain())))
+        self.render(&plain_terminal())
     }
 
     /// A Markdown editor view of the same structured entry.
@@ -215,13 +201,12 @@ impl Serialize for LogEntry {
 }
 
 impl TreeRenderable for LogEntry {
-    fn render_tree(&self) -> RenderNode { self.frame(None, true).render_tree() }
+    fn render_tree(&self) -> RenderNode { self.frame(None).render_tree() }
 }
 
 impl TerminalRenderable for LogEntry {
     fn render(&self, term: &Terminal) -> String {
-        self.frame(term.columns(), false).render(term).trim_end_matches('\n')
-            .lines().map(str::trim_end).collect::<Vec<_>>().join("\n")
+        render_frame(&self.frame(Some(term)), term)
     }
     fn layout(&self) -> &Layout { &self.layout }
     fn layout_mut(&mut self) -> &mut Layout { &mut self.layout }
@@ -231,6 +216,6 @@ impl TerminalRenderable for LogEntry {
 }
 
 impl BrowserRenderable for LogEntry {
-    fn render_html_fragment(&self) -> BrowserFragment<Ready> { self.frame(None, true).render_html_fragment() }
+    fn render_html_fragment(&self) -> BrowserFragment<Ready> { self.frame(None).render_html_fragment() }
     fn as_any(&self) -> &dyn Any { self }
 }

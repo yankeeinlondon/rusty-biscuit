@@ -3,7 +3,9 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
+
   ■ Error: Unknown Parameter: /nmae (parameters/unknown)
+  ┃
   ┃ The schema does not declare nmae (at `/nmae`). Remove each undeclared key, or rename it to a key the schema declares.
   ┃
   ┃ Did you mean:
@@ -12,8 +14,10 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ doc.md:5:1
+  ┃ doc.md
+  ┃
   ┃     name: string
   ┃     $constraints: { closed: true }
   ┃ ▶ nmae: x
+  ┃   ^^^^^^^
   ┃   ---

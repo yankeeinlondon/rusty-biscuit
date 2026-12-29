@@ -6,5 +6,5 @@ expression: out
 ┃ 
 ┃ Property: -moz@broken
 ┃ 
-┃ CSS property names must start with a letter (or -- for custom
-┃ properties) and contain only letters, digits, and hyphens.
+┃ CSS property names must start with a letter (or -- for custom properties)
+┃ and contain only letters, digits, and hyphens.

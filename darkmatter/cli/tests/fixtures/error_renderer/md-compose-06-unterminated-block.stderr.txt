@@ -1,8 +1,10 @@
 ■ Error: Unclosed Directive: ::block (directive/unclosed)
+┃
 ┃ The region opened by `::block when="name == 'World'"` is never closed, so the
 ┃ document ends inside it. Add `::end-block` where the block should end.
 ┃
-┃ doc.md:5:1
+┃ doc.md
+┃
 ┃ ▶ ::block when="name == 'World'"
 ┃   ^
 ┃   Hello there.

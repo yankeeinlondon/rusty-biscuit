@@ -1,4 +1,5 @@
 ■ Error: Malformed Expression (expression/malformed)
+┃
 ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
 ┃ evaluated.
 ┃
@@ -6,6 +7,7 @@
 ┃ operator needs a value after it, and every opening bracket needs its closing
 ┃ one.
 ┃
-┃ doc.md:5:7
+┃ doc.md
+┃
 ┃ ▶ Hello {{ upper(name }}.
-┃         ^
+┃         ^^^^^^^^^^^^^^^^

@@ -50,7 +50,7 @@ fn compose_and_denied_warning_keep_the_same_record_and_authored_evidence() {
         assert_eq!(entry.event().severity(), EventSeverity::Warn);
         let plain = entry.render(&plain_terminal());
         assert!(plain.starts_with("■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)"), "{plain}");
-        assert!(plain.contains("doc.md:1"), "{plain}");
+        assert!(plain.contains("┃ doc.md\n") && !plain.contains("doc.md:"), "{plain}");
         assert!(plain.contains(original), "{plain}");
         assert!(!plain.contains('\u{1b}'));
         let html = entry.render_html_fragment().render();
@@ -119,7 +119,7 @@ fn admitted_rich_body_keeps_literal_values_and_html_structure() {
         assert!(html.contains("read_file"), "{html}");
         let plain = entry.plain();
         assert!(plain.contains("proved note"));
-        assert!(plain.contains("doc.md:4:7\n┃ ▶ Hello {{ nmae }}\n┃         ^"), "{plain}");
+        assert!(plain.contains("doc.md\n┃\n┃ ▶ Hello {{ nmae }}\n┃         ^"), "{plain}");
         assert!(!plain.contains("4 │"), "{plain}");
         assert!(!plain.contains('\u{1b}'));
         assert!(plain.contains("not_evaluated"));
@@ -240,10 +240,108 @@ fn anonymous_parse_evidence_keeps_its_line_without_a_serialized_file() {
     assert!(value.get("location").is_none(), "anonymous input has no file: {value:#}");
     let text = LogEntry::new(occurrence, None).plain();
     assert!(
-        text.contains("(unnamed input):4:13\n┃   phases: 5\n┃   findings:\n┃ ▶   - id: '@' magic lookup emits results\n┃               ^\n┃   ---"),
+        text.contains("(unnamed input)\n┃\n┃   phases: 5\n┃   findings:\n┃ ▶   - id: '@' magic lookup emits results\n┃               ^\n┃   ---"),
         "{text}"
     );
     assert!(!text.contains("4 │"), "{text}");
+}
+
+fn color_terminal(width: u32) -> biscuit_terminal::terminal::Terminal {
+    let mut term = biscuit_terminal::terminal::Terminal::new_optimistic(width);
+    term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::TrueColor;
+    term.osc_link_support = true;
+    term
+}
+
+#[test]
+fn each_severity_has_a_bold_title_an_italic_code_and_its_own_rail() {
+    let mut rails = Vec::new();
+    for (severity, label) in [
+        (EventSeverity::Error, "Error"), (EventSeverity::Warn, "Warning"), (EventSeverity::Info, "Info"), (EventSeverity::Debug, "Debug"),
+    ] {
+        let occurrence = EventOccurrence::new(facts("nmae")).unwrap().with_severity(severity);
+        let entry = LogEntry::new(&occurrence, None);
+        assert!(entry.plain().starts_with(&format!("■ {label}: Undefined Variable: nmae (interpolate/undefined-untyped)\n┃\n")), "{}", entry.plain());
+        let rendered = entry.render(&color_terminal(200));
+        let header = rendered.lines().next().unwrap();
+        let title = header.find(label).unwrap();
+        let code = header.find("(interpolate/").unwrap();
+        assert!(header[..title].contains("\u{1b}[1m"), "{header:?}");
+        assert!(header[title..code].contains("\u{1b}[3m"), "{header:?}");
+        let bar = rendered.lines().nth(1).unwrap();
+        rails.push(bar[..bar.find('┃').expect("a rail")].to_string());
+    }
+    rails.sort();
+    rails.dedup();
+    assert_eq!(rails.len(), 4, "one color each, gray for debug: {rails:?}");
+}
+
+#[test]
+fn a_wrapped_header_keeps_its_styles_and_an_unstyled_timestamp() {
+    let occurrence = EventOccurrence::new(facts("a_rather_long_property_name")).unwrap();
+    let entry = LogEntry::new(&occurrence, None).with_timestamps(true).with_time_offset(FixedOffset::west_opt(7 * 3600).unwrap());
+    let rendered = entry.render(&color_terminal(44));
+    let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(&rendered);
+    let header: Vec<&str> = rendered.lines().zip(plain.lines()).take_while(|(_, text)| text.trim_end() != "┃").map(|(styled, _)| styled).collect();
+    assert!(header.len() > 1, "the header wraps: {plain}");
+    assert!(plain.lines().all(|line| line.chars().count() <= 44), "{plain}");
+    let code = header.iter().find(|line| line.contains("(interpolate/undefined-untyped)")).expect("the code is never broken at its hyphen");
+    assert!(code[..code.find("(interpolate").unwrap()].contains("\u{1b}[3m"), "{code:?}");
+    for row in plain.lines().skip(1).take(header.len() - 1) {
+        assert!(row.starts_with("  ") && !row.starts_with("   "), "a wrapped row starts under the title: {plain}");
+    }
+    let timed = header.iter().find(|line| line.contains("02:34:00")).expect("the timestamp's row");
+    let before = &timed[..timed.find("02:34:00").unwrap()];
+    let after_reset = before.rsplit("\u{1b}[0m").next().unwrap();
+    assert!(!after_reset.contains("\u{1b}[1m"), "the timestamp is not bold: {timed:?}");
+    assert!(before.rfind("\u{1b}[23m").or(before.rfind("\u{1b}[0m")) > before.rfind("\u{1b}[3m") || !before.contains("\u{1b}[3m"), "nor italic: {timed:?}");
+}
+
+#[test]
+fn prose_links_and_code_are_drawn_while_quoted_data_stays_literal() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let body_at = source.find("\n---\n").unwrap() + 5;
+    let body = format!(
+        "{}\nRead [the guide](https://example.com/help) for `{{{{ err.detail.name }}}}`.\n\n::block when=\"err.detail.member\"\n{{{{ err.detail.member }}}} {{{{ err.detail.declared_type }}}} {{{{ err.detail.suggestion }}}} {{{{ err.detail.consequence }}}}\n::end-block\n",
+        &source[..body_at],
+    );
+    let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", body.as_str())]).unwrap();
+    darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
+        let occurrence = EventOccurrence::new(facts("nmae")).unwrap().with_evidence(DiagnosticDisplay {
+            notes: vec!["quoted **text** `x` [y](https://evil.example)".into()],
+            ..Default::default()
+        });
+        let rendered = LogEntry::new(&occurrence, None).render(&color_terminal(200));
+        assert!(rendered.contains("\u{1b}]8;;https://example.com/help\u{1b}\\"), "{rendered:?}");
+        assert_eq!(rendered.matches("\u{1b}]8;").count(), 2, "only the prose link: {rendered:?}");
+        let prose = rendered.lines().find(|line| line.contains("the guide")).unwrap();
+        let code = prose.find("nmae").expect("the code span");
+        assert!(prose[prose.find(" for ").unwrap()..code].contains("48;2;"), "a background behind the code: {prose:?}");
+        assert!(!rendered.contains("\u{1b}[7m"), "no reverse video: {rendered:?}");
+        assert!(rendered.contains("quoted **text** `x` [y](https://evil.example)"), "{rendered:?}");
+    });
+}
+
+#[test]
+fn a_location_names_its_file_and_the_portable_link_keeps_its_heading() {
+    let file = std::env::temp_dir().join("log-entry-fixture").join("doc.md");
+    let mut facts = facts("nmae");
+    facts.location = Some(EventLocation {
+        file: biscuit_file::to_forward_slash_string(&file), line: Some(12.try_into().unwrap()), column: Some(3.try_into().unwrap()), section: Some("set-up".into()),
+    });
+    let entry = LogEntry::new(&EventOccurrence::new(facts).unwrap(), file.parent());
+    let terminal = entry.render(&color_terminal(200));
+    let uri = url::Url::from_file_path(&file).unwrap();
+    assert!(terminal.contains(&format!("\u{1b}]8;;{uri}\u{1b}\\")), "{terminal:?}");
+    let (markdown, html) = (entry.markdown(), entry.render_html_fragment().render());
+    assert!(markdown.contains("[doc.md](") && markdown.contains("doc.md#set-up"), "{markdown}");
+    assert!(html.contains("doc.md#set-up\""), "{html}");
+    for view in [terminal, markdown, html] {
+        for position in ["line=", "column=", "heading=", "doc.md:12"] {
+            assert!(!view.contains(position), "{position}: {view:?}");
+        }
+    }
+    assert_eq!(serde_json::to_value(&entry).unwrap()["location"]["line"], 12, "the record keeps its position");
 }
 
 /// A template's placed excerpts (`::code {{ err.location }}`) rendered from
@@ -294,11 +392,21 @@ mod placed_excerpts {
     }
 
     /// The plain (a plain terminal's), Markdown, and HTML views, with each
-    /// target's escapes undone so their text compares directly.
+    /// target's escapes undone and the HTML's tags dropped, so their text
+    /// compares directly.
     fn views(entry: &LogEntry) -> [String; 3] {
-        let html = entry.render_html_fragment().render()
+        let html = text_of(&entry.render_html_fragment().render())
             .replace("&quot;", "\"").replace("&#34;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
         [entry.plain(), unescape_markdown(&entry.markdown()), html]
+    }
+
+    fn text_of(html: &str) -> String {
+        let mut inside = false;
+        html.chars().filter(|&ch| {
+            let shown = !inside && ch != '<';
+            inside = if inside { ch != '>' } else { ch == '<' };
+            shown
+        }).collect()
     }
 
     fn unescape_markdown(markdown: &str) -> String {
@@ -317,7 +425,7 @@ mod placed_excerpts {
                 "Initialization is shell-free",
                 "Move the command to",
                 "names that document",
-                "doc.md:4",
+                "doc.md",
                 "title: demo",
                 "initialize:",
                 MARKED,
@@ -325,18 +433,18 @@ mod placed_excerpts {
             ];
             let positions: Vec<usize> = order.iter().map(|needle| position(&view, needle)).collect();
             assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{order:?} out of order in:\n{view}");
-            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
-            assert!(view.contains(&format!("▶ {MARKED}")), "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
             assert!(view.contains(&format!("  {}", "  with: ::file secret.md")), "{view}");
             assert!(!view.contains("│"), "no line-number gutter: {view}");
             assert!(!view.contains("::code"), "{view}");
         }
         let plain = entry.plain();
-        let excerpt: Vec<&str> = plain.lines().skip_while(|line| !line.contains("doc.md:4")).skip(1).take(5).collect();
+        let excerpt: Vec<&str> = plain.lines().skip_while(|line| !line.contains("doc.md")).skip(2).take(6).collect();
         assert_eq!(excerpt, vec![
             "┃   title: demo",
             "┃   initialize:",
             &format!("┃ ▶ {MARKED}"),
+            &format!("┃       {}", "^".repeat("shell: \"echo {{ x }} <b>hi</b>\"".chars().count())),
             "┃       with: ::file secret.md",
             "┃   ---",
         ], "{plain}");
@@ -372,7 +480,7 @@ mod placed_excerpts {
         for view in views(&LogEntry::new(&occurrence, None)) {
             assert!(!view.contains("4 │"), "{view}");
             assert_eq!(view.matches(MARKED).count(), 1, "{view}");
-            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
         }
     }
 
@@ -383,10 +491,9 @@ mod placed_excerpts {
             ..Default::default()
         });
         for view in views(&LogEntry::new(&occurrence, None)) {
-            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
             assert_eq!(view.matches(MARKED).count(), 1, "{view}");
-            assert!(view.contains(&format!("▶ {MARKED}")), "{view}");
-            assert!(position(&view, "doc.md:4") < position(&view, MARKED), "{view}");
+            assert!(position(&view, "doc.md") < position(&view, MARKED), "{view}");
             assert!(!view.contains("4 │") && !view.contains("│"), "no line-number gutter: {view}");
             assert!(!view.contains("title: demo"), "a captured line has no context: {view}");
             assert!(view.contains("Move the command"), "{view}");
@@ -397,7 +504,7 @@ mod placed_excerpts {
     fn no_excerpt_and_no_site_places_nothing_and_keeps_the_location_link() {
         let occurrence = EventOccurrence::new(shell_facts("doc.md", 4)).unwrap();
         for view in views(&LogEntry::new(&occurrence, None)) {
-            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
             assert!(!view.contains("▶") && !view.contains("│"), "{view}");
             assert!(!view.contains(MARKED), "{view}");
             assert!(view.contains("Initialization is shell-free"), "{view}");
@@ -427,7 +534,7 @@ mod placed_excerpts {
         assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_some(), "the source was available to place");
         assert!(!occurrence.finished().plan().is_some_and(|plan| plan.places_excerpt()));
         for view in views(&LogEntry::new(&occurrence, None)) {
-            assert_eq!(view.matches("doc.md:4:5").count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
             assert!(view.contains("which is not running this composition"), "{view}");
             assert!(!view.contains("echo") && !view.contains("title: demo"), "{view}");
             assert!(!view.contains("▶") && !view.contains("│"), "{view}");
@@ -457,7 +564,7 @@ mod placed_excerpts {
             "syntax": "unexpected_end", "expected": "expression", "certain": true}));
         for view in views(&entry) {
             assert!(view.contains("Complete it: an operator needs a value after it"), "{view}");
-            assert!(view.contains("▶ Hello {{ title + }}"), "{view}");
+            assert!(view.contains("Hello {{ title + }}"), "{view}");
             for absent in [HINT, NOTE, LATE] {
                 assert!(!view.contains(absent), "{absent} in:\n{view}");
             }
@@ -496,9 +603,9 @@ mod placed_excerpts {
                 .iter().map(|line| position(&view, line)).collect();
             assert!(shown.is_sorted(), "{view}");
             assert!(!view.contains("title: demo"), "{view}");
-            assert_eq!(view.matches("doc.md:6:7").count(), 1, "{view}");
+            assert_eq!(view.matches("doc.md").count(), 1, "{view}");
         }
-        assert!(entry.plain().contains("┃   Before two.\n┃ ▶ Hello {{ title + }}\n┃         ^\n┃   After one."), "{}", entry.plain());
+        assert!(entry.plain().contains("┃   Before two.\n┃ ▶ Hello {{ title + }}\n┃         ^^^^^^^^^^^^^\n┃   After one."), "{}", entry.plain());
         let message = occurrence.finished().message().to_string();
         assert!(!message.contains("Before two.") && !message.contains("After one."), "{message}");
         assert!(!serde_json::to_string(&entry).unwrap().contains("Before two."));
@@ -549,7 +656,7 @@ mod placed_excerpts {
         assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none());
         let plain = LogEntry::new(&occurrence, None).plain();
         assert!(!plain.contains(MARKED), "{plain}");
-        assert!(plain.contains("doc.md:9"), "{plain}");
+        assert!(plain.contains("┃ doc.md"), "{plain}");
     }
 
     #[test]
@@ -586,13 +693,13 @@ mod placed_excerpts {
             };
             let occurrence = EventOccurrence::new_with_source(facts, sources).unwrap();
             for view in views(&LogEntry::new(&occurrence, None)) {
-                assert_eq!(view.matches("other.md:3").count(), 1, "{view}");
-                assert!(view.contains("▶   value: 1"), "{view}");
+                assert_eq!(view.matches("other.md").count(), 2, "{view}");
+                assert!(view.contains("  value: 1"), "{view}");
                 assert!(view.contains("declared in other.md"), "{view}");
-                assert!(view.contains("third.md:5: declared in third.md"), "{view}");
-                assert!(view.contains("doc.md:4"), "{view}");
+                assert!(view.contains("third.md: declared in third.md"), "{view}");
+                assert!(view.contains("doc.md"), "{view}");
                 assert!(!view.contains(MARKED), "the primary site is not placed: {view}");
-                assert!(position(&view, "▶   value: 1") < position(&view, "After the excerpt."), "{view}");
+                assert!(position(&view, "  value: 1") < position(&view, "After the excerpt."), "{view}");
             }
         });
     }

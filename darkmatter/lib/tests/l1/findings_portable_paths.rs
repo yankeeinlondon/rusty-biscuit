@@ -123,7 +123,7 @@ fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_perso
     let shown = human(finding, &root);
     for expected in [
         "resolved to docs/parts/notes.md (relative to docs)",
-        "┃ docs/guide.md:3:7",
+        "┃ docs/guide.md",
         "Create the document before a real run",
     ] {
         assert!(shown.contains(expected), "missing `{expected}` in:\n{shown}");
@@ -194,8 +194,8 @@ fn a_crlf_document_reports_the_same_line_and_column_as_lf() {
     // path; the authored line is shown without its CR.
     for (shown, folder) in [(&lf_shown, "lf"), (&crlf_shown, "crlf")] {
         assert!(shown.contains(&format!("\ndocs/{folder}/guide.md\n")), "{shown}");
-        assert!(shown.contains(&format!("┃ docs/{folder}/guide.md:9:1\n")), "{shown}");
-        assert!(shown.contains("┃ ▶ ::file ./parts/missing.md\n  ┃   ^\n"), "{shown}");
+        assert!(shown.contains(&format!("┃ docs/{folder}/guide.md\n")), "{shown}");
+        assert!(shown.contains("┃ ▶ ::file ./parts/missing.md\n  ┃   ^^^^^^^^^^^^^^^^^^^^^^^^^\n"), "{shown}");
     }
     assert!(!crlf_shown.contains('\\') && !crlf_shown.contains('\r'), "{crlf_shown}");
 }

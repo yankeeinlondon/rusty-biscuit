@@ -172,7 +172,7 @@ impl FindingReport {
     /// The report for a person: each subject with findings under its bold
     /// heading, each classified event as one log entry two cells in, then
     /// routine records and skipped checks grouped by reason, and
-    /// one blank line between subjects and between entries. Authored tokens
+    /// one blank line after the heading and between entries. Authored tokens
     /// are written as literal text; `term` decides color and links, and a
     /// layout with no width never wraps.
     pub fn render_human(&self, term: &Terminal, layout: &HumanLayout) -> String {
@@ -207,7 +207,7 @@ impl FindingReport {
                 entries.push(not_checked.join("\n"));
             }
             parts.push(entries.join("\n\n"));
-            blocks.push(parts.join("\n"));
+            blocks.push(parts.join("\n\n"));
         }
         blocks.join("\n\n")
     }
@@ -322,11 +322,7 @@ fn styled(term: &Terminal, markup: &str) -> String {
 fn location_text(launch_dir: Option<&Path>, source: &DiagnosticSource) -> Option<String> {
     let file = source.file.as_ref()?;
     let shown = display_path(launch_dir, &biscuit_file::to_forward_slash_string(file));
-    Some(match (source.line, source.column) {
-        (Some(line), Some(column)) => format!("at {shown}:{line}:{column}"),
-        (Some(line), None) => format!("at {shown}:{line}"),
-        _ => format!("in {shown}"),
-    })
+    Some(format!("in {shown}"))
 }
 
 fn display_path(launch_dir: Option<&Path>, path: &str) -> String {

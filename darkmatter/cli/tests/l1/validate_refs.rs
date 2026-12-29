@@ -860,7 +860,7 @@ fn validating_commands_refuse_a_text_file_inclusion_at_its_directive() {
     assert_eq!(output.status.code(), Some(1), "{human}");
     assert!(output.stdout.is_empty(), "{human}");
     assert!(human.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(transclude/invalid-option)")), "{human}");
-    assert!(human.contains("is not a file type that can be transcluded as Markdown") && human.contains("┃ doc.md:7:1\n"), "{human}");
+    assert!(human.contains("is not a file type that can be transcluded as Markdown") && human.contains("┃ doc.md\n┃\n┃   # Doc\n┃\n┃ ▶ ::file \"./side.txt\"\n"), "{human}");
 
     let control = fixture.write_file("cwd/doc.md", "---\ntitle: x\n---\n\n# Doc\n\n::file ./side.md\n");
     for args in [&["validate", "refs"][..], &["graph", "--validate"]] {

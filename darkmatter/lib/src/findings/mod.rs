@@ -187,10 +187,7 @@ impl EmptyBodyCause {
             Self::AuthoredEmpty => "has no body".to_string(),
             Self::Whitespace => "contains only whitespace".to_string(),
             Self::ExcludedBlocks { blocks } => {
-                let conditions: Vec<String> = blocks
-                    .iter()
-                    .map(|block| format!("`{}` (line {})", block.condition, block.line))
-                    .collect();
+                let conditions: Vec<String> = blocks.iter().map(|block| format!("`{}`", block.condition)).collect();
                 format!("rendered to nothing: every block was left out because its condition was false: {}", conditions.join(", "))
             }
             Self::EmptyRendered => "rendered to nothing".to_string(),

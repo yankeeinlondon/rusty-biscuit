@@ -79,8 +79,8 @@ fn an_unmet_requirement_is_reported_on_stderr() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     assert!(stderr.contains("A caller input does not satisfy the list's `$schema` requirements."), "{stderr}");
-    assert!(stderr.contains("needs.yaml:3:12 (/$schema/topic)"), "{stderr}");
-    assert!(stderr.contains("┃ doc.md:1:7"), "{stderr}");
+    assert!(stderr.contains("data: needs.yaml (/$schema/topic)"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md\n┃\n┃ ▶ Rows: {{ load_data("), "{stderr}");
 }
 
 /// A format 4 `acme` registration in the fixture home whose `crew` kind is

@@ -143,7 +143,7 @@ macro_rules! invalid_interpolate_values {
                 assert!(stderr.contains(concat!("┃ ▶ ::file ./child.md ", $options)), "{stderr}");
                 // The entry shows the record's location, the directive's line.
                 assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.ends_with("(directive/malformed)")), "{stderr}");
-                assert!(stderr.contains("┃ mid.md:3:1"), "{stderr}");
+                assert!(stderr.contains("┃ mid.md\n┃\n"), "{stderr}");
                 assert!(stderr.contains($reason), "{stderr}");
             }
         }

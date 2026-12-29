@@ -55,7 +55,7 @@ const ENTRIES: &[Entry] = &[
         1,
         "a heading structure issue carries a line number and a description, never the line it counted",
     ),
-    captures("findings/presentation/entry.rs", "PlacedExcerpt::new", 1, "the position is the link of the excerpt cut from the captured site it is given"),
+    captures("findings/presentation/entry.rs", "PlacedExcerpt::new", 1, "the place is the marked text of the excerpt cut from the captured site it is given"),
     captured_by(
         RD,
         "unidentified_warning_diagnostic",

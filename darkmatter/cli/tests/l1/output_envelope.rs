@@ -1060,7 +1060,7 @@ fn the_problem_report_is_plain_and_unwrapped_on_a_pipe() {
         assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
         assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
         assert!(stderr.lines().any(|line| line.contains(reference)), "whole on one line: {stderr}");
-        assert!(stderr.lines().any(|line| line.trim() == "┃ doc.md:1:1"), "{stderr}");
+        assert!(stderr.lines().any(|line| line.trim() == "┃ doc.md"), "{stderr}");
     }
 }
 
@@ -1081,7 +1081,7 @@ fn a_document_error_from_render_is_one_entry_at_its_line() {
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
     assert!(stderr.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)\n"), "{stderr}");
-    assert!(stderr.contains("┃ doc.md:3:1\n┃   ---\n┃   title: [\n┃ ▶ ---\n┃   ^\n"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md\n┃\n┃   ---\n┃   title: [\n┃ ▶ ---\n┃   ^\n"), "{stderr}");
 }
 
 /// A file argument that resolves to nothing is an entry that keeps its
@@ -1094,7 +1094,7 @@ fn an_unresolved_file_argument_is_one_entry_with_its_hint() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃ No file exists at `nope.md`. Pass the path of an existing file.\n"), "{stderr}");
+    assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃\n┃ No file exists at `nope.md`. Pass the path of an existing file.\n"), "{stderr}");
     assert!(stderr.contains("┃ failure: no-match\n"), "{stderr}");
     assert!(common::unwrapped(&stderr).contains("Check the path, or the sigil it starts with: `@` is a magic path"), "{stderr}");
     assert!(!stderr.contains("hint:"), "{stderr}");
@@ -1290,13 +1290,15 @@ fn a_missing_frontmatter_file_reports_its_entry_on_stderr() {
     assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
     let expected = concat!(
         "■ Error: Missing File for Transclusion: missing.md (transclude/missing-file)\n",
+        "┃\n",
         "┃ No file exists at `missing.md`, which `frontmatter()` reads. Create the file, or correct the reference.\n",
         "┃\n",
         "┃ The call is in `frontmatter(\"missing.md\").title`.\n",
         "┃\n",
-        "┃ doc.md:4:8\n",
+        "┃ doc.md\n",
+        "┃\n",
         "┃ ▶ Value: {{ frontmatter(\"missing.md\").title }}\n",
-        "┃          ^\n",
+        "┃          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
     );
     assert_eq!(stderr_of(&output).replace("\r\n", "\n"), expected);
 }

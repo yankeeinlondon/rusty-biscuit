@@ -378,7 +378,7 @@ fn a_failed_deep_conversion_fails_composition_and_leaves_the_source_unchanged() 
     let tree = nested_tree("tree", DEEP, "42").replace("value: n3", "value: {not: text}");
     let text = format!("---\n{TREE_SCHEMA}{tree}---\nbody\n");
     let document = fixture.write_file("cwd/doc.md", &text);
-    let (line, column) = position_of(&text, "{not: text}");
+    let (line, column) = position_of(&text, "value: {not: text}");
 
     let output = fixture.command_builder().host_path().build().arg("compose").arg(&document).output().expect("run md compose");
 
@@ -386,7 +386,7 @@ fn a_failed_deep_conversion_fails_composition_and_leaves_the_source_unchanged() 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document is composed: {}", String::from_utf8_lossy(&output.stdout));
     assert!(stderr.contains("tree/children/0/children/0/children/0/value"), "{stderr}");
-    assert!(stderr.contains(&format!("doc.md:{line}:{column}")), "{stderr}");
+    assert_eq!(common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", &text), [(line as usize, column as usize)], "{stderr}");
     assert!(stderr.contains("▶       - value: {not: text}"), "the excerpt marks the refused value: {stderr}");
     assert_eq!(std::fs::read_to_string(&document).expect("read source"), text, "the source is unchanged");
 }

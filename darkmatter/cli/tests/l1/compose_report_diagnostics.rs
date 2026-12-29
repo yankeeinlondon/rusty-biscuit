@@ -376,7 +376,8 @@ fn an_unresolvable_link_refuses_the_run_and_keeps_the_earlier_warning() {
         assert!(output.stdout.is_empty(), "{path}: no document");
         assert!(stderr.contains("(link/malformed)"), "{path}: {stderr}");
         assert!(stderr.contains(&format!("destination `{escape}outside.md` is not a file reference that can resolve")), "{path}: {stderr}");
-        assert!(stderr.contains(&format!("doc.md:{line}:1")), "{path}: {stderr}");
+        let sites = common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", &std::fs::read_to_string(&document).unwrap());
+        assert!(sites.contains(&(line, 1)), "{path}: {sites:?}: {stderr}");
     }
 }
 

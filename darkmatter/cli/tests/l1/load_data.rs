@@ -335,7 +335,7 @@ fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
         "■ Error: Data Does Not Match Its Contract: number[] (data/invalid-type)".to_owned(),
         format!("`{}` does not match its contract `number[]`", read_entry(&data)),
         "at /1: the data holds text that cannot be read as number".to_owned(),
-        "┃ doc.md:1:8".to_owned(),
+        "┃ doc.md\n┃\n┃ ▶ Ports: {{ load_data(".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected:?} in: {stderr}");
     }
@@ -601,6 +601,6 @@ fn a_destination_schema_failure_report_shows_both_positions() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     assert!(output.stdout.is_empty(), "no composed document: {}", String::from_utf8_lossy(&output.stdout));
     let report = stderr_of(&output);
-    assert!(report.contains("┃ doc.md:4:10\n"), "{report}");
-    assert!(report.contains("┃ data: data.yaml:4:8 (/1/age)\n"), "{report}");
+    assert!(report.contains("┃ doc.md\n"), "{report}");
+    assert!(report.contains("┃ data: data.yaml (/1/age)\n"), "{report}");
 }

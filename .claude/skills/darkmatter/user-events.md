@@ -95,11 +95,10 @@ guide's "Author and verify a template"; internals:
   `PresentationPlan` (`PlanBlock::Excerpt { target, context }` between prose
   blocks) is retained on the `UserEvent` (`UserEvent::plan`, never
   serialized). A fallback event has no plan. `LogEntry` renders a
-  `PlanBlock::Excerpt` as a `PlacedExcerpt` with no gutter; its link line
-  takes the line and column of the first record location (primary or
-  related) that has a column and that the site proves
-  (`CapturedSite::proves`), so it reads `file:line:column`, else
-  `file:line` from the cut. `LogEntry::new` always builds its evidence with
+  `PlanBlock::Excerpt` as a `PlacedExcerpt` under the site's file name, which
+  never carries a line or column; the marked lines show the place. The first
+  record location (primary or related) that the site proves
+  (`CapturedSite::proves`) supplies the heading a portable link keeps. `LogEntry::new` always builds its evidence with
   `DiagnosticEntry::without_excerpt`: a classified entry never shows the
   one-line `DiagnosticExcerpt`, only what the plan places. A location a
   placement links is dropped from the evidence (`without_location`,

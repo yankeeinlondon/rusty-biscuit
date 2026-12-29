@@ -116,6 +116,10 @@ impl CommandOutput for ValidationReportView {
     fn render_terminal(&self, options: &OutputOptions) -> Option<String> {
         self.presentation.render_terminal(options)
     }
+
+    fn render_html(&self, options: &OutputOptions) -> Option<String> {
+        self.presentation.render_html(options)
+    }
 }
 
 impl TerminalRenderable for ValidationReportView {

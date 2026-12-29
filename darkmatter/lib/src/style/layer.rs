@@ -466,9 +466,6 @@ impl fmt::Display for StyleProblem {
             StyleSourceKind::File => write!(f, " (in the style file `{}`", origin.source)?,
             StyleSourceKind::Setters => write!(f, " (from the setter `{}`", origin.source)?,
         }
-        if let Some(span) = &origin.span {
-            write!(f, " at line {}, column {}", span.line, span.column)?;
-        }
         write!(f, ")")
     }
 }

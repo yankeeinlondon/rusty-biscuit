@@ -38,35 +38,43 @@ fn graph_and_validate_refs_print_the_same_report_body() {
 Broken references in root.md
 
 docs/root.md
+
   ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
-  ┃ docs/root.md:3:1
+  ┃ docs/root.md
+  ┃
   ┃   # Root
   ┃
   ┃ ▶ [gone](./gone.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^
   ┃
   ┃   ::file child.md
 
   ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃
   ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
-  ┃ docs/root.md:7:1
+  ┃ docs/root.md
+  ┃
   ┃   ::file child.md
   ┃
   ┃ ▶ ![image](./image.png)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^
 
-docs/child.md (transcluded at root.md:5)
+docs/child.md (transcluded at root.md)
+
   ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
-  ┃ docs/child.md:3:1
+  ┃ docs/child.md
+  ┃
   ┃   # Child
   ┃
   ┃ ▶ [gone](./child-gone.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^
 
 Checked 4 references across 2 documents: 1 ok, 3 broken
 "
@@ -176,7 +184,7 @@ fn verbose_prints_each_destination_beside_its_text() {
     assert!(row.ends_with("/doc.md>"), "a bare file URI, no fragment: {text}");
     // An entry's location line keeps its label; the entry renders without the
     // report's verbosity.
-    assert!(text.contains("┃ doc.md:3:1\n"), "{text}");
+    assert!(text.contains("┃ doc.md\n"), "{text}");
 }
 
 #[test]
@@ -224,8 +232,8 @@ fn a_flow_list_reports_each_value_in_data_and_text() {
 
     let text = fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap();
     let body = stdout_of(&text);
-    assert!(body.contains("root.md:3:3"), "{body}");
-    assert!(body.contains("(transcluded at root.md:4)"), "{body}");
+    assert!(body.contains("┃ root.md\n"), "{body}");
+    assert!(body.contains("(transcluded at root.md)"), "{body}");
 
     let composed = fixture.command().args(["compose", "--output", "json"]).arg(&input).output().unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&composed.stdout).unwrap();
@@ -253,7 +261,7 @@ fn compose_reports_broken_references_on_stderr_without_the_old_wording() {
         .stderr(predicate::str::contains("Broken references in doc.md"))
         .stderr(predicate::str::contains("■ Error: Missing File for Link: ./gone*.md (link/missing-file)\n"))
         .stderr(predicate::str::contains("┃ No file exists at the hyperlink destination `./gone*.md`."))
-        .stderr(predicate::str::contains("┃ doc.md:3:1\n"))
+        .stderr(predicate::str::contains("  ┃ doc.md\n  ┃\n"))
         .stderr(predicate::str::contains("reads `*`, `?`, and `[` literally"))
         .stderr(predicate::str::contains("Checked 1 reference across 1 document: 0 ok, 1 broken"))
         .stderr(predicate::str::contains("is not valid").not())
@@ -277,7 +285,7 @@ fn compose_warning_row_names_the_inserting_construct() {
         .stderr(predicate::str::contains("Checked").not())
         .stderr(predicate::str::contains("■ Warning: Missing File for Link: ./nope.md (link/missing-file)\n"))
         .stderr(predicate::str::contains("the hyperlink destination `./nope.md`"))
-        .stderr(predicate::str::contains("┃ doc.md:4:5\n"));
+        .stderr(predicate::str::contains("┃ doc.md\n"));
 }
 
 #[test]

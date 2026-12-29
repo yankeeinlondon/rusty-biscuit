@@ -249,8 +249,8 @@ fn a_malformed_imported_member_is_located_in_both_output_families() {
     let stderr = stderr_of(&formatted);
     assert!(formatted.status.success(), "{stderr}");
     assert_eq!(stderr.matches("■ Warning: ").count(), 2, "one warning per refusal: {stderr}");
-    let located = format!(".acme/schemas/library.yaml:{line}:{column}");
-    assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
+    let located = ".acme/schemas/library.yaml";
+    assert!(stderr.contains(located), "led by `{located}`: {stderr}");
 }
 
 /// A registered trigger whose condition in a nested `group` fails its type
@@ -328,8 +328,8 @@ fn an_unlisted_payload_reference_repeated_in_prose_is_located_at_its_carrier() {
     let source = &refusals[0]["location"];
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
     let stderr = stderr_of(&formatted);
-    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
-    assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
+    let located = ".acme/schemas/gadget.yaml";
+    assert!(stderr.contains(located), "led by `{located}`: {stderr}");
 }
 
 /// A registered trigger whose unused `types` import follows a sibling
@@ -361,8 +361,8 @@ fn an_unlisted_import_after_a_sibling_description_is_located_at_the_import() {
     let source = &refusals[0]["location"];
     assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{value:#}");
     let stderr = stderr_of(&formatted);
-    let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
-    assert!(stderr.contains(&located), "led by `{located}`: {stderr}");
+    let located = ".acme/schemas/gadget.yaml";
+    assert!(stderr.contains(located), "led by `{located}`: {stderr}");
 }
 
 /// A registered trigger that omits `match` is refused in a formatted
@@ -379,7 +379,7 @@ fn a_trigger_without_match_is_rendered_at_its_mapping() {
     let stderr = stderr_of(&formatted);
     assert!(formatted.status.success(), "{stderr}");
     assert_eq!(stderr.matches("■ Warning: ").count(), 1, "one warning: {stderr}");
-    let located = ".acme/schemas/gadget.yaml:3:1";
+    let located = ".acme/schemas/gadget.yaml";
     assert!(stderr.contains(located), "led by `{located}`: {stderr}");
     assert!(stderr.contains("`match`"), "names the missing field: {stderr}");
 }
@@ -978,7 +978,7 @@ fn an_example_refusal_is_located_at_the_declaration_that_writes_it_in_both_outpu
             assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{name}: {value:#}");
         }
         let stderr = stderr_of(&formatted);
-        let located = format!(".acme/schemas/{file}:{line}:{column}");
+        let located = format!(".acme/schemas/{file}");
         assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
         if file == "library.yaml" {
             let stderr = stderr.replace('`', "");
@@ -1033,8 +1033,8 @@ fn a_target_refused_for_its_role_is_located_at_the_declaration_that_names_it_in_
         assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{name}: {value:#}");
         assert_eq!(refusal["detail"]["reason"], reason, "{name}: {value:#}");
         let stderr = stderr_of(&formatted);
-        let located = format!(".acme/schemas/gadget.yaml:{line}:{column}");
-        assert!(stderr.contains(&located), "{name}: led by `{located}`: {stderr}");
+        let located = ".acme/schemas/gadget.yaml";
+        assert!(stderr.contains(located), "{name}: led by `{located}`: {stderr}");
     }
 }
 

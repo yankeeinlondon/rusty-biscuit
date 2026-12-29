@@ -134,13 +134,15 @@ fn plain_at(view: &ValidationReportView, columns: u32) -> String {
 fn assert_carets_aligned(text: &str) {
     let lines: Vec<&str> = text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
-        let Some(caret) = line.strip_suffix('^') else { continue };
+        let marks = line.trim_end_matches('^');
+        if marks.len() == line.len() {
+            continue;
+        }
+        let (margin, caret) = marks.split_once('┃').expect("the caret row is framed");
+        assert!(caret.chars().all(char::is_whitespace), "a caret row holds only carets: {text}");
         let source = lines[index - 1];
-        let column = caret.chars().count();
-        let (source_margin, _) = source.split_once("┃ ▶ ").expect("a flagged source row above the caret");
-        let (caret_margin, _) = line.split_once("┃   ").expect("the caret row is indented like the source row");
-        assert_eq!(source_margin, caret_margin, "{text}");
-        assert!(source.chars().count() > column, "the caret is past the source row: {text}");
+        assert!(source.starts_with(&format!("{margin}┃ ")), "a source row above the caret: {text}");
+        assert!(line.trim_end().chars().count() <= source.chars().count(), "the carets are past the source row: {text}");
     }
 }
 
@@ -159,36 +161,43 @@ fn a_report_reads_as_title_group_rows_and_summary() {
 Broken references in types.md
 
 docs/types.md
+
   ■ Error: Missing File for Link: ./one.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./one.md`. Create the file, or correct the link.
   ┃
-  ┃ docs/types.md:3:1
+  ┃ docs/types.md
+  ┃
   ┃   # Types
   ┃
   ┃ ▶ [one](./one.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^
   ┃
   ┃   ## Setup
 
   ■ Error: Missing File for Image: ./two.png (image/missing-file)
+  ┃
   ┃ No file exists at the image source `./two.png`. Add the image file, or correct the source.
   ┃
-  ┃ docs/types.md:7:1
+  ┃ docs/types.md
+  ┃
   ┃   ## Setup
   ┃
   ┃ ▶ ![two](./two.png) [frag](#nope)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^
 
   ■ Error: Missing Heading for Link: #nope (link/missing-anchor)
+  ┃
   ┃ The hyperlink `#nope` names the heading `#nope`, and no heading of the target matches it.
   ┃
   ┃ Correct the anchor to a heading the target has, or add that heading.
   ┃
-  ┃ docs/types.md:7:19
+  ┃ docs/types.md
+  ┃
   ┃   ## Setup
   ┃
   ┃ ▶ ![two](./two.png) [frag](#nope)
-  ┃                     ^
+  ┃                     ^^^^^^^^^^^^^
 
 Checked 3 references across 1 document: 0 ok, 3 broken
   2 × file not found · 1 × no matching heading"
@@ -218,8 +227,8 @@ fn documents_with_equal_file_names_differ_by_relative_path() {
     fixture.write("b/doc.md", "[y](./y.md)\n");
     let path = fixture.write("root.md", "::file a/doc.md\n\n::file b/doc.md\n");
     let text = plain(&fixture.view(&path));
-    assert!(text.lines().any(|line| line == "a/doc.md (transcluded at root.md:1)"), "{text}");
-    assert!(text.lines().any(|line| line == "b/doc.md (transcluded at root.md:3)"), "{text}");
+    assert!(text.lines().any(|line| line == "a/doc.md (transcluded at root.md)"), "{text}");
+    assert!(text.lines().any(|line| line == "b/doc.md (transcluded at root.md)"), "{text}");
     assert!(text.contains("Checked 4 references across 3 documents: 2 ok, 2 broken"), "{text}");
 }
 
@@ -232,8 +241,8 @@ fn a_deep_issue_shows_its_whole_trail_outermost_first() {
     let view = fixture.view(&path);
 
     let text = plain(&view);
-    assert!(text.contains("leaf.md (transcluded at root.md:3 → mid.md:6)"), "{text}");
-    assert!(text.contains("leaf.md:2:1"), "{text}");
+    assert!(text.contains("leaf.md (transcluded at root.md → mid.md)"), "{text}");
+    assert!(text.contains("┃ leaf.md\n"), "{text}");
 
     let data = serde_json::to_value(view.as_data()).unwrap();
     let issue = &data["issues"][0];
@@ -255,8 +264,7 @@ fn a_child_included_twice_is_two_groups_and_one_document() {
     assert_eq!(report.references_scanned, 4, "references count per occurrence");
 
     let text = plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root));
-    assert!(text.contains("child.md (transcluded at twice.md:1)"), "{text}");
-    assert!(text.contains("child.md (transcluded at twice.md:5)"), "{text}");
+    assert_eq!(text.matches("child.md (transcluded at twice.md)").count(), 2, "{text}");
     assert!(text.contains("Checked 4 references across 2 documents: 2 ok, 2 broken"), "{text}");
 }
 
@@ -267,8 +275,7 @@ fn copies_of_a_nested_child_keep_their_own_whole_trails() {
     fixture.write("mid.md", "text\n\n::file leaf.md\n");
     let path = fixture.write("root.md", "::file mid.md\n\ntext\n\n::file mid.md\n");
     let text = plain(&fixture.view(&path));
-    assert!(text.contains("leaf.md (transcluded at root.md:1 → mid.md:3)"), "{text}");
-    assert!(text.contains("leaf.md (transcluded at root.md:5 → mid.md:3)"), "{text}");
+    assert_eq!(text.matches("leaf.md (transcluded at root.md → mid.md)").count(), 2, "{text}");
 }
 
 #[test]
@@ -358,7 +365,9 @@ fn a_remote_group_shows_its_url_unlinked() {
 Broken references in https://example.com/page.md
 
 https://example.com/page.md
+
   ■ Error: Missing Heading for Link: #x (link/missing-anchor)
+  ┃
   ┃ The hyperlink `#x` names the heading `#x`, and no heading of the target matches it.
   ┃
   ┃ Correct the anchor to a heading the target has, or add that heading.
@@ -586,25 +595,30 @@ fn detail_lines_sit_in_their_own_entries_once() {
 Broken references in doc.md
 
 doc.md
+
   ■ Error: Missing File for Link: ./a*.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./a*.md`. Create the file, or correct the link.
   ┃
   ┃ A link target reads `*`, `?`, and `[` literally. To link a set of files, use `::file-links`, which accepts a glob.
   ┃
-  ┃ doc.md:1:1
+  ┃ doc.md
+  ┃
   ┃ ▶ [glob](./a*.md) [url](https://[bad)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^
 
   ■ Error: Malformed URL for Link: https://[bad (link/malformed-url)
+  ┃
   ┃ The hyperlink destination `https://[bad` is not a valid URL.
   ┃
   ┃ Correct the URL's spelling.
   ┃
   ┃ The URL parser reported: invalid IPv6 address
   ┃
-  ┃ doc.md:1:17
+  ┃ doc.md
+  ┃
   ┃ ▶ [glob](./a*.md) [url](https://[bad)
-  ┃                   ^
+  ┃                   ^^^^^^^^^^^^^^^^^^^
 
 Checked 2 references across 1 document: 0 ok, 2 broken
   1 × file not found · 1 × malformed URL"
@@ -722,7 +736,7 @@ fn markdown_writes_the_exact_location_link() {
     let path = fixture.write("docs/types.md", "# Simplified Schema Types\n\n[one](./one.md)\n");
     let view = fixture.view(&path);
     let expected = format!(
-        "[docs/types.md:3:1]({}#simplified-schema-types '{{ qp: {{ line: 3, column: 1 }} }}')",
+        "[docs/types.md]({}#simplified-schema-types)",
         fixture.path_text("docs/types.md"),
     );
     for target in [OutputTarget::Markdown, OutputTarget::MarkdownPlus] {
@@ -739,39 +753,37 @@ fn markdown_location_above_the_first_heading_has_no_fragment() {
     let fixture = Fixture::new();
     let path = fixture.write("doc.md", "[one](./one.md)\n");
     let text = fold(&fixture.view(&path), OutputTarget::Markdown, 0);
-    let expected = format!("[doc.md:1:1]({} '{{ qp: {{ line: 1, column: 1 }} }}')", fixture.path_text("doc.md"));
+    let expected = format!("[doc.md]({})", fixture.path_text("doc.md"));
     assert!(text.contains(&expected), "{text}");
 }
 
 #[test]
-fn html_moves_the_section_and_position_into_the_query() {
+fn html_links_the_file_and_its_section_with_no_position() {
     let fixture = Fixture::new();
     let path = fixture.write("docs/types.md", "# Simplified Schema Types\n\n[one](./one.md)\n");
     let text = fold(&fixture.view(&path), OutputTarget::Html, 0);
-    let expected = format!(
-        "href=\"{}?heading=simplified-schema-types&amp;line=3&amp;column=1\"",
-        fixture.path_text("docs/types.md"),
-    );
+    let expected = format!("href=\"{}#simplified-schema-types\"", fixture.path_text("docs/types.md"));
     assert!(text.contains(&expected), "{text}");
-    assert!(!text.contains("types.md#"), "{text}");
-    assert!(!text.contains("data-"), "{text}");
+    assert!(!text.contains("line=") && !text.contains("column="), "{text}");
 }
 
 #[test]
-fn osc8_links_carry_a_bare_uri_and_their_position_as_parameters() {
+fn osc8_links_carry_a_bare_uri_and_no_parameters() {
     let fixture = Fixture::new();
     let path = fixture.write("docs/types.md", "# Simplified Schema Types\n\n[one](./one.md)\n");
     let text = osc8(&fixture.view(&path));
     let expected = format!(
-        "\x1b]8;line=3:column=1:heading=simplified-schema-types;{}\x1b\\",
+        "\x1b]8;;{}\x1b\\",
         fixture.uri("docs/types.md"),
     );
     // The link sits on the entry's primary location line, around its label.
     let linked = rows_with(&text, &expected);
-    assert_eq!(linked.len(), 1, "{text:?}");
-    assert!(linked[0].contains(&format!("{expected}docs/types.md:3:1\x1b]8;;\x1b\\")), "{text:?}");
-    let title = format!("\x1b]8;;{}\x1b\\", fixture.uri("docs/types.md"));
-    assert!(text.contains(&title), "the headings link the file: {text:?}");
+    let at = linked.iter().find(|row| row.contains('┃')).unwrap_or_else(|| panic!("no linked location: {text:?}"));
+    assert!(at.contains(&format!("{expected}docs/types.md\x1b]8;;\x1b\\")), "{text:?}");
+    assert!(linked.len() > 1, "the headings link the file: {text:?}");
+    for key in ["line=", "column=", "heading="] {
+        assert!(!text.contains(key), "{key}: {text:?}");
+    }
 }
 
 #[test]
@@ -783,7 +795,7 @@ fn verbose_plain_prints_the_bare_file_uri() {
     assert!(text.lines().any(|line| line == expected), "{text}");
     // The entry's location line stays the label: a terminal carries no
     // verbosity into the entry.
-    assert!(text.contains("┃ docs/types.md:3:1\n"), "{text}");
+    assert!(text.contains("┃ docs/types.md\n"), "{text}");
 }
 
 #[test]
@@ -791,7 +803,7 @@ fn a_path_with_url_delimiters_stays_one_destination() {
     let fixture = Fixture::new();
     let path = fixture.write("c#/doc.md", "[one](./one.md)\n");
     let text = fold(&fixture.view(&path), OutputTarget::Html, 0);
-    assert!(text.contains("c%23/doc.md?line=1&amp;column=1"), "{text}");
+    assert!(text.contains("c%23/doc.md\""), "{text}");
 }
 
 #[test]
@@ -813,7 +825,7 @@ fn a_narrow_terminal_wraps_without_losing_the_location() {
     let options = OutputOptions::new(Width::Columns(50), TerminalProfile::plain());
     let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
     assert!(text.lines().all(|line| line.chars().count() <= 50), "{text}");
-    assert!(text.contains("doc.md:1:1"), "{text}");
+    assert!(text.contains("┃ doc.md\n"), "{text}");
 }
 
 #[test]
@@ -866,14 +878,12 @@ fn a_width_too_narrow_for_the_reference_keeps_every_entry() {
     let fixture = Fixture::new();
     let long = "./a-very-long-directory-name/with/several/levels/of/nesting/that-goes-on-for-a-while/missing-document-name.md";
     let path = fixture.write("doc.md", &format!("# T\n\n[x]({long}) [y](./gone.md)\n"));
-    let second = format!("doc.md:3:{}", "[x]() ".len() + long.len() + 1);
 
     for columns in [20, 30, 40, 60] {
         let text = plain_at(&fixture.view(&path), columns);
         assert!(!text.contains("could not be rendered"), "{columns}: {text}");
         assert_eq!(entry_headers(&text).len(), 2, "{columns}: {text}");
-        assert!(text.contains("doc.md:3:1\n"), "{columns}: {text}");
-        assert!(text.contains(&second), "{columns}: {text}");
+        assert_eq!(text.matches("┃ doc.md\n").count(), 2, "{columns}: {text}");
         assert!(text.contains("./gone.md"), "{columns}: {text}");
         assert!(text.contains("Create"), "{columns}: {text}");
         assert_carets_aligned(&text);
@@ -909,7 +919,7 @@ fn a_reference_is_never_split_at_any_width() {
     for columns in [30, 40, 50, 60, 61, 62, 70, 80, 120, 200] {
         let text = plain_at(&fixture.view(&path), columns);
         assert!(text.lines().any(|line| line.contains("./missing-one.md") && !line.contains('▶')), "{columns}: {text}");
-        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains("┃ doc.md\n"), "{columns}: {text}");
         // An entry's header holds its whole code, which may be the wider.
         let body = text.lines().filter(|line| !line.trim_start().starts_with("■ "));
         assert!(body.into_iter().all(|line| line.chars().count() <= columns as usize), "{columns}: {text}");
@@ -918,7 +928,7 @@ fn a_reference_is_never_split_at_any_width() {
     // Narrower than the location row, the location and caret still hold.
     for columns in [20, 24] {
         let text = plain_at(&fixture.view(&path), columns);
-        assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
+        assert!(text.contains("┃ doc.md\n"), "{columns}: {text}");
         assert!(text.contains("┃ ▶ [x](./"), "{columns}: {text}");
         assert_carets_aligned(&text);
     }
@@ -936,7 +946,7 @@ fn a_location_is_portable_through_spaces_unicode_and_crlf() {
 
     let text = plain(&view);
     assert!(text.contains("my docs/Café/a b.md\n"), "{text}");
-    assert!(text.contains("a b.md:3:8"), "{text}");
+    assert!(text.contains("┃ my docs/Café/a b.md\n"), "{text}");
     assert!(!text.contains('\\'), "{text}");
 
     let uri = fixture.uri(name);
@@ -949,15 +959,15 @@ fn a_location_is_portable_through_spaces_unicode_and_crlf() {
         assert_eq!(drive.as_bytes()[1], b':', "a Windows URI spells its drive: {uri}");
     }
     let terminal = osc8(&view);
-    assert!(terminal.contains(&format!("\x1b]8;line=3:column=8:heading=intro;{uri}\x1b\\")), "{terminal:?}");
+    assert!(terminal.contains(&format!("\x1b]8;;{uri}\x1b\\my docs/Café/a b.md\x1b]8;;")), "{terminal:?}");
 
     let markdown = fold(&view, OutputTarget::Markdown, 0);
     let destination = fixture.path_text(name);
-    assert!(markdown.contains(&format!("(<{destination}#intro> '{{ qp: {{ line: 3, column: 8 }} }}')")), "{markdown}");
+    assert!(markdown.contains(&format!("(<{destination}#intro>)")), "{markdown}");
     assert!(!destination.contains('\\'), "{destination}");
 
     let lf = fixture.write("my docs/Café/lf.md", "# Intro\n\nCafé — [gone](./nope.md)\n");
-    assert!(plain(&fixture.view(&lf)).contains("lf.md:3:8"));
+    assert!(plain(&fixture.view(&lf)).contains("┃ my docs/Café/lf.md\n"));
 }
 
 #[test]
@@ -978,7 +988,7 @@ fn the_view_delegates_to_the_findings_reference_presentation() {
     let options = OutputOptions::new(Width::Unlimited, TerminalProfile::plain());
     let terminal = presentation.render_terminal(&options).unwrap();
     assert_eq!(view.render_terminal(&options).unwrap(), terminal);
-    assert!(terminal.contains("child.md (transcluded at root.md:5)"), "{terminal}");
+    assert!(terminal.contains("child.md (transcluded at root.md)"), "{terminal}");
     assert_eq!(fold(&view, OutputTarget::Plain, 0), terminal);
     assert_eq!(view.as_prose(), presentation.as_prose());
 }
@@ -1045,4 +1055,65 @@ fn file_value_reference_report_names_the_bound_file_for_each_occurrence() {
     let bound_text = PathBuf::from(biscuit_file::faithful_path_text(&bound).unwrap());
     assert_eq!(inclusions.iter().filter(|raw| **raw == bound_text).count(), 2, "{inclusions:?}");
     assert!(inclusions.contains(&PathBuf::from("sub/mod.md")), "the plain item keeps its text: {inclusions:?}");
+}
+
+/// Trail steps and locations name files in both link modes, and no link
+/// carries a position.
+#[test]
+fn an_inclusion_trail_names_files_with_and_without_links() {
+    let fixture = Fixture::new();
+    fixture.write("leaf.md", "# Leaf\n\n[gone](./gone.md)\n");
+    fixture.write("mid.md", "::file leaf.md\n");
+    let view = fixture.view(&fixture.write("root.md", "::file mid.md\n"));
+
+    let text = plain(&view);
+    assert!(text.contains("leaf.md (transcluded at root.md → mid.md)"), "{text}");
+    assert!(text.contains("  ┃ leaf.md\n"), "{text}");
+    let positioned = |text: &str| ["root.md:", "mid.md:", "leaf.md:"].iter().any(|label| text.contains(label));
+    assert!(!positioned(&text), "{text}");
+
+    let terminal = osc8(&view);
+    for name in ["root.md", "mid.md", "leaf.md"] {
+        // The trail is dim, so its label can start with that style.
+        let opened = format!("\x1b]8;;{}\x1b\\", fixture.uri(name));
+        let labeled = |rest: &str| rest.trim_start_matches("\x1b[2m").starts_with(name);
+        assert!(terminal.split(&opened).skip(1).any(labeled), "{name}: {terminal:?}");
+    }
+    let markdown = fold(&view, OutputTarget::Markdown, 0);
+    let html = fold(&view, OutputTarget::Html, 0);
+    assert!(markdown.contains("leaf.md#leaf)"), "the heading survives: {markdown}");
+    assert!(html.contains("leaf.md#leaf\""), "the heading survives: {html}");
+    for view in [terminal, markdown, html] {
+        assert!(!positioned(&view), "{view:?}");
+        for key in ["line=", "column=", "line:", "column:", "heading="] {
+            assert!(!view.contains(key), "{key}: {view:?}");
+        }
+    }
+}
+
+/// Entries are one blank row apart, and one blank row follows the heading.
+#[test]
+fn a_report_leaves_one_blank_row_around_each_entry() {
+    let fixture = Fixture::new();
+    let text = plain(&fixture.view(&fixture.write("doc.md", "[a](./a.md)\n\n[b](./b.md)\n")));
+    assert_eq!(text.matches("\n\n  ■ ").count(), 2, "{text}");
+    assert!(!text.contains("\n\n\n"), "{text}");
+}
+
+/// Code in a report's HTML is drawn by the hook the entries use.
+#[test]
+fn report_html_highlights_its_code() {
+    use darkmatter::findings::{Diagnostic, DiagnosticExcerpt, DiagnosticSource, FindingSink, Severity, Subject};
+
+    let text = "---\ntitle: T\n---\nHello {{ upper( }}.\n";
+    let file = PathBuf::from("doc.md");
+    let record = Diagnostic::projected("dm.test.code", Severity::Error, "failed", None)
+        .with_source(DiagnosticSource::at(Some(file.clone()), 4, 7))
+        .with_excerpt(DiagnosticExcerpt::at_offset(Some(file), text, text.find("{{").unwrap(), 4, 7));
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    sink.push(subject, record);
+    let html = render_output(&sink.finish().presentation(), OutputTarget::Html, &OutputOptions::new(Width::Unlimited, TerminalProfile::plain())).unwrap().text;
+    assert!(html.contains("<pre") && html.contains("excerpt-highlight"), "{html}");
+    assert!(html.contains("doc.md") && !html.contains("doc.md:4"), "{html}");
 }

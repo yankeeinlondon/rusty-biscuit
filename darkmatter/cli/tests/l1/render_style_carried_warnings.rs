@@ -238,8 +238,9 @@ fn allowed_warnings_are_coded_entries_at_their_lines() {
     let (code, stderr) = plain_entries(&fixture, &[]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({DEPRECATED})"))) && stderr.contains("`style.page.max_width` is deprecated"), "{stderr}");
-    assert!(stderr.contains("┃ doc.md:5:5\n"), "{stderr}");
-    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({UNKNOWN})"))) && stderr.contains("`style.magin` is not a style key") && stderr.contains("┃ doc.md:3:3\n"), "{stderr}");
+    let sites = crate::common::shown_sites(&stderr, "doc.md", DOCUMENT);
+    assert!(sites.contains(&(5, 5)) && sites.contains(&(3, 3)), "{sites:?}: {stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({UNKNOWN})"))) && stderr.contains("`style.magin` is not a style key"), "{stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({TRIGGER})"))), "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
 }
@@ -250,7 +251,7 @@ fn a_denied_warning_keeps_its_warning_entry_beside_the_allowed_ones() {
     let (code, stderr) = plain_entries(&fixture, &["--deny", UNKNOWN]);
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({UNKNOWN})"))).count(), 1, "{stderr}");
-    assert!(stderr.contains("`style.magin` is not a style key") && stderr.contains("┃ doc.md:3:3\n"), "{stderr}");
+    assert!(stderr.contains("`style.magin` is not a style key"), "{stderr}");
     assert!(!stderr.contains("■ Error: "), "{stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({DEPRECATED})"))), "{stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({TRIGGER})"))), "{stderr}");

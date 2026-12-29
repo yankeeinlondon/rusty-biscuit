@@ -24,6 +24,7 @@ use renderable::color::{
     ColorDepth as RenderableColorDepth, ColorMode as RenderableColorMode, TerminalCodeContext,
 };
 use renderable::tree::{CodeRenderer, HintNamespace, NodeAttrs};
+use serde::Deserialize as _;
 
 use super::mermaid_font::{PAGE_FONT_PLACEHOLDER, page_font_markup};
 
@@ -32,6 +33,7 @@ use crate::markdown::{
     highlighting::{CodeBlockMode, CodeHighlighter, ColorMode, ThemePair, themes::Theme},
     language_grammar::LanguageGrammar,
     output::code_block::{mode_for_background, render_html_code_block, render_terminal_code_block},
+    output::code_excerpt::{self, CodeExcerptHint},
     output::html::HtmlOptions,
     output::terminal::{
         ColorDepth, DimMode, HyperlinkMode, ItalicMode, MermaidMode, TerminalImageMode,
@@ -346,10 +348,11 @@ impl TerminalCodeRenderer {
         // snapshot before the `HtmlOptions` default — otherwise a `THEME=github`
         // direct `CodeBlock` HTML render resolved as the default theme
         // (review-2 finding 1). An explicit `with_theme` override still wins.
-        if self.html_options.is_none()
-            && let Some(env_theme) = self.env_code_theme
-        {
-            options.code_theme = env_theme;
+        if self.html_options.is_none() {
+            options.code_block_mode = self.code_block_mode;
+            if let Some(env_theme) = self.env_code_theme {
+                options.code_theme = env_theme;
+            }
         }
         if let Some(theme) = self.theme_override {
             options.code_theme = theme;
@@ -409,6 +412,19 @@ pub(crate) const START_LINE_HINT: &str = "start_line";
 
 /// Hint key for each excerpt row's source line, with null for gaps.
 pub(crate) const SOURCE_LINES_HINT: &str = "source_lines";
+
+/// Hint key for a [`CodeExcerptHint`]: the block is a source excerpt, drawn by
+/// [`code_excerpt`] with no title, language, or line-number chrome.
+pub(crate) const EXCERPT_HINT: &str = "excerpt";
+
+/// The excerpt marks carried on `attrs`; `None` for an ordinary code block, or
+/// a payload that is not an excerpt's.
+fn excerpt_hint(attrs: &NodeAttrs) -> Option<CodeExcerptHint> {
+    if attrs.data.is_empty() {
+        return None;
+    }
+    CodeExcerptHint::deserialize(attrs.get_hint(CODE_HINTS, EXCERPT_HINT)?).ok()
+}
 
 /// Parses the fence meta and applies any [`START_LINE_HINT`] carried on
 /// `attrs`.
@@ -537,6 +553,22 @@ impl CodeRenderer for TerminalCodeRenderer {
         attrs: &NodeAttrs,
         context: TerminalCodeContext,
     ) -> Option<String> {
+        if let Some(hint) = excerpt_hint(attrs) {
+            let surface = self.terminal_surface(&context);
+            let highlighter = CodeHighlighter::from_theme(surface.theme, surface.panel_mode);
+            let grammar = LanguageGrammar::from_token_or_plain_text(lang.unwrap_or(""));
+            return match context.color_depth() {
+                // Only this renderer knows where the marks go, so an excerpt
+                // is drawn here without color too.
+                RenderableColorDepth::None => {
+                    code_excerpt::render_plain_excerpt(value, &grammar, &highlighter, &hint, context.width())
+                }
+                depth => {
+                    code_excerpt::render_terminal_excerpt(value, &grammar, &highlighter, &hint, context.width(), depth)
+                }
+            }
+            .ok();
+        }
         // No-color contract (see [`CodeRenderer`]): on `ColorDepth::None` the
         // syntax-highlighted output would emit ANSI color SGRs, so return
         // `None` and let the tree renderer's plain fallback run. This matches
@@ -656,8 +688,12 @@ impl CodeRenderer for TerminalCodeRenderer {
         // (finding 23).
         let surface = self.browser_surface();
         let highlighter = CodeHighlighter::from_theme(surface.theme, surface.panel_mode);
-        let code_meta = build_node_code_meta(lang.unwrap_or(""), meta, attrs);
         let grammar = LanguageGrammar::from_token_or_plain_text(lang.unwrap_or(""));
+        if let Some(hint) = excerpt_hint(attrs) {
+            let html = code_excerpt::render_html_excerpt(value, &grammar, &highlighter, &hint).ok()?;
+            return Some(BrowserFragment::new().define_as_raw_html(html).finalize());
+        }
+        let code_meta = build_node_code_meta(lang.unwrap_or(""), meta, attrs);
 
         // `code_meta` carries any `title` / `line-numbering` / `highlight`
         // directive so the HTML reproduces the legacy renderer's title block,

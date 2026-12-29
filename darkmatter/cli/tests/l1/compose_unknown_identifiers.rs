@@ -50,7 +50,11 @@ fn compose_reports_an_undeclared_property_once_and_still_succeeds() {
     assert_eq!(run.stderr.matches("■ Warning: Undefined Variable: iteration-1 (interpolate/undefined-untyped)").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches("■ ").count(), 1, "{}", run.stderr);
     assert!(run.stderr.contains("Undefined Variable: iteration-1"), "{}", run.stderr);
-    assert!(run.stderr.contains("doc.md:4"), "the first read's file and line: {}", run.stderr);
+    assert!(
+        run.stderr.contains("┃ ▶ [{{ iteration-1 }}]\n┃   ^^^^^^^^^^^^^^^^^^^\n┃\n┃   [{{ iteration-1 }}]\n"),
+        "the first read is marked, with the second below it: {}",
+        run.stderr
+    );
     assert!(!run.stdout.contains("undeclared"), "warnings stay on stderr: {}", run.stdout);
 }
 
@@ -113,7 +117,7 @@ fn compose_renders_an_underscored_path_literally() {
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(run.stderr.contains("Undefined Variable: some_root"), "{}", run.stderr);
     assert!(common::unwrapped(&run.stderr).contains("A substitution reads `some_root`, which has no value at run time"), "{}", run.stderr);
-    assert!(run.stderr.lines().any(|line| line.ends_with("_part.md:1") && !line.contains(r"\_part.md:1")), "{}", run.stderr);
+    assert!(run.stderr.lines().any(|line| line.ends_with("_part.md") && !line.contains(r"\_part.md")), "{}", run.stderr);
 }
 
 /// A direct argument to a `string | null` parameter handles its absence

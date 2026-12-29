@@ -234,23 +234,45 @@ is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
 `with_rectangle_marker()` and `body_nodes(…)`. `LogEntry` takes its body from
 the finished event's retained `PresentationPlan` (`UserEvent::plan`; prose
 blocks, and each `::code` placement cut by `EventOccurrence::source_for` into
-an `entry.rs::PlacedExcerpt`: no gutter, `▶` on marked lines, the site's link
-once) and reuses `DiagnosticEntry` for captured evidence. `LogEntry` always
+an `entry.rs::PlacedExcerpt`: a code block with an `EXCERPT_HINT`, `▶` on
+marked lines, under the site's file once) and reuses `DiagnosticEntry` for captured evidence. `LogEntry` always
 drops the one-line excerpt (`without_excerpt`), so a classified entry shows
 source only where its template places `::code`; a rendered placement also
 drops the evidence link of each placed site (`without_location`,
 `without_related_location`). A classified entry has no `hint:` row and no
 producer notes (`user_events::document::evidence` clears them). A fallback
-event has no plan and shows its message as literal text. Its header includes severity, title and classification; timestamp
-display follows the command's policy. Routine entries retain their header
+event has no plan and shows its message as literal text. Its header is a bold severity and title, an italic
+classification, and an unstyled time shown by the command's policy. Routine entries have a bold
+severity and an italic code
 (severity as recorded, even when `--deny` made it blocking); body: message,
 evidence (`notes`, then `display.notes`, then `reference_evidence`: the
 construct and reference as written, `resolved to …`, `failure: <class>`,
-suggestions), the location (launch-relative label; OSC 8 link only for a
-location the record names by an absolute path), the excerpt, `related`,
+suggestions), the location, the excerpt, `related`,
 inclusion context from the `Trail` (`included from a.md:3 → b.md`), and the
 hint. Every authored token is a literal `RenderNode::text`/`inline_code`,
-never Prose markup. The entry has no outer margins; the report indents it.
+never Prose markup; only a routine record's message is read for code spans
+and `http`/`https`/`mailto` links. The entry has no outer margins; the report indents it.
+
+- **A location is a file name.** No label, trail, link, or excerpt prints a
+  line or column on a terminal, in Markdown, or in HTML; those stay in the
+  JSON record. `entry.rs::EntryLocation` holds the launch-relative label, the
+  bare `file://` URI a terminal links to (only for an absolute path), and the
+  portable `path#heading` destination Markdown and HTML use. A record with no
+  file shows `(unnamed input)`. A test proves where an entry points through
+  the marked excerpt (`shown_sites` in `cli/tests/common`, `marks`/`placed`
+  in Claudine's), never by a `file:4:7` string.
+- **One frame, every target.** `entry_frame` builds the `StatusBlock` for both
+  entry kinds. `render` passes the terminal; `markdown()` and
+  `render_html_fragment()` pass none, so an excerpt is a fenced block without
+  `▶` or `^`. A color terminal highlights the problem; a plain one marks it
+  with a run of `^`. A caret that says more than the marked range (it lies past
+  its start, or only the line is proven) narrows the mark to one character.
+  `header_nodes` breaks a terminal header at spaces only, so a code or path
+  stays copyable, and starts later rows under the title.
+- **Spacing.** An entry's text has no blank line around it. Entries of one
+  report are joined by a blank line, a group heading is followed by one, and a
+  delivery writes one before its text and none after (`error_walker.rs::deliver_entries` in
+  Claudine). Never add a blank line anywhere else.
 
 - **Display metadata.** `Diagnostic::display: DiagnosticDisplay` holds an
   optional `DiagnosticExcerpt` and display-only notes (`with_display_note`,
@@ -296,10 +318,10 @@ never Prose markup. The entry has no outer margins; the report indents it.
   (`cli/src/render_style.rs::CliStyleInputs::captured_of`), and
   Claudine single-property frontmatter refusals. See
   [user-events.md](./user-events.md) for the source types.
-- **Drawing rules.** Tabs expand to four-cell stops, control characters
-  show as escapes (`\e`, `\x07`), the caret aligns to shown cells, and a
-  line wider than the entry shows one slice holding the caret with `…` at
-  clipped edges.
+- **Drawing rules.** `markdown/output/code_excerpt.rs` draws the excerpt, at
+  most 120 columns wide. Tabs expand to four-cell stops, other control
+  characters show as escapes (`\e`, `\x07`), and a line wider than the entry
+  wraps, with the highlight continued on each row.
 - **Retained host source.** `FindingReport::filling_excerpts` accepts a callback
   returning a `DiagnosticExcerpt` from the text that proved the location. It
   fills only missing excerpts, performs no file reads, and leaves serialized

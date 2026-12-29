@@ -453,6 +453,7 @@ fn a_composed_failure_places_the_property_its_producer_captured() {
     let prefix = embedded_catalog().unwrap().select(code).unwrap().prefix().to_string();
     let source = embedded_sources().iter().find(|(name, _)| *name == prefix).unwrap().1;
     let placed = format!("{source}\n::code {{{{ err.location }}}} context=1\n");
+    let placements = source.matches("::code {{ err.location }}").count() + 1;
     let catalog = PreparedCatalog::parse([(prefix.as_str(), placed.as_str())]).unwrap();
     with_catalog(catalog, || {
         let failure = compose(dir.path(), text, |options| options).expect_err("the schema refuses the value");
@@ -460,12 +461,14 @@ fn a_composed_failure_places_the_property_its_producer_captured() {
         let occurrence = records.iter().find_map(|record| record.event.occurrence()).unwrap();
         let event = occurrence.finished();
         let entry = LogEntry::new(occurrence, Some(dir.path()));
-        for view in [entry.plain(), entry.markdown().replace("&#32;", " ")] {
-            assert!(view.contains("▶ count: hello"), "{view}");
-            assert!(view.contains("  ---"), "the opening fence is context: {view}");
-            assert!(!view.contains("2 │"), "{view}");
-            assert_eq!(view.matches("doc.md:2").count(), 1, "{view}");
-        }
+        let (plain, markdown) = (entry.plain(), entry.markdown());
+        assert!(plain.contains("▶ count: hello\n┃   ^^^^^^^^^^^^\n"), "{plain}");
+        assert!(plain.contains("┃   ---"), "the opening fence is context: {plain}");
+        assert!(markdown.contains("> ```yaml\n> ---\n> count: hello\n"), "{markdown}");
+        assert_eq!(plain.matches("▶ count: hello").count(), placements, "{plain}");
+        assert_eq!(plain.matches("┃ doc.md\n").count(), 1, "a second placement of one site names no file: {plain}");
+        assert_eq!(markdown.matches("[doc.md](").count(), 1, "{markdown}");
+        assert!(!plain.contains("2 │") && !markdown.contains("2 │"), "{plain}\n{markdown}");
         let record = serde_json::to_string(&*event).unwrap();
         assert!(!record.contains("count: hello") && !record.contains("::code"), "{record}");
         assert!(!event.message().contains("count: hello") && !event.message().contains("::code"), "{}", event.message());

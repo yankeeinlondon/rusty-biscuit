@@ -879,9 +879,9 @@ mod tests {
         let plain = plain_about_report(true);
         let link_overloads = concat!(
             " - link(file: file | null) -> string | null | error \u{2014} Creates a Markdown link\n",
-            "   to a local file, using its relative path as the link text and its\n",
-            "   absolute path as the destination. HTTP(S) URLs are rejected because they\n",
-            "   need a description; null passes through.\n",
+            "   to a local file, using its relative path as the link text and its absolute\n",
+            "   path as the destination. HTTP(S) URLs are rejected because they need a\n",
+            "   description; null passes through.\n",
             " - link(target: file | null, desc: string | null) -> string | null | error \u{2014}\n",
             "   Creates a Markdown link to a local file or an HTTP(S) URL with the given\n",
             "   description as its text; null passes through.\n",

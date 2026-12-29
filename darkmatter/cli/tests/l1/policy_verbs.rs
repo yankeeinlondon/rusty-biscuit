@@ -469,7 +469,7 @@ fn an_empty_link_target_warns_with_the_link_and_blocks_only_when_denied() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("See [Expression Engine]() here."));
     assert!(stderr.contains("link/empty") && stderr.contains("[Expression Engine]()") && stderr.contains("no target"), "{stderr}");
-    assert!(stderr.contains("doc.md:3:5"), "{stderr}");
+    assert_eq!(crate::common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", "# Doc\n\nSee [Expression Engine]() here.\n"), [(3, 5)], "{stderr}");
 
     for args in [
         &["compose", "--deny", "missing-hyperlinks"][..],

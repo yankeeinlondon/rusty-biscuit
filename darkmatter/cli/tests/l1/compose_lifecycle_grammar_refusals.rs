@@ -15,9 +15,8 @@ struct Refusal {
     title: &'static str,
     /// Sentences the template writes: its explanation and its remedy.
     template: &'static [&'static str],
-    location: &'static str,
     /// The marked source line, for a refusal whose record captured its site.
-    marked_line: Option<&'static str>,
+    marked_line: &'static str,
     native: &'static str,
 }
 
@@ -30,8 +29,7 @@ const NUMERIC_STACK: Refusal = Refusal {
         "A lifecycle event takes a list of actions or a dictionary of verbs, and a number is written.",
         "Write the event as a list, one action per item",
     ],
-    location: "doc.md:2",
-    marked_line: Some("▶ initialize: 42"),
+    marked_line: "▶ initialize: 42",
     native: "invalid lifecycle stack item",
 };
 
@@ -44,8 +42,7 @@ const MALFORMED_WHEN: Refusal = Refusal {
         "is not valid expression syntax, so the action it guards can never be decided.",
         "Write the condition as a single bare expression",
     ],
-    location: "doc.md:3",
-    marked_line: Some("▶   - when: \"1 +\""),
+    marked_line: "▶   - when: \"1 +\"",
     native: "invalid lifecycle stack item",
 };
 
@@ -58,8 +55,7 @@ const INITIALIZE_SHELL: Refusal = Refusal {
         "Initialization is shell-free: it runs before the shell preflight approves any command",
         "Move the command to `start` or a later event.",
     ],
-    location: "doc.md:3",
-    marked_line: Some("▶   - shell: echo hi > ran.txt"),
+    marked_line: "▶   - shell: echo hi > ran.txt",
     native: "is not valid in the `initialize` event",
 };
 
@@ -72,8 +68,7 @@ const REJECTED_CALL: Refusal = Refusal {
         "`file_exists` was called with 3 arguments, more than any of its signatures takes.",
         "Remove the extra arguments.",
     ],
-    location: "doc.md:3:12",
-    marked_line: None,
+    marked_line: "▶   - when: \"file_exists(1, 2, 3)\"",
     native: "calls a function with an argument that can never bind",
 };
 
@@ -100,11 +95,9 @@ impl Refusal {
         for sentence in self.template {
             assert_eq!(stderr.matches(sentence).count(), 1, "missing `{sentence}`:\n{stderr}");
         }
-        let location = stderr.find(&format!("┃ {}\n", self.location)).unwrap_or_else(|| panic!("no location:\n{stderr}"));
-        if let Some(line) = self.marked_line {
-            let marked = stderr.find(&format!("┃ {line}\n")).unwrap_or_else(|| panic!("no excerpt:\n{stderr}"));
-            assert!(location < marked, "the excerpt follows its location:\n{stderr}");
-        }
+        let location = stderr.find("┃ doc.md\n").unwrap_or_else(|| panic!("no location:\n{stderr}"));
+        let marked = stderr.find(&format!("┃ {}\n", self.marked_line)).unwrap_or_else(|| panic!("no excerpt:\n{stderr}"));
+        assert!(location < marked, "the excerpt follows its location:\n{stderr}");
         assert!(!stderr.contains(self.native) && !stderr.contains("\nError: ") && !stderr.starts_with("Error: "), "{stderr}");
     }
 

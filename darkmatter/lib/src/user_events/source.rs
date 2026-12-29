@@ -45,6 +45,9 @@ pub struct CapturedSite {
     marked: Range<usize>,
     value: Option<Range<usize>>,
     caret: Option<usize>,
+    /// Whether the producer proved only the line `marked` covers, so a caret
+    /// says more about the problem than the mark does.
+    line_only: bool,
     /// The line number of `source`'s first byte: 1, except for a legacy
     /// one-line capture, whose source is that line alone.
     first_line: usize,
@@ -65,7 +68,7 @@ impl CapturedSite {
         {
             return None;
         }
-        Some(Self { file, source, anchor, region, marked, value: None, caret: None, first_line: 1 })
+        Some(Self { file, source, anchor, region, marked, value: None, caret: None, line_only: false, first_line: 1 })
     }
 
     /// The property at `path` of the Markdown document `source`: its key
@@ -140,6 +143,7 @@ impl CapturedSite {
         let end = start + without_cr(&source[start..end]).len();
         let mut site = Self::authored_text(file, source, start..end)?;
         site.caret = None;
+        site.line_only = true;
         Some(match caret {
             Some(caret) => site.with_caret(start + caret),
             None => site,
@@ -161,6 +165,7 @@ impl CapturedSite {
             marked: span,
             value: None,
             caret: None,
+            line_only: true,
             first_line: excerpt.line().max(1),
         };
         match excerpt.caret() {
@@ -239,13 +244,26 @@ impl CapturedSite {
         self.caret
     }
 
+    /// The caret, when it names the problem more exactly than the marked
+    /// range: the range is a whole line, or the caret lies past its start (an
+    /// operand inside the property that holds it).
+    fn point(&self) -> Option<usize> {
+        self.caret.filter(|caret| self.line_only || *caret > self.marked.start)
+    }
+
+    /// Whether the region is the frontmatter block of a Markdown document.
+    pub(crate) fn in_frontmatter(&self) -> bool {
+        biscuit_file::frontmatter::extract_frontmatter_block(&self.source).is_ok_and(|block| {
+            block.is_some_and(|block| self.region == without_bom(&self.source, block.block_span))
+        })
+    }
+
     /// The authored, unevaluated lexical text of the anchored value.
     pub fn value_text(&self) -> Option<&str> {
         self.value.clone().and_then(|range| self.source.get(range))
     }
 
-    /// One-based line of the marked start: the location link's line, and
-    /// nothing else.
+    /// One-based line of the marked start.
     pub fn line(&self) -> usize {
         self.first_line + self.source[..self.marked.start].matches('\n').count()
     }
@@ -339,11 +357,10 @@ pub struct CapturedSources {
 
 /// The lines a placed excerpt shows, cut from one captured site.
 ///
-/// Lines carry no number: a renderer draws them without a gutter and keeps
-/// [`Self::link_line`] for the location link alone.
+/// Lines carry no number, and no human view shows [`Self::link_line`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedExcerpt {
-    /// The one-based line of the anchor, for the clickable location link.
+    /// The one-based line of the anchor.
     pub link_line: usize,
     /// The shown lines, top to bottom.
     pub lines: Vec<ExcerptLine>,
@@ -357,6 +374,10 @@ pub struct ExcerptLine {
     pub text: String,
     /// Whether the line holds part of the anchored site.
     pub marked: bool,
+    /// The bytes of [`Self::text`] that are the problem. `None` on a context
+    /// line, and on a marked one whose problem is a point the caret names or
+    /// that holds no text.
+    pub highlight: Option<Range<usize>>,
     /// The byte in [`Self::text`] the caret marks, only when the site proved
     /// one in this line.
     pub caret: Option<usize>,
@@ -402,13 +423,15 @@ pub fn excerpt(site: &CapturedSite, context: usize) -> CapturedExcerpt {
     let trailing = below.iter().rev().take_while(|range| blank(range)).count();
     below.truncate(below.len() - trailing);
 
-    let context_line = |range: Range<usize>| ExcerptLine { text: without_cr(&source[range]).to_string(), marked: false, caret: None };
+    let context_line = |range: Range<usize>| ExcerptLine { text: without_cr(&source[range]).to_string(), marked: false, highlight: None, caret: None };
     let mut lines: Vec<ExcerptLine> = above.into_iter().skip(leading).map(context_line).collect();
     let mut offset = first_start;
     for text in source[first_start..last_end].split('\n') {
         let shown = without_cr(text);
         let caret = site.caret.filter(|caret| *caret >= offset && *caret - offset <= shown.len()).map(|caret| caret - offset);
-        lines.push(ExcerptLine { text: shown.to_string(), marked: true, caret });
+        let highlight = marked.start.max(offset) - offset..marked.end.clamp(offset, offset + shown.len()) - offset;
+        let highlight = Some(highlight).filter(|range| site.point().is_none() && range.start < range.end);
+        lines.push(ExcerptLine { text: shown.to_string(), marked: true, highlight, caret });
         offset += text.len() + 1;
     }
     lines.extend(below.into_iter().map(context_line));

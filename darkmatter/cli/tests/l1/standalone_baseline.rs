@@ -34,6 +34,11 @@ fn only_document(process: &CliProcessFixture, text: &str) -> PathBuf {
 /// Runs `md compose` on `document`, returning the exit code, stdout, and
 /// stderr with the error block's wrapped lines joined into one.
 fn compose(process: &CliProcessFixture, document: &Path) -> (Option<i32>, String, String) {
+    let (code, stdout, stderr) = compose_raw(process, document);
+    (code, stdout, joined(&stderr))
+}
+
+fn compose_raw(process: &CliProcessFixture, document: &Path) -> (Option<i32>, String, String) {
     let output = process
         .command_builder()
         .plain_terminal(400, 50)
@@ -45,12 +50,12 @@ fn compose(process: &CliProcessFixture, document: &Path) -> (Option<i32>, String
     (
         output.status.code(),
         String::from_utf8(output.stdout).expect("utf-8 stdout"),
-        plain(&String::from_utf8(output.stderr).expect("utf-8 stderr"))
-            .lines()
-            .map(|line| line.trim_start_matches('┃').trim())
-            .collect::<Vec<_>>()
-            .join(" "),
+        String::from_utf8(output.stderr).expect("utf-8 stderr"),
     )
+}
+
+fn joined(stderr: &str) -> String {
+    plain(stderr).lines().map(|line| line.trim_start_matches('┃').trim()).collect::<Vec<_>>().join(" ")
 }
 
 /// `text` without SGR (`ESC [ … m`) and OSC (`ESC ] … ESC \`) sequences;
@@ -125,7 +130,9 @@ fn assert_compose_rejects(case_name: &str) {
     let process = CliProcessFixture::new();
     let document = only_document(&process, &rendered.document());
 
-    let (code, stdout, stderr) = compose(&process, &document);
+    let (code, stdout, stderr) = compose_raw(&process, &document);
+    let sites = common::shown_sites(&stderr, "doc.md", &rendered.document());
+    let stderr = joined(&stderr);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
     assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.contains("(parameters/")), "{stderr}");
@@ -145,7 +152,16 @@ fn assert_compose_rejects(case_name: &str) {
         };
         // The note can be the entry's last row, with nothing after it.
         assert!(format!("{stderr} ").contains(&site), "no `{site}` for {}: {stderr}", expected.path);
-        assert!(stderr.contains(&format!("doc.md:{line}:{column} ")), "{} at {line}:{column}: {stderr}", expected.path);
+        // The mark starts at the value, or at the key that holds it.
+        let document = rendered.document();
+        let authored = document.lines().nth(line as usize - 1).expect("the problem's line");
+        let marks = |&(at, from): &(usize, usize)| {
+            at == line as usize && from <= column as usize && {
+                let key = authored[from - 1..column as usize - 1].trim();
+                key.is_empty() || (key.ends_with(':') && !key.contains([' ', ',', '{']))
+            }
+        };
+        assert!(sites.iter().any(marks), "{} at {line}:{column}, not {sites:?}: {stderr}", expected.path);
     }
 }
 

@@ -11,99 +11,98 @@ struct BodySite {
     name: &'static str,
     offending: &'static str,
     code: &'static str,
-    /// The location link above the excerpt.
-    location: &'static str,
-    /// Whether the producer proved the byte the caret marks.
-    caret: bool,
+    /// Whether the producer proved the construct's whole range, which is then
+    /// underlined; otherwise only its first character is.
+    ranged: bool,
     status: i32,
 }
 
 const EXPRESSION_PARSE: BodySite =
-    BodySite { name: "expression-parse", offending: "{{ 1 + }}", code: "expression/malformed", location: "doc.md:6:1", caret: true, status: 1 };
+    BodySite { name: "expression-parse", offending: "{{ 1 + }}", code: "expression/malformed", ranged: true, status: 1 };
 const SUBSTITUTION_WARNING: BodySite = BodySite {
     name: "substitution-warning",
     offending: "{{ missing }}",
     code: "interpolate/undefined-untyped",
-    location: "doc.md:6",
-    caret: false,
+   
+    ranged: true,
     status: 0,
 };
 const DIRECTIVE_PARSE: BodySite =
-    BodySite { name: "directive-parse", offending: "::toc-linking", code: "directive/malformed", location: "doc.md:6:1", caret: true, status: 1 };
+    BodySite { name: "directive-parse", offending: "::toc-linking", code: "directive/malformed", ranged: false, status: 1 };
 const TRANSCLUSION: BodySite = BodySite {
     name: "transclusion",
     offending: "::file ./missing.md",
     code: "transclude/missing-file",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: true,
     status: 1,
 };
 const HYPERLINK: BodySite =
-    BodySite { name: "hyperlink", offending: "[read](./missing.md)", code: "link/missing-file", location: "doc.md:6:1", caret: true, status: 1 };
+    BodySite { name: "hyperlink", offending: "[read](./missing.md)", code: "link/missing-file", ranged: true, status: 1 };
 const IMAGE: BodySite =
-    BodySite { name: "image", offending: "![show](./missing.png)", code: "image/missing-file", location: "doc.md:6:1", caret: true, status: 1 };
+    BodySite { name: "image", offending: "![show](./missing.png)", code: "image/missing-file", ranged: true, status: 1 };
 const TRANSCLUSION_CONDITION: BodySite = BodySite {
     name: "transclusion-condition",
     offending: "::file ./other.md when=\"1 +\"",
     code: "expression/malformed",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: false,
     status: 1,
 };
 const UNCLOSED_BLOCK: BodySite = BodySite {
     name: "unclosed-block",
     offending: "::block when=\"true\"",
     code: "directive/unclosed",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: false,
     status: 1,
 };
 const FILE_LINKS_OPTION: BodySite = BodySite {
     name: "file-links-option",
     offending: "::file-links --depth x ./",
     code: "directive/invalid-option",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: false,
     status: 1,
 };
 const TOC_LINKING_OPTION: BodySite = BodySite {
     name: "toc-linking-option",
     offending: "::toc-linking ./doc.md level=9",
     code: "directive/invalid-option",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: false,
     status: 1,
 };
 const DATA_CALL: BodySite = BodySite {
     name: "data-call",
     offending: "{{ load_data('./missing.yaml') }}",
     code: "transclude/missing-file",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: true,
     status: 1,
 };
 const LINK_TITLE: BodySite = BodySite {
     name: "link-title",
     offending: "[a](./doc.md \"k=v\")",
     code: "link/deprecated",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: true,
     status: 0,
 };
 const CODE_DIRECTIVE: BodySite = BodySite {
     name: "code-directive",
     offending: "::code ./missing.rs",
     code: "transclude/missing-file",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: true,
     status: 1,
 };
 const REFUSED_SHELL: BodySite = BodySite {
     name: "refused-shell",
     offending: "::shell rm -rf /",
     code: "shell/not-approved/rejected",
-    location: "doc.md:6:1",
-    caret: true,
+   
+    ranged: false,
     status: 1,
 };
 
@@ -147,16 +146,17 @@ impl BodySite {
         let run = compose(&fixture, "doc.md", &[], self.status);
 
         assert!(run.stderr.contains(&format!("({})", self.code)), "{}", run.stderr);
-        let mut block = vec![
-            format!("┃ {}", self.location),
+        let underlined = if self.ranged { self.offending.chars().count() } else { 1 };
+        let block = vec![
+            "┃ doc.md".to_string(),
+            "┃".to_string(),
             "┃   Before one.".to_string(),
             "┃   Before two.".to_string(),
             format!("┃ ▶ {}", self.offending),
+            format!("┃   {}", "^".repeat(underlined)),
+            "┃   After one.".to_string(),
+            "┃   After two.".to_string(),
         ];
-        if self.caret {
-            block.push("┃   ^".to_string());
-        }
-        block.extend(["┃   After one.".to_string(), "┃   After two.".to_string()]);
         assert_block(&run.stderr, &block);
         assert!(
             !run.stderr.contains("title: Top") && !rows(&run.stderr).contains(&"┃   ---"),
@@ -226,7 +226,7 @@ fn a_block_condition_parse_failure_shows_the_lines_around_its_opener() {
     let run = compose(&fixture, "doc.md", &[], 1);
 
     assert!(run.stderr.contains("(expression/malformed)"), "{}", run.stderr);
-    let block = ["┃ doc.md:6:1", "┃   Before one.", "┃   Before two.", "┃ ▶ ::block when=\"1 +\"", "┃   ^", "┃   row", "┃   ::end-block"];
+    let block = ["┃ doc.md", "┃", "┃   Before one.", "┃   Before two.", "┃ ▶ ::block when=\"1 +\"", "┃   ^", "┃   row", "┃   ::end-block"];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("title: Top"), "{}", run.stderr);
 }
@@ -277,7 +277,7 @@ fn a_map_region_header_failure_shows_the_lines_around_its_opener() {
     let run = compose(&fixture, "doc.md", &[], 1);
 
     assert!(run.stderr.contains("(directive/malformed)"), "{}", run.stderr);
-    let block = ["┃ doc.md:6:7", "┃   Before one.", "┃   Before two.", "┃ ▶ ::map [1,2] as", "┃         ^", "┃   row", "┃   ::end-map"];
+    let block = ["┃ doc.md", "┃", "┃   Before one.", "┃   Before two.", "┃ ▶ ::map [1,2] as", "┃         ^^^^^", "┃   row", "┃   ::end-map"];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("title: Top"), "{}", run.stderr);
 }
@@ -289,8 +289,8 @@ fn blank_lines_at_the_edges_of_the_context_are_trimmed() {
     let run = compose(&fixture, "doc.md", &[], 1);
 
     let rows = rows(&run.stderr);
-    let location = rows.iter().position(|row| *row == "┃ doc.md:5:1").unwrap_or_else(|| panic!("no location:\n{}", run.stderr));
-    assert_eq!(rows[location + 1..], ["┃ ▶ {{ 1 + }}", "┃   ^"], "{}", run.stderr);
+    let location = rows.iter().position(|row| *row == "┃ doc.md").unwrap_or_else(|| panic!("no location:\n{}", run.stderr));
+    assert_eq!(rows[location + 1..], ["┃", "┃ ▶ {{ 1 + }}", "┃   ^^^^^^^^^"], "{}", run.stderr);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn a_finding_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
     fixture.write_file("cwd/child.md", "Child one.\nChild two.\n{{ missing }}\nChild three.\nChild four.\n");
     let run = compose(&fixture, "doc.md", &[], 0);
 
-    let block = ["┃ child.md:3", "┃   Child one.", "┃   Child two.", "┃ ▶ {{ missing }}", "┃   Child three.", "┃   Child four."];
+    let block = ["┃ child.md", "┃", "┃   Child one.", "┃   Child two.", "┃ ▶ {{ missing }}", "┃   ^^^^^^^^^^^^^", "┃   Child three.", "┃   Child four."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
 }
@@ -319,7 +319,7 @@ fn key_advice_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
 
     assert!(run.stderr.contains("(parameters/unknown)"), "{}", run.stderr);
     let block =
-        ["┃ child.md:6:1", "┃     \"<string>\": unknown", "┃     $advise-unknown-keys: [agent]", "┃ ▶ promt: x", "┃   agent: goose", "┃   colour: blue"];
+        ["┃ child.md", "┃", "┃     \"<string>\": unknown", "┃     $advise-unknown-keys: [agent]", "┃ ▶ promt: x", "┃   ^^^^^^^^", "┃   agent: goose", "┃   colour: blue"];
     assert_block(&run.stderr, &block.map(str::to_string));
     for absent in ["title: Top", "agent: root", "Root before.", "Child body."] {
         assert!(!run.stderr.contains(absent), "{absent:?} in:\n{}", run.stderr);
@@ -339,7 +339,7 @@ fn a_recovered_untyped_collection_source_shows_its_opener_and_neighbors() {
         let run = compose(&fixture, document, &["--allow", "untyped-map-variables"], 0);
 
         assert!(run.stderr.contains("(collection/untyped-source)"), "{}", run.stderr);
-        let block = ["┃ doc.md:6:7", "┃   Map before.", "┃", "┃ ▶ ::map unknown", "┃         ^", "┃   - {{i}}", "┃   ::end-map"];
+        let block = ["┃ doc.md", "┃", "┃   Map before.", "┃", "┃ ▶ ::map unknown", "┃         ^", "┃   - {{i}}", "┃   ::end-map"];
         assert_block(&run.stderr, &block.map(str::to_string));
         assert!(!run.stderr.contains("unknown: [a, b]") && !run.stderr.contains("Root before."), "{}", run.stderr);
     }
@@ -363,11 +363,11 @@ fn a_malformed_shell_block_command_shows_its_marked_line_and_neighbors() {
     fixture.write_file("cwd/parent.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
     fixture.write_file("cwd/child.md", block);
 
-    for (document, location) in [("doc.md", "doc.md:6:1"), ("parent.md", "child.md:3:1")] {
+    for (document, writer) in [("doc.md", "doc.md"), ("parent.md", "child.md")] {
         let run = compose(&fixture, document, &[], 1);
 
         assert!(run.stderr.contains("(shell/malformed)"), "{}", run.stderr);
-        let expected = [&format!("┃ {location}"), "┃   Block before.", "┃   ::shell-block", "┃ ▶ ls | wc", "┃   ^", "┃   ::end-block", "┃   Block after."];
+        let expected = [&format!("┃ {writer}"), "┃", "┃   Block before.", "┃   ::shell-block", "┃ ▶ ls | wc", "┃   ^", "┃   ::end-block", "┃   Block after."];
         assert_block(&run.stderr, &expected.map(str::to_string));
         assert!(!run.stderr.contains("title: Top") && !run.stderr.contains("Root before."), "{}", run.stderr);
     }
@@ -380,7 +380,7 @@ fn a_broken_link_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
     fixture.write_file("cwd/child.md", "Child one.\nChild two.\n[x](./gone.md)\nChild three.\nChild four.\n");
     let run = compose(&fixture, "doc.md", &[], 1);
 
-    let block = ["┃ child.md:3:1", "┃   Child one.", "┃   Child two.", "┃ ▶ [x](./gone.md)", "┃   ^", "┃   Child three.", "┃   Child four."];
+    let block = ["┃ child.md", "┃", "┃   Child one.", "┃   Child two.", "┃ ▶ [x](./gone.md)", "┃   ^^^^^^^^^^^^^^", "┃   Child three.", "┃   Child four."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
 }
@@ -393,7 +393,7 @@ fn a_refused_shell_command_in_a_transcluded_child_takes_its_neighbors_from_the_c
     let run = compose(&fixture, "doc.md", &[], 1);
 
     assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
-    let block = ["┃ child.md:3:1", "┃   Child one.", "┃   Child two.", "┃ ▶ ::shell rm -rf /", "┃   ^", "┃   Child three.", "┃   Child four."];
+    let block = ["┃ child.md", "┃", "┃   Child one.", "┃   Child two.", "┃ ▶ ::shell rm -rf /", "┃   ^", "┃   Child three.", "┃   Child four."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
 }
@@ -408,12 +408,12 @@ fn a_refused_shell_block_command_shows_its_marked_line_and_neighbors() {
     fixture.write_file("cwd/parent.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
     fixture.write_file("cwd/child.md", block);
 
-    for (document, location) in [("doc.md", "doc.md:7:1"), ("parent.md", "child.md:4:1")] {
+    for (document, writer) in [("doc.md", "doc.md"), ("parent.md", "child.md")] {
         let run = compose(&fixture, document, &[], 1);
 
         assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
         let expected =
-            [&format!("┃ {location}"), "┃   ::shell-block", "┃   echo safe", "┃ ▶ rm -rf /", "┃   ^", "┃   ::end-block", "┃   Block after."];
+            [&format!("┃ {writer}"), "┃", "┃   ::shell-block", "┃   echo safe", "┃ ▶ rm -rf /", "┃   ^", "┃   ::end-block", "┃   Block after."];
         assert_block(&run.stderr, &expected.map(str::to_string));
         assert!(!run.stderr.contains("title: Top") && !run.stderr.contains("Root before."), "{}", run.stderr);
     }
@@ -431,7 +431,7 @@ fn a_refused_frontmatter_command_stays_within_its_own_frontmatter() {
         let run = compose(&fixture, document, &[], 1);
 
         assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
-        let block = ["┃ doc.md:3", "┃   ---", "┃   title: Top", "┃ ▶ ver: $(rm -rf /)", "┃   other: 1", "┃   ---"];
+        let block = ["┃ doc.md", "┃", "┃   ---", "┃   title: Top", "┃ ▶ ver: $(rm -rf /)", "┃   ^^^^^^^^^^^^^^^^", "┃   other: 1", "┃   ---"];
         assert_block(&run.stderr, &block.map(str::to_string));
         assert!(
             !run.stderr.contains("Body one.") && !run.stderr.contains("Root before.") && !run.stderr.contains("name: Root"),
@@ -450,7 +450,7 @@ fn a_tolerated_child_failure_shows_the_inclusion_it_is_reported_at() {
 
     assert!(run.stderr.contains("(expression/malformed)"), "{}", run.stderr);
     let block =
-        ["┃ doc.md:6:1", "┃   Root before.", "┃   Root second.", "┃ ▶ ::file ./child.md", "┃   ^", "┃   Root third.", "┃   Root after."];
+        ["┃ doc.md", "┃", "┃   Root before.", "┃   Root second.", "┃ ▶ ::file ./child.md", "┃   ^", "┃   Root third.", "┃   Root after."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("title: Top") && !run.stderr.contains("Child one."), "{}", run.stderr);
 }
@@ -462,7 +462,7 @@ fn an_empty_body_shows_the_lines_around_the_block_that_was_left_out() {
     let run = compose(&fixture, "doc.md", &[], 0);
 
     assert!(run.stderr.contains("(body/empty)"), "{}", run.stderr);
-    let block = ["┃ doc.md:5:1", "┃ ▶ ::block when=\"draft\"", "┃   ^", "┃   Only in a draft.", "┃   Still a draft."];
+    let block = ["┃ doc.md", "┃", "┃ ▶ ::block when=\"draft\"", "┃   ^", "┃   Only in a draft.", "┃   Still a draft."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("draft: false"), "{}", run.stderr);
 }
@@ -474,7 +474,7 @@ fn a_frontmatter_finding_keeps_its_fences_bounds_and_marked_value() {
     let run = compose(&fixture, "doc.md", &[], 1);
 
     assert!(run.stderr.contains("(parameters/invalid-type)"), "{}", run.stderr);
-    let block = ["┃ doc.md:4:8", "┃   $schema:", "┃     count: number", "┃ ▶ count: abc", "┃   ---"];
+    let block = ["┃ doc.md", "┃", "┃   $schema:", "┃     count: number", "┃ ▶ count: abc", "┃   ^^^^^^^^^^", "┃   ---"];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("Body one."), "a frontmatter finding pulled the body into its context:\n{}", run.stderr);
 }

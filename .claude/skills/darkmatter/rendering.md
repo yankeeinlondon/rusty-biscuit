@@ -99,6 +99,19 @@ line to each displayed code row and marks elision rows. The terminal fold
 aligns gaps to the shared gutter and restarts syntax highlighting across each
 gap, where the intervening source is unavailable.
 
+A **source excerpt with an offending span** is different: an ordinary `Code`
+node whose value is the raw lines, plus a `darkmatter.code.excerpt` hint
+(`EXCERPT_HINT`, a serialized `output::code_excerpt::CodeExcerptHint`: per line
+`marked`, a `highlight` byte range, a `caret` byte). Offsets index the node's
+value, so a producer that escapes controls in the value remaps them.
+`TerminalCodeRenderer` checks the hint before its no-color return and draws a
+shaded panel (span on its own background, contrast at least 3.5:1, reduced to the
+terminal's color depth), plain text with `^` rows, or HTML with
+`<mark class="excerpt-highlight">`. A Markdown fold ignores the hint and prints a
+clean fence. The renderer wraps its own rows at `min(120, width)`, so give the
+node a `Layout` with `word_wrap: WrapProse`: any policy but `None` tells the
+terminal writer not to cut the rows again. Tests: `code_excerpt/tests.rs`.
+
 The CLI command is:
 
 ```text

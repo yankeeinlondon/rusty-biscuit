@@ -58,7 +58,7 @@ fn a_missing_nested_transclusion_is_reported_with_slash_paths_and_crlf_keeps_its
     let report = stderr.replace("\r\n", "\n");
     // The document heading and the entry's location are launch-relative.
     assert!(report.contains("\ndocs/guide.md\n"), "{report}");
-    assert!(report.contains("┃ docs/guide.md:9:1\n"), "{report}");
+    assert!(report.contains("┃ docs/guide.md\n"), "{report}");
     assert!(!report.contains('\\'), "a human path is never written with `\\`:\n{report}");
 
     fixture.write_file("cwd/docs/guide.md", &GUIDE.replace('\n', "\r\n"));

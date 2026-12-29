@@ -1145,14 +1145,11 @@ fn render_blockquote_with_indent_fill() {
     for (i, line) in plain.lines().enumerate() {
         eprintln!("DEBUG bq line {}: len={} {:?}", i, line.len(), line);
     }
-    // Strip the blockquote prefix `▐   ` (4 visible cols) from each line.
-    // With Indent(10) at 80 cols, prose wraps at 70 cols. The blockquote
-    // prefix consumes 4 cols, so the final line content widths should not
-    // exceed 70 visible columns.
+    // The 10-column indent leaves 70 for the rail (`▐   `) and its text.
     let lines: Vec<String> = plain
         .lines()
         .filter(|l| l.contains('▐'))
-        .map(|l| l.trim_end().to_string())
+        .map(|l| l.trim_end().strip_prefix(&" ".repeat(10)).expect("indent").to_string())
         .collect();
     assert!(
         lines.len() >= 2,
@@ -1162,7 +1159,7 @@ fn render_blockquote_with_indent_fill() {
     );
     let max_len = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     assert!(
-        max_len <= 75,
+        max_len <= 70,
         "blockquote lines should be capped by Indent(10), got max={}:\n{}",
         max_len,
         plain

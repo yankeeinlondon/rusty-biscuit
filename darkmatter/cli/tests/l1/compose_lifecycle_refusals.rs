@@ -201,7 +201,7 @@ fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
     assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
     assert_eq!(stderr.matches("■ Error: ").count(), 1, "the error is shown once: {stderr}");
     let entry = stderr.find("(expression/arguments/invalid-value)").expect("the failure's entry");
-    for row in ["┃ doc.md:8:7", "┃ ▶ Hello {{ 3 / 0 }}", "┃         ^"] {
+    for row in ["┃ doc.md", "┃ ▶ Hello {{ 3 / 0 }}", "┃         ^^^^^^^^^^^"] {
         assert_eq!(stderr.lines().filter(|line| *line == row).count(), 1, "{row:?} in: {stderr}");
     }
     assert!(!stderr.contains(" │ "), "no line-number gutter: {stderr}");

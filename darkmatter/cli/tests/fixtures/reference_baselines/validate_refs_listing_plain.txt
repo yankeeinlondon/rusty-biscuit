@@ -3,53 +3,63 @@ exit: 1
 Broken references in root.md
 
 docs/root.md
+
   ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
-  ┃ docs/root.md:3:1
+  ┃ docs/root.md
+  ┃
   ┃   # Root
   ┃
   ┃ ▶ [gone](./gone.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^
   ┃
   ┃   ::file child.md
 
   ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃
   ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
-  ┃ docs/root.md:7:1
+  ┃ docs/root.md
+  ┃
   ┃   ::file child.md
   ┃
   ┃ ▶ ![image](./image.png)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^
   ┃   [mail](mailto:a@example.com)
 
   ■ Info: Malformed URL for Link: mailto:a@example.com (link/malformed-url)
+  ┃
   ┃ The hyperlink destination `mailto:a@example.com` uses a scheme that cannot be checked.
   ┃
   ┃ Use an `http` or `https` URL, or a local path, if the link should be checked.
   ┃
-  ┃ docs/root.md:8:1
+  ┃ docs/root.md
+  ┃
   ┃   ![image](./image.png)
   ┃ ▶ [mail](mailto:a@example.com)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-docs/child.md (transcluded at root.md:5)
+docs/child.md (transcluded at root.md)
+
   ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
-  ┃ docs/child.md:3:1
+  ┃ docs/child.md
+  ┃
   ┃   # Child
   ┃
   ┃ ▶ [gone](./child-gone.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^
 
 All references
-  in hyperlink  `./gone.md`             root.md:3:1
-  in `::file`   `child.md`              root.md:5:1
-  in hyperlink  `./child-gone.md`       child.md:3:1
-  in image      `./image.png`           root.md:7:1
-  in hyperlink  `mailto:a@example.com`  root.md:8:1
+  in hyperlink  `./gone.md`             root.md
+  in `::file`   `child.md`              root.md
+  in hyperlink  `./child-gone.md`       child.md
+  in image      `./image.png`           root.md
+  in hyperlink  `mailto:a@example.com`  root.md
 
 Checked 5 references across 2 documents: 2 ok, 3 broken
   1 info

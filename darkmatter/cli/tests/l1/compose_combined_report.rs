@@ -166,13 +166,16 @@ fn a_true_condition_prints_the_reference_report_alone() {
         "\
 Broken references in notes.md
 
-changes.md (transcluded at notes.md:6)
+changes.md (transcluded at notes.md)
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ changes.md:1:1
+  ┃ changes.md
+  ┃
   ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^
 
 Checked 2 references across 2 documents: 1 ok, 1 broken
 "
@@ -190,7 +193,7 @@ fn a_false_condition_never_reads_the_missing_file_it_guards() {
     assert_eq!(run.stdout, "\n");
     assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
     assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
-    assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
+    assert_eq!(common::shown_sites(&run.stderr, "notes.md", &document), [(5, 1)], "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
 }
 
@@ -231,7 +234,7 @@ fn rows(stderr: &str) -> Vec<String> {
         .enumerate()
         .filter_map(|(index, line)| {
             if let Some(header) = line.strip_prefix("  ■ ") {
-                let message = lines.get(index + 1).and_then(|next| next.strip_prefix("  ┃ ")).unwrap_or_default();
+                let message = lines.get(index + 2).and_then(|next| next.strip_prefix("  ┃ ")).unwrap_or_default();
                 Some(format!("  ■ {header} {message}"))
             } else {
                 line.starts_with("  ℹ ").then(|| line.to_string())
@@ -324,14 +327,17 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
 Broken references in doc.md
 
 doc.md
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ doc.md:8:1
+  ┃ doc.md
+  ┃
   ┃   {{ 3 / 1 }}
   ┃
   ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 "
@@ -394,7 +400,7 @@ fn the_missing_transclusion_recovery_still_composes() {
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     assert_eq!(run.stdout, "\n");
     assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
-    assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
+    assert_eq!(common::shown_sites(&run.stderr, "notes.md", include_str!("../fixtures/findings/notes.md")), [(5, 1)], "{}", run.stderr);
     assert_eq!(run.stderr.matches(EMPTY_BODY_FIX).count(), 1, "{}", run.stderr);
     assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
@@ -449,8 +455,8 @@ fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: 
     } else {
         assert_eq!(run.stdout, "\n", "{}", run.stderr);
         assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
-        let location = if lifecycle { "notes.md:6:1" } else { "notes.md:4:1" };
-        assert_eq!(run.stderr.matches(location).count(), 1, "{}", run.stderr);
+        let site = if lifecycle { (6, 1) } else { (4, 1) };
+        assert_eq!(common::shown_sites(&run.stderr, "notes.md", &document), [site], "{}", run.stderr);
         assert_eq!(run.stderr.matches(hint).count(), 1, "{}", run.stderr);
         assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
         assert!(!run.stderr.contains("Checked notes.md"), "{}", run.stderr);
@@ -744,7 +750,7 @@ fn empty_body_denial_keeps_the_finding(lifecycle: bool, visible: bool) {
     assert_eq!(stderr.matches("■ Warning: Empty Document Body (body/empty)").count(), 1, "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
     let line = if lifecycle { 6 } else { 4 };
-    assert_eq!(stderr.matches(&format!("empty.md:{line}:1")).count(), 1, "{stderr}");
+    assert_eq!(common::shown_sites(&run.stderr, "empty.md", &document), [(line, 1)], "{stderr}");
     assert_eq!(stderr.matches(EMPTY_BODY_FIX).count(), 1, "{stderr}");
     if lifecycle {
         assert!(stderr.find("initialized").unwrap() < stderr.find("■ Warning").unwrap(), "{stderr}");
@@ -854,8 +860,8 @@ fn the_lifecycle_route_reports_the_combined_findings_after_initialize() {
     let report = run.stderr.find("Checked notes.md: 1 error, 1 warning").expect("the combined report");
     let failed = run.stderr.find("event:failed").expect("failed ran");
     assert!(initialize < report && report < failed, "{}", run.stderr);
-    assert!(run.stderr.contains("■ Warning: Empty Document Body (body/empty)\n  ┃ The body would be empty"), "{}", run.stderr);
-    assert!(run.stderr.contains("┃ notes.md:9:1"), "{}", run.stderr);
+    assert!(run.stderr.contains("■ Warning: Empty Document Body (body/empty)\n  ┃\n  ┃ The body would be empty"), "{}", run.stderr);
+    assert_eq!(common::shown_sites(&run.stderr, "notes.md", &document), [(9, 1)], "{}", run.stderr);
     assert_eq!(run.stderr.matches(EMPTY_BODY_FIX).count(), 1, "{}", run.stderr);
 }
 

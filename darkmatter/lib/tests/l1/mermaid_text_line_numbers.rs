@@ -71,6 +71,12 @@ fn render(node: &RenderNode, opts: &TerminalRenderOptions) -> (String, u32) {
     (strip_escape_codes(&rendered.output), widest)
 }
 
+/// The widest row above the partial note. The note is prose, so a word wider
+/// than the fence stays whole there.
+fn drawing_width(plain: &str) -> u32 {
+    plain.lines().take_while(|row| !row.contains("Note:")).map(visible_width).max().unwrap_or(0)
+}
+
 /// Whether `plain` shows a drawing: its labels, and none of its source.
 fn drawn(plain: &str) -> bool {
     let labels = plain.contains("Epsilon") || plain.contains("Running");
@@ -126,9 +132,9 @@ fn a_list_item_measures_the_numbered_drawing_against_its_own_width() {
 #[test]
 fn a_two_digit_gutter_on_the_state_drawing_shows_the_source() {
     // Unnumbered, the 12-cell drawing fits 14 columns.
-    let (unnumbered, widest) = render(&fence(STATE), &options(14, false));
+    let (unnumbered, _) = render(&fence(STATE), &options(14, false));
     assert!(drawn(&unnumbered), "{unnumbered}");
-    assert!(widest <= 14, "widest row {widest}: {unnumbered}");
+    assert!(drawing_width(&unnumbered) <= 14, "{unnumbered}");
     assert!(unnumbered.lines().count() >= 10, "the gutter needs two digits: {unnumbered}");
 
     // Numbered, each row would be 12 + 2 + 3 = 17 cells, so the fence shows
@@ -140,15 +146,16 @@ fn a_two_digit_gutter_on_the_state_drawing_shows_the_source() {
 }
 
 #[test]
-fn the_partial_note_wraps_within_a_narrow_fence() {
+fn the_partial_note_wraps_beside_a_narrow_drawing() {
     // `click` is a feature the text drawing drops, so the drawing is partial
-    // and the note follows it. The note wraps (breaking long words), so it
-    // never makes the fragment wider than the fence.
+    // and the note follows it. The note wraps, and its long words do not cost
+    // the reader the drawing.
     let partial = "flowchart TB\n    A[Write] --> B{Ok?}\n    B -- yes --> C[Plan]\n    click C \"https://example.com\"";
 
-    let (plain, widest) = render(&fence(partial), &options(12, false));
+    let (plain, _) = render(&fence(partial), &options(12, false));
 
     assert!(plain.contains("Write") && !plain.contains("click C"), "{plain}");
     assert!(plain.contains("Note:") && plain.contains("warning]."), "{plain}");
-    assert!(widest <= 12, "widest row {widest}: {plain}");
+    assert!(drawing_width(&plain) <= 12, "{plain}");
+    assert!(plain.lines().any(|row| row.trim_start_matches([' ', '│', '>']) == "representation"), "{plain}");
 }

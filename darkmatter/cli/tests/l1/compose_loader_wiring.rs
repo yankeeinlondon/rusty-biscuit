@@ -22,7 +22,9 @@ const BODY: &str = "published body\n";
 struct Ran {
     status: Option<i32>,
     stdout: String,
+    /// stderr with its frame and wrapping removed.
     stderr: String,
+    raw_stderr: String,
 }
 
 fn compose(fixture: &CliProcessFixture, document: &Path) -> Ran {
@@ -31,6 +33,7 @@ fn compose(fixture: &CliProcessFixture, document: &Path) -> Ran {
         status: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: common::unwrapped(&String::from_utf8_lossy(&output.stderr)),
+        raw_stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 
@@ -68,7 +71,8 @@ fn a_frontmatter_field_its_schema_refuses_stops_before_any_effect() {
     let fixture = CliProcessFixture::named("loader-frontmatter-field");
     let (doc, text, marker) = document(&fixture, "$schema:\n  count: number(required)\ncount: many\n");
     let ran = compose(&fixture, &doc);
-    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "doc.md:4:8"]);
+    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count"]);
+    assert_eq!(common::shown_sites(&ran.raw_stderr, "doc.md", &text), [(4, 1)], "{}", ran.stderr);
 }
 
 // ── Raw JSON Schema ────────────────────────────────────────────────────────
@@ -105,7 +109,8 @@ fn a_field_a_raw_json_schema_refuses_stops_before_any_effect() {
     fixture.write_file("cwd/schema.json", RAW_SCHEMA);
     let (doc, text, marker) = document(&fixture, "$schema: ./schema.json\ncount: [1]\n");
     let ran = compose(&fixture, &doc);
-    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count", "doc.md:3:8"]);
+    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "count"]);
+    assert_eq!(common::shown_sites(&ran.raw_stderr, "doc.md", &text), [(3, 1)], "{}", ran.stderr);
 }
 
 // ── User configuration ─────────────────────────────────────────────────────

@@ -270,38 +270,44 @@ fn entry_around<'rows>(rows: &'rows [ScreenRow], needle: &str) -> (&'rows Screen
     (header, &rows[first..=last])
 }
 
-/// The header glyph and every body bar of the entry at `location` are drawn
+/// The header glyph and every body bar of the entry holding `needle` are drawn
 /// in one color, which `matches` accepts.
-fn assert_entry_color(rows: &[ScreenRow], location: &str, matches: fn(Foreground) -> bool) {
-    let (header, body) = entry_around(rows, location);
+fn assert_entry_color(rows: &[ScreenRow], needle: &str, matches: fn(Foreground) -> bool) {
+    let (header, body) = entry_around(rows, needle);
     let marker = header.styles_of("■")[0]
         .foreground
-        .unwrap_or_else(|| panic!("an uncolored marker in the entry at {location}:\n{}", shown(rows)));
-    assert!(matches(marker), "the entry at {location} is {marker:?}:\n{}", shown(rows));
+        .unwrap_or_else(|| panic!("an uncolored marker in the entry of {needle}:\n{}", shown(rows)));
+    assert!(matches(marker), "the entry of {needle} is {marker:?}:\n{}", shown(rows));
     for row in body {
         assert_eq!(
             row.styles_of("┃")[0].foreground,
             Some(marker),
-            "the body bar differs from the marker at {location}:\n{}",
+            "the body bar differs from the marker of {needle}:\n{}",
             shown(rows)
         );
     }
 }
 
-/// The entry at `location` names it whole on one row. Of the authored lines
-/// beneath, only the one holding the problem is marked, with a caret under
-/// its first column.
-fn assert_located_excerpt(rows: &[ScreenRow], location: &str, line: &str) {
-    let (_, body) = entry_around(rows, location);
-    let at = body.iter().position(|row| row.text().trim() == format!("┃ {location}")).unwrap_or_else(|| {
-        panic!("{location} is split or shares a row:\n{}", shown(rows))
+/// The entry quoting `line` names `file` alone on one row. Of the authored
+/// lines beneath, only the one holding the problem is marked, and `line` is
+/// highlighted on it: by weight and background in color, else by a run of
+/// carets starting under it.
+fn assert_located_excerpt(rows: &[ScreenRow], file: &str, line: &str) {
+    let (_, body) = entry_around(rows, line);
+    let at = body.iter().position(|row| row.text().trim() == format!("┃ {file}")).unwrap_or_else(|| {
+        panic!("{file} is split or shares a row:\n{}", shown(rows))
     });
-    let marked: Vec<usize> = (at + 1..body.len()).filter(|&index| body[index].text().trim_start().starts_with("┃ ▶")).collect();
-    let [marked] = marked.as_slice() else { panic!("{location} marks {} lines:\n{}", marked.len(), shown(rows)) };
-    let (excerpt, caret) = (&body[*marked], &body[marked + 1]);
-    let column = excerpt.column_of(line).unwrap_or_else(|| panic!("no excerpt {line:?} under {location}:\n{}", shown(rows)));
-    assert_eq!(caret.text().trim_end().chars().last(), Some('^'), "{}", shown(rows));
-    assert_eq!(caret.column_of("^"), Some(column), "the caret is not under {location}'s column:\n{}", shown(rows));
+    let marked: Vec<usize> = (at + 1..body.len()).filter(|&index| body[index].text().contains('▶')).collect();
+    let [marked] = marked.as_slice() else { panic!("{line} has {} marked lines:\n{}", marked.len(), shown(rows)) };
+    let excerpt = &body[*marked];
+    let column = excerpt.column_of(line).unwrap_or_else(|| panic!("{line:?} is not the marked line:\n{}", shown(rows)));
+    let highlight = excerpt.styles_of(line);
+    if highlight.iter().all(|style| *style == CellStyle::default()) {
+        assert_eq!(body[marked + 1].column_of("^"), Some(column), "the carets do not start under {line}:\n{}", shown(rows));
+    } else {
+        assert!(highlight.iter().all(|style| style.bold && style.background), "{line} is not highlighted: {highlight:?}");
+        assert!(!body[at + 1..].iter().any(|row| row.text().contains('^')), "a highlight needs no carets:\n{}", shown(rows));
+    }
 }
 
 /// The report's groups in order, each broken reference a red entry with its
@@ -312,12 +318,12 @@ fn assert_styled_report(rows: &[ScreenRow]) {
         "Broken references in root.md",
         "docs/root.md",
         "hyperlink destination ./gone.md",
-        "docs/root.md:3:1",
+        "[gone](./gone.md)",
         "image source ./image.png",
-        "docs/root.md:7:1",
-        "docs/child.md (transcluded at root.md:5)",
+        "![image](./image.png)",
+        "docs/child.md (transcluded at root.md)",
         "hyperlink destination ./child-gone.md",
-        "docs/child.md:3:1",
+        "[gone](./child-gone.md)",
         "Checked 4 references across 2 documents: 1 ok, 3 broken",
     ];
     let mut from = 0;
@@ -326,24 +332,24 @@ fn assert_styled_report(rows: &[ScreenRow]) {
         from += found + needle.len();
     }
 
-    for (location, code, line) in [
-        ("docs/root.md:3:1", "Error: Missing File for Link: ./gone.md (link/missing-file)", "[gone](./gone.md)"),
-        ("docs/root.md:7:1", "Error: Missing File for Image: ./image.png (image/missing-file)", "![image](./image.png)"),
-        ("docs/child.md:3:1", "Error: Missing File for Link: ./child-gone.md (link/missing-file)", "[gone](./child-gone.md)"),
+    for (file, code, line) in [
+        ("docs/root.md", "Error: Missing File for Link: ./gone.md (link/missing-file)", "[gone](./gone.md)"),
+        ("docs/root.md", "Error: Missing File for Image: ./image.png (image/missing-file)", "![image](./image.png)"),
+        ("docs/child.md", "Error: Missing File for Link: ./child-gone.md (link/missing-file)", "[gone](./child-gone.md)"),
     ] {
-        let (header, body) = entry_around(rows, location);
-        assert!(header.text().contains(code), "the entry at {location} is not {code}:\n{text}");
+        let (header, body) = entry_around(rows, line);
+        assert!(header.text().contains(code), "the entry of {line} is not {code}:\n{text}");
         assert!(body.iter().any(|row| row.text().contains("No file exists at the")), "{text}");
-        assert_entry_color(rows, location, Foreground::is_red);
-        assert_located_excerpt(rows, location, line);
+        assert_entry_color(rows, line, Foreground::is_red);
+        assert_located_excerpt(rows, file, line);
     }
 
     assert!(row_with(rows, "Broken references in root.md").styles_of("Broken references").iter().all(|style| style.bold));
     let heading = rows.iter().find(|row| row.text().trim() == "docs/root.md").unwrap_or_else(|| panic!("no root heading:\n{text}"));
     assert!(heading.styles_of("docs/root.md").iter().all(|style| style.bold));
-    let child_heading = row_with(rows, "(transcluded at root.md:5)");
+    let child_heading = row_with(rows, "(transcluded at root.md)");
     assert!(child_heading.styles_of("docs/child.md").iter().all(|style| style.bold && !style.dim));
-    assert!(child_heading.styles_of("(transcluded at root.md:5)").iter().all(|style| style.dim));
+    assert!(child_heading.styles_of("(transcluded at root.md)").iter().all(|style| style.dim));
     let summary = row_with(rows, "Checked 4 references");
     for style in summary.styles_of("3 broken") {
         assert!(style.bold && style.foreground.is_some_and(Foreground::is_red), "summary count is {style:?}");
@@ -374,13 +380,20 @@ fn assert_narrow_report(rows: &[ScreenRow], columns: u32) {
     for row in rows.iter().filter(|row| row.text().contains('┃')) {
         assert!(row.text().trim_end().chars().count() <= columns as usize, "an entry row overflows {columns} columns:\n{text}");
     }
-    for (location, excerpt) in [("docs/root.md:3:1", "[gone]"), ("docs/root.md:7:1", "![image]"), ("docs/child.md:3:1", "[gone]")] {
-        assert_located_excerpt(rows, location, excerpt);
-        let (header, _) = entry_around(rows, location);
+    let child = rows.iter().position(|row| row.text().trim_start().starts_with("docs/child.md")).unwrap_or_else(|| panic!("no child heading:\n{text}"));
+    // The child's quoted line wraps inside its destination, so the start of the
+    // link is what its marked row holds.
+    for (rows, file, line) in [
+        (&rows[..child], "docs/root.md", "[gone](./gone.md)"),
+        (&rows[..child], "docs/root.md", "![image](./image.png)"),
+        (&rows[child..], "docs/child.md", "[gone](./"),
+    ] {
+        assert_located_excerpt(rows, file, line);
+        let (header, _) = entry_around(rows, line);
         assert!(header.text().contains("■ Error: Missing File"), "{text}");
-        assert_entry_color(rows, location, Foreground::is_red);
+        assert_entry_color(rows, line, Foreground::is_red);
     }
-    for needle in ["docs/root.md", "docs/child.md", "(transcluded at", "root.md:5)", "./gone.md", "./image.png", "./child-gone.md"] {
+    for needle in ["docs/root.md", "docs/child.md", "(transcluded at", "root.md)", "./gone.md", "./image.png", "./child-gone.md"] {
         assert!(text.contains(needle), "{needle} is lost:\n{text}");
     }
 }
@@ -428,13 +441,13 @@ fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     let rows = pane.md("validate refs severities.md");
     let text = shown(&rows);
 
-    assert!(entry_around(&rows, "severities.md:4:5").0.text().contains("■ Warning: Missing File for Link: ./nope.md (link/missing-file)"), "{text}");
-    assert!(entry_around(&rows, "severities.md:6:1").0.text().contains("■ Info: Malformed URL for Link: mailto:a@example.com"), "{text}");
+    assert!(entry_around(&rows, "destination ./nope.md").0.text().contains("■ Warning: Missing File for Link: ./nope.md (link/missing-file)"), "{text}");
+    assert!(entry_around(&rows, "destination mailto:").0.text().contains("■ Info: Malformed URL for Link: mailto:a@example.com"), "{text}");
     assert!(text.contains("(link/malformed-url)"), "{text}");
-    assert!(entry_around(&rows, "severities.md:8:1").0.text().contains("■ Error: Missing File for Link: ./gone*.md (link/missing-file)"), "{text}");
-    assert_entry_color(&rows, "severities.md:4:5", Foreground::is_orange);
-    assert_entry_color(&rows, "severities.md:6:1", Foreground::is_blue);
-    assert_entry_color(&rows, "severities.md:8:1", Foreground::is_red);
+    assert!(entry_around(&rows, "destination ./gone*.md").0.text().contains("■ Error: Missing File for Link: ./gone*.md (link/missing-file)"), "{text}");
+    assert_entry_color(&rows, "destination ./nope.md", Foreground::is_orange);
+    assert_entry_color(&rows, "destination mailto:", Foreground::is_blue);
+    assert_entry_color(&rows, "destination ./gone*.md", Foreground::is_red);
     assert_entries_aligned(&rows);
 
     let hint = rows.iter().position(|row| row.text().contains("A link target reads *, ?, and [ literally.")).unwrap_or_else(|| panic!("no glob hint:\n{text}"));
@@ -493,8 +506,8 @@ fn level2_no_color_request_keeps_the_reference_report_plain() {
 
     let rows = pane.run(&format!("{} validate refs docs/root.md", md_shim_word()));
 
-    assert!(entry_around(&rows, "docs/root.md:3:1").0.text().contains("■ Error: Missing File for Link: ./gone.md (link/missing-file)"), "{}", shown(&rows));
-    assert_located_excerpt(&rows, "docs/root.md:3:1", "[gone](./gone.md)");
+    assert!(entry_around(&rows, "[gone](./gone.md)").0.text().contains("■ Error: Missing File for Link: ./gone.md (link/missing-file)"), "{}", shown(&rows));
+    assert_located_excerpt(&rows, "docs/root.md", "[gone](./gone.md)");
     row_with(&rows, "Checked 4 references across 2 documents: 1 ok, 3 broken");
     assert!(rows.iter().flat_map(|row| &row.cells).all(|(_, style)| *style == CellStyle::default()), "{}", shown(&rows));
 }
@@ -515,14 +528,12 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
     let root_row = frame
         .raw
         .lines()
-        .find(|line| line.contains("docs/root.md:3:1"))
+        .find(|line| line.contains("┃") && line.contains("docs/root.md") && line.contains("file://"))
         .unwrap_or_else(|| panic!("no location row of ./gone.md:\n{}", frame.plain));
     let uri = root_row.find("file://").unwrap_or_else(|| panic!("the location is not a link: {root_row:?}"));
     let opener = root_row[..uri].rfind("\x1b]8;").unwrap_or_else(|| panic!("the location is not a link: {root_row:?}"));
-    // WezTerm stores the parameters as a map, so their order is its own.
-    let parameters: Vec<&str> = root_row[opener + 4..uri].trim_end_matches(';').split(':').collect();
-    for parameter in ["line=3", "column=1", "heading=root"] {
-        assert!(parameters.contains(&parameter), "no {parameter} in {parameters:?}");
+    for parameter in ["line=", "column=", "heading="] {
+        assert!(!root_row[opener..uri].contains(parameter), "the link carries {parameter}: {root_row:?}");
     }
     let destination = root_row[uri..].split('\x1b').next().unwrap_or_default();
     assert!(destination.ends_with("/docs/root.md"), "the link names a bare file: {destination:?}");
@@ -535,5 +546,5 @@ fn level2_location_reaches_the_terminal_as_a_hyperlink() {
         .map_or("", |start| &after[start..]);
     // WezTerm can omit the closing OSC 8 when the linked cells end the row.
     let label = label.split_once("\x1b]8;;").map_or(label, |(label, _)| label);
-    assert_eq!(label, "docs/root.md:3:1", "the link must cover exactly the location: {root_row:?}");
+    assert_eq!(label.trim_end(), "docs/root.md", "the link must cover exactly the location: {root_row:?}");
 }

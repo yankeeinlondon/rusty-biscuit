@@ -1,12 +1,11 @@
 ---
 source: darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
-assertion_line: 230
 expression: out
 ---
 ⤫ TransclusionError: remote transclusion disabled
 ┃ 
-┃ The URL https://example.com/doc.md was not fetched: the composing
-┃ program turned remote transclusion off.
+┃ The URL https://example.com/doc.md was not fetched: the composing program
+┃ turned remote transclusion off.
 ┃ 
 ┃ Compose with a program that enables remote transclusion (md compose
 ┃ does); the network permission then decides each fetch.

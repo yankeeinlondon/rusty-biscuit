@@ -593,7 +593,7 @@ fn a_provably_wrong_lifecycle_call_rejects_before_any_event() {
     assert!(ran.stdout.is_empty(), "no document is written: {}", ran.stdout);
     assert!(ran.stderr.contains("■ Error: Wrong Argument Type: min (expression/arguments/invalid-type)"), "{}", ran.stderr);
     assert!(ran.stderr.contains("- argument 1 (`a`) expects number but is boolean"), "{}", ran.stderr);
-    assert!(ran.stderr.contains("┃ doc.md:8:15"), "the `composed[0].when` call site: {}", ran.stderr);
+    assert_eq!(common::shown_sites(&ran.stderr, "doc.md", &std::fs::read_to_string(&doc).unwrap()), [(8, 15)], "the `composed[0].when` call site: {}", ran.stderr);
     assert!(!ran.stderr.contains("can never bind") && !ran.stderr.contains("category 5"), "{}", ran.stderr);
 }
 
@@ -967,7 +967,7 @@ fn lifecycle_call_form_a_transcluded_childs_mistyped_operand_keeps_its_expressio
     assert!(ran.stderr.contains("(expression/arguments/invalid-type)"), "{}", ran.stderr);
     assert!(!ran.stderr.contains("parameters/invalid-type"), "{}", ran.stderr);
     // `  - merge_frontmatter('./x.md', ` is 32 characters: the operand is column 33.
-    assert!(ran.stderr.contains("child.md:3:33"), "{}", ran.stderr);
+    assert_eq!(common::shown_sites(&ran.stderr, "child.md", &std::fs::read_to_string(fixture.cwd().join("child.md")).unwrap()), [(3, 33)], "{}", ran.stderr);
     assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
 }
 
@@ -986,7 +986,7 @@ macro_rules! child_operand_count_refusals {
             assert_eq!(ran.status, Some(1), "{}", ran.stderr);
             assert!(ran.stderr.contains(concat!("(", $code, ")")), "{}", ran.stderr);
             assert!(!ran.stderr.contains("parameters/"), "{}", ran.stderr);
-            assert!(ran.stderr.contains(concat!("child.md:3:", $column)), "{}", ran.stderr);
+            assert_eq!(common::shown_sites(&ran.stderr, "child.md", &std::fs::read_to_string(fixture.cwd().join("child.md")).unwrap()), [(3, $column)], "{}", ran.stderr);
             assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
         }
     )*};

@@ -151,7 +151,7 @@ fn a_typed_failure_reports_location_and_iteration_path() {
     assert!(output.stdout.is_empty(), "no successful document: {}", stdout_of(&output));
     assert!(stderr.contains("(expression/invalid-type)"), "{stderr}");
     assert!(stderr.contains("doc.md"), "{stderr}");
-    assert!(stderr.contains("doc.md:8:12"), "{stderr}");
+    assert_eq!(crate::common::shown_sites(&String::from_utf8_lossy(&output.stderr), "doc.md", FAILING_MAP), [(8, 12)], "{stderr}");
     assert!(stderr.contains("data[0]"), "the iteration path: {stderr}");
     assert!(stderr.contains("Multiplication needs number operands"), "the cause is kept: {stderr}");
     assert!(document.exists());
@@ -164,7 +164,8 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
     let recorder = Recorder::new("collection_blocks_report_parity");
     let document = recorder.document(FAILING_MAP);
 
-    let terminal = stderr_of(&recorder.compose(&[]));
+    let plain = recorder.compose(&[]);
+    let terminal = stderr_of(&plain);
     let output = recorder.compose(&["--output", "json"]);
 
     let stdout = stdout_of(&output);
@@ -185,7 +186,7 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
         Some(recorder.fixture.cwd().join("doc.md")),
         "the root is named as given"
     );
-    assert!(terminal.contains(&format!("doc.md:{}:{}", source["line"], source["column"])), "{terminal}");
+    assert_eq!(crate::common::shown_sites(&String::from_utf8_lossy(&plain.stderr), "doc.md", FAILING_MAP), [(8, 12)], "{terminal}");
     assert_eq!(source["line"], 8);
     assert_eq!(source["column"], 12);
     assert_eq!(diagnostic["detail"]["reason"], "arithmetic", "{diagnostic:#}");

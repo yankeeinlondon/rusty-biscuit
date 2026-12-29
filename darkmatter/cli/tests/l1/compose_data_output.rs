@@ -615,8 +615,11 @@ fn the_terminal_entries_show_the_records_the_data_output_carries() {
         assert!(unspaced(&stderr).contains(&unspaced(&header)), "{header:?} in: {stderr}");
         let lead = record["message"].as_str().unwrap().split("\n\n").next().unwrap();
         assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(lead)), "{record:#}\n{stderr}");
-        let location = format!("┃ doc.md:{}:{}", record["location"]["line"], record["location"]["column"]);
-        assert!(stderr.lines().any(|line| line == location), "{location:?} in: {stderr}");
     }
+    let recorded: Vec<(usize, usize)> = records
+        .iter()
+        .map(|record| (record["location"]["line"].as_u64().unwrap() as usize, record["location"]["column"].as_u64().unwrap() as usize))
+        .collect();
+    assert_eq!(common::shown_sites(&stderr, "doc.md", CATEGORY_5), recorded, "each excerpt marks its record's position: {stderr}");
     assert!(stderr.lines().any(|line| line.starts_with("┃ ▶ Body {{ min(flag, 5) }}")), "the authored line: {stderr}");
 }

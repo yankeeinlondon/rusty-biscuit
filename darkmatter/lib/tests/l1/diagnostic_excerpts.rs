@@ -512,7 +512,7 @@ fn moving_a_finding_drops_a_capture_that_no_longer_proves_its_site() {
 
 /// The shell refusal's template places `::code {{ err.location }}`: its
 /// entry draws the captured lines without a gutter and replaces the legacy
-/// one-line excerpt, while an unclassified record keeps its numbered line.
+/// one-line excerpt, while an unclassified record keeps its own line.
 #[test]
 fn a_classified_refusal_places_its_captured_excerpt_instead_of_the_legacy_line() {
     use biscuit_terminal::components::renderable::TerminalRenderable;
@@ -532,10 +532,11 @@ fn a_classified_refusal_places_its_captured_excerpt_instead_of_the_legacy_line()
     let occurrence = record.event.occurrence().unwrap();
     std::fs::remove_file(&path).unwrap();
     let entry = LogEntry::new(occurrence, Some(dir.path()));
-    for view in [entry.plain(), entry.markdown().replace("&#32;", " ")] {
-        assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
-        assert!(view.contains("▶   - shell: echo hi"), "{view}");
-        assert!(view.contains("  initialize:"), "{view}");
+    assert!(entry.plain().contains("▶   - shell: echo hi"), "{}", entry.plain());
+    for (view, label) in [(entry.plain(), "┃ doc.md\n"), (entry.markdown(), "[doc.md](")] {
+        assert_eq!(view.matches(label).count(), 1, "{view}");
+        assert!(view.contains("  - shell: echo hi"), "{view}");
+        assert!(view.contains("initialize:"), "{view}");
         assert!(!view.contains("4 │"), "{view}");
     }
     let legacy = Diagnostic::projected("legacy/record", Severity::Error, "unclassified", None)
@@ -544,5 +545,5 @@ fn a_classified_refusal_places_its_captured_excerpt_instead_of_the_legacy_line()
     let rendered = DiagnosticEntry::new(&legacy, Some(dir.path())).render(&biscuit_terminal::terminal::Terminal::from_output_options(
         &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
     ));
-    assert!(rendered.contains("4 │   - shell: echo hi"), "{rendered}");
+    assert!(rendered.contains("┃ ▶   - shell: echo hi"), "{rendered}");
 }

@@ -364,7 +364,7 @@ fn malformed_compose_baseline_is_a_document_failure() {
         "baseline_yaml",
         "The baseline schema file is not valid YAML.",
     );
-    assert!(stderr.contains("baseline.yaml:3:1"), "{stderr}");
+    assert!(stderr.contains("baseline.yaml\n"), "{stderr}");
 }
 
 #[test]
@@ -538,14 +538,7 @@ fn assert_parity(envelope: &Value, stderr: &str, fixture: &CliProcessFixture) {
         let message = record["message"].as_str().expect("a message");
         assert!(body.contains(&squashed(&message_plain(message))), "message {message:?} in:\n{stderr}");
         let source = &record["location"];
-        let mut location = format!(
-            "{}:{}",
-            display_path(fixture, source["file"].as_str().expect("a source file")),
-            source["line"].as_u64().expect("a line")
-        );
-        if let Some(column) = source["column"].as_u64() {
-            location.push_str(&format!(":{column}"));
-        }
+        let location = display_path(fixture, source["file"].as_str().expect("a source file"));
         let row = format!("┃ {location}");
         assert!(entry.iter().any(|line| line.trim_start() == row), "location row {location} in:\n{stderr}");
         let reference = &record["detail"]["reference_details"];

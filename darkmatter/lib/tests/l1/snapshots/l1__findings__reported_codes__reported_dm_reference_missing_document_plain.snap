@@ -3,7 +3,9 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
+
   ■ Error: Sequence Target Is Missing: ./metadata.md (sequence/missing-file)
+  ┃
   ┃ The `prompt:` reference `./metadata.md` names no document. Create the document before a real run, or correct the reference.
   ┃
   ┃ prompt: ./metadata.md

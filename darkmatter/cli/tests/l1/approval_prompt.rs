@@ -174,7 +174,7 @@ fn each_choice_for_a_resolved_command_saves_its_row() {
 
 /// The entry a declined command's event draws, from the location link
 /// `link` on, without its border.
-fn declined_rows(dir: &Path, document: &str, link: &str) -> Vec<String> {
+fn declined_rows(dir: &Path, document: &str, file: &str) -> Vec<String> {
     use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
     use darkmatter::user_events::presentation::LogEntry;
 
@@ -190,7 +190,7 @@ fn declined_rows(dir: &Path, document: &str, link: &str) -> Vec<String> {
     let occurrence = records.iter().find_map(|record| record.event.occurrence()).unwrap_or_else(|| panic!("{records:#?}"));
     let entry = LogEntry::new(occurrence, Some(dir)).plain();
     let rows: Vec<String> = entry.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim().to_string()).collect();
-    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` in:\n{entry}"));
+    let at = rows.iter().position(|row| row == file).unwrap_or_else(|| panic!("no `{file}` in:\n{entry}"));
     rows[at..].to_vec()
 }
 
@@ -206,15 +206,15 @@ fn a_declined_command_shows_its_marked_line_and_neighbors() {
     write(dir.path(), "child.md", "Child before.\n::shell git --version\nChild after.\n");
 
     assert_eq!(
-        declined_rows(dir.path(), "line.md", "line.md:5:1")[..5],
-        ["line.md:5:1", "Before.", "▶ ::shell git --version", "^", "After."]
+        declined_rows(dir.path(), "line.md", "line.md")[..6],
+        ["line.md", "", "Before.", "▶ ::shell git --version", "^", "After."]
     );
     assert_eq!(
-        declined_rows(dir.path(), "block.md", "block.md:6:1")[..7],
-        ["block.md:6:1", "Before.", "::shell-block", "▶ git --version", "^", "::end-block", "After."]
+        declined_rows(dir.path(), "block.md", "block.md")[..8],
+        ["block.md", "", "Before.", "::shell-block", "▶ git --version", "^", "::end-block", "After."]
     );
-    let child = declined_rows(dir.path(), "parent.md", "child.md:2:1");
-    assert_eq!(child[..5], ["child.md:2:1", "Child before.", "▶ ::shell git --version", "^", "Child after."]);
+    let child = declined_rows(dir.path(), "parent.md", "child.md");
+    assert_eq!(child[..6], ["child.md", "", "Child before.", "▶ ::shell git --version", "^", "Child after."]);
     assert!(!child.iter().any(|row| row.contains("Root before.")), "{child:#?}");
 }
 

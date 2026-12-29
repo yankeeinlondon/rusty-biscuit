@@ -3,7 +3,9 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
+
   ■ Warning (dm.compose.empty_body)
+  ┃
   ┃ the document has no body
   ┃
   ┃ doc.md

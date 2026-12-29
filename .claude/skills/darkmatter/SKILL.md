@@ -677,8 +677,9 @@ the issue's captured event reports proven authored coordinates in
 prepared coordinates for graph walkers. `origin.authored` provides the
 authored projection.
 `as_prose()` is the Markdown/HTML document (a table);
-`render_terminal` draws the same groups as entries, with bare `file://` URIs
-and `heading` as a link parameter. Compose and `md graph --validate` show errors
+`render_terminal` draws the same groups as entries. Rows name files without a
+line or column: terminal links are bare `file://` URIs, and Markdown and HTML
+links keep a `#heading`. Compose and `md graph --validate` show errors
 (compose prints nothing when there are none), `md validate refs` shows all
 severities. Reasons and constructs live only in
 `ReferenceIssueCode::reason_phrase` and `ReferenceSyntax::construct_phrase`.
