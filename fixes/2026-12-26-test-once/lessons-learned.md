@@ -273,6 +273,9 @@ one commit to the next, and fixed the known Windows and WSL2 failures.
 | 1:18 AM | `ci-gate` passes: 35 jobs, no failure. |
 | 1:35 AM | All 20 results are stored, and #173 is merged. |
 | 2:13 AM | `main` repeats one Linux package, `repo-deps`, and no other. |
+| 4:17 AM | On `main`, the Linux build finishes and the WSL2 suites start. |
+| 5:27 AM | The Windows build stops at its 3-hour limit with 21 of 24 packages built. |
+| 6:29 AM | 88 jobs have passed and 9 have failed. Two more have been stuck checking out the code for 61 and 37 minutes. |
 
 **No push was refused for a failing test.** Every repeat came from storing results or
 deciding whether they count.
@@ -329,6 +332,43 @@ Changing that setting used to discard every package's stored test results, becau
 `.config/nextest.toml` counted as an input to every test. It decides how tests are
 scheduled, not what they check, so it no longer counts.
 
+### 6. `main` tested Windows and WSL2 properly for the first time, and it paid off
+
+Earlier runs on `main` failed before most of these suites could start. This one ran
+them, and seven suites failed:
+
+| Suites | Failed tests | Cause |
+| --- | --- | --- |
+| `darkmatter-cli`, Windows | 18 of 3,466 | GitHub's temporary directory has a short name (`RUNNER~1`). `md` did not resolve it, so paths did not match. |
+| `sniff` and `sniff-detection-cli`, Windows | 6 | GitHub's Git installation holds two builds of Git, a layout `sniff` deliberately does not recognize. |
+| `sniff-detection-cli`, Windows | 2 | Help named the command `sniff.exe`, and Git changed a fixture's line endings. |
+| `darkmatter-lsp`, Windows | 7 of 1,671 | Tests waited 10 seconds for hover text that most of them never use. |
+| `ci-planner-cli` and `evidence-client`, WSL2 | 7 | The tests run Cargo, which the WSL2 guest does not have. |
+
+Two were real defects in our tools: the unresolved directory and the `sniff.exe`
+help text. The others were in the tests or their setup. Two more jobs failed because
+the Windows build had stopped before reaching their packages.
+
+We reproduced all the Windows failures except the slow `darkmatter-lsp` ones on our
+own machine. That took a temporary directory with a short name, and a copy of the
+two-build Git layout, in which exactly GitHub's six Git tests failed. A plain run on
+that machine shows neither.
+
+**Next time:** before a merge, run changed packages on our Windows machine with a
+short temporary directory name. `just cross-check` cannot set that yet.
+
+### 7. A test that waits for work it does not need fails first on a slow machine
+
+The editor server prepares hover text for a whole host in the background, and the
+test harness waited for that in every session. Starting sessions without it where
+no hover text is requested cut those tests on the Mac from 4.0 to 1.6 seconds. A
+longer wait alone would have hidden that.
+
+### 8. A stuck step can hold a machine for hours
+
+A checkout normally takes under two minutes. Two on `main` stalled, as one did in
+#171, and only the job's 150-minute limit would have ended them.
+
 ## Follow-ups
 
 | Action | Lesson | State |
@@ -343,3 +383,7 @@ scheduled, not what they check, so it no longer counts.
 | Remove the unused `ai-provider-stubs` setting | 2 | open |
 | Give the inbox cleanup job its missing token; it fails after every run, without losing results | none | needs the author |
 | Find why GitHub stops the nightly fuzz job while it compiles | none | open |
+| Resolve `md`'s launch directory, and fix the other Windows and WSL2 failures | 6 | done, in the fourth pull request |
+| Stop a stalled checkout after 10 minutes | 8 | done, in the fourth pull request |
+| Let `just cross-check` use a temporary directory with a short name | 6 | proposed |
+| Build Windows packages within the 3-hour limit when a backlog is large (also in #172) | 6 | open: `tree-hugger`, `tree-hugger-cli`, and `unchained-ai-cli` were not built |
