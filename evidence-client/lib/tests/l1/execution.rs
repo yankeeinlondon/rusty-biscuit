@@ -343,6 +343,45 @@ fn each_execution_mismatch_is_refused_with_its_own_reason() {
 }
 
 #[test]
+fn an_archive_of_another_build_is_refused_at_its_own_commit_and_counts_at_one_with_the_same_inputs() {
+    let merge = "d".repeat(40);
+    let git = Commits(BTreeMap::from([
+        (HEAD.to_owned(), (TREE.to_owned(), Vec::new())),
+        (merge.clone(), (TREE.to_owned(), vec![HEAD.to_owned()])),
+    ]));
+    let document = collection("ubuntu-latest", "pass", None);
+    let proof = proof_for(&document, "ubuntu-latest", |proof| {
+        proof.execution.mode = ExecutionMode::Archive;
+        proof.execution.archive = Some(ArchiveProof {
+            verdict: ArchiveVerdict::Verified,
+            build_key: "a1a1a1a1a1a1a1a1".to_owned(),
+            archive_sha256: "e".repeat(64),
+        });
+    });
+    let target = cell("ubuntu-latest", "L1");
+    let decide_at = |head: &str, planned_build: &str| {
+        let mut row = l1("ubuntu-latest");
+        row["build"] = json!(planned_build);
+        let plan = plan(json!([row]), |plan| {
+            plan["head"] = json!(head);
+            plan["builds"] = json!([{"key": planned_build, "identity": {"features": ""}}]);
+        });
+        let request = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(head.to_owned()), plan)
+            .expect("request");
+        let candidates = [candidate_with(&document, "ubuntu-latest", Some(proof.clone()))];
+        ready(decide_with(&request, &candidates, &CommandCandidates::default(), &git, &Bytes)).expect("decides")
+    };
+
+    let own = decide_at(HEAD, "a1a1a1a1a1a1a1a1");
+    assert_eq!(state(&own, &target), CellState::Accepted, "{own:?}");
+    let other_build = decide_at(HEAD, "b2b2b2b2b2b2b2b2");
+    assert_ne!(state(&other_build, &target), CellState::Accepted, "{other_build:?}");
+    assert!(reasons(&other_build, &target).iter().any(|reason| reason.starts_with("execution-archive: ")), "{other_build:?}");
+    let merged = decide_at(&merge, "b2b2b2b2b2b2b2b2");
+    assert_eq!(state(&merged, &target), CellState::Accepted, "{merged:?}");
+}
+
+#[test]
 fn backends_companions_and_proof_bytes_are_required_where_the_plan_names_them() {
     let document = collection_with("ubuntu-latest", "pass", None, &["tmux"]);
     let mut cell_row = l1("ubuntu-latest");
