@@ -340,7 +340,7 @@ check:
 # The extension is workspace-excluded (it targets wasm32 and carries its own
 # empty `[workspace]`), so it is checked standalone. Verification never mutates
 # the caller's Rust toolchain: provision the target explicitly before running.
-check-zed:
+check-zed source_dir="./dmls/zed-dmls":
     #!/usr/bin/env bash
     set -euo pipefail
     target="wasm32-wasip2"
@@ -350,7 +350,7 @@ check-zed:
         exit 1
     fi
     echo -e "Checking the {{ BOLD }}Zed WASM extension{{ RESET }} (zed-dmls) against $target"
-    cargo check --locked --manifest-path ./dmls/zed-dmls/Cargo.toml --target "$target"
+    cargo check --locked --manifest-path "{{ source_dir }}/Cargo.toml" --target "$target"
     echo -e "✅ {{ GREEN }}zed-dmls compiles for $target{{ RESET }}"
 
 # Rebuild the bundled zed-dmls/extension.wasm from src/lib.rs.
@@ -373,7 +373,7 @@ zed-wasm:
     echo -e "✅ {{ GREEN }}rebuilt dmls/zed-dmls/extension.wasm{{ RESET }}"
 
 # Package the Zed extension with an already-provisioned official packager.
-zed-package output_dir="./dmls/zed-dmls/dist" scratch_dir="./dmls/zed-dmls/target/packager-scratch":
+zed-package output_dir="./dmls/zed-dmls/dist" scratch_dir="./dmls/zed-dmls/target/packager-scratch" source_dir="./dmls/zed-dmls":
     #!/usr/bin/env bash
     set -euo pipefail
     if ! command -v zed-extension >/dev/null 2>&1; then
@@ -382,16 +382,21 @@ zed-package output_dir="./dmls/zed-dmls/dist" scratch_dir="./dmls/zed-dmls/targe
     fi
     mkdir -p "{{ output_dir }}" "{{ scratch_dir }}"
     zed-extension \
-        --source-dir ./dmls/zed-dmls \
+        --source-dir "{{ source_dir }}" \
         --output-dir "{{ output_dir }}" \
         --scratch-dir "{{ scratch_dir }}"
 
 # Compile, package, and validate Zed's emitted manifest and WASM archive.
+#
+# The packager overwrites `extension.wasm` in its source directory, so this works
+# on a copy. The copy sits under the repository's `target/`, where Cargo still
+# finds the pinned toolchain.
 zed-verify:
     #!/usr/bin/env bash
     set -euo pipefail
-    just check-zed
-    verify_root="$(mktemp -d "${TMPDIR:-/tmp}/dmls-zed-verify.XXXXXX")"
+    build_dir="$(cd .. && pwd)/target"
+    mkdir -p "$build_dir"
+    verify_root="$(mktemp -d "$build_dir/dmls-zed-verify.XXXXXX")"
     cleanup() {
         case "$verify_root" in
             */dmls-zed-verify.*) rm -rf -- "$verify_root" ;;
@@ -401,7 +406,11 @@ zed-verify:
     trap cleanup EXIT HUP INT TERM
     output_dir="$verify_root/output"
     scratch_dir="$verify_root/scratch"
-    just zed-package "$output_dir" "$scratch_dir"
+    source_dir="$verify_root/source"
+    mkdir -p "$source_dir"
+    tar -C ./dmls/zed-dmls --exclude=./target --exclude=./dist -cf - . | tar -C "$source_dir" -xf -
+    just check-zed "$source_dir"
+    just zed-package "$output_dir" "$scratch_dir" "$source_dir"
 
     manifest="$output_dir/manifest.json"
     archive="$output_dir/archive.tar.gz"
