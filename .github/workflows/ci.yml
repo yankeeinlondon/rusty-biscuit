@@ -1257,6 +1257,9 @@ jobs:
             echo "BUILD_DIAGNOSTICS=$RUNNER_TEMP/build-diagnostics" >>"$GITHUB_ENV"
           fi
       - uses: actions/checkout@v5
+        # GitHub sometimes stalls here for an hour; a normal checkout takes
+        # under two minutes.
+        timeout-minutes: 10
         with:
           ref: ${{ needs.scope.outputs.head }}
       - name: Download the resolved package policy
