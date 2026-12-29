@@ -1090,6 +1090,10 @@ mod tests {
             Some(value) => command.env("EXEPATH", value),
             None => command.env_remove("EXEPATH"),
         };
+        #[cfg(windows)]
+        let installation = crate::programs::git_program::test_installation::OneBuild::of_host();
+        #[cfg(windows)]
+        command.env("PATH", crate::programs::git_program::test_installation::path_with(&installation.launcher_dir()));
         let output = run_command_with_timeout(&mut command, Duration::from_secs(5))
             .expect("hint holder should complete");
         let stdout = output.stdout_lossy();

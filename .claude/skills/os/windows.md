@@ -216,6 +216,13 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   `windows-latest` and skips a hosted run that would fail on `ucrt64`. Test
   layout-dependent Git behavior against a disposable `ucrt64` install (next
   item) before you rely on a rig receipt for it.
+- **The hosted installation can hold a second build's directory too**, and
+  `sniff::programs::git_program` recognizes no installation with two. A test
+  that needs a recognized one builds it: a copy of `cmd\git.exe` (the launcher
+  resolves a junction and would find the real installation) beside junctions to
+  `usr` and one build (`test_installation::OneBuild`). To reproduce the
+  two-build layout, junction both `mingw64` and `ucrt64` to the rig's `mingw64`
+  and put that installation's `cmd` first on `PATH`.
 - **Reproduce the hosted `ucrt64` layout without touching the rig's shared
   install:** download `PortableGit-<version>-64-bit.7z.exe` from the
   git-for-windows releases and run it with `-o<dir> -y`. It unpacks, then
