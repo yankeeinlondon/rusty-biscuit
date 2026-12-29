@@ -376,9 +376,21 @@ limit would have ended the other.
 needs the `python3-venv` package, which is not installed there. The whole result
 was refused after the run, so GitHub runs the suite again.
 
-The Mac's log is misleading in the opposite way: it says `repo-deps` "stays
-unproved", which comes from the older record format, although the stored result
-counts.
+### 10. We repeated lesson 1 before fixing it
+
+The fourth pull request's first run on the Mac took 70 minutes and passed all 25
+checks. None of the results could be recorded. The client had refused the list of
+tests before the first test started, and the hook carried on.
+
+The refusal was a defect. When a machine has already passed a package's lint, only
+the checks attached to it still run. Two copies of one validation rule exist, and
+only one knew that.
+
+The hook now stops before the first test when nothing could be recorded. Lesson 1
+was marked "proposed", and that cost more than the fix did.
+
+**Next time:** fix a follow-up that costs an hour whenever it happens before the
+next push, not after.
 
 ## Follow-ups
 
@@ -399,4 +411,6 @@ counts.
 | Let `just cross-check` use a temporary directory with a short name | 6 | proposed |
 | Build Windows packages within the 3-hour limit when a backlog is large (also in #172) | 6 | open: `tree-hugger`, `tree-hugger-cli`, and `unchained-ai-cli` were not built |
 | Install `python3-venv` on our Linux build machine | 9 | open |
-| Remove the old record format's "stays unproved" message | 9 | open |
+| Remove the old record format's "stays unproved" message, which appears even when the stored result counts | 9 | open |
+| Accept a lint job that has only attached checks left | 10 | done, in the fourth pull request |
+| Stop before the first test when results cannot be recorded | 1, 10 | done for the list and the private copy; test names are still checked afterwards |
