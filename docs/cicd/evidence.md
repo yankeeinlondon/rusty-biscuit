@@ -258,6 +258,10 @@ The same holds when the tests ran but could not be recorded, for example
 because a report is unreadable. The hook says the tests are not recorded, CI
 runs them again, and the lint counts on its own.
 
+When the hook can tell beforehand that nothing could be recorded, it stops
+before the first test: it cannot make its private copy of the commit, or the
+client refuses the plan. It says `no test was run` and names the reason.
+
 ## Worked examples
 
 Each example names the command a developer runs, what it prints, and what is

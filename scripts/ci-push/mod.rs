@@ -697,7 +697,9 @@ fn run_and_publish(
     review: &review::PushReview,
     staging: tempfile::TempDir,
 ) -> anyhow::Result<()> {
-    let (gates, capture) = run_gates(flow, mode, selection, review, staging.path())?;
+    let Some((gates, capture)) = run_gates(flow, mode, selection, review, staging.path())? else {
+        return Ok(());
+    };
     let retained = evidence::publish_validation(
         flow,
         review,
@@ -788,13 +790,15 @@ impl Flow<'_, '_> {
     }
 }
 
+/// Runs the gates; `None` when the run is blocked before the first one,
+/// because its results have to be stored and could not be recorded.
 fn run_gates(
     flow: &mut Flow<'_, '_>,
     mode: PushMode,
     selection: &[String],
     review: &review::PushReview,
     staging: &Path,
-) -> anyhow::Result<(GateRun, capture::Capture)> {
+) -> anyhow::Result<Option<(GateRun, capture::Capture)>> {
     let reports = staging.join(evidence::REPORTS_DIRECTORY);
     std::fs::create_dir_all(&reports)
         .map_err(|error| anyhow::anyhow!("cannot create {}: {error}", reports.display()))?;
@@ -860,6 +864,22 @@ fn run_gates(
         Some(plan) => capture::prepare(flow, review, plan, staging),
         None => capture::Capture::Smoke,
     };
+    let must_store = review.keeps_lists || flow.purpose == Purpose::OpenEntries;
+    match &capture {
+        capture::Capture::Unavailable { root, reason } if must_store => {
+            if root.is_some() {
+                if let Err(failure) = flow.session.release_tree() {
+                    flow.say(Diagnostic::Advisory(failure.to_string()));
+                }
+            }
+            flow.report.outcome.validation = Some(Validation::Withheld(WithholdReason::CaptureUnavailable));
+            flow.block(BlockReason::NotStored {
+                problem: format!("no test was run, because this machine's results could not be recorded: {reason}."),
+            });
+            return Ok(None);
+        }
+        _ => {}
+    }
     let cwd = capture.private_root().unwrap_or(flow.session.root()).to_path_buf();
     if capture.private_root().is_some() {
         if flow.session.variable(capture::TARGET_VARIABLE).is_none() {
@@ -912,7 +932,7 @@ fn run_gates(
         }
     };
     flow.report.outcome.gates = Some(run.clone());
-    Ok((run, capture))
+    Ok(Some((run, capture)))
 }
 
 /// The exit status and final words once the gates ended and evidence was

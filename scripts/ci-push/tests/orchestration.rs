@@ -300,6 +300,8 @@ pub(super) struct Fake {
     cancelled: Cell<Option<CancelSignal>>,
     counts: HashMap<&'static str, usize>,
     worktrees: usize,
+    /// Why no private copy of the outgoing tree can be made.
+    pub(super) tree_problem: Option<&'static str>,
     pub(super) calls: Vec<Call>,
     pub(super) emitted: Vec<String>,
 }
@@ -353,6 +355,7 @@ impl Fake {
             cancelled: Cell::new(None),
             counts: HashMap::new(),
             worktrees: 0,
+            tree_problem: None,
             calls: Vec::new(),
             emitted: Vec::new(),
         }
@@ -591,6 +594,9 @@ impl PushSession for Fake {
 
     fn materialize(&mut self, commit: ObjectId) -> Result<PathBuf, CreateError> {
         self.calls.push(Call::Materialize(commit));
+        if let Some(problem) = self.tree_problem {
+            return Err(CreateError { commit, message: problem.to_owned(), cleanup: None });
+        }
         self.worktrees += 1;
         let path = self.root.parent().unwrap().join(format!("tree-{}", self.worktrees));
         std::fs::create_dir_all(&path).unwrap();
