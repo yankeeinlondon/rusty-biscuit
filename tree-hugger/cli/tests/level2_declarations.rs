@@ -405,7 +405,11 @@ fn check_wrapping<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         report.plain(),
     );
     for line in &lines {
-        assert!(line.chars().count() <= 60, "a row is wider than COLUMNS=60: {line:?}");
+        // Only a word wider than the row overflows it, alone.
+        assert!(
+            line.chars().count() <= 60 || line.split_whitespace().count() == 1,
+            "a row is wider than COLUMNS=60: {line:?}"
+        );
     }
     for line in &lines[1..] {
         assert!(
@@ -821,25 +825,25 @@ fn check_signature_modes<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     assert_style(&report, NONE, "create", &["1"], &[], "a bold name");
     assert_style(&report, NONE, "geometry.ts:14:3", &["2"], &["1"], "a dim location");
 
-    // A long full header wraps under the item's text, hyphenating the token
-    // that does not fit, and the location moves to a row of its own.
+    // A long full header wraps under the item's text, and a token wider than
+    // the row stays whole on a row of its own.
     let report = run_hug(harness, pane, &fixture, "COLUMNS=50", "functions --signatures full 'tools/*.py'");
-    const CONTINUED: &str = "onal_breakdown: dict[str, list[float]],";
+    const CONTINUED: &str = "currency_conversion_table: dict[str, float])";
     assert_eq!(
         shown_rows(&report),
         [
             "  - def",
-            "    summarize_quarterly_revenue_projection(regi-",
-            "    onal_breakdown: dict[str, list[float]],",
-            "    currency_conversion_table: dict[str,",
-            "    float]) -> dict[str, float]",
-            "    tools/long.py:5:1",
+            "    summarize_quarterly_revenue_projection(regional_breakdown:",
+            "    dict[str, list[float]],",
+            "    currency_conversion_table: dict[str, float])",
+            "    -> dict[str, float] tools/long.py:5:1",
         ],
         "report:\n{}",
         report.plain(),
     );
     assert_style(&report, CONTINUED, CONTINUED, &["1"], &["2"], "the bold header on a continuation row");
-    assert_style(&report, "tools/long.py:5:1", "tools/long.py:5:1", &["2"], &["1"], "a dim location");
+    const LAST: &str = "-> dict[str, float] tools/long.py:5:1";
+    assert_style(&report, LAST, "tools/long.py:5:1", &["2"], &["1"], "a dim location");
 
     let report = run_hug(harness, pane, &fixture, "COLUMNS=50", "functions --signatures none 'tools/*.py'");
     assert_eq!(
@@ -876,8 +880,8 @@ fn check_signature_modes<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
             "│                │          │            │            │ number): Shape         │",
             "│ geometry.ts:18 │ method   │ public     │ area       │ area(scale: number):   │",
             "│                │          │            │            │ Area                   │",
-            "│ geometry.ts:23 │ function │ public     │ buildShape │ function               │",
-            "│                │          │            │            │ buildShape(): Shape    │",
+            "│ geometry.ts:23 │ function │ public     │ buildShape │ function buildShape(): │",
+            "│                │          │            │            │ Shape                  │",
             "└────────────────┴──────────┴────────────┴────────────┴────────────────────────┘",
         ],
         "report:\n{}",

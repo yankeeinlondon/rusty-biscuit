@@ -782,8 +782,10 @@ fn interactive_output_wraps_at_the_injected_width() {
     let wrapped = visible(&wrapped);
     let rows: Vec<&str> = wrapped.lines().collect();
     assert!(rows.len() >= 3, "wrapped onto several rows: {wrapped}");
+    // Only a word wider than the row overflows it, alone, so it copies whole.
+    let fits = |row: &str| row.chars().count() <= 40 || row.split_whitespace().count() == 1;
     for row in &rows {
-        assert!(row.chars().count() <= 40, "a row wider than COLUMNS=40: {row:?}");
+        assert!(fits(row), "a row wider than COLUMNS=40: {row:?}");
     }
     assert!(rows[0].starts_with("  - "), "{wrapped}");
     for row in &rows[1..] {
@@ -807,7 +809,7 @@ fn interactive_output_wraps_at_the_injected_width() {
     let tree_args = ["functions", "--tree"];
     let tree = stdout_of(scratch.hug_with_env(&tree_args, &[("CLICOLOR_FORCE", "1"), ("COLUMNS", "40")]), &tree_args);
     let tree = visible(&tree);
-    assert!(tree.lines().all(|row| row.chars().count() <= 40), "{tree}");
+    assert!(tree.lines().all(fits), "{tree}");
     assert!(tree.lines().count() >= 4, "{tree}");
 }
 

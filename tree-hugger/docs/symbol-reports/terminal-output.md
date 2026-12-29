@@ -64,16 +64,19 @@ A line that shows the declaring keyword (`struct`, `union`, `const`,
 
 Output to an interactive terminal wraps at the terminal's
 width, and a wrapped line continues under the item's text (a hanging
-indent). A token longer than the space left is broken with a hyphen.
+indent). A token that does not fit moves to the next line whole, and one longer
+than a whole line overflows it, so it can still be copied.
 Redirected output, `--plain` and `--format plain` never wrap. A positive
 `COLUMNS` environment variable sets the width instead of the detected one,
 and forced color (`CLICOLOR_FORCE=1`) counts as interactive:
 
 ```text
 $ COLUMNS=40 hug functions wide.py
-  - function summarize_quarterly_revenue(
-    regional_breakdown: dict[str, float],
-    …
+  - function
+    summarize_quarterly_revenue(regional_breakdown:
+    dict[str, float], currency_table:
+    dict[str, float]) -> float
+    wide.py:1:1
 ```
 
 ## Signatures
