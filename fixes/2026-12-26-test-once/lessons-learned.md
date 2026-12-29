@@ -7,13 +7,96 @@ related:
 # Lessons from the "test once" pull requests
 
 This page covers the pull requests that brought in and settled "test once", in the
-order they were pushed. All times are Pacific, on 2026-12-28 and the night after it.
+order they were pushed. All times are Pacific, on 2026-12-28 and 2026-12-29.
 
 | Pull request | First push to merge | Runs on GitHub | Why it took that long |
 | --- | --- | --- | --- |
 | [#171](#pull-request-171) | about 11 hours | 2 failed, then a bypass | Limits of GitHub's machines |
 | [#172](#pull-request-172) | 2 hours | 1, passed | A blocked push (21 minutes), then a 65-minute run |
 | [#173](#pull-request-173) | about 7 hours | 1, passed | Five pushes from the Mac: passing results that could not be stored, or did not count |
+| [#174](#pull-request-174) | about 4 hours | 1 canceled by a newer push, 1 passed | A Mac run that could not be stored (70 minutes), then an 85-minute run |
+
+# The overall picture
+
+This part compares the runs and ranks what to fix next. The parts after it cover each
+pull request.
+
+## How long the runs took on GitHub
+
+"Wait" is from start to finish. "Machine time" adds up every job. Both are in minutes.
+
+| Run | Wait | Machine time | Jobs | Result |
+| --- | --- | --- | --- | --- |
+| #171, first run | 142 | 404 | 65 | failed: the build machine died |
+| #171, second run | 218 | 537 | 65 | failed: a 45-minute limit |
+| #172 | 65 | 99 | 24 | passed |
+| #173 | 106 | 228 | 35 | passed |
+| #174 | 85 | 186 | 32 | passed |
+| `main` after #170 | 277 | 797 | 206 | canceled |
+| `main` after #173 | 370 | 1,132 | 106 | 9 jobs failed |
+
+Do not read this as a speed trend: the pull requests changed different packages. #171
+is the only one that ran before stored results counted fully.
+
+**Fewer tests is what helped most.** On #172, #173, and #174 the test jobs took 10,
+32, and 30 minutes of machine time in total, because our machines had already passed most
+of them.
+
+## Where the time goes now
+
+What is left is mostly not testing. #173's 106 minutes, in order:
+
+| Step | Minutes |
+| --- | --- |
+| Admit the request and choose the work | 18 |
+| Build the test programs on Linux | 53 |
+| Everything after the build, the longest being `claudine`'s compile check | 30 |
+| Final checks | 5 |
+
+- **Building our own CI tools.** Choosing the work took 13 minutes in #173, of which 11
+  were compiling the evidence client and the planner. Neither has a published release
+  to download. The same happens on every run, and again in other jobs.
+- **Waiting for a build that is not used.** Lint and compile checks do not use the test
+  build, but start only after it, because one job covers a whole area. In #173 the
+  30-minute compile check waited 53 minutes first.
+- **The Windows build.** On `main` it used its whole 3 hours and built 21 of 24
+  packages. `claudine-cli` alone took 27 minutes. No Windows test starts before it ends.
+- **Checking out the code.** 195 minutes of machine time on `main`, 128 of them in
+  two stalled jobs.
+
+## Where our own machines' time goes
+
+| Run | Minutes |
+| --- | --- |
+| #173's five pushes from the Mac: checks run twice in full, and partly again | about 230 |
+| #174 on the Mac, wasted because nothing could be recorded | 70 |
+| #174 on the Mac, stored | 60, then 8 for a later push |
+
+Compiling takes most of it. #174's 25 checks spent only about 6 minutes running tests.
+
+## Patterns
+
+1. **Most lost time was not slow tests.** It was passing results that could not be
+   stored, or were stored and did not count. `main` lost 20 WSL2 suites and every
+   Windows lint and compile check that way
+   ([#174, lesson 4](#4-main-passed-its-wsl2-suites-and-windows-lints-and-recorded-none-of-them)).
+2. **We learn this too late.** Each case could have been known before the first test.
+3. **A limit hides the cause.** Slow startup, waiting for hover text, and
+   `claudine`'s four-test limit were all first treated as a time limit to raise.
+4. **GitHub's machines differ from ours in ways a test sees:** short folder names, a
+   second build of Git, no Cargo in the WSL2 guest, and fewer processor cores.
+
+## What to fix next, in order
+
+| | Change | What it saves | Needs |
+| --- | --- | --- | --- |
+| 1 | Publish the evidence client and planner, so runs download them | about 11 minutes of waiting on every run | the author: a first release |
+| 2 | Start lint and compile checks without waiting for the test build | up to 30 minutes of waiting in #173 | a workflow change |
+| 3 | Split the Windows build across several machines | no more unbuilt packages; tests start earlier | a workflow change |
+| 4 | Ask, before the first test, whether each result can be stored and will count | an hour whenever it goes wrong | a hook change |
+| 5 | Read only runs not read before when `main` recovers results | up to 16 minutes on every merge | a client change |
+| 6 | Keep the connection to GitHub alive while the hook runs its checks, or run them before connecting | a second push whenever the checks take several minutes | a hook change |
+| 7 | Let a full pass of a suite cover a request for part of it | `darkmatter-lsp`'s 2,770 tests repeated in #174 | a planner or client change |
 
 # Pull request #171
 
@@ -386,7 +469,7 @@ was refused after the run, so GitHub runs the suite again.
 
 ### 10. We repeated lesson 1 before fixing it
 
-The fourth pull request's first run on the Mac took 70 minutes and passed all 25
+#174's first run on the Mac took 70 minutes and passed all 25
 checks. None of the results could be recorded. The client had refused the list of
 tests before the first test started, and the hook carried on.
 
@@ -405,20 +488,119 @@ next push, not after.
 | Action | Lesson | State |
 | --- | --- | --- |
 | Keep an archived build's pass when only the commit changes | 3 | done, in #173 |
-| Read GitHub with the host's `gh` login, and name the real cause when it refuses | 4 | done, in the fourth pull request |
-| Remove `claudine`'s four-test limit, and stop counting `.config/nextest.toml` as an input | 5 | done, in the fourth pull request |
-| Stop `repo-deps`'s suite leaving a file that voids its result on GitHub | 2 | done, in the fourth pull request |
+| Read GitHub with the host's `gh` login, and name the real cause when it refuses | 4 | done, in #174 |
+| Remove `claudine`'s four-test limit, and stop counting `.config/nextest.toml` as an input | 5 | done, in #174 |
+| Stop `repo-deps`'s suite leaving a file that voids its result on GitHub | 2 | done, in #174 |
 | Check that results can be stored before running the tests | 1 | proposed |
 | Say after storing whether each result counts | 2 | proposed |
 | Count a script check that ran inside a lint job, so `repo-deps`'s lint is not repeated (about 3 minutes) | 2 | open: the rule is deliberate |
 | Remove the unused `ai-provider-stubs` setting | 2 | open |
 | Give the inbox cleanup job its missing token; it fails after every run, without losing results | none | needs the author |
 | Find why GitHub stops the nightly fuzz job while it compiles | none | open |
-| Resolve `md`'s launch directory, and fix the other Windows and WSL2 failures | 6 | done, in the fourth pull request |
-| Make Git abandon a dead connection after 2 minutes, so the checkout retries | 8 | done, in the fourth pull request |
+| Resolve `md`'s launch directory, and fix the other Windows and WSL2 failures | 6 | done, in #174 |
+| Make Git abandon a dead connection after 2 minutes, so the checkout retries | 8 | done, in #174 |
 | Let `just cross-check` use a temporary directory with a short name | 6 | proposed |
 | Build Windows packages within the 3-hour limit when a backlog is large (also in #172) | 6 | open: `tree-hugger`, `tree-hugger-cli`, and `unchained-ai-cli` were not built |
 | Install `python3-venv` on our Linux build machine | 9 | open |
 | Remove the old record format's "stays unproved" message, which appears even when the stored result counts | 9 | open |
-| Accept a lint job that has only attached checks left | 10 | done, in the fourth pull request |
+| Accept a lint job that has only attached checks left | 10 | done, in #174 |
 | Stop before the first test when results cannot be recorded | 1, 10 | done for the list and the private copy; test names are still checked afterwards |
+
+# Pull request #174
+
+It fixed the Windows and WSL2 failures `main` found after #173, and the defect that
+threw away its own first run on the Mac.
+
+## What happened
+
+| Time | Event |
+| --- | --- |
+| 6:30 AM | The fixes are pushed, before a pull request exists, so only the list of tests is stored. |
+| 7:47 AM | The Mac has passed all 25 checks in 70 minutes, and none can be recorded ([#173, lesson 10](#10-we-repeated-lesson-1-before-fixing-it)). |
+| 8:57 AM | With that fixed, the Mac has passed them again in 60 minutes, and all are stored. |
+| 8:58 AM | The pull request opens and its first run starts. |
+| 9:01 AM | The checkout fix is corrected ([#173, lesson 8](#8-read-what-a-stuck-step-is-waiting-for-before-limiting-it)). The Mac runs three checks again, about 8 minutes. |
+| 9:12 AM | GitHub has closed the connection by then, so the push fails. A second one takes 18 seconds and replaces the first run. |
+| 9:31 AM | GitHub has chosen the work: nothing on macOS, 18 checks on Linux. |
+| 10:18 AM | The Linux build finishes after 46 minutes, and those checks start. |
+| 10:36 AM | `ci-gate` passes: 32 jobs, no failure. |
+| 10:50 AM | Storing the run's results fails on one `403` from GitHub. |
+| 10:52 AM | The retry reaches the results and refuses all of them (lesson 1). |
+| 10:55 AM | Merged, with no bypass. |
+| 11:24 AM | `main`'s run stores all 18 of #174's results, after re-reading its 20 latest runs in 16 minutes. |
+| 11:38 AM | `main` chooses 74 checks: 48 on Windows, 21 on WSL2, and 5 on Linux. Most had passed that morning (lesson 4). |
+
+## The lessons
+
+### 1. A fix to the client cannot store its own pull request's results
+
+After a run, a protected job stores its results using `main`'s copy of the evidence
+client, never the pull request's. #174 fixed a rule in that client, and its own plan
+needed the fix. `main`'s copy refused the whole plan, so nothing could be stored
+until #174 was merged.
+
+Waiting for results to be stored before merging was the right rule after #172. Here
+it could never succeed, and cost 16 minutes.
+
+`main`'s next run recovers unstored results before it chooses its work, now with the
+fixed client. It stored all 18, and no Linux check was repeated because of this.
+
+**Next time:** before waiting, check whether the pull request changes how results are
+read. If it does, merge once `ci-gate` passes.
+
+### 2. One refused request should not discard a run's results
+
+The storing job asked GitHub one question, was told `403 Forbidden`, and gave up. The
+same question had worked in the job before it, and it worked again two minutes later.
+
+Refusing to write when the answer is unknown is right. Giving up after one try is not.
+
+### 3. The hook holds a connection open for as long as it tests
+
+Git connects to GitHub before it runs the hook. When the hook takes several minutes,
+GitHub closes the idle connection and the push fails, although every check passed.
+The results are stored by then, so pushing again is quick.
+
+### 4. `main` passed its WSL2 suites and Windows lints, and recorded none of them
+
+`main`'s run after #173 was the first to test WSL2 and Windows properly with the new
+records. It passed 20 WSL2 suites and every Windows lint and compile check, and none of
+those passes counted. #174's merge planned nearly all of them again. Three defects each lost the record of a
+check that had passed:
+
+| Checks | Why nothing usable was recorded |
+| --- | --- |
+| Every WSL2 suite | The tests run as an ordinary user who owns the checkout. The recording step ran as root, and the client refuses a repository another user owns. |
+| Every Windows lint and compile check | The Windows build of `jq` ends lines with a carriage return. The client received `--rust` plus that character and rejected it. |
+| `darkmatter-lsp`'s lint, Linux | Checking the Zed extension rewrote a tracked file, so the record said the checkout had changed. |
+
+Without a fix, every merge would have repeated these checks for every package that
+still owed them.
+
+The recording steps are allowed to fail, so that a recording problem never fails a
+passing test. The error was in each job's log, and each job was green. We had even
+written down the `jq` trap, for another script.
+
+All three were reproduced on our own machines with the failed run's files, and the
+fixed steps produce complete records there. Two tests now check the workflows for
+the first two.
+
+**Next time:** after a run, compare the checks that passed with the results that were
+stored, and report the difference.
+
+### 5. Changing what counts as an input repeats work once
+
+`claudine`, `claudine-cli`, and `darkmatter` are tested again on Linux because #174
+stopped counting `.config/nextest.toml`. That changes the key under which a pass is
+found, so older passes no longer match. It happens once per such change.
+
+## Follow-ups
+
+| Action | Lesson | State |
+| --- | --- | --- |
+| Retry a refused read of the evidence authority a few times before pausing | 2 | proposed |
+| Say, when a run's results are refused, that `main`'s older client refused them | 1 | proposed |
+| Run the checks before connecting, or keep the connection alive | 3 | proposed |
+| Record WSL2 results as the checkout's owner, strip carriage returns from the recorded facts, and check the Zed extension on a copy | 4 | done, in the next pull request |
+| Report each check that passed without storing a result | 4 | proposed |
+| Skip runs already read in full when recovering results (16 minutes on every merge) | 1 | proposed |

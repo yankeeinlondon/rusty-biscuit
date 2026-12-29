@@ -174,6 +174,12 @@ building a guest. `nextest list` runs as the unprivileged `biscuit` user
 because the gate writes into its staging directory; the two extractions are
 sequential so peak VHDX growth (which can exhaust the host disk) is unchanged.
 
+**Run anything that opens the guest clone as `biscuit`, its owner.** The evidence
+client opens repositories isolated from Git's configuration, so root is refused
+("considered unsafe as it's not owned by the current user") even with
+`safe.directory '*'`. The recording step ran as root until 2026-12-29: 20 suites
+passed on `main` and none was recorded.
+
 ## Level 2 on WSL
 
 CI has no Level 2 backend in the guest: a temporary policy gap

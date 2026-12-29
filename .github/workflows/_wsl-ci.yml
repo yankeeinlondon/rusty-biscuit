@@ -634,6 +634,9 @@ jobs:
       # forwarded by WSLENV alone; it is never a bucket credential. Every
       # capture step is `continue-on-error` and never changes the verdict.
       #
+      # Every capture step runs as `biscuit`, who owns the clone: the client
+      # refuses a repository another user owns, `safe.directory` or not.
+      #
       # While no client release is pinned there is no asset: the guest then
       # runs the Linux build another job of this run made and kept.
       - name: Download this run's Linux evidence client
@@ -653,6 +656,9 @@ jobs:
           WSLENV: PYTHONDONTWRITEBYTECODE:GH_TOKEN
         run: |
           set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           capture=/home/biscuit/capture
           rm -rf "$capture"
@@ -687,6 +693,9 @@ jobs:
           WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE:TEST_FILTER:BUILD_ARTIFACT:CONSUMES_ARCHIVE
         run: |
           set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           capture=/home/biscuit/capture
           client="$(cat "$capture/client")"
@@ -1234,6 +1243,9 @@ jobs:
           WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE_OUTCOME:CAPTURED:HOST_TEMP:RUN_ID:RUN_ATTEMPT:WORKFLOW_REF
         run: |
           set -euo pipefail
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           workspace="$(pwd)"
           host_temp="$(wslpath -u "$HOST_TEMP")"
