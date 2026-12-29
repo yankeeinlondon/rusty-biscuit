@@ -54,6 +54,7 @@ mod prose_markdown_breaks;
 mod prose_markdown_code_neighbors;
 mod prose_markdown_escaping;
 mod prose_opacity;
+mod prose_wrap_containers;
 mod render_comparison;
 mod render_terminal_output;
 mod render_tree_code_context;

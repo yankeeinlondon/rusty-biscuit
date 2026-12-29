@@ -1,15 +1,19 @@
 use std::any::Any;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
 
 use renderable::browser::PageOptions;
 use renderable::browser::fragment::{BrowserFragment, Ready};
 use renderable::html::HtmlPage;
 use renderable::markdown::MarkdownRenderable;
+use renderable::target::RenderTarget;
 use renderable::style::{Border, BorderLineStyle, BorderSides, BorderWeight, PerMode, Style};
 use renderable::tree::render::{
     BrowserRenderOptions, MarkdownDialect, MarkdownRenderOptions, render_browser_node,
     render_markdown_node,
 };
-use renderable::tree::{RenderNode, RenderStrictness, SequenceJoin, TreeRenderable};
+use renderable::tree::{CodeRenderer, RenderNode, RenderStrictness, SequenceJoin, TreeRenderable};
 
 use crate::{
     components::{
@@ -20,7 +24,7 @@ use crate::{
     },
     discovery::detection::ColorDepth,
     discovery::eval::strip_ansi_codes,
-    render_tree::{TerminalRenderOptions, render_terminal_node},
+    render_tree::{TerminalRenderOptions, render::unbroken_span, render_terminal_node},
     terminal::Terminal,
     utils::{
         color::Color,
@@ -96,7 +100,7 @@ const RECTANGLE_MARKER: &str = "\u{25a0}"; // ■
 /// [`Width::Auto`]: renderable::layout::Width::Auto
 /// [`Width::Fixed`]: renderable::layout::Width::Fixed
 /// [`Width::FitContent`]: renderable::layout::Width::FitContent
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StatusBlock {
     severity: StatusState,
     header: Option<String>,
@@ -112,8 +116,37 @@ pub struct StatusBlock {
     /// Whether the header opens with the rectangle marker instead of the
     /// severity icon ([`StatusBlock::with_rectangle_marker`]).
     rectangle_marker: bool,
+    code_renderer: Option<Rc<dyn CodeRenderer>>,
+    /// Foreground and background of inline code on a terminal with color.
+    inline_code_colors: Option<InlineCodeColors>,
     layout: Layout,
     style: Style,
+}
+
+/// A foreground and background pair, each red, green, blue.
+type InlineCodeColors = ((u8, u8, u8), (u8, u8, u8));
+
+/// Written by hand because `dyn CodeRenderer` is not `Debug`: it reports only
+/// whether a hook is installed.
+impl fmt::Debug for StatusBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatusBlock")
+            .field("severity", &self.severity)
+            .field("header", &self.header)
+            .field("header_nodes", &self.header_nodes)
+            .field("header_timestamp", &self.header_timestamp)
+            .field("body", &self.body)
+            .field("body_nodes", &self.body_nodes)
+            .field("hint", &self.hint)
+            .field("border_color", &self.border_color)
+            .field("border", &self.border)
+            .field("rectangle_marker", &self.rectangle_marker)
+            .field("code_renderer", &self.code_renderer.is_some())
+            .field("inline_code_colors", &self.inline_code_colors)
+            .field("layout", &self.layout)
+            .field("style", &self.style)
+            .finish()
+    }
 }
 
 impl StatusBlock {
@@ -130,6 +163,8 @@ impl StatusBlock {
             border_color: None,
             border: DEFAULT_BORDER.to_string(),
             rectangle_marker: false,
+            code_renderer: None,
+            inline_code_colors: None,
             layout: Layout {
                 margin: Edges {
                     right: TargetValue::universal(Length::ch(5)),
@@ -160,16 +195,18 @@ impl StatusBlock {
     }
 
     /// Adds a caller-formatted time to the header. The component never reads
-    /// a clock or chooses a timezone. A finite terminal width places a time
-    /// that does not fit on its own line below the title.
+    /// a clock or chooses a timezone. With [`Self::with_rectangle_marker`] the
+    /// time follows the header text and wraps with it. Otherwise a finite
+    /// terminal width right-aligns it, or places a time that does not fit on
+    /// its own line below the title.
     pub fn header_timestamp(mut self, timestamp: impl Into<String>) -> Self {
         self.header_timestamp = Some(timestamp.into());
         self
     }
 
     /// Projects the frame for a destination width. `None` keeps its natural
-    /// width; finite widths account for the frame's margins before placing
-    /// the timestamp. The returned tree remains usable by every renderer.
+    /// width; finite widths account for the frame's margins before
+    /// right-aligning the timestamp of a header with a severity icon. The returned tree remains usable by every renderer.
     pub fn render_tree_for_width(&self, width: Option<u32>) -> RenderNode {
         self.to_render_node_with_width(width)
     }
@@ -205,11 +242,41 @@ impl StatusBlock {
     /// Icons render at different widths across terminals and fonts; the
     /// rectangle always fills one cell, so it lines up with the body bar
     /// below it. The marker and the bar share one color, including a
-    /// [`Self::border_color`] override. The body starts on the line after the
-    /// header, with no leading blank line.
+    /// [`Self::border_color`] override.
+    ///
+    /// On a terminal, header and body text wrap at word boundaries, and an
+    /// empty bar row separates the header from the body. Markdown and HTML
+    /// carry no element for that row.
     pub fn with_rectangle_marker(mut self) -> Self {
         self.rectangle_marker = true;
         self
+    }
+
+    /// Renders the body's code blocks through `code_renderer` on a terminal
+    /// and in HTML, in place of the built-in plain fence.
+    pub fn with_code_renderer(mut self, code_renderer: Rc<dyn CodeRenderer>) -> Self {
+        self.code_renderer = Some(code_renderer);
+        self
+    }
+
+    /// Draws inline code in `foreground` on `background` (each red, green,
+    /// blue) on a terminal with color, in place of the dim fallback.
+    pub fn with_inline_code_colors(mut self, foreground: (u8, u8, u8), background: (u8, u8, u8)) -> Self {
+        self.inline_code_colors = Some((foreground, background));
+        self
+    }
+
+    fn terminal_options(&self, term: &Terminal) -> TerminalRenderOptions {
+        let mut opts = TerminalRenderOptions::new(term, RenderStrictness::Warn);
+        opts.code_renderer = self.code_renderer.clone();
+        opts.context.wrap_prose = self.rectangle_marker;
+        if term.color_depth != ColorDepth::None
+            && let Some((foreground, background)) = self.inline_code_colors
+        {
+            opts.context.inline_code_color = Some(foreground);
+            opts.context.inline_code_background = Some(background);
+        }
+        opts
     }
 
     fn has_body(&self) -> bool {
@@ -414,7 +481,11 @@ impl StatusBlock {
             marker.attrs.set_style(&severity_style);
             let mut inline = vec![marker, RenderNode::text(" ")];
             inline.extend(header);
-            if let Some(timestamp) = &self.header_timestamp {
+            if let Some(timestamp) = self.header_timestamp.as_ref().filter(|_| self.rectangle_marker) {
+                inline.push(RenderNode::text(" "));
+                inline.push(unbroken_span(vec!["status-block__timestamp".into()],
+                    vec![RenderNode::text(timestamp)]));
+            } else if let Some(timestamp) = &self.header_timestamp {
                 use crate::utils::block_constraint::visible_width;
                 use crate::utils::layout::LayoutTerminalExt;
                 use renderable::output::{OutputOptions, TerminalProfile, Width};
@@ -494,11 +565,25 @@ impl StatusBlock {
             // The thick left border's inner gap is `padding` now — the terminal
             // tree renderer no longer inserts an implicit space inside the
             // border — so reserve one cell to reproduce the `┃ ` gap.
+            // A marked header's empty bar row is top padding for the same
+            // reason: an empty paragraph would reach Markdown and HTML.
+            let top = if self.rectangle_marker && !children.is_empty() {
+                TargetValue::PerTarget(BTreeMap::from([
+                    (RenderTarget::Terminal, Length::ch(1)),
+                    (RenderTarget::Browser, Length::Zero),
+                ]))
+            } else {
+                TargetValue::universal(Length::Zero)
+            };
             node.attrs.set_layout(&Layout {
                 padding: Edges {
+                    top,
                     left: TargetValue::universal(Length::ch(1)),
                     ..Edges::default()
                 },
+                // A layout without wrapping becomes `white-space:nowrap` on
+                // this element, whatever the block around it says.
+                word_wrap: self.layout.word_wrap.clone(),
                 ..Layout::default()
             });
             children.push(node);
@@ -510,7 +595,7 @@ impl StatusBlock {
         }
 
         let mut root = if self.rectangle_marker {
-            // The body bar starts on the line after the marked header.
+            // The body bar starts on the row after the marked header.
             let mut joined = Vec::with_capacity(children.len() * 2);
             for (index, child) in children.into_iter().enumerate() {
                 if index > 0 {
@@ -544,8 +629,7 @@ impl StatusBlock {
     /// sentinel as in-band terminal text would pollute user output.
     fn render_via_tree(&self, term: &Terminal) -> String {
         let node = self.to_render_node_with_width(term.columns());
-        let opts = TerminalRenderOptions::new(term, RenderStrictness::Warn);
-        match render_terminal_node(&node, &opts) {
+        match render_terminal_node(&node, &self.terminal_options(term)) {
             Ok(rendered) => rendered.output,
             Err(error) => {
                 tracing::error!(
@@ -630,8 +714,7 @@ impl StatusBlock {
             let mut rendered_body: Vec<String> = self.body.iter().map(|p| p.render(term)).collect();
             if !self.body_nodes.is_empty() {
                 let node = RenderNode::root(self.body_nodes.clone());
-                let opts = TerminalRenderOptions::new(term, RenderStrictness::Warn);
-                if let Ok(rendered) = render_terminal_node(&node, &opts) {
+                if let Ok(rendered) = render_terminal_node(&node, &self.terminal_options(term)) {
                     rendered_body.push(rendered.output);
                 }
             }
@@ -800,7 +883,10 @@ impl BrowserRenderable for StatusBlock {
     /// fragment: the [`BrowserRenderable`] contract is infallible.
     fn render_html_fragment(&self) -> BrowserFragment<Ready> {
         let node = <Self as TreeRenderable>::render_tree(self);
-        let opts = BrowserRenderOptions::default();
+        let opts = BrowserRenderOptions {
+            code_renderer: self.code_renderer.clone(),
+            ..BrowserRenderOptions::default()
+        };
         match render_browser_node(&node, &opts) {
             Ok(rendered) => rendered.output,
             Err(error) => {
@@ -1408,7 +1494,9 @@ mod tests {
     #[test]
     fn debug_output_contains_type_name() {
         let block = StatusBlock::new(StatusState::Error).body("debug me");
-        assert!(format!("{block:?}").contains("StatusBlock"));
+        let debug = format!("{block:?}");
+        assert!(debug.contains("StatusBlock"));
+        assert!(debug.contains("code_renderer: false"), "{debug}");
     }
 
     #[test]
@@ -1485,6 +1573,7 @@ mod tests {
             lines,
             vec![
                 "■ Error (dm.code)",
+                "┃",
                 "┃ message",
                 "┃",
                 "┃ e.md:4:7",

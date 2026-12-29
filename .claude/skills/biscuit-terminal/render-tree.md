@@ -132,6 +132,29 @@ every Markdown surface, e.g. claudine's prompt reporting) folds through here, so
 a "tight bullet with `code`/**bold**/link wraps wrong" bug is fixed in this
 renderer, not upstream.
 
+### Prose wrap inside containers
+
+Three wrap entry points in `utils/block_constraint.rs`, never a synthetic `-`:
+`wrap_lines` (flowing prose: a token wider than the row stays whole on its own
+row), `wrap_lines_bounded` (table cells and columns: such a token is cut at the
+edge, marked URLs included), and `wrap_lines_with_widths` (a list item's first
+row and continuation rows have different budgets). Always run
+`sanitize_wrapped_lines` on the rows **before** adding a prefix, so an SGR or
+OSC 8 span closes before the row ends and the next row's indent or rail is
+unstyled.
+
+A `-` ends a row only right after a letter or digit, so `--flag` and `-08:00` stay
+whole. `render::unbroken_span` marks an inline run, spaces included, that must stay
+on one row (the marked `StatusBlock` time).
+
+A container wraps each block once, at its own inner width, then prefixes the
+rows: a styled quote uses `render_blocks_wrapped`, and nothing re-wraps joined
+output. Tables, rules, and code therefore keep their rows. `render_code_node`
+cuts long code rows only when the node's `word_wrap` is `None`; any other policy
+means the `CodeRenderer` hook already wrapped them. Around `Code` in a list item,
+`join_item_groups` puts one blank row on each inner side. Regression suite:
+`tests/l1/prose_wrap_containers.rs`.
+
 ### Nested-list width narrowing (overflow invariant)
 
 A nested list is a **block child** of a list item: it renders first, then the

@@ -60,7 +60,23 @@ list.add(Prose::new("<bold>Important</bold> item"))
 
 ### Word Wrapping
 
-Both list types automatically configure hanging indent on child components so that wrapped continuation lines align with the text after the bullet/number prefix, not the margin.
+Both list types automatically configure hanging indent on child components so that wrapped continuation lines align with the text after the bullet/number prefix, not the margin. Every paragraph of an item wraps inside that indent, not only the first. A word wider than the row stays whole on a row of its own.
+
+A code block inside an item has one blank row between it and the text or block beside it. An item that starts with a code block prints its marker on a row of its own:
+
+````text
+- before
+
+  ```yaml
+  a: 1
+  ```
+
+  after
+-
+  ```yaml
+  b: 2
+  ```
+````
 
 ### Prose Items
 

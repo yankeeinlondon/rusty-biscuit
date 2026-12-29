@@ -54,7 +54,7 @@ use renderable::color::TerminalCodeContext;
 use renderable::output::{OutputOptions, Width};
 use renderable::style::{Style, TextEmphasis};
 use renderable::tree::{
-    ColumnAlign, ColumnConditional, Diagnostic, Document, GraphicsMode, HrAlignment, HrKind,
+    ColumnAlign, ColumnConditional, Diagnostic, Document, GraphicsMode, HintNamespace, HrAlignment, HrKind,
     HrWeight, InheritedStyle, NodeKind, ProgressHints, RenderError, RenderNode, RenderStrictness,
     Rendered, Severity, TableColumnHints, TableTerminalHints, TextLayoutHints, TextOverflow,
 };
@@ -76,7 +76,8 @@ use crate::components::table::{
 use crate::discovery::detection::ColorDepth;
 use crate::utils::block_constraint::{
     normalize_plain, sanitize_wrapped_lines, split_lines, split_trailing_escapes,
-    strip_unbreakable_markers, unbreakable, visible_width, wrap_lines,
+    strip_unbreakable_markers, unbreakable, visible_width, wrap_lines, wrap_lines_bounded,
+    wrap_lines_with_widths,
 };
 use crate::utils::layout::{Alignment, WordWrap};
 use crate::utils::word_wrap::truncate;
@@ -117,6 +118,22 @@ fn resolve_local_image(url: &str, base: Option<&std::path::Path>) -> Option<std:
         None => context.with_base_dir(&base),
     };
     reference.resolve_in_context(&context).ok().flatten()
+}
+
+const WRAP_HINTS: HintNamespace = HintNamespace("biscuit_terminal.wrap");
+const UNBROKEN: &str = "unbroken";
+
+/// Builds a span that word wrap moves to the next row whole, spaces included.
+/// Only the terminal renderer reads the mark.
+pub(crate) fn unbroken_span(classes: Vec<String>, children: Vec<RenderNode>) -> RenderNode {
+    let mut span = RenderNode::span(classes, children);
+    span.attrs.set_hint(WRAP_HINTS, UNBROKEN, serde_json::Value::Bool(true));
+    span
+}
+
+fn is_unbroken(node: &RenderNode) -> bool {
+    !node.attrs.data.is_empty()
+        && node.attrs.get_hint(WRAP_HINTS, UNBROKEN) == Some(&serde_json::Value::Bool(true))
 }
 
 /// The ellipsis used when typed [`TextLayoutHints`] truncate a link label or
@@ -713,14 +730,8 @@ impl Writer<'_> {
                     // it would split the bar, so it is emitted as-is.
                     let bar = render_progress_bar(hints, &markup, self.opts.context.color_depth);
                     Ok(self.render_prose(&bar))
-                } else if self.opts.context.wrap_prose {
-                    // Top-level paragraphs wrap to the post-margin content width,
-                    // matching the legacy `for_terminal` renderer's line wrapping.
-                    // Off by default so component callers (which apply their own
-                    // post-render wrapping) are unaffected.
-                    Ok(self.wrap_prose(&markup))
                 } else {
-                    Ok(self.render_prose(&markup))
+                    Ok(self.flow_prose(&markup))
                 }
             }
             NodeKind::BlockQuote { children } => {
@@ -734,22 +745,11 @@ impl Writer<'_> {
                     // inner blocks render without a reconstituted bespoke
                     // border that would double up with the styled one.
                     //
-                    // The content is still word-wrapped to the width left
-                    // after the border, matching the bespoke `BlockQuote`'s
-                    // intrinsic `WrapProse` behavior — without it the inner
-                    // text would overrun the bordered band. The context width
-                    // is already narrowed by the border overhead at this
-                    // point (see `render_styled`).
-                    let inner = self.render_blocks(children)?;
-                    match self.opts.context.available_width.as_columns() {
-                        Some(columns) => {
-                            let lines = split_lines(&inner);
-                            let wrapped =
-                                wrap_lines(lines, &WordWrap::WrapProse(Some(8), None), columns);
-                            Ok(wrapped.join("\n"))
-                        }
-                        None => Ok(inner),
-                    }
+                    // Prose wraps to the width left after the border, which
+                    // `render_styled` has already taken off the context width.
+                    // Each block wraps itself, so a code, table, or rule
+                    // renderer keeps the rows it laid out.
+                    self.render_blocks_wrapped(children, self.opts.context.available_width)
                 } else if self.opts.context.plain {
                     self.render_blockquote_with_prefix(children, "> ")
                 } else if let Some(prefix) = self.opts.context.blockquote_prefix.clone() {
@@ -761,9 +761,8 @@ impl Writer<'_> {
                     // renderer's per-depth `"▐   ".repeat(depth)`.
                     Ok(self.render_blockquote_with_prefix(children, &prefix)?)
                 } else if self.opts.context.available_width.is_bounded() {
-                    let inner = self.render_blocks(children)?;
-                    let quote = BlockQuote::from(inner.as_str());
-                    Ok(quote.render(&self.opts.context.terminal))
+                    let inner = self.render_blocks_wrapped(children, self.quote_body_width())?;
+                    Ok(prefix_lines(&inner, &self.component_quote_border()))
                 } else {
                     // The component wraps to the terminal width; an unbounded
                     // quote only needs its border on every line.
@@ -855,7 +854,7 @@ impl Writer<'_> {
             | NodeKind::SoftBreak
             | NodeKind::HardBreak => {
                 let markup = self.render_inline(std::slice::from_ref(node), &Style::default())?;
-                Ok(self.render_prose(&markup))
+                Ok(self.flow_prose(&markup))
             }
             NodeKind::Html { value, block } => self.render_html(node, value, *block),
             NodeKind::Disclosure { summary, children, .. } => {
@@ -875,7 +874,7 @@ impl Writer<'_> {
     ) -> Result<String, RenderError> {
         let effective = self.inherited.effective().clone();
         let summary_markup = self.render_inline(summary, &effective)?;
-        let summary_line = self.render_prose(&summary_markup);
+        let summary_line = self.wrap_prose(&summary_markup);
 
         let body = if children.is_empty() {
             String::new()
@@ -894,16 +893,21 @@ impl Writer<'_> {
             };
             let (child_ctx, _) = self.inherited.enter(Some(&dim_italic));
             let prev = std::mem::replace(&mut self.inherited, child_ctx);
-            let rendered = self.render_blocks(children);
+            let bounded = self.opts.context.available_width.is_bounded();
+            let rendered = if bounded {
+                self.render_blocks_wrapped(children, self.quote_body_width())
+            } else {
+                self.render_blocks(children)
+            };
             self.inherited = prev;
             let rendered = rendered?;
             // The inherited context above only restores dim/italic for nested
             // inline spans; plain body text is painted at the block level (as
             // `render_styled` does), so paint the appearance onto every line
-            // before wrapping it as a block quote.
+            // before adding the quote border.
             let styled = style::apply_style(&rendered, &dim_italic, &self.opts.context.terminal);
-            if self.opts.context.available_width.is_bounded() {
-                BlockQuote::from(styled.as_str()).render(&self.opts.context.terminal)
+            if bounded {
+                prefix_lines(&styled, &self.component_quote_border())
             } else {
                 prefix_lines(&styled, QUOTE_BORDER)
             }
@@ -1128,6 +1132,47 @@ impl Writer<'_> {
         result
     }
 
+    /// [`Self::render_blocks_in_width`] with paragraph wrapping on, whatever
+    /// the caller's [`wrap_prose`](super::TerminalRenderContext::wrap_prose).
+    ///
+    /// A container that prefixes every row (a quote border) renders its
+    /// blocks through this before adding the prefix: wrapping the joined
+    /// result afterwards would break rows a nested block had already laid out.
+    fn render_blocks_wrapped(
+        &mut self,
+        children: &[RenderNode],
+        width: Width,
+    ) -> Result<String, RenderError> {
+        let mut narrowed = self.narrowed_opts(width);
+        narrowed.context.wrap_prose = true;
+        let mut sub = Writer {
+            opts: &narrowed,
+            diagnostics: Vec::new(),
+            inherited: self.inherited.clone(),
+            uncut_code: self.uncut_code,
+        };
+        let result = sub.render_blocks(children);
+        self.diagnostics.append(&mut sub.diagnostics);
+        result
+    }
+
+    /// The width inside a quote drawn with [`QUOTE_BORDER`].
+    fn quote_body_width(&self) -> Width {
+        self.opts.context.available_width.saturating_sub(visible_width(QUOTE_BORDER))
+    }
+
+    /// The [`QUOTE_BORDER`] row prefix in the color the [`BlockQuote`]
+    /// component draws its border.
+    fn component_quote_border(&self) -> String {
+        let open = BlockQuote::default()
+            .left_block_color()
+            .and_then(|color| style::color_sgr(color, &self.opts.context.color_depth, false));
+        match open {
+            Some(open) => format!("{open}{}{} ", QUOTE_BORDER.trim_end(), style::SGR_RESET),
+            None => QUOTE_BORDER.to_string(),
+        }
+    }
+
     /// Renders a single `node` through the full [`Self::render`] path with the
     /// context narrowed to `width`.
     ///
@@ -1298,7 +1343,7 @@ impl Writer<'_> {
                 // text-appearance layers (color, emphasis) inherit from the
                 // enclosing `effective` appearance; box-painting layers
                 // (border, fill) and background have no inline meaning here.
-                match node.attrs.style_ref().filter(|s| !s.is_empty()) {
+                let rendered = match node.attrs.style_ref().filter(|s| !s.is_empty()) {
                     Some(span_style) => {
                         let child_effective = span_style.inherited_from(effective);
                         let inner = self.render_inline(children, &child_effective)?;
@@ -1309,13 +1354,14 @@ impl Writer<'_> {
                         // An empty `open` closes to nothing rather than a
                         // stray reset.
                         let close = style::appearance_close(&open, effective, term);
-                        Ok(format!("{open}{styled}{close}"))
+                        format!("{open}{styled}{close}")
                     }
                     None => {
                         let inner = self.render_inline(children, effective)?;
-                        self.render_span_classes(node, &inner, effective)
+                        self.render_span_classes(node, &inner, effective)?
                     }
-                }
+                };
+                Ok(if is_unbroken(node) { unbreakable(&rendered) } else { rendered })
             }
             NodeKind::InlineCode { value } => {
                 let mut child_effective = effective.clone();
@@ -1502,14 +1548,28 @@ impl Writer<'_> {
         markup.to_string()
     }
 
+    /// Wraps `markup` when the context asks for wrapped prose.
+    ///
+    /// Off by default, so component callers, which apply their own post-render
+    /// wrapping, are unaffected.
+    fn flow_prose(&self, markup: &str) -> String {
+        if self.opts.context.wrap_prose {
+            self.wrap_prose(markup)
+        } else {
+            self.render_prose(markup)
+        }
+    }
+
     /// Word-wraps already-SGR-rendered inline `markup` to the post-margin
     /// content width ([`available_width`](super::TerminalRenderContext::available_width)).
     /// An unbounded width leaves the markup unwrapped.
     ///
     /// Uses the SGR-aware [`wrap_lines`] primitive directly — the same one the
-    /// styled-blockquote and two-column paths use — so top-level paragraphs
+    /// list path uses — so top-level paragraphs
     /// flow onto extra rows instead of overrunning the content width, matching
-    /// the legacy `for_terminal` renderer's line wrapping.
+    /// the legacy `for_terminal` renderer's line wrapping. Each row closes the
+    /// styles open at its end, so a container's prefix on the next row starts
+    /// unstyled.
     ///
     /// `wrap_lines` (rather than constructing a [`Prose`] and calling
     /// `render_in_width`) is deliberate: `Prose::render` routes back through
@@ -1520,8 +1580,8 @@ impl Writer<'_> {
             return markup.to_string();
         };
         let lines = split_lines(markup);
-        let wrapped = wrap_lines(lines, &WordWrap::WrapProse(None, None), width);
-        wrapped.join("\n")
+        sanitize_wrapped_lines(wrap_lines(lines, &WordWrap::WrapProse(None, None), width.max(1)))
+            .join("\n")
     }
 
     /// Renders a heading line from a depth and pre-rendered inline `markup`.
@@ -1534,7 +1594,7 @@ impl Writer<'_> {
     /// plain render prints the title alone.
     fn render_heading_line(&self, depth: u8, markup: &str) -> String {
         if self.opts.context.plain {
-            return self.render_prose(markup);
+            return self.flow_prose(markup);
         }
         let prefix = match depth {
             1 => "# ",
@@ -1544,13 +1604,13 @@ impl Writer<'_> {
             5 => "##### ",
             _ => "###### ",
         };
-        let title = self.render_prose(markup);
+        let title = self.flow_prose(&format!("{prefix}{markup}"));
         let heading_style = Style {
             emphasis: crate::components::section::heading_emphasis(depth),
             ..Style::default()
         };
         style::apply_style(
-            &format!("{prefix}{title}"),
+            &title,
             &heading_style,
             &self.opts.context.terminal,
         )
@@ -1754,7 +1814,8 @@ impl Writer<'_> {
     ///   continuation lines hanging-indented after the prefix when
     ///   `hanging_indent` is set.
     /// - **Block-only** — every block is indented by `indent_children`
-    ///   with no prefix.
+    ///   with no prefix, except that an item opening with a code block prints
+    ///   the prefix on its own row above it.
     /// - **Mixed** — the first paragraph carries the prefix; the remaining
     ///   blocks are indented by `indent_children`.
     fn render_list_item(
@@ -1817,129 +1878,104 @@ impl Writer<'_> {
                 Alignment::Right => surplus,
             };
             if pad > 0 {
-                let mut out = full_prefix.clone();
-                for child in item_children {
-                    let body = match &child.kind {
-                        NodeKind::Paragraph { children } => {
-                            self.render_inline(children, &Style::default())?
-                        }
-                        _ => self.render(child)?,
-                    };
-                    out.push('\n');
-                    out.push_str(&indent_block(&body, pad));
-                }
-                return Ok(out);
+                let groups = self.render_item_groups(item_children, Width::Columns(field), None)?;
+                return Ok(format!("{full_prefix}\n{}", join_item_groups(&groups, pad)));
             }
         }
 
-        let mut out = String::new();
-        let mut prefix_used = false;
-        let mut first_group = true;
-        let mut idx = 0;
-        while idx < item_children.len() {
-            if !first_group {
-                out.push('\n');
-            }
-            let child = &item_children[idx];
-            if is_inline_block(child) {
-                // A tight list item carries its content as a flat run of
-                // inline siblings (`[Text, InlineCode, Text, …]`) with no
-                // wrapping `Paragraph`. Coalesce a maximal run of consecutive
-                // bare-inline children into one inline render so the whole run
-                // flows and wraps as a single paragraph; a `Paragraph` child is
-                // already coalesced and is rendered on its own. Without this,
-                // every inline sibling after the first would fall through to the
-                // block branch below and render on its own unwrapped line.
-                let markup = match &child.kind {
-                    NodeKind::Paragraph { children } => {
-                        idx += 1;
-                        self.render_inline(children, &Style::default())?
-                    }
-                    _ => {
-                        let start = idx;
-                        while idx < item_children.len()
-                            && is_inline_kind(&item_children[idx].kind)
-                        {
-                            idx += 1;
-                        }
-                        self.render_inline(&item_children[start..idx], &Style::default())?
-                    }
-                };
-                if prefix_used {
-                    // A trailing inline run after a block child: indent it like
-                    // body text instead of re-applying the bullet prefix.
-                    out.push_str(&indent_block(&markup, indent_children));
-                } else {
-                    // First inline run: carries the prefix, with the prefix
-                    // width as hanging indent for continuation lines.
-                    out.push_str(&self.render_list_text(&full_prefix, &markup, hanging_indent));
-                    prefix_used = true;
-                }
-            } else {
-                // Block child: indent by `indent_children`, no prefix. Render
-                // it at the width left *after* that indent so a nested list (or
-                // other block) wraps within bounds instead of overrunning the
-                // terminal by `indent_children` cells.
-                let inner_width = self.opts.context.available_width.saturating_sub(indent_children);
-                let body = self.render_in_width(child, inner_width)?;
-                out.push_str(&indent_block(&body, indent_children));
-                idx += 1;
-            }
-            first_group = false;
+        let inner_width = self.opts.context.available_width.saturating_sub(indent_children);
+        // Code cannot share the marker's row, so an item that opens with it
+        // prints the marker on its own row.
+        let opens_with_code = item_children
+            .iter()
+            .find(|child| !matches!(&child.kind, NodeKind::Html { value, .. } if is_html_comment_only(value)))
+            .is_some_and(is_code);
+        if opens_with_code {
+            let groups = self.render_item_groups(item_children, inner_width, None)?;
+            return Ok(format!("{full_prefix}\n{}", join_item_groups(&groups, indent_children)));
         }
 
         // An item with no children still occupies a prefixed line.
         if item_children.is_empty() {
-            out.push_str(&full_prefix);
+            return Ok(full_prefix);
         }
 
-        Ok(out)
+        let marker = Some((full_prefix.as_str(), hanging_indent));
+        let groups = self.render_item_groups(item_children, inner_width, marker)?;
+        Ok(join_item_groups(&groups, indent_children))
+    }
+
+    /// Renders a list item's children as the rows of each group, wrapped to
+    /// `width` and not yet indented.
+    ///
+    /// A run of consecutive bare inline children is one group, because a
+    /// tight list item carries its text as flat inline siblings with no
+    /// wrapping paragraph; every other child is a group of its own. The first
+    /// inline group takes `marker` (the prefix and whether later rows hang
+    /// under it) and wraps to the whole available width.
+    fn render_item_groups(
+        &mut self,
+        children: &[RenderNode],
+        width: Width,
+        mut marker: Option<(&str, bool)>,
+    ) -> Result<Vec<ItemGroup>, RenderError> {
+        let mut groups = Vec::new();
+        let mut idx = 0;
+        while idx < children.len() {
+            let child = &children[idx];
+            if !is_inline_block(child) {
+                let text = self.render_in_width(child, width)?;
+                groups.push(ItemGroup { text, code: is_code(child), marked: false });
+                idx += 1;
+                continue;
+            }
+            let markup = match &child.kind {
+                NodeKind::Paragraph { children } => {
+                    idx += 1;
+                    self.render_inline(children, &Style::default())?
+                }
+                _ => {
+                    let start = idx;
+                    while idx < children.len() && is_inline_kind(&children[idx].kind) {
+                        idx += 1;
+                    }
+                    self.render_inline(&children[start..idx], &Style::default())?
+                }
+            };
+            let text = match marker {
+                Some((prefix, hanging_indent)) => {
+                    self.render_list_text(prefix, &markup, hanging_indent)
+                }
+                None => wrap_item_text(&markup, width, width).join("\n"),
+            };
+            groups.push(ItemGroup { text, code: false, marked: marker.take().is_some() });
+        }
+        Ok(groups)
     }
 
     /// Renders prefixed, hanging-indented text for an inline list item.
     ///
-    /// The inline `markup` is wrapped at `available_width - prefix_width`
-    /// (not at all under an unbounded width); the first line carries the
-    /// `prefix`, and continuation lines are padded by the prefix width when
-    /// `hanging_indent` is set. Every newline already in `markup` is a hard
-    /// break.
+    /// The first row carries `prefix` and wraps to the width after it. Later
+    /// rows are padded by the prefix width when `hanging_indent` is set, and
+    /// use the whole width when it is not. Nothing wraps under an unbounded
+    /// width. Every newline already in `markup` is a hard break.
     fn render_list_text(&self, prefix: &str, markup: &str, hanging_indent: bool) -> String {
         let prefix_width = visible_width(prefix);
-        let hang = hanging_indent.then_some(prefix_width);
-        let lines = split_lines(markup);
-        let rendered = match self.opts.context.available_width.as_columns() {
-            Some(columns) => {
-                let child_width = columns.saturating_sub(prefix_width);
-                sanitize_wrapped_lines(wrap_lines(
-                    lines,
-                    &WordWrap::WrapProse(None, hang),
-                    child_width,
-                ))
-                .join("\n")
-            }
-            None => {
-                let pad = " ".repeat(hang.unwrap_or(0) as usize);
-                lines
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, line)| {
-                        if idx == 0 || line.is_empty() {
-                            line.clone()
-                        } else {
-                            format!("{pad}{line}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
+        let available = self.opts.context.available_width;
+        let first = available.saturating_sub(prefix_width);
+        let (pad, rest) = if hanging_indent {
+            (" ".repeat(prefix_width as usize), first)
+        } else {
+            (String::new(), available)
         };
 
-        let mut out = String::new();
-        for (idx, line) in rendered.split('\n').enumerate() {
-            if idx == 0 {
-                out.push_str(prefix);
-            } else {
+        let mut out = prefix.to_string();
+        for (idx, line) in wrap_item_text(markup, first, rest).iter().enumerate() {
+            if idx > 0 {
                 out.push('\n');
+                if !line.is_empty() {
+                    out.push_str(&pad);
+                }
             }
             out.push_str(line);
         }
@@ -2045,7 +2081,11 @@ impl Writer<'_> {
             .with_line_numbers(self.opts.context.line_numbers);
             if let Some(rendered) = renderer.render_terminal_code(lang, value, meta, attrs, context)
             {
-                return Ok(self.cut_code_lines(rendered));
+                // A node with a wrap policy had its rows wrapped by the hook.
+                let prewrapped = attrs
+                    .layout_ref()
+                    .is_some_and(|layout| !matches!(layout.word_wrap, WordWrap::None));
+                return Ok(if prewrapped { rendered } else { self.cut_code_lines(rendered) });
             }
         }
         Ok(self.cut_code_lines(self.render_code(lang, value)))
@@ -2053,7 +2093,7 @@ impl Writer<'_> {
 
     /// Cuts every code row wider than a bounded width in a styled terminal.
     ///
-    /// Code is never wrapped. A styled terminal cuts a too-long row at the
+    /// Ordinary code is never wrapped. A styled terminal cuts a too-long row at the
     /// width; a plain or colorless render, and any unbounded width, prints
     /// every row whole.
     fn cut_code_lines(&self, output: String) -> String {
@@ -2082,7 +2122,8 @@ impl Writer<'_> {
     }
 
     /// Lays out a [`DiagramOutcome::Nodes`] fragment where the fence stood,
-    /// or `None` when a finished row is wider than the fence's columns.
+    /// or `None` when a finished row of its drawing is wider than the fence's
+    /// columns.
     ///
     /// The fragment renders with promotion off, so a `mermaid` code node in it
     /// (a source fallback) is printed as code instead of reaching the hook
@@ -2103,13 +2144,17 @@ impl Writer<'_> {
             uncut_code: true,
         };
         let output = sub.render_blocks(nodes)?;
-        if let Some(limit) = self.opts.context.available_width.as_columns()
-            && output.split('\n').any(|row| visible_width(row) > limit)
-        {
+        let mut diagnostics = std::mem::take(&mut sub.diagnostics);
+        let limit = self.opts.context.available_width.as_columns().unwrap_or(u32::MAX);
+        let too_wide = |text: &str| text.split('\n').any(|row| visible_width(row) > limit);
+        // Prose beside the drawing may hold a word wider than the fence, which
+        // is no reason to drop the drawing.
+        let drawing: Vec<RenderNode> = nodes.iter().filter(|node| is_code(node)).cloned().collect();
+        if too_wide(&output) && too_wide(&sub.render_blocks(&drawing)?) {
             tracing::debug!(limit, "diagram fragment is wider than its fence; rendering the fence as code");
             return Ok(None);
         }
-        self.diagnostics.append(&mut sub.diagnostics);
+        self.diagnostics.append(&mut diagnostics);
         Ok(Some(output))
     }
 
@@ -2547,12 +2592,13 @@ impl Writer<'_> {
 ///
 /// Mirrors the bespoke `TwoColumn` renderer, which flows every column through
 /// `WrapProse` so content longer than the column width spills onto extra rows
-/// rather than overrunning the gutter. Lines already within `width` pass
+/// rather than overrunning the gutter; a token wider than the column is split
+/// at its edge. Lines already within `width` pass
 /// through unchanged, so columns holding pre-formatted block content (lists,
 /// tables) are unaffected.
 fn wrap_column_lines(rendered: &str, width: u32) -> String {
     let lines: Vec<String> = rendered.split('\n').map(str::to_string).collect();
-    wrap_lines(lines, &WordWrap::WrapProse(None, None), width).join("\n")
+    sanitize_wrapped_lines(wrap_lines_bounded(lines, &WordWrap::WrapProse(None, None), width)).join("\n")
 }
 
 /// Builds a [`HorizontalRule`] from the typed [`ThematicBreakAttrs`] on a
@@ -2735,6 +2781,57 @@ fn is_inline_kind(kind: &NodeKind) -> bool {
 /// node is block-level and is indented without a prefix.
 fn is_inline_block(node: &RenderNode) -> bool {
     matches!(node.kind, NodeKind::Paragraph { .. }) || is_inline_kind(&node.kind)
+}
+
+fn is_code(node: &RenderNode) -> bool {
+    matches!(node.kind, NodeKind::Code { .. })
+}
+
+/// One run of a list item's content, already wrapped.
+struct ItemGroup {
+    text: String,
+    code: bool,
+    /// Whether `text` opens with the item's marker, and so is not indented.
+    marked: bool,
+}
+
+/// Joins a list item's groups, indenting all but the marked one.
+///
+/// A code panel gets one blank row between it and whatever is beside it; other
+/// groups sit on consecutive rows. Beside code, a child that printed nothing
+/// (an HTML comment) is skipped, so it cannot widen that gap.
+fn join_item_groups(groups: &[ItemGroup], indent: u32) -> String {
+    let has_code = groups.iter().any(|group| group.code);
+    let mut out = String::new();
+    let mut previous: Option<&ItemGroup> = None;
+    for group in groups {
+        if has_code && !group.marked && visible_width(&group.text) == 0 {
+            continue;
+        }
+        if let Some(previous) = previous {
+            out.push_str(if previous.code || group.code { "\n\n" } else { "\n" });
+        }
+        if group.marked {
+            out.push_str(&group.text);
+        } else {
+            out.push_str(&indent_block(&group.text, indent));
+        }
+        previous = Some(group);
+    }
+    out
+}
+
+/// Wraps a list item's inline `markup`, the first row to `first` and later
+/// rows to `rest`, closing open styles at each row's end so indentation added
+/// afterwards is unstyled.
+fn wrap_item_text(markup: &str, first: Width, rest: Width) -> Vec<String> {
+    let lines = split_lines(markup);
+    sanitize_wrapped_lines(match (first.as_columns(), rest.as_columns()) {
+        (Some(first), Some(rest)) => {
+            wrap_lines_with_widths(lines, &WordWrap::WrapProse(None, None), first, rest)
+        }
+        _ => lines,
+    })
 }
 
 /// Indents every line of `body` by `indent` spaces.

@@ -103,6 +103,7 @@ Without color this renders as:
 
 ```text
 ■ Error: Invalid Expression (expression/malformed)
+┃
 ┃ interpolation failed
 ┃
 ┃ hint: close the call
@@ -118,13 +119,14 @@ into a log-entry header instead:
   header text keeps the ordinary foreground
 - the marker and the bar always share one color: red for `Error`, orange for
   `Warning`, blue for `Info`, or the color given to `.border_color(...)`
-- the body starts on the line after the header, with no blank line between
+- a terminal draws one empty bar row between the header and the body. Markdown
+  and HTML add no such spacer, and a block without a header has none
 
 Icons render at different widths across terminals and fonts, so the marker
 is the reliable way to keep the header aligned with the bar. Existing callers
 that do not opt in keep the icon header and their layout. A plain profile
 (no color) draws the same layout with no escape codes. A custom `.border(...)`
-prefix keeps the marker too.
+prefix keeps the marker too, but not the empty row.
 
 ### Body content
 
@@ -135,6 +137,8 @@ prefix keeps the marker too.
 | `.header_timestamp(text)` | Caller-formatted time, without reading a clock or selecting a timezone |
 | `.render_tree_for_width(columns)` | Frame tree prepared for a known destination width; `None` keeps natural width |
 | `.body_nodes(nodes)` | Prebuilt render-tree blocks, replacing any earlier body; text nodes stay literal, so authored text cannot create styling or links |
+| `.with_code_renderer(Rc<dyn CodeRenderer>)` | Draws the body's code blocks, on a terminal and in HTML; without one they are plain fences |
+| `.with_inline_code_colors(fg, bg)` | Paints inline code as a tinted pill; ignored without color |
 | `.hint(text)` | A hint after the body, in italics |
 | `.border_color(color)` | Overrides the severity color of the bar (and of the marker) |
 
@@ -154,14 +158,27 @@ let entry = StatusBlock::new(StatusState::Warning)
     ])]);
 ```
 
-The time follows the header at its natural width in HTML and Markdown. Terminal
-rendering uses visible character columns, including wide Unicode text, to align
-it at the right edge of the available frame width. If it does not fit, it starts
-on a separate line under the title. The frame's margins and marker are included
-in that calculation. Rendering a prebuilt tree through the shared terminal
-renderer uses `render_tree_for_width(Some(columns))`; use `None` for unlimited
-width. Existing headers and layout defaults remain the same unless these
-methods are used.
+With the rectangle marker the time follows the header text after one space, in
+every output, and takes no emphasis from the nodes before it. When the header is
+wider than the terminal it wraps as ordinary prose. The time and its offset
+(`09:34:00 -08:00`) always move to the next row together:
+
+```text
+■ Error: Missing File
+for Transclusion 09:34:00
+┃
+┃ No file exists at hosts.csv.
+```
+
+`StatusBlock::render` turns that wrapping on. A caller that folds
+`render_tree_for_width(...)` itself must set `wrap_prose` on its render context.
+
+Without the marker, a terminal aligns the time at the right edge of the frame,
+measuring visible columns (wide characters count as two), and moves it to its own
+line under the title when it does not fit. That form needs the width when the
+tree is built: pass `render_tree_for_width(Some(columns))`, or `None` for
+unlimited width. Existing headers and layout defaults remain the same unless
+these methods are used.
 
 ## CLI
 

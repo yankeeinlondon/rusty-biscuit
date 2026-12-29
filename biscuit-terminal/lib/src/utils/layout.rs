@@ -319,11 +319,12 @@ mod tests {
             word_wrap: WordWrap::WrapProse(None, None),
             ..Layout::default()
         };
-        // With default 80 width, a long line should wrap
-        let long_text = "a".repeat(100);
+        let long_text = "word ".repeat(20);
         let result = layout.apply_layout(&long_text, 80);
-        // Should have been split into multiple lines
-        assert!(result.contains('\n') || result.len() <= 80);
+        assert!(result.contains('\n') && result.lines().all(|line| line.len() <= 80), "{result:?}");
+        // One token wider than the row is never split.
+        let token = "a".repeat(100);
+        assert_eq!(layout.apply_layout(&token, 80), token);
     }
 
     #[test]

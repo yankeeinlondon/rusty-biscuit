@@ -14,7 +14,8 @@ pub fn split_lines<T: Into<String>>(content: T) -> Vec<String> {
 /// image that cannot be clickable) between [`UNBREAKABLE_START`] and
 /// [`UNBREAKABLE_END`]. [`wrap_lines`] never breaks inside the run: when the
 /// run does not fit it moves to its own line, and when it is longer than the
-/// width it overflows that line. Both markers are zero-width,
+/// width it overflows that line. A fixed-width cell or column splits a run that
+/// is longer than the cell. Both markers are zero-width,
 /// default-ignorable code points, so width measurement skips them; the fold
 /// removes them ([`strip_unbreakable_markers`]) once the last wrap has run.
 pub const UNBREAKABLE_START: char = '\u{2063}';
@@ -77,43 +78,50 @@ pub fn normalize_plain(content: &str) -> String {
         .join("\n")
 }
 
-/// Where a word containing an unbreakable run that crosses `width` ends, or
-/// `None` when the cut at `width` does not land inside such a run.
+/// Where the token that crosses `width` ends: the first whitespace outside an
+/// unbreakable run, or just after the first of `break_chars`, or the end of
+/// `content`.
 ///
-/// The returned byte index is the first whitespace after the run (outside
-/// any run), or the end of `content`.
-fn unbreakable_overflow_end(content: &str, width: u32) -> Option<usize> {
+/// When the crossing lands inside an unbreakable run, only whitespace ends the
+/// token, so punctuation attached to a printed URL stays with it.
+fn overlong_token_end(content: &str, width: u32, break_chars: &[char]) -> usize {
     let bytes = content.as_bytes();
     let mut idx = 0usize;
     let mut visible = 0u32;
     let mut in_run = false;
+    let mut in_word = false;
     let mut crossed = false;
+    let mut crossed_in_run = false;
     while idx < content.len() {
         if bytes[idx] == 0x1b {
             idx = escape_sequence_end(content, idx);
             continue;
         }
-        let ch = content[idx..].chars().next()?;
-        if ch == UNBREAKABLE_START {
-            in_run = true;
-        } else if ch == UNBREAKABLE_END {
-            in_run = false;
-        } else if crossed {
-            if !in_run && ch.is_whitespace() {
-                return Some(idx);
-            }
-        } else {
+        let Some(ch) = content[idx..].chars().next() else {
+            break;
+        };
+        if ch == UNBREAKABLE_START || ch == UNBREAKABLE_END {
+            in_run = ch == UNBREAKABLE_START;
+            idx += ch.len_utf8();
+            continue;
+        }
+        if !crossed {
             visible = visible.saturating_add(UnicodeWidthChar::width(ch).unwrap_or(1) as u32);
-            if visible > width {
-                if !in_run {
-                    return None;
-                }
-                crossed = true;
+            crossed = visible > width;
+            crossed_in_run = crossed && in_run;
+        }
+        if crossed && !in_run {
+            if ch.is_whitespace() {
+                return idx;
+            }
+            if in_word && !crossed_in_run && break_chars.contains(&ch) {
+                return idx + ch.len_utf8();
             }
         }
+        in_word = ch.is_alphanumeric();
         idx += ch.len_utf8();
     }
-    crossed.then_some(content.len())
+    content.len()
 }
 
 /// The **BlockContent** struct takes a string and converts into
@@ -446,74 +454,26 @@ fn trim_leading_whitespace_preserve_escapes(content: &str) -> String {
     format!("{}{}", prefix, &content[idx..])
 }
 
+/// The last place a row of `content` may end within `width`, as
+/// `(byte index, byte length, is whitespace)` of the break character.
+///
+/// Whitespace just past a row that fills the width exactly is a break too. Leading
+/// whitespace is not: breaking there would print a blank row and drop the
+/// indentation of the token after it. A break character ends a row only right
+/// after a letter or digit: a sign or a flag (`-07:00`, `` `--deny` ``) stays with
+/// what it introduces.
 fn find_break_position(
     content: &str,
     width: u32,
-    search_offset: u32,
-) -> Option<(usize, usize, bool)> {
-    let start_search = width.saturating_sub(search_offset);
-    let mut visible = 0u32;
-    let mut idx = 0usize;
-    let bytes = content.as_bytes();
-    let mut last_break: Option<(usize, usize, bool)> = None;
-    let mut early_break: Option<(usize, usize, bool)> = None;
-    let mut in_run = false;
-
-    while idx < content.len() {
-        if bytes[idx] == 0x1b {
-            idx = escape_sequence_end(content, idx);
-            continue;
-        }
-
-        let ch = match content[idx..].chars().next() {
-            Some(ch) => ch,
-            None => break,
-        };
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(1) as u32;
-        let ch_len = ch.len_utf8();
-
-        if ch == UNBREAKABLE_START || ch == UNBREAKABLE_END {
-            in_run = ch == UNBREAKABLE_START;
-            idx += ch_len;
-            continue;
-        }
-
-        if ch_width == 0 {
-            idx += ch_len;
-            continue;
-        }
-
-        if visible.saturating_add(ch_width) > width {
-            break;
-        }
-
-        visible = visible.saturating_add(ch_width);
-        if !in_run && (ch.is_whitespace() || ch == '-') {
-            if visible >= start_search {
-                last_break = Some((idx, ch_len, ch.is_whitespace()));
-            } else {
-                early_break = Some((idx, ch_len, ch.is_whitespace()));
-            }
-        }
-
-        idx += ch_len;
-    }
-
-    last_break.or(early_break)
-}
-
-fn find_bespoke_break_position(
-    content: &str,
-    width: u32,
-    search_offset: u32,
     break_chars: &[char],
 ) -> Option<(usize, usize, bool)> {
-    let start_search = width.saturating_sub(search_offset);
     let mut visible = 0u32;
     let mut idx = 0usize;
     let bytes = content.as_bytes();
     let mut last_break: Option<(usize, usize, bool)> = None;
-    let mut early_break: Option<(usize, usize, bool)> = None;
+    let mut leading_break: Option<(usize, usize, bool)> = None;
+    let mut seen_text = false;
+    let mut in_word = false;
     let mut in_run = false;
 
     while idx < content.len() {
@@ -540,33 +500,103 @@ fn find_bespoke_break_position(
             continue;
         }
 
+        let whitespace = ch.is_whitespace() && !in_run;
         if visible.saturating_add(ch_width) > width {
+            if whitespace && seen_text {
+                last_break = Some((idx, ch_len, true));
+            }
             break;
         }
 
         visible = visible.saturating_add(ch_width);
-        if !in_run && (ch.is_whitespace() || break_chars.contains(&ch)) {
-            if visible >= start_search {
-                last_break = Some((idx, ch_len, ch.is_whitespace()));
-            } else {
-                early_break = Some((idx, ch_len, ch.is_whitespace()));
-            }
+        if whitespace && !seen_text {
+            leading_break = Some((idx, ch_len, true));
+        } else if !in_run && (whitespace || (in_word && break_chars.contains(&ch))) {
+            last_break = Some((idx, ch_len, whitespace));
         }
+        seen_text |= !ch.is_whitespace();
+        in_word = ch.is_alphanumeric();
 
         idx += ch_len;
     }
 
-    last_break.or(early_break)
+    // A row of nothing but whitespace ends at the width.
+    last_break.or_else(|| {
+        leading_break.filter(|(at, _, _)| {
+            visible_width_capped(&trim_leading_whitespace_preserve_escapes(&content[*at..]), 0) == 0
+        })
+    })
 }
 
+/// What a wrap does with a token wider than its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlongToken {
+    /// Print it whole on its own row, past the width.
+    Overflow,
+    /// Split it at the width, adding no hyphen.
+    HardSplit,
+}
+
+/// Wraps `lines` for flowing text at `width`.
+///
+/// A token wider than the row is printed whole on its own row, which therefore
+/// exceeds `width`. [`WordWrap::None`] and [`WordWrap::Truncate`] stay within it.
 pub fn wrap_lines(lines: Vec<String>, strategy: &WordWrap, width: u32) -> Vec<String> {
     if width == 0 {
         return lines.into_iter().map(|_| String::new()).collect();
     }
+    wrap_rows(lines, strategy, width, width, OverlongToken::Overflow)
+}
+
+/// Wraps `lines` for a fixed-width cell or column: every row fits `width`,
+/// because a token wider than it (a marked URL included) is split there.
+pub(crate) fn wrap_lines_bounded(lines: Vec<String>, strategy: &WordWrap, width: u32) -> Vec<String> {
+    if width == 0 {
+        return lines.into_iter().map(|_| String::new()).collect();
+    }
+    wrap_rows(lines, strategy, width, width, OverlongToken::HardSplit)
+}
+
+/// [`wrap_lines`] with its own width for the first row, for text that follows a
+/// marker on that row only. Every later row, including one after an authored
+/// newline, uses `continuation_width`.
+///
+/// The rows carry no indentation: balance their escapes with
+/// [`sanitize_wrapped_lines`] before prefixing any. A zero width counts as one
+/// column, so a marker wider than the space for it loses no text.
+pub(crate) fn wrap_lines_with_widths(
+    lines: Vec<String>,
+    strategy: &WordWrap,
+    first_width: u32,
+    continuation_width: u32,
+) -> Vec<String> {
+    wrap_rows(
+        lines,
+        strategy,
+        first_width.max(1),
+        continuation_width.max(1),
+        OverlongToken::Overflow,
+    )
+}
+
+fn wrap_rows(
+    lines: Vec<String>,
+    strategy: &WordWrap,
+    first_width: u32,
+    continuation_width: u32,
+    overlong: OverlongToken,
+) -> Vec<String> {
+    let (break_chars, hanging_indent): (&[char], u32) = match strategy {
+        WordWrap::WrapProse(_, hang) => (&['-'], hang.unwrap_or(0)),
+        WordWrap::BespokeProse(_, chars, hang) => (chars, hang.unwrap_or(0)),
+        WordWrap::None | WordWrap::Truncate(_) => (&[], 0),
+    };
+    let hanging_pad = " ".repeat(hanging_indent as usize);
+    let hanging_width = continuation_width.saturating_sub(hanging_indent).max(1);
 
     let mut wrapped: Vec<String> = Vec::new();
-    // Each check below is bounded by `width`: wrapping a long line row by
-    // row must not rescan the whole remainder per row.
+    // Each check below is bounded by the row width: wrapping a long line row
+    // by row must not rescan the whole remainder per row.
     for line in lines {
         let mut remaining = line;
 
@@ -582,192 +612,58 @@ pub fn wrap_lines(lines: Vec<String>, strategy: &WordWrap, width: u32) -> Vec<St
                 break;
             }
 
-            // Check if remaining text fits - apply hanging indent if applicable.
-            // For continuation lines with hanging indent, the effective available
-            // width is reduced by the indent so the prepended spaces don't overflow.
-            {
-                let (indent, is_continuation) = match strategy {
-                    WordWrap::WrapProse(_, hanging_indent)
-                    | WordWrap::BespokeProse(_, _, hanging_indent) => {
-                        let indent = hanging_indent.unwrap_or(0) as usize;
-                        (indent, !wrapped.is_empty())
-                    }
-                    _ => (0, false),
-                };
-                let fits_width = if is_continuation && indent > 0 {
-                    width.saturating_sub(indent as u32)
-                } else {
-                    width
-                };
-                if visible_width_capped(&remaining, fits_width) <= fits_width {
-                    let final_text = if is_continuation && indent > 0 {
-                        format!("{}{}", " ".repeat(indent), remaining)
-                    } else {
-                        remaining
-                    };
-                    wrapped.push(final_text);
-                    break;
-                }
+            let (pad, width) = if wrapped.is_empty() {
+                ("", first_width)
+            } else {
+                (hanging_pad.as_str(), hanging_width)
+            };
+            if visible_width_capped(&remaining, width) <= width {
+                wrapped.push(format!("{pad}{remaining}"));
+                break;
             }
 
-            match strategy {
+            let (head, tail) = match strategy {
                 WordWrap::Truncate(indicator) => {
                     let default_indicator = String::from("…");
                     let indicator_ref = indicator.as_ref().unwrap_or(&default_indicator);
                     wrapped.push(truncate(remaining, indicator_ref, &width));
                     break;
                 }
-                WordWrap::None => {
-                    let (head, tail) = split_at_visible_width(&remaining, width);
-                    wrapped.push(head);
-                    if tail.is_empty() {
-                        break;
-                    }
-                    remaining = tail;
+                WordWrap::None => split_at_visible_width(&remaining, width),
+                WordWrap::WrapProse(..) | WordWrap::BespokeProse(..) => {
+                    split_prose_row(&remaining, width, break_chars, overlong)
                 }
-                WordWrap::WrapProse(offset, hanging_indent) => {
-                    let search_offset = offset.unwrap_or(8);
-                    let indent = hanging_indent.unwrap_or(0) as usize;
-                    let is_continuation = !wrapped.is_empty();
-                    let effective_width = if is_continuation && indent > 0 {
-                        width.saturating_sub(indent as u32)
-                    } else {
-                        width
-                    };
-
-                    if let Some((break_idx, break_len, is_whitespace)) =
-                        find_break_position(&remaining, effective_width, search_offset)
-                    {
-                        let split_at = if is_whitespace {
-                            break_idx
-                        } else {
-                            break_idx + break_len
-                        };
-                        let mut head = remaining[..split_at].to_string();
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        let tail = trim_leading_whitespace_preserve_escapes(&remaining[split_at..]);
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else if let Some(end) = unbreakable_overflow_end(&remaining, effective_width) {
-                        // An unbreakable run (a printed URL) crosses the width
-                        // with no break before it: it overflows this line whole.
-                        let mut head = remaining[..end].to_string();
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        let tail = trim_leading_whitespace_preserve_escapes(&remaining[end..]);
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else if effective_width <= 1 {
-                        let (head, tail) = split_at_visible_width(&remaining, effective_width);
-                        let mut final_head = head;
-                        if is_continuation && indent > 0 {
-                            final_head = format!("{}{}", " ".repeat(indent), final_head);
-                        }
-                        wrapped.push(final_head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else {
-                        let hyphen_width = effective_width.saturating_sub(1);
-                        let (mut head, tail) = split_at_visible_width(&remaining, hyphen_width);
-                        head.push('-');
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    }
-                }
-                WordWrap::BespokeProse(offset, break_chars, hanging_indent) => {
-                    let search_offset = offset.unwrap_or(8);
-                    let indent = hanging_indent.unwrap_or(0) as usize;
-                    let is_continuation = !wrapped.is_empty();
-                    let effective_width = if is_continuation && indent > 0 {
-                        width.saturating_sub(indent as u32)
-                    } else {
-                        width
-                    };
-
-                    if let Some((break_idx, break_len, is_whitespace)) = find_bespoke_break_position(
-                        &remaining,
-                        effective_width,
-                        search_offset,
-                        break_chars,
-                    ) {
-                        let split_at = if is_whitespace {
-                            break_idx
-                        } else {
-                            break_idx + break_len
-                        };
-                        let mut head = remaining[..split_at].to_string();
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        // Always trim leading whitespace so that breaking on
-                        // non-whitespace chars (e.g. comma in "a, b") doesn't
-                        // carry a stray space into the next line.
-                        let tail = trim_leading_whitespace_preserve_escapes(&remaining[split_at..]);
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else if let Some(end) = unbreakable_overflow_end(&remaining, effective_width) {
-                        // An unbreakable run (a printed URL) crosses the width
-                        // with no break before it: it overflows this line whole.
-                        let mut head = remaining[..end].to_string();
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        let tail = trim_leading_whitespace_preserve_escapes(&remaining[end..]);
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else if effective_width <= 1 {
-                        let (head, tail) = split_at_visible_width(&remaining, effective_width);
-                        let mut final_head = head;
-                        if is_continuation && indent > 0 {
-                            final_head = format!("{}{}", " ".repeat(indent), final_head);
-                        }
-                        wrapped.push(final_head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    } else {
-                        let hyphen_width = effective_width.saturating_sub(1);
-                        let (mut head, tail) = split_at_visible_width(&remaining, hyphen_width);
-                        head.push('-');
-                        if is_continuation && indent > 0 {
-                            head = format!("{}{}", " ".repeat(indent), head);
-                        }
-                        wrapped.push(head);
-                        if tail.is_empty() {
-                            break;
-                        }
-                        remaining = tail;
-                    }
-                }
+            };
+            wrapped.push(format!("{pad}{head}"));
+            if tail.is_empty() {
+                break;
             }
+            remaining = tail;
         }
     }
 
     wrapped
+}
+
+/// Splits one row off `content`, which is wider than `width`.
+fn split_prose_row(
+    content: &str,
+    width: u32,
+    break_chars: &[char],
+    overlong: OverlongToken,
+) -> (String, String) {
+    let end = match find_break_position(content, width, break_chars) {
+        Some((at, _, true)) => at,
+        Some((at, len, false)) => at + len,
+        None if overlong == OverlongToken::HardSplit => return split_at_visible_width(content, width),
+        None => overlong_token_end(content, width, break_chars),
+    };
+    // Trimming applies to a break character as well: breaking after the comma
+    // in "a, b" must not carry its space into the next row.
+    (
+        content[..end].to_string(),
+        trim_leading_whitespace_preserve_escapes(&content[end..]),
+    )
 }
 
 /// Ensures each line in a multi-line split is ANSI-self-contained.
@@ -1107,16 +1003,80 @@ mod tests {
     }
 
     #[test]
-    fn wrap_lines_wrapprose_hyphenates_long_words() {
-        let lines = wrap_lines(
-            vec!["abcdefghij".to_string()],
-            &WordWrap::WrapProse(None, None),
-            5,
-        );
-        assert_eq!(
-            lines,
-            vec!["abcd-".to_string(), "efgh-".to_string(), "ij".to_string()]
-        );
+    fn an_overlong_token_stays_whole_in_prose_and_splits_in_a_bounded_cell() {
+        let line = || vec!["see abcdefghij now".to_string()];
+        for strategy in [WordWrap::WrapProse(None, None), WordWrap::BespokeProse(None, vec![','], None)] {
+            assert_eq!(wrap_lines(line(), &strategy, 5), ["see", "abcdefghij", "now"]);
+            assert_eq!(wrap_lines_bounded(line(), &strategy, 5), ["see", "abcde", "fghij", "now"]);
+        }
+    }
+
+    #[test]
+    fn an_overlong_token_still_ends_at_a_break_character() {
+        let line = vec!["abcdefg,hi jk".to_string()];
+        let strategy = WordWrap::BespokeProse(None, vec![','], None);
+        assert_eq!(wrap_lines(line, &strategy, 5), ["abcdefg,", "hi jk"]);
+    }
+
+    #[test]
+    fn a_row_that_fills_the_width_exactly_is_not_broken_early() {
+        for wrap in [wrap_lines, wrap_lines_bounded] {
+            let line = vec!["ab cd efg".to_string()];
+            assert_eq!(wrap(line, &WordWrap::WrapProse(None, None), 5), ["ab cd", "efg"]);
+        }
+    }
+
+    #[test]
+    fn a_hyphen_breaks_a_word_but_never_a_sign_or_a_flag() {
+        let strategy = WordWrap::WrapProse(None, None);
+        let wrap = |line: &str, width| wrap_lines(vec![line.to_string()], &strategy, width);
+        assert_eq!(wrap("a well-formed key", 8), ["a well-", "formed", "key"]);
+        assert_eq!(wrap("at 02:34 -07:00", 12), ["at 02:34", "-07:00"]);
+        assert_eq!(wrap("pass --deny all", 9), ["pass", "--deny", "all"]);
+        assert_eq!(wrap("pass `--deny` all", 7), ["pass", "`--deny`", "all"]);
+        assert_eq!(wrap("a (-x)", 4), ["a", "(-x)"]);
+        assert_eq!(wrap("----------", 4), ["----------"]);
+    }
+
+    #[test]
+    fn an_unbreakable_run_keeps_its_spaces() {
+        let line = format!("Missing File {} next", unbreakable("08:52:41 -08:00"));
+        let rows = wrap_lines(vec![line], &WordWrap::WrapProse(None, None), 24);
+        let shown: Vec<String> = rows.iter().map(|row| strip_unbreakable_markers(row)).collect();
+        assert_eq!(shown, ["Missing File", "08:52:41 -08:00 next"]);
+    }
+
+    #[test]
+    fn leading_whitespace_is_kept_with_the_token_after_it() {
+        let line = || vec!["  abcdefgh".to_string()];
+        let strategy = WordWrap::WrapProse(None, None);
+        assert_eq!(wrap_lines(line(), &strategy, 6), ["  abcdefgh"]);
+        assert_eq!(wrap_lines_bounded(line(), &strategy, 6), ["  abcd", "efgh"]);
+        // A row of nothing but whitespace is cut, never spilled onto another.
+        assert_eq!(wrap_lines(vec![" ".repeat(9)], &strategy, 6).len(), 1);
+    }
+
+    #[test]
+    fn a_bounded_wrap_splits_a_marked_url_and_wide_characters_within_the_width() {
+        let line = format!("see {} 日本語日本語", unbreakable("<https://example.com/a-very-long-path>"));
+        let rows = wrap_lines_bounded(vec![line.clone()], &WordWrap::WrapProse(None, None), 7);
+        assert!(rows.iter().all(|row| visible_width(row) <= 7), "{rows:?}");
+        let shown: String = rows.iter().map(|row| strip_unbreakable_markers(row)).collect();
+        assert_eq!(shown, "see<https://example.com/a-very-long-path>日本語日本語");
+    }
+
+    #[test]
+    fn first_and_continuation_widths_differ_and_a_zero_width_keeps_the_text() {
+        let strategy = WordWrap::WrapProse(None, None);
+        let line = || vec!["aa bb cc dd ee".to_string()];
+        assert_eq!(wrap_lines_with_widths(line(), &strategy, 5, 8), ["aa bb", "cc dd ee"]);
+        assert_eq!(wrap_lines_with_widths(line(), &strategy, 0, 0), ["aa", "bb", "cc", "dd", "ee"]);
+    }
+
+    #[test]
+    fn a_hanging_indent_as_wide_as_the_row_still_ends() {
+        let rows = wrap_lines(vec!["aa bb".to_string()], &WordWrap::WrapProse(None, Some(4)), 4);
+        assert_eq!(rows, ["aa", "    bb"]);
     }
 
     #[test]
@@ -1193,9 +1153,9 @@ mod tests {
     #[test]
     fn wrap_lines_moves_an_unbreakable_run_to_its_own_line() {
         let line = format!("see {} now", unbreakable("<https://e.io/a-b-c>"));
-        let wrapped = wrap_lines(vec![line], &WordWrap::WrapProse(None, None), 24);
+        let wrapped = wrap_lines(vec![line], &WordWrap::WrapProse(None, None), 23);
         let stripped: Vec<String> = wrapped.iter().map(|l| strip_unbreakable_markers(l)).collect();
-        assert_eq!(stripped, ["see", "<https://e.io/a-b-c> now"]);
+        assert_eq!(stripped, ["see", "<https://e.io/a-b-c>", "now"]);
     }
 
     #[test]
@@ -1396,12 +1356,12 @@ mod tests {
         let fg = "\x1b[31m";
         let reset = "\x1b[0m";
 
-        // "abcdef" = 6 visible chars, wrapped at width 3 → 3 lines
+        // "abcdef" = 6 visible chars, split at width 3 → 2 lines
         let content = format!("{fg}abcdef{reset}");
         let lines = vec![content];
-        let result = wrap_lines(lines, &WordWrap::WrapProse(None, None), 3);
+        let result = wrap_lines_bounded(lines, &WordWrap::WrapProse(None, None), 3);
 
-        assert_eq!(result.len(), 3, "got lines: {:?}", result);
+        assert_eq!(result.len(), 2, "got lines: {:?}", result);
         // The reset should be on the last content line, not a separate line
         let last = result.last().unwrap();
         assert!(last.contains(reset), "last line should contain the reset");

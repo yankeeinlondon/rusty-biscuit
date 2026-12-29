@@ -21,7 +21,7 @@ use crate::{
     render_tree::{TerminalRenderOptions, render_terminal_node},
     terminal::Terminal,
     utils::{
-        block_constraint::{sanitize_wrapped_lines, split_lines, visible_width, wrap_lines},
+        block_constraint::{sanitize_wrapped_lines, split_lines, visible_width, wrap_lines_bounded},
         layout::{Alignment, Layout, LayoutTerminalExt},
         wrap_policy::WordWrap,
     },
@@ -2684,7 +2684,7 @@ pub(crate) fn wrap_cell_content(content: &str, strategy: &WordWrap, width: usize
 
     // Apply word wrapping to each line, then ensure each resulting line is
     // ANSI-self-contained so colors/links don't bleed across table columns.
-    sanitize_wrapped_lines(wrap_lines(lines, strategy, width as u32))
+    sanitize_wrapped_lines(wrap_lines_bounded(lines, strategy, width as u32))
 }
 
 /// Calculate the height (number of lines) needed for each row based on wrapped content.

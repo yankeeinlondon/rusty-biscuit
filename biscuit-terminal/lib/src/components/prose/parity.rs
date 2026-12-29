@@ -404,9 +404,8 @@ fn terminal_word_wrap_breaks_long_line() {
     use crate::utils::wrap_policy::WordWrap;
     let prose =
         Prose::new("one two three four five").with_word_wrap(WordWrap::WrapProse(None, None));
-    // At width 10, "one two" (7) fits, "three" (5) fits on its own line,
-    // and "four five" (9) fits on the last line.
-    assert_eq!(prose.render_optimistic(Some(10)), "one two\nthree\nfour five");
+    // At width 10, "three four" fills its row exactly.
+    assert_eq!(prose.render_optimistic(Some(10)), "one two\nthree four\nfive");
 }
 
 #[test]

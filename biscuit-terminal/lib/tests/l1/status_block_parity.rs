@@ -1234,7 +1234,8 @@ fn structured_body_keeps_list_code_and_excerpt() {
 }
 
 #[test]
-fn timestamp_reserves_marker_and_visible_columns() {
+fn a_marked_timestamp_follows_the_header_and_wraps_with_it() {
+    use biscuit_terminal::terminal::Terminal;
     use biscuit_terminal::utils::block_constraint::visible_width;
     use renderable::output::{OutputOptions, TerminalProfile, Width};
     let mut block = StatusBlock::new(StatusState::Warning)
@@ -1245,20 +1246,16 @@ fn timestamp_reserves_marker_and_visible_columns() {
     block.layout_mut().margin = Default::default();
     for width in [Some(30), Some(19), Some(18), None] {
         let options = OutputOptions::new(width.map(Width::Columns).unwrap_or(Width::Unlimited), TerminalProfile::plain());
-        let rendered = render_terminal_node(
-            &block.render_tree_for_width(width),
-            &TerminalRenderOptions::from_output_options(&options, RenderStrictness::Strict),
-        ).unwrap().output;
+        let rendered = block.render(&Terminal::from_output_options(&options));
         assert!(!rendered.contains('\x1b'));
         if let Some(width) = width {
             assert!(rendered.lines().all(|line| visible_width(line) <= width), "width {width}: {rendered:?}");
         }
         let lines: Vec<_> = rendered.lines().collect();
         if width == Some(18) {
-            assert_eq!(lines[0], "■ warn: 界");
-            assert_eq!(lines[1], "  12:34:56");
+            assert_eq!(lines[..2], ["■ warn: 界", "12:34:56"]);
         } else {
-            assert!(lines[0].contains("12:34:56"), "{rendered:?}");
+            assert_eq!(lines[0], "■ warn: 界 12:34:56");
         }
         assert!(lines.iter().any(|line| line.contains("detail")));
     }
@@ -1332,4 +1329,155 @@ fn no_color_disables_structured_frame_styles_after_profile_resolution() {
     assert!(!output.contains('\x1b'));
     assert!(output.starts_with("■ warn: plain"));
     assert!(output.contains("help"));
+}
+
+/// Echoes the code node it is given, so a test sees that the hook ran.
+struct EchoCode;
+
+impl renderable::tree::CodeRenderer for EchoCode {
+    fn render_terminal_code(
+        &self,
+        lang: Option<&str>,
+        value: &str,
+        _meta: Option<&str>,
+        _attrs: &renderable::tree::NodeAttrs,
+        _context: renderable::color::TerminalCodeContext,
+    ) -> Option<String> {
+        Some(format!("[{}] {value}", lang.unwrap_or("")))
+    }
+
+    fn render_browser_code(
+        &self,
+        lang: Option<&str>,
+        value: &str,
+        _meta: Option<&str>,
+        _attrs: &renderable::tree::NodeAttrs,
+    ) -> Option<renderable::browser::fragment::BrowserFragment<renderable::browser::fragment::Ready>> {
+        Some(
+            renderable::browser::fragment::BrowserFragment::new()
+                .define_as_raw_html(format!("<pre class=\"echo-{}\">{value}</pre>", lang.unwrap_or("")))
+                .finalize(),
+        )
+    }
+}
+
+fn typed_marked_block() -> StatusBlock {
+    StatusBlock::new(StatusState::Error)
+        .with_rectangle_marker()
+        .header_nodes(vec![
+            RenderNode::strong(vec![RenderNode::text("Error: Missing File for Transclusion")]),
+            RenderNode::text(" "),
+            RenderNode::emphasis(vec![RenderNode::text("(transclude/missing-file)")]),
+        ])
+        .header_timestamp("12:34:56")
+        .body_nodes(vec![
+            RenderNode::paragraph(vec![
+                RenderNode::text("No file exists at "),
+                RenderNode::inline_code("hosts.csv"),
+                RenderNode::text(", which the call reads."),
+            ]),
+            RenderNode::code(Some("yaml".into()), None, "a: 1"),
+        ])
+}
+
+#[test]
+fn a_wrapped_marked_header_keeps_each_emphasis_and_leaves_the_time_plain() {
+    use biscuit_terminal::utils::block_constraint::visible_width;
+    let mut block = typed_marked_block();
+    block.layout_mut().margin = Default::default();
+    let output = block.render(&test_terminal(24));
+    let rows: Vec<&str> = output.lines().collect();
+    let shown: Vec<String> = rows.iter().map(|row| strip_ansi(row).trim_end().to_string()).collect();
+    assert_eq!(
+        shown[..5],
+        ["■ Error: Missing File", "for Transclusion", "(transclude/missing-", "file) 12:34:56", "┃"],
+        "{shown:?}"
+    );
+    assert!(rows[0].contains("\x1b[1m") && rows[1].starts_with("\x1b[1m"), "{rows:?}");
+    assert!(rows[2].starts_with("\x1b[3m") && rows[3].starts_with("\x1b[3m"), "{rows:?}");
+    assert!(!rows[2].contains("\x1b[1m") && !rows[3].contains("\x1b[1m"), "{rows:?}");
+    // The time follows the emphasis's reset, with no style of its own.
+    assert!(rows[3].ends_with("\x1b[0m 12:34:56"), "{:?}", rows[3]);
+    assert!(rows[..3].iter().all(|row| row.ends_with("\x1b[0m")), "{rows:?}");
+    assert!(rows[4..].iter().filter(|row| !row.contains('[')).all(|row| visible_width(row) <= 24));
+}
+
+#[test]
+fn the_marked_spacer_reaches_terminals_only() {
+    let block = typed_marked_block();
+    for output in [
+        block.render(&test_terminal(100)),
+        block.render(&biscuit_terminal::terminal::Terminal::from_output_options(
+            &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
+        )),
+    ] {
+        let shown: Vec<String> = strip_ansi(&output).lines().map(|row| row.trim_end().to_string()).collect();
+        assert_eq!(shown[1], "┃", "{shown:?}");
+        assert!(shown[2].starts_with("┃ No file exists at"), "{shown:?}");
+    }
+
+    let markdown = block.render_markdown();
+    assert!(markdown.contains("**Error: Missing File for Transclusion** _(transclude/missing-file)_ 12:34:56"), "{markdown}");
+    let quoted: Vec<&str> = markdown.lines().filter(|line| line.starts_with('>')).collect();
+    assert_ne!(quoted[0].trim_end(), ">", "{markdown}");
+
+    let html = block.render_html_fragment().render();
+    assert!(html.contains("<strong>Error: Missing File for Transclusion</strong>"), "{html}");
+    assert!(html.contains("<em>(transclude/missing-file)</em>"), "{html}");
+    assert!(!html.contains("<p></p>"), "{html}");
+}
+
+#[test]
+fn a_marked_block_without_a_header_has_no_spacer() {
+    let block = StatusBlock::new(StatusState::Info).with_rectangle_marker().body("detail");
+    assert_eq!(strip_ansi(&block.render(&test_terminal(40))).trim_end(), "┃ detail");
+}
+
+#[test]
+fn the_code_hook_reaches_terminal_fragment_and_page() {
+    use renderable::browser::BrowserRenderable as _;
+    let block = typed_marked_block().with_code_renderer(std::rc::Rc::new(EchoCode));
+    assert!(format!("{block:?}").contains("code_renderer: true"));
+    assert!(strip_ansi(&block.render(&test_terminal(100))).contains("┃ [yaml] a: 1"));
+    // The compatibility path for a custom prefix folds the body with the same hook.
+    assert!(strip_ansi(&block.clone().border("!! ").render(&test_terminal(100))).contains("!! [yaml] a: 1"));
+    let expected = "<pre class=\"echo-yaml\">a: 1</pre>";
+    assert!(block.render_html_fragment().render().contains(expected));
+    assert!(block.render_html_page(None).render().expect("page").contains(expected));
+}
+
+#[test]
+fn inline_code_colors_paint_a_pill_only_on_a_color_terminal() {
+    let plain = typed_marked_block();
+    let block = plain.clone().with_inline_code_colors((1, 2, 3), (4, 5, 6));
+    let output = block.render(&test_terminal(100));
+    assert!(output.contains("\x1b[38;2;1;2;3m\x1b[48;2;4;5;6mhosts.csv\x1b[0m"), "{output:?}");
+    assert!(!output.contains("\x1b[7m"));
+    assert!(plain.render(&test_terminal(100)).contains("\x1b[2mhosts.csv"));
+
+    let mut colorless = test_terminal(100);
+    colorless.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+    let output = block.render(&colorless);
+    assert!(!output.contains("48;2;"), "{output:?}");
+    assert!(output.contains("`hosts.csv`"), "{output:?}");
+}
+
+#[test]
+fn a_marked_time_and_its_offset_stay_on_one_row_and_unmarked_elsewhere() {
+    let mut block = StatusBlock::new(StatusState::Error)
+        .with_rectangle_marker()
+        .header_nodes(vec![RenderNode::text("Error: Missing File")])
+        .header_timestamp("08:52:41 -08:00")
+        .body("detail");
+    block.layout_mut().margin = Default::default();
+    for (width, rows) in [
+        (40, ["■ Error: Missing File 08:52:41 -08:00", "┃"]),
+        (32, ["■ Error: Missing File", "08:52:41 -08:00"]),
+    ] {
+        let output = strip_ansi(&block.render(&test_terminal(width)));
+        let shown: Vec<&str> = output.lines().map(str::trim_end).collect();
+        assert_eq!(shown[..2], rows, "width {width}");
+    }
+    let html = block.render_html_fragment().render();
+    assert!(html.contains(">08:52:41 -08:00<") && !html.contains("unbroken"), "{html}");
 }

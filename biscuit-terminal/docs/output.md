@@ -386,9 +386,12 @@ repo/
                       ![x](../../elsewhere.png)         → IMAGE[x]
 ```
 
-A printed URL is one **unbreakable word**. When it does not fit on the current line
-it moves to a line of its own, and when it is wider than the width it overflows
-rather than being split or hyphenated.
+Prose wraps at spaces, or after a hyphen that follows a letter or digit
+(`well-`/`formed`, but never inside the `--` of `--deny`), and no hyphen is ever added. A word that does not fit on the current line moves to a line of its own, and one wider than the whole
+width overflows. A printed URL counts as **one word**, whatever characters it holds.
+A table cell and a side-by-side column cannot overflow without breaking the layout
+beside them, so there a word wider than its cell is cut at the edge, still without a
+hyphen.
 
 ```text
 See the docs

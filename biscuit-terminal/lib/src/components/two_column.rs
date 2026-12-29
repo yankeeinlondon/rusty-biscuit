@@ -16,7 +16,9 @@ use crate::discovery::detection::TerminalApp;
 use crate::prelude::*;
 use crate::render_tree::projection::TreeProjectionContext;
 use crate::render_tree::{TerminalRenderOptions, render_terminal_node};
-use crate::utils::block_constraint::{split_lines, visible_width, wrap_lines};
+use crate::utils::block_constraint::{
+    sanitize_wrapped_lines, split_lines, visible_width, wrap_lines_bounded,
+};
 
 /// Determines how wide a column should be.
 ///
@@ -420,7 +422,7 @@ impl TwoColumn {
 
         match content {
             RenderableTerminalContent::String(s) => RenderedColumn {
-                lines: wrap_lines(split_lines(s), &WordWrap::WrapProse(None, None), width),
+                lines: wrap_column_text(s, width),
                 uses_cursor_padding: false,
             },
             RenderableTerminalContent::Component(component) => {
@@ -452,11 +454,7 @@ impl TwoColumn {
 
                     let fallback = image.generate_alt_text();
                     return RenderedColumn {
-                        lines: wrap_lines(
-                            split_lines(fallback),
-                            &WordWrap::WrapProse(None, None),
-                            width,
-                        ),
+                        lines: wrap_column_text(&fallback, width),
                         uses_cursor_padding: false,
                     };
                 }
@@ -469,7 +467,9 @@ impl TwoColumn {
                     component.render_optimistic(Some(width))
                 };
                 RenderedColumn {
-                    lines: split_lines(rendered),
+                    // A component's flowing text keeps an overlong token whole;
+                    // the column splits it to hold its edge.
+                    lines: wrap_column_text(&rendered, width),
                     uses_cursor_padding: false,
                 }
             }
@@ -833,6 +833,14 @@ impl BrowserRenderable for TwoColumn {
 }
 
 /// Returns `true` when `content` is a [`TerminalImage`] component.
+fn wrap_column_text(content: &str, width: u32) -> Vec<String> {
+    sanitize_wrapped_lines(wrap_lines_bounded(
+        split_lines(content),
+        &WordWrap::WrapProse(None, None),
+        width,
+    ))
+}
+
 fn content_is_terminal_image(content: &RenderableTerminalContent) -> bool {
     matches!(
         content,
