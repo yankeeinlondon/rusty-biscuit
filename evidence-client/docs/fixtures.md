@@ -1,17 +1,19 @@
 # Frozen behavior corpora
 
-The library replaces Python code in `scripts/ci/` and a TypeScript contract
-port. Before any of that code changes, its current answers are frozen as
-fixtures under `evidence-client/tests/fixtures/`. The Rust port is correct
-when it gives the same answers for the same inputs.
+The library replaced Python code in `scripts/ci/` and a TypeScript contract
+port. The answers that code gave are frozen as fixtures under
+`evidence-client/tests/fixtures/`. The Rust port is correct when it gives the
+same answers for the same inputs. The Python is deleted, so these corpora are
+never regenerated: a difference is a defect in the Rust, or a deliberate change
+recorded in its test.
 
 There are three corpora:
 
-| Corpus | Freezes | Regenerate / check |
-| --- | --- | --- |
-| `parity/` | canonical JSON bytes, SHA-256 identities, the v2 receipt adapter, strict-loader refusals, and every validator problem string from `schema.py`, `observation_notes.py`, and `hosted_observations.py` (268 cases) | `python3 -I evidence-client/tests/fixtures/capture_parity.py [--check]` |
-| `qualification/` | real calls the Python qualification code made while its test suites ran: arguments, answers, the Git objects read, the files visible, and callback answers (1365 cases) | `python3 -I evidence-client/tests/fixtures/qualification/capture.py [--check \| --replay]` |
-| `differential/` | the Python verifier's decisions on this repository's real Git-note evidence: a window of `main`, its note refs, real plans, and the Rust comparison's `report.json` with its expected changes ([differential.md](differential.md)) | `just differential` / `just differential-check` (from `evidence-client/`) |
+| Corpus | Freezes |
+| --- | --- |
+| `parity/` | canonical JSON bytes, SHA-256 identities, the v2 receipt adapter, strict-loader refusals, and every validator problem string from `schema.py`, `observation_notes.py`, and `hosted_observations.py` (268 cases) |
+| `qualification/` | real calls the Python qualification code made while its test suites ran: arguments, answers, the Git objects read, the files visible, and callback answers (1365 cases) |
+| `differential/` | the Python verifier's decisions on this repository's real Git-note evidence: a window of `main`, its note refs, real plans, and the Rust comparison's `report.json` with its expected changes ([differential.md](differential.md)) |
 
 `robustness/` holds the R2 control documents the input-robustness tests edit
 one field at a time: a cell record, a command-observation record with its
@@ -31,10 +33,8 @@ archive-path guard stages for a package no plan holds
 ([recording.md](recording.md#results-outside-the-plan)).
 
 `hosted/emit/` holds two hosted cells (a pass with its completion record, a
-failure without one) and the envelope `hosted_observations.py emit` wrote for
+failure without one) and the envelope the retired Python emitter wrote for
 each; the `hosted` tests require `hosted emit` to write the same bytes.
-Regenerate them with
-`python3 -I evidence-client/tests/fixtures/hosted/capture_emit.py`.
 
 `just/` holds Just files and what `just --dump` reported for each: a copy of
 this repository's `justfile` and `just/*.just`, and one small file per syntax
@@ -43,20 +43,14 @@ reports, so they need no `just`. After editing a file there, rewrite the
 reports with `python3 -I evidence-client/tests/fixtures/just/capture.py`.
 [input-routes.md](input-routes.md#what-a-recipe-runs) explains the parser.
 
-## Checking for drift
+## Checking the Just reports
 
-Run the checks after changing anything under `scripts/ci/`:
+After upgrading `just`, compare the frozen reports with the installed version
+(POSIX hosts, with Python 3 and `just`):
 
 ```sh
 just fixtures-check    # from evidence-client/
 ```
-
-A difference means the Python's behavior changed. Either the change is
-intended, and the corpus is regenerated in the same change, or it is a
-regression. The generators need a POSIX host with Python 3 and Git, and the Just reports
-need `just`; the
-qualification generator takes a few minutes because it runs five test
-suites, and the differential replay about two minutes.
 
 ## What the `l1` suite enforces
 

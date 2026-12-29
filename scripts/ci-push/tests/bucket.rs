@@ -1,6 +1,6 @@
-//! The evidence authority's three paths through `ci_push::run`: `notes`
-//! keeps the Python Git-note helpers, `paused` reuses and uploads nothing,
-//! and `r2` evaluates, records, and stores through the real
+//! The evidence authority's two paths through `ci_push::run`: `paused`, which
+//! a document naming the retired `notes` takes too, reuses and uploads
+//! nothing, and `r2` evaluates, records, and stores through the real
 //! `evidence-client` library in an in-memory bucket.
 //!
 //! The session is the orchestration suite's fake; only the store and the
@@ -231,7 +231,7 @@ pub(super) fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
     fake.url = Some(THIS_REPOSITORY.to_owned());
     fake.store = EvidenceStore::Configured(Arc::clone(store) as Arc<dyn ObjectStore>);
     fake.memory = Some(Arc::clone(store));
-    fake.authority = reading(store.authority.unwrap_or("notes"));
+    fake.authority = reading(store.authority.unwrap_or("paused"));
     fake.public_listing = true;
     fake.gates.report = Some(("alpha-L1.xml", REPORT));
     fake
@@ -256,39 +256,18 @@ pub(super) fn advised(fake: &Fake, needle: &str) -> bool {
     fake.emitted.iter().any(|line| line.contains(needle))
 }
 
-// ---------------------------------------------------------------- notes --
-
-#[rstest]
-#[case::unconfigured(None)]
-#[case::never_activated(Some(Arc::new(MemoryStore::default())))]
-#[case::staged(Some(MemoryStore::with_state("notes")))]
-fn notes_keeps_the_git_note_helpers_and_writes_nothing_to_the_bucket(#[case] store: Option<Arc<MemoryStore>>) {
-    let mut fake = Fake::new();
-    if let Some(store) = &store {
-        fake.store = EvidenceStore::Configured(Arc::clone(store) as Arc<dyn ObjectStore>);
-    }
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert_eq!(fake.python_args("local_evidence.py verify").len(), 1);
-    assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
-    assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
-    assert!(pending_bundles(&fake).is_empty());
-    if let Some(store) = store {
-        assert!(store.reads().is_empty());
-        assert!(store.writes().is_empty());
-    }
-}
-
 // --------------------------------------------------------------- paused --
 
 #[rstest]
-#[case::stored(false, "canonical_main: test")]
-#[case::unreadable(true, "the canonical main file cannot be read")]
+#[case::stored("paused", false, "canonical_main: test")]
+#[case::unreadable("paused", true, "the canonical main file cannot be read")]
+#[case::retired_notes("notes", false, "canonical_main: the authority is notes, which is retired; test")]
 fn paused_accepts_nothing_and_retains_a_bundle_without_uploading_it(
+    #[case] state: &'static str,
     #[case] unreadable: bool,
     #[case] why: &str,
 ) {
-    let store = MemoryStore::with_state("paused");
+    let store = MemoryStore::with_state(state);
     let mut fake = bucket_fake(&store);
     if unreadable {
         fake.authority = evidence_client::migration::AuthorityReading::unavailable(&RepositoryContext::rusty_biscuit(), why.to_owned());
@@ -297,11 +276,10 @@ fn paused_accepts_nothing_and_retains_a_bundle_without_uploading_it(
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence reuse and publication are paused"), "{:#?}", fake.emitted);
     assert!(advised(&fake, why), "{:#?}", fake.emitted);
-    // Nothing reused: no verifier ran, and the reviewed plan carries no evidence.
-    assert!(fake.python_args("local_evidence.py verify").is_empty());
+    // Nothing reused: the bucket is not read, and the reviewed plan carries no evidence.
+    assert!(store.reads().is_empty());
     assert_eq!(fake.reviewed_field("accepted_evidence"), json!([]));
-    // Recorded locally, never uploaded, and no note was written.
-    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
+    // Recorded locally, never uploaded.
     let bundles = pending_bundles(&fake);
     assert_eq!(bundles.len(), 1, "{bundles:?}; {:#?}", outcome.diagnostics);
     let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
@@ -328,8 +306,6 @@ fn results_are_stored_without_the_reports_private_text() {
     assert_eq!(fake.gate_calls().len(), 1);
     assert_eq!(store.records().len(), 1, "{:#?}", outcome.diagnostics);
     assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
-    assert!(fake.python_args("local_evidence.py verify").is_empty());
-    assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
     assert!(pending_bundles(&fake).is_empty(), "nothing is left to send");
     assert!(store.state.lock().unwrap().objects.values().all(|(bytes, _)| {
         !String::from_utf8_lossy(bytes).contains("credential-shaped-fixture")
@@ -347,7 +323,6 @@ fn r2_stores_the_list_of_a_push_to_main_and_withholds_its_results() {
     let (outcome, fake) = push(bucket_fake(&store), "strict", None, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::MainDestination)));
-    assert!(fake.published.is_empty());
     assert!(pending_bundles(&fake).is_empty());
     assert_eq!(outcome.lists.len(), 1);
     assert!(store.records().is_empty());
@@ -371,11 +346,10 @@ fn r2_withholds_a_push_to_another_repository() {
 }
 
 #[test]
-fn r2_reads_the_pushed_branch_scope_and_no_environment_note() {
+fn r2_reads_the_pushed_branch_and_main_scopes() {
     let store = MemoryStore::with_state("r2");
-    let (_, fake) = push(bucket_fake(&store), "scope-only", None, &feature(HEAD));
+    push(bucket_fake(&store), "scope-only", None, &feature(HEAD));
     let reads = store.reads();
     assert!(reads.iter().any(|key| key.contains(&feature_digest())), "{reads:?}");
     assert!(reads.iter().any(|key| key.starts_with("rb/main/")), "{reads:?}");
-    assert!(fake.python_args("local_evidence.py verify").is_empty());
 }

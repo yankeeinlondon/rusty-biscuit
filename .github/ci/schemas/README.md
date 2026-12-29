@@ -7,10 +7,10 @@ is also their validator.
 | Document | Version | Written by | Read by |
 |---|---|---|---|
 | Resolved plan | 14 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just test-evidence`, the pre-push hook |
-| Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
-| Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
+| Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `evidence-client`, the planner, `ci-rollup` |
+| Observation collection | 3 | `evidence-client`, for the pre-push hook, `scripts/cross-check.sh`, and hosted runs | `evidence-client`, the planner, `ci-rollup` |
 | Coverage certification | 2 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
-| Scope receipt | 1 (retired) | nothing; the pre-push hook once wrote it (`local_evidence.py scope-record`) | nothing live; the readers remain for existing notes |
+| Scope receipt | 1 (retired) | nothing; the pre-push hook once wrote it | nothing live; the validator remains for existing notes |
 | Expected manifest | 2 | `just _expected_manifest`, on the execution target | `scripts/ci/completion.py` |
 | Completion record | 1 | `scripts/ci/completion.py`, on success only | the area's `ci-rollup verdict` |
 
@@ -616,7 +616,7 @@ upgraded in place. Its measurements render as the exact string
 
 ## Observation collection
 
-A note on a commit holds a version-3 collection:
+A collection holds one commit's results in one environment, at version 3:
 `{schema_version, environment, head, tree, observations[]}`, with the
 observations sorted by id. An observation is one run of one cell and is
 immutable:
@@ -644,23 +644,16 @@ hold the exact bytes; one on another host is accepted with its provenance shown;
 an `artifact` reference is unavailable unless a probe can retrieve it. A failing
 observation blocks whether or not its reports remain.
 
-**Publishing.** `scripts/ci/observation_notes.py` writes the merged collection
-to the local notes ref first, then fetches the remote ref into a scratch ref,
-unions, re-attaches local notes onto the fetched tip, and pushes without force,
-retrying a rejected push up to 5 times. Remote failure leaves the proof local and
-the covered cells scheduled for everyone else. A collection over 256 KiB is
-refused. Today the hook and `cross-check.sh` publish `hook`-kind observations
-built from their version-2 receipts; the `rig`, `hosted`, and `seed` kinds
-require proof those producers do not yet write.
+**Publishing.** The evidence client stores a collection in R2; see
+[recording evidence](../../../evidence-client/docs/recording.md). A collection
+over 256 KiB is refused.
 
 ### Version 4: command records
 
 A version-4 collection is a version-3 one plus a required `commands` list, for
-the lint and check runs recorded at the same commit. It exists only as a Git
-note; everywhere else a collection is version 3. The pre-push hook writes one
-when it recorded a lint; a note without a command record stays version 3. When
-the lints would push a note past its size limit, they are left out and the
-test results are still published.
+the lint and check runs recorded at the same commit. It exists only in Git
+notes the pre-push hook used to write; nothing writes one now, and everywhere
+else a collection is version 3.
 
 ```json
 {"schema_version": 4, "environment": "macos-latest", "head": "…", "tree": "…",
@@ -683,12 +676,11 @@ record is refused whole.
 ## Scope receipt
 
 > **Retired as a transport.** The pre-push hook no longer publishes a scope
-> receipt and no workflow fetches or adopts one: CI's notes fetch excludes
-> `refs/notes/ci-local/scope`, and a selection is shared through the evidence
+> receipt and no workflow fetches or adopts one; a selection is shared through the evidence
 > store's planning-context lookup instead. The format below is kept so an
 > existing note can still be read as history.
 
-What the planner selected for one committed `base..head`, published on
+What the planner selected for one committed `base..head`, once published on
 `refs/notes/ci-local/scope` — one ref for every host, since scope is
 OS-independent — and bound to the exact `{base, head, tree}`. It carries two
 documents: `plan`, the canonical resolved plan exactly as `--plan-out` writes
@@ -953,7 +945,7 @@ entry names one of them. A cell is inherited only when the anchor's
 certification covered it with the same contract and published evidence does
 not contradict it; a cell it did not cover, or covered under another contract,
 is in `policy_delta`. A covered cell whose qualifying evidence
-(`local_evidence.blocking_evidence`: an unsuperseded failure, or a pass and a
+(an unsuperseded failure, or a pass and a
 failure nothing orders) requires execution is in `reopened_cells`: it is a plan
 cell on that environment, never also inherited, and a full-scope fallback
 reopens nothing. A legacy anchor (`covered_cells` null) records no

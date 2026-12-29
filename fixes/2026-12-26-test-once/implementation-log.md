@@ -423,9 +423,8 @@ the run and were not timed alone.
 
 ## Phase 6
 
-**Incomplete.** Steps 1 and 2 are done. Steps 3 to 5 need a commit, a push, and
-a merge, and this run was told not to commit. The plan and spec are therefore not
-marked implemented.
+Steps 1 and 2 came first, before any commit. [Steps 3 to 5](#steps-3-to-5) are
+below.
 
 ### Done outside the repository
 
@@ -496,3 +495,68 @@ test the Git-note path that step 5 removes, so no attempt was made:
 `passing_cells_are_reused_and_failing_cells_are_retained`,
 `a_pull_request_passes_no_blocking_evidence`,
 `a_crashing_overlay_retains_the_plan_and_reuses_nothing`.
+
+### Steps 3 to 5
+
+[Lessons learned](lessons-learned.md) tells how the merges went. This section
+records what changed in the code and what was decided.
+
+**The switch (#171).** Merged at 12:25 PM Pacific on 2026-12-28 as `a60857738f`,
+with an administrator bypass the author approved for that pull request only. The
+one job that had not passed was `claudine-cli`'s Linux suite, stopped at its time
+limit with no failure; the whole suite had passed on the Linux build machine.
+Linux was then marked complete at `a60857738f` with `open-work start-at`, because
+that result was not stored where CI could read it.
+
+**Repairs after the switch (#172).**
+
+| Defect | Repair |
+| --- | --- |
+| Copying results over after a merge exceeded the job's 30 minutes | It lists each pull request's results once instead of searching per planned cell |
+| `claudine` prepared every schema location at each launch | Schema defaults are compiled on demand |
+| One test named with a raw identifier (`r#…`) made the client refuse six packages' results | The client accepts raw identifiers |
+| The L1 limit of 45 minutes, then 330 | 150 minutes, from measurements |
+
+**The removal (step 5).** Nothing writes or reads evidence in Git notes any more.
+Beyond what the plan listed, this removed `ci-planner notes-helper`, the cutover's
+comparison of notes with the bucket, and `verify --migration-comparison`.
+
+Decisions made on the way:
+
+- **An authority document that says `notes` now behaves as `paused`.** It still
+  parses, so old commits can be read. To turn R2 off, commit `paused`. This
+  replaces the decision above that `notes` keeps pull requests working.
+- **The client's first release is proved from the bucket**, by a client built from
+  the checkout. This settles the bootstrap problem in the decisions above.
+- **A hosted job whose client could not be set up records nothing.** The Python
+  recorder used to cover that case. The cell stays open and runs again later.
+- **Kept on purpose:** `evidence_report.py` still reads old notes for its history
+  of test times, and `evidence-client migration` can still import and export them.
+
+**Lost test coverage.** No test now runs the real hook binary for a follow-up push
+that reuses a pass, or reruns a failed or changed cell. Unit tests cover those
+decisions with a store in memory.
+
+**WSL2 on GitHub.** In `main`'s run of 2026-12-26, 73 of 74 WSL2 jobs failed. For
+23 the Linux build had reached its 3-hour limit before building their package. The
+other 50 had their build and still ran no test, for two reasons: `ubuntu-latest`
+had become Ubuntu 26.04 while the guest was still 24.04, so some binaries could
+not load; and the verify step, run as root, left a directory the test user could
+not write to. This pull request fixes those two. The fixes have not yet run on
+GitHub.
+
+**Windows short names.** GitHub's Windows machines reach the temporary folder
+through a short name, and `claudine` then had two spellings for one file. It now
+resolves its launch directory once at startup, as it already did elsewhere, so
+`ctx.cwd` and `AGENT_CWD` show the long name on Windows. Three comparisons that a
+linked folder could still confuse, on any system, now use the file's identity. The
+whole `claudine-cli` suite was run on the Windows machine with such a folder:
+8,154 of 8,155 passed, and the last one passes since its expectation was corrected.
+
+**Results of a pull request merged at once.** GitHub empties a run's list of pull
+requests when they close, so #172's results were refused after its quick merge. The
+client now falls back to the run's head commit
+(`a_run_whose_pull_request_already_merged_is_matched_by_its_head_commit`).
+
+**Build machines.** `just cross-check` now stores a Linux or macOS machine's
+result. It previously ran the suites and then recorded nothing.

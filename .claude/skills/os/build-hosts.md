@@ -130,10 +130,7 @@ environment only when all of these hold:
 - the leg reported `cross-check-manifest-exit: 0`.
 
 Under `paused` a qualifying leg is kept as a local pending bundle (exit 4)
-and nothing is uploaded; `r2` submits it to the public Git inbox. Under
-`notes` the legacy `observation_notes.py` publisher still records
-archive-mode `wsl2-ubuntu` and `windows-latest` legs only, from the tree,
-dirty, and filter markers.
+and nothing is uploaded; `r2` stores it.
 
 Any other run prints `cross-check: publishing no <environment> observation -
 <reason>`. A completed failure is published as a failing observation. A
@@ -219,9 +216,7 @@ checked on a Windows host with `just cross-check-refresh --os windows
 **Never run `cross-check` from a scratch clone that is not a worktree of the
 real repository.** The stale rule keeps only clones that this checkout's
 `git worktree list` names. A scratch clone therefore deletes the warm clones
-of every live worktree on that host. To rehearse, use a linked worktree, or
-publish from fetched files with `observation_notes.py publish-receipt --kind
-rig`.
+of every live worktree on that host. To rehearse, use a linked worktree.
 
 **A stopped leg leaves its run folders, and build-wsl's disk fills.** Each
 leg writes `<clone dir>/cross-check-<host>-<pid>-<time>-{build,consume,…}`

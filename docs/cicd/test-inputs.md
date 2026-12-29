@@ -660,8 +660,7 @@ job's summary shows that reason under **Packages**.
 ## When a local run stands in for CI
 
 Developers push through a pre-push hook that plans the same way CI does, runs
-the cells for their own machine, and publishes the results as a **receipt** (a
-Git note). CI then skips any cell a qualifying receipt already proves.
+the cells for their own machine, and publishes the results as a **receipt**. CI then skips any cell a qualifying receipt already proves.
 
 A receipt counts only for its own operating system: a macOS run never stands in
 for Linux. A narrowed cell is satisfied when, in addition:
@@ -689,7 +688,7 @@ The package's compiled inputs are not enough to reuse such a pass on a later
 commit: a document is not a compiled input, so they would vouch for a run
 against the old wording. The plan therefore lists every repository path the
 selected tests name, and the pass counts on another commit only while those
-are unchanged too. A receipt read from a Git note, or a plan without the list,
+are unchanged too. A plan without the list
 still counts for the exact tree alone.
 
 A narrowed receipt never stands in for any machine's whole test suite.
@@ -961,7 +960,7 @@ it is scheduled. The full verifier rules and reason codes are in
 | Local runs | `just/ci-local.just`; what the hook records, `scripts/ci-push/capture.rs` |
 | Completion check | `without_narrowing` and `selector_problems` in `scripts/ci/completion.py` |
 | Report section | `render_partial_coverage` in `scripts/ci-rollup.rs` |
-| Receipts and verification | `record_cells`, `_resolve` in `scripts/ci/local_evidence.py`; `evidence-client/lib/src/contracts/test_filter.rs` |
+| Receipts and verification | `evidence-client/lib/src/qualification/resolve.rs`; `evidence-client/lib/src/contracts/test_filter.rs` |
 | Field contracts | `.github/ci/schemas/README.md` (`test_filter`, `filter_kind`, `selectors`) |
 | Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
 | Maintenance registrations | `ci-planner/lib/src/maintenance.rs` (types, triggers, snapshot check), one file per script under `ci-planner/lib/src/maintenance/` |

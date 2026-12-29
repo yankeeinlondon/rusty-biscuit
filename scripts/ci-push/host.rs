@@ -211,15 +211,6 @@ impl PushSession for HostSession<'_> {
         }
     }
 
-    fn python(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, ProcessError> {
-        self.python_command()?
-            .command()
-            .args(args)
-            .current_dir(cwd)
-            .repository_independent()
-            .run()
-    }
-
     fn render_plan(&mut self, plan: &[u8]) -> Result<String> {
         let terminal = self.terminal.get_or_insert_with(Terminal::new);
         crate::ci_plan_render::render_document(plan, terminal)

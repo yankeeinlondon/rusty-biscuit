@@ -74,11 +74,11 @@ on:
         type: string
         required: true
       distribution:
-        description: "WSL distribution to provision."
+        description: "WSL distribution to provision. It runs what `ubuntu-latest` built, so its glibc must be at least as new: raise it when GitHub moves `ubuntu-latest` to a newer Ubuntu."
         type: string
-        default: Ubuntu-24.04
+        default: Ubuntu-26.04
       evidence-proof:
-        description: "`legacy` (the default) records the guest cell exactly as before. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
+        description: "`legacy` (the default) records nothing. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
         type: string
         required: false
         default: legacy
@@ -482,6 +482,11 @@ jobs:
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
+          # As `biscuit`: listing the archive creates `target/nextest`, and a
+          # root-owned one refuses the reports the next steps stage there.
+          if [ "$(id -u)" -eq 0 ]; then
+            exec runuser -u biscuit -- env -u XDG_RUNTIME_DIR HOME=/home/biscuit USER=biscuit LOGNAME=biscuit bash "$0"
+          fi
           # The 9p workspace, before the `cd`: `$GITHUB_OUTPUT` is a Windows
           # path this guest cannot write, so every measurement the host needs
           # crosses back as a file the status step reads (the same reason the
@@ -1200,40 +1205,15 @@ jobs:
       # `!cancelled()` records an honest failure but nothing for a cancelled
       # job, and the recorder never changes the cell's verdict.
       #
-      # It runs on the Windows host, where the staged reports (`wsl-junit`) and
-      # the completion record (`wsl-completion`) already are after crossing the
-      # 9p mount, and the host's checkout is the tested revision. The producer
-      # described is the guest, so the host fields say Linux. A guest that died
-      # before staging leaves `wsl-junit` empty, and the recorder then refuses.
-      - name: Record this cell's observation
-        if: ${{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || steps.guest_client.outcome != 'success') }}
-        continue-on-error: true
-        shell: bash
-        env:
-          CELL: ${{ steps.cell.outputs.cell }}
-          # A Bash-only row's gate is its companion step.
-          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.l1.outcome || steps.companion.outcome }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/hosted_observations.py emit \
-            --plan ci-resolved-plan/resolved-plan.json \
-            --identities ci-resolved-plan/gate-input-identities.json \
-            --cell "$CELL" \
-            --stage wsl-junit \
-            --completion wsl-completion/completion.json \
-            --gate-outcome "$GATE_OUTCOME" \
-            --run-id "$GITHUB_RUN_ID" \
-            --attempt "$GITHUB_RUN_ATTEMPT" \
-            --workflow "$GITHUB_WORKFLOW_REF" \
-            --host-os Linux \
-            --host-kernel "WSL2 Ubuntu guest on a hosted $RUNNER_OS runner" \
-            --out "$RUNNER_TEMP/observation/observation.json"
+      # The producer described is the guest, so the host fields say Linux. A
+      # guest that died before staging leaves `wsl-junit` empty, and the
+      # recorder then refuses.
+      #
       # PROOF MODE ONLY, and IN THE GUEST, where the capture's session is.
       # It reads the same staged reports and completion record the host
       # uploaded (`wsl-junit`, `wsl-completion`, across the 9p mount) and the
       # producer status from the runner's temporary directory, and writes the
-      # version 2 observation where the upload below collects it. The two
-      # recorder guards are disjoint, so exactly one of them records the cell.
+      # version 2 observation where the upload below collects it.
       - name: Record this cell's observation in the guest
         if: ${{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && steps.guest_client.outcome == 'success' }}
         continue-on-error: true

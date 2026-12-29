@@ -2380,7 +2380,6 @@ BOT = "release-app[bot]"
 BOOT_SHA = "7" * 40
 BOOT_RUN = 5150
 ZIP_NAME = f"{CLIENT}-{d.MSVC_TARGET}.zip"
-NOTE_REF = f"refs/notes/ci-local/macos-latest@{'e' * 40}"
 
 
 class GitHubR2ProofTests(unittest.TestCase):
@@ -2510,8 +2509,7 @@ def bootstrap_certificate(**changes) -> dict:
         "kind": d.BOOTSTRAP_CERTIFICATE_KIND, "schema_version": 1, "repository": d.CANONICAL_REPOSITORY,
         "tag": d.BOOTSTRAP_TAG, "source_commit": BOOT_SHA, "run": {"id": BOOT_RUN, "attempt": 2},
         "release_app": BOT,
-        "old_verifier": {"plan_sha256": "c" * 64, "selected_ids": ["evidence-client-cli/macos-latest/L1"],
-                         "note_refs": [NOTE_REF]},
+        "verifier": {"plan_sha256": "c" * 64, "selected_ids": ["evidence-client-cli/macos-latest/L1"]},
         "artifacts": [{"name": ZIP_NAME, "sha256": "d" * 64}],
     }
     certificate.update(changes)
@@ -2571,7 +2569,7 @@ class BootstrapProofTests(unittest.TestCase):
         proof = self.verify(body)
         self.assertEqual(proof, d.ClientBootstrap(d.BOOTSTRAP_TAG, BOOT_RUN, 2, BOOT_SHA, d.hashlib.sha256(body).hexdigest(),
                                                   "c" * 64, ("evidence-client-cli/macos-latest/L1",),
-                                                  (NOTE_REF,), ((ZIP_NAME, "d" * 64),)))
+                                                  ((ZIP_NAME, "d" * 64),)))
         self.assertEqual(proof.as_json()["kind"], "client-bootstrap")
         d.check_publication_proof(proof, "release", d.BOOTSTRAP_TAG, BOOT_SHA, boot_release())
 
@@ -2587,10 +2585,8 @@ class BootstrapProofTests(unittest.TestCase):
             (dict(run={"id": BOOT_RUN}), "run.attempt: is required"),
             (dict(release_app="someone[bot]"), "not the release App"),
             (dict(release_app=None), "release_app: must not be null"),
-            (dict(old_verifier={"plan_sha256": "C" * 64, "selected_ids": ["x"], "note_refs": [NOTE_REF]}), "64 lowercase hex"),
-            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": [], "note_refs": [NOTE_REF]}), "selected_ids"),
-            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": [f"refs/heads/x@{'e' * 40}"]}), "must be a refs/notes/ ref"),
-            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": ["refs/notes/ci-local/macos-latest"]}), "`<ref>@<sha>`"),
+            (dict(verifier={"plan_sha256": "C" * 64, "selected_ids": ["x"]}), "64 lowercase hex"),
+            (dict(verifier={"plan_sha256": "c" * 64, "selected_ids": []}), "selected_ids"),
             (dict(artifacts=[]), "artifacts"),
             (dict(artifacts=[{"name": ZIP_NAME, "sha256": "d" * 64}] * 2), "duplicate artifact"),
             (dict(artifacts=[{"name": ZIP_NAME, "sha256": "short"}]), "64 lowercase hex"),
@@ -3073,7 +3069,7 @@ def ci_run(**changes) -> dict:
 
 
 class BootstrapCertificateTests(unittest.TestCase):
-    """The certificate the bootstrap verify job writes from the old verifier's
+    """The certificate the bootstrap verify job writes from the verifier's
     accepted cells and the bootstrap bundle, before the tag exists."""
 
     def setUp(self) -> None:
@@ -3089,7 +3085,7 @@ class BootstrapCertificateTests(unittest.TestCase):
 
     def certify(self, **changes):
         values = dict(plan=plan_document(), plan_source="plan.json", accepted=accepted_cells(), accepted_source="accepted.json",
-                      note_refs=[NOTE_REF], bundle=self.bundle, run_id=BOOT_RUN, run_attempt=2, release_app=BOT, ci_run=ci_run())
+                      bundle=self.bundle, run_id=BOOT_RUN, run_attempt=2, release_app=BOT, ci_run=ci_run())
         values.update(changes)
         selection = values.pop("selection", self.selection)
         return d.bootstrap_certificate(selection, **values)
@@ -3097,11 +3093,10 @@ class BootstrapCertificateTests(unittest.TestCase):
     def test_the_control_certificate_binds_plan_cells_notes_and_every_bundle_asset(self) -> None:
         certificate = self.certify()
         self.assertEqual(set(certificate), d.BOOTSTRAP_CERTIFICATE_FIELDS)
-        self.assertEqual(certificate["old_verifier"]["plan_sha256"], d.hashlib.sha256(plan_document()).hexdigest())
-        self.assertEqual(certificate["old_verifier"]["selected_ids"], sorted(
+        self.assertEqual(certificate["verifier"]["plan_sha256"], d.hashlib.sha256(plan_document()).hexdigest())
+        self.assertEqual(certificate["verifier"]["selected_ids"], sorted(
             [f"{CLIENT}/ubuntu-latest/lint=ci-run:4242"]
             + [f"{CLIENT}/{env}/L1=obs-{env}" for env in d.BOOTSTRAP_ENVIRONMENTS]))
-        self.assertEqual(certificate["old_verifier"]["note_refs"], [NOTE_REF])
         names = [artifact["name"] for artifact in certificate["artifacts"]]
         self.assertEqual(names, sorted(d.bundle_assets(self.selection)))
         self.assertIn(ZIP_NAME, names)
@@ -3132,7 +3127,7 @@ class BootstrapCertificateTests(unittest.TestCase):
             (dict(accepted=accepted_cells("ubuntu-latest", "macos-latest")), f"['{CLIENT}/windows-latest/L1', '{CLIENT}/wsl2-ubuntu/L1']"),
             (dict(ci_run=None), f"['{CLIENT}/ubuntu-latest/lint']"),
             (dict(accepted=[dict(accepted_cells()[0], outcome="fail")]), "an accepted cell passed"),
-            (dict(accepted={"cells": []}), "must be the old verifier's accepted-cell list"),
+            (dict(accepted={"cells": []}), "must be the verifier's accepted-cell list"),
         )
         for change, message in cases:
             with self.subTest(change=change), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
@@ -3161,8 +3156,6 @@ class BootstrapCertificateTests(unittest.TestCase):
 
     def test_other_inputs_are_refused(self) -> None:
         cases = (
-            (dict(note_refs=[]), "at least one final note ref"),
-            (dict(note_refs=["refs/notes/ci-local/macos-latest"]), "must be `<refs/notes/...>@<sha>`"),
             (dict(selection=selection_for(CLIENT)), "only the evidence-client-cli-v0.1.0 bootstrap build is certified"),
         )
         for change, message in cases:
@@ -3257,7 +3250,7 @@ class BootstrapCommandTests(unittest.TestCase):
         d.write_bundle(selection, client_plan(), assets, environments, RUN_ID, self.dir / "bundle")
         args = ("bootstrap-certificate", "--selection", str(self.dir / "selection.json"),
                 "--plan", str(self.write("plan.json", plan_document())), "--accepted", str(self.write("accepted.json", accepted_cells())),
-                "--ci-run", str(self.write("ci-run.json", ci_run())), "--note-ref", NOTE_REF, "--bundle", str(self.dir / "bundle"),
+                "--ci-run", str(self.write("ci-run.json", ci_run())), "--bundle", str(self.dir / "bundle"),
                 "--run-id", str(BOOT_RUN), "--run-attempt", "2", "--output", str(self.dir / "certificate.json"))
         code, certificate, _ = self.run_main(*args, env={"RELEASE_APP_BOT_LOGIN": BOT})
         self.assertEqual((code, certificate["kind"]), (0, d.BOOTSTRAP_CERTIFICATE_KIND))

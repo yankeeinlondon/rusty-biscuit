@@ -4,7 +4,7 @@ Use the [SimplifiedSchema catalog](../../schemas/ci-evidence.yaml) to inspect
 the evidence CI currently records. It describes existing records, not a new
 release-readiness format. The executable authority remains
 [`scripts/ci/schema.py`](../../scripts/ci/schema.py), together with the reuse
-verifier in [`local_evidence.py`](../../scripts/ci/local_evidence.py).
+verifier in the [evidence client](../../evidence-client/docs/qualification.md).
 
 ## Choose a record type
 
@@ -12,7 +12,7 @@ The catalog exposes two document types and their component types:
 
 | Type | Version | What it records |
 |---|---|---|
-| `observation_collection` | 3 | One commit and environment's independently produced observations, stored in Git notes under `refs/notes/ci-local/<environment>` |
+| `observation_collection` | 3 | One commit and environment's independently produced observations |
 | `validation_receipt` | 2 | One host run containing measured results for one or more package/gate cells; also the input used to create hook observations |
 
 An observation records one attempt at one **cell**: a Cargo package, an
@@ -136,37 +136,15 @@ explains exactly what counts.
 If a digest cannot be computed, for example because a shallow clone lacks a
 commit, the older result is not reused and the cell runs.
 
-**Who computes it.** Only the Rust evidence client does. On the Git-note path
-the Python scripts ask it through `ci-planner notes-helper`. A hosted test job
-has no planner, so the scope job computes
-the identity of every planned cell and uploads them with the plan:
-
-```mermaid
-flowchart LR
-    scope["scope job<br/>hosted_observations.py identities"] -->|"plan artifact:<br/>resolved-plan.json<br/>gate-input-identities.json"| test["test job<br/>hosted_observations.py emit"]
-    test -->|observation artifact| ingest["evidence-ingest.yml (r2)<br/>hosted ingest"]
-```
-
-```json
-{"schema_version": 1, "head": "<commit>", "plan_digest": "<sha256 of the plan>",
- "cells": [{"package": "sniff", "environment": "ubuntu-latest", "gate": "L1", "identity": "<64 hex>"}]}
-```
-
-A cell the file omits is not recorded. By hand, `hosted_observations.py publish
---identities FILE` refuses an observation when the file is for another head or
-plan, or states another identity for the cell.
-
-Without the file the run still tests everything it planned. It only records
-nothing, so a later run cannot reuse it.
+**Who computes it.** Only the Rust evidence client does, from committed Git
+objects, when it records, ingests, or checks a result.
 
 ## The evidence store service
 
 The [evidence store](evidence-store.md) is an optional, private service that
 can hold copies of these records and the report files they cite. It is a
 tool, not part of CI: evidence reaches it only when someone sends it
-explicitly, and nothing reads it to decide reuse or coverage. The
-[evidence authority](#evidence-authority-and-expiry) decides whether Git
-notes or the R2 bucket is authoritative.
+explicitly, and nothing reads it to decide reuse or coverage.
 
 ## Evidence authority and expiry
 
@@ -174,9 +152,8 @@ Read `python3 scripts/ci/evidence_client.py authority` before diagnosing a
 reuse result. The authority is the committed file
 `.github/ci/evidence-authority.json` on the canonical repository's current
 `main`; a missing, denied, or invalid read prints `paused`, and the launcher
-says why on stderr. The committed value is `r2`. In `notes`, the hook, rig legs,
-and a pull request's scope job use Git notes; no GitHub job writes them, and a
-merge starts nothing. In `paused`, CI retains artifact inputs for recovery and grants no
+says why on stderr. The committed value is `r2`. A document that still says
+`notes` counts as `paused`. In `paused`, CI retains artifact inputs for recovery and grants no
 reuse. In `r2`, the client checks the private bucket and qualified public inbox
 refs, and a push stores its [list of tests](../topics/ci-cd.md#one-list-of-tests-per-commit)
 and results in the bucket. An expired report cannot qualify a result. See

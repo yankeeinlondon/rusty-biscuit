@@ -2,8 +2,7 @@
 //! hashed from committed objects rather than checkout bytes.
 //!
 //! This is the only implementation of the identity: the planner writes what
-//! it refines into a plan, evidence readers recompute it, and the Git-note
-//! scripts ask for it through `ci-planner notes-helper`. The shared tables
+//! it refines into a plan, and evidence readers recompute it. The shared tables
 //! come from `scripts/ci/gate-input-policy.json` ([`policy`]). See
 //! `evidence-client/docs/input-identity.md`.
 

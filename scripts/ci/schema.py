@@ -15,7 +15,7 @@ Python process. `test_schema.py` fails when that file drifts from this module.
 
 ## Notes
 
-`ci-planner` emits the resolved plan, `local_evidence.py` verifies
+`ci-planner` emits the resolved plan, `evidence-client` verifies
 receipts against it per cell, and the Rust rollup reads it through `--plan`.
 All three are on this contract; `verified_environment` survives only as the
 version-1 reader.

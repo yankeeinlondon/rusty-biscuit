@@ -335,10 +335,9 @@ def verify(
 ) -> tuple[list[dict[str, Any]], list[str], dict[tuple[str, str, str], str]]:
     """`(accepted, rejections, blocked)` projected from one `decision` document.
 
-    `accepted` and `rejections` are the shapes `local_evidence.verify_cells`
-    returned; `blocked` maps `(package, environment, gate)` to why evidence
-    requires the cell to execute. `rejections_out` is written as the Python
-    verifier's `--rejections` file was.
+    `accepted` is the planner's `apply --accepted-cells` input; `blocked` maps `(package, environment, gate)` to why evidence
+    requires the cell to execute. `rejections` are also written to
+    `rejections_out`.
 
     The projection keeps none of the decision's binding, so it is made only
     after the decision is shown to answer this request: this repository,
@@ -415,7 +414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                      help="print the decision's accepted cells that the plan dispatches")
     dispatcher.add_argument("--decision", required=True, metavar="FILE")
     dispatcher.add_argument("--plan", required=True, metavar="FILE")
-    verifier = commands.add_parser("verify", help="print the accepted cells, as `local_evidence.py verify --cells` did")
+    verifier = commands.add_parser("verify", help="print the accepted cells")
     verifier.add_argument("--plan", required=True)
     verifier.add_argument("--base", required=True)
     verifier.add_argument("--head", required=True)

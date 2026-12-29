@@ -141,6 +141,9 @@ impl RunArtifacts for StubForge {
     async fn pull_request(&self, number: u64) -> Result<Json, EvidenceError> {
         Err(unavailable(format!("no pull request {number}")))
     }
+    async fn commit_pulls(&self, _: &str) -> Result<Json, EvidenceError> {
+        Ok(lossless(&json!([])))
+    }
     async fn commit(&self, sha: &str) -> Result<Json, EvidenceError> {
         let tree = self.trees.get(sha).ok_or_else(|| unavailable(format!("no commit {sha}")))?;
         Ok(lossless(&json!({"sha": sha, "tree": {"sha": tree}})))

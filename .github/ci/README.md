@@ -45,14 +45,14 @@ and a newer request replaces the pending one.
   A re-check dispatched on another ref fails admission; `mode: full` is the
   way to validate any other revision, in full (Linux, Windows, WSL2) and
   without reuse.
-- **What starts.** Under the `r2` evidence authority, `scope` starts the entries of every landed list
+- **What starts.** `scope` starts the entries of every landed list
   that no stored pass closes (`scripts/ci/start-list.sh push`, after `promote`
   ran `evidence-client open-work advance`), so what a replaced, cancelled, or
   failed run left open is started by the run that follows it. A missing list
   fails the run and starts nothing. See
-  [what main still owes](../../evidence-client/docs/open-work.md). Under
-  `notes`, today's authority, no stored list says what is owed, so a scoped
-  request starts nothing and fails; only `mode: full` runs.
+  [what main still owes](../../evidence-client/docs/open-work.md). While
+  the evidence authority is not `r2`, a scoped request starts nothing and
+  fails; only `mode: full` runs.
 - **Record.** The advisory `post-merge-record` job writes the attempt's
   observed run record, `ci-post-merge-record-<attempt>` (kind
   `ci_post_merge_record`), even when the run failed; it is outside `ci-gate`.
@@ -97,7 +97,7 @@ its own cell.
 | job | blocks the merge? | what it is for |
 |---|---|---|
 | `validation` | yes | admits the request (`Admit CI request`): its mode, and on a `main` push or re-check the tested head, `main`'s tip when the run starts; a re-check of another ref, or a retry whose admitted head is no longer `main`'s tip, fails here and nothing is planned |
-| `scope` | yes | chooses the tests to start: the entries of the stored list (pull request) or the open entries of the lists that landed (push, re-check); selects from the checkout only for `mode: full` and under `notes`. Publishes the resulting plan |
+| `scope` | yes | chooses the tests to start: the entries of the stored list (pull request) or the open entries of the lists that landed (push, re-check); selects from the checkout only for `mode: full`. Publishes the resulting plan |
 | `preflight` | yes | bootstrap prerequisites only, per selected OS. Runs no test suite |
 | `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when its owner row selects it (an owner may run the guard alone) |
 | `area-ci` | yes | one caller identity per selected package area; every package gate lives under it |
@@ -287,11 +287,7 @@ every started cell and `ci-planner apply --verification` applies its decisions t
 selection. Only a cell's execution, origin, state, and evidence, plus the
 fields derived from them (`accepted_evidence`, `evidence_rejections`,
 `prohibited_cells`, `job_estimate`, `change_class`, `preflight_os`,
-`preflight_reason`), can differ from the selection. Under the `notes`
-authority the scope job calculates, verifies with `local_evidence.py verify
---cells`, and applies the accepted cells with `ci-planner apply
---accepted-cells`. Nothing reads or writes the old scope receipt,
-`refs/notes/ci-local/scope`; the ref is historical. See
+`preflight_reason`), can differ from the selection. See
 [What the planner decides](../../docs/topics/ci-cd.md#what-the-planner-decides)
 and [plan reuse](../../ci-planner/docs/plan-reuse.md).
 
@@ -304,8 +300,7 @@ environment's lint, check, L1, and L2 cells run. A cell that qualifying prior
 *passing* evidence already covers is skipped, and one whose newest prior
 evidence is a failure is rerun (ruling D2). A dirty checkout or an override replans from the working tree for
 wider feedback and publishes nothing. It uses `sniff os --json` to identify macOS, Linux, native Windows,
-or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt** under
-`refs/notes/ci-local/<environment>`: schema version 2, carrying the reviewed
+or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt**: schema version 2, carrying the reviewed
 base (the same base as the selection submission — a pull request's target
 tip, never a merge base with `origin/main`), head, tree, the reviewed plan's
 identity, and one record per `{package, gate}` cell that this run executed with its
@@ -341,18 +336,18 @@ cell of the same environment ([a lint you already ran](../../docs/cicd/evidence.
 An environment needed by a companion suite is retained even if
 that duplicates its Rust L1 run. Manual full-scope runs ignore local receipts.
 
-`local_evidence.py verify --cells` reads **every** note on every environment's
-notes ref between the merge base and the outgoing head and returns the accepted
-cells from all of them, plus a coded reason per refused candidate. A macOS
-receipt from this push and a prior WSL receipt from `cross-check` therefore
-combine in one run, and so do two receipts on one environment that covered
-different packages on successive commits: each cell goes to the newest note that
-qualifies for it, so an older pass never overrides a newer complete failure and
-a refused newer note never hides an older one that still qualifies. The
-planner applies that set to the plan in hand (`ci-planner apply` with
-`--accepted-cells`); an accepted cell has its *execution* omitted and stays a
-*cell* with local origin, so the rollup expects a local-origin result for it
-rather than reporting MISSING — the PR #76 regression. A cell records whether
+`evidence-client verify` reads the results recorded on every environment
+between the merge base and the outgoing head and decides each cell, with a
+coded reason per refused candidate. A macOS result from this push and a prior
+WSL2 result from `cross-check` therefore combine in one run, and so do two runs
+on one environment that covered different packages on successive commits: each
+cell goes to the newest result that qualifies for it, so an older pass never
+overrides a newer complete failure and a refused newer result never hides an
+older one that still qualifies. The planner applies those decisions to the plan
+in hand (`ci-planner apply --verification`); an accepted cell has its
+*execution* omitted and stays a *cell* with local origin, so the rollup expects
+a local-origin result for it rather than reporting MISSING — the PR #76
+regression. A cell records whether
 a receipt may ever satisfy it (`reusable`): the L1 host a registry companion
 suite needs, and a `check` cell that compiles unchanged dependents, are never
 reused, whatever a receipt claims. A cell whose only companions are
@@ -365,36 +360,29 @@ identity* is unchanged: the committed files its package's build compiles
 what its Just recipes run, so an edit to a recipe CI never runs invalidates
 nothing ([input identity](../../evidence-client/docs/input-identity.md)). Both
 trees are present locally, so the comparison is
-made rather than read out of the receipt. The Python asks `ci-planner
-notes-helper` for both identities, and a commit it cannot read proves nothing. `schema_version: 1` notes predate per-cell outcomes; they are accepted
-on exact tree identity only, pass-only, whole-environment, are never upgraded
-in place, and render their measurements as `not recorded (v1 receipt)`.
+made rather than read out of the receipt, and a commit that cannot be read
+proves nothing.
 
-`scripts/cross-check.sh` publishes a `wsl2-ubuntu` receipt when its WSL leg ran
-the outgoing head's exact tree on a clean remote worktree with no test filter.
+`scripts/cross-check.sh` records a leg's result under the leg's own environment
+when it ran the head's exact tree in a clean remote checkout with no test filter.
 Any other run prints why it published nothing — it ships the developer's local
 tree, uncommitted work included, so most of its runs test a tree no head names.
 
 **Hosted observations.** On every event, each hosted test producer
-(`_package-ci.yml` `test`, `_wsl-ci.yml` `wsl`) runs `scripts/ci/hosted_observations.py emit` after its
+(`_package-ci.yml` `test`, `_wsl-ci.yml` `wsl`) runs `evidence-client hosted emit` after its
 completion step and uploads `observation-<package>-<gate>-<environment>` (90 days). A passing cell
 needs a succeeded gate and a completion record bound to this cell, head, run, and attempt; an honest
 failure with a real report is recorded without one; a cancelled, skipped, report-less, or unproven
 cell records nothing and the step says why (it is `continue-on-error`, so it never changes the
-cell's verdict; the step holds no credential). A producer has no planner to compute a gate-input
-identity with, so it copies its cell's from `gate-input-identities.json`, which the scope job writes
-(`hosted_observations.py identities`) and uploads inside the plan artifact. Under `r2`,
+cell's verdict; the step holds no credential). A job whose client could not be set up
+records nothing either. Under `r2`,
 `evidence-ingest.yml` validates and stores the artifacts, and the `promote` job's
 `evidence-client hosted ingest --recent 20` recovers recent runs before every scoped request starts
-anything. Under `notes` no GitHub job publishes them, and no `ci.yml` job holds `contents: write`. By
-hand, `hosted_observations.py publish --run-id N` files one run's observations under
-`refs/notes/ci-local/<environment>`, and `publish --recent --main-recovery` those of the newest
-`RECOVERY_RUNS` = 5 completed scheduled, push, and dispatch runs on `main`; both drop any that fail
-`schema.validate_observation`, and with `--identities` refuse one that disagrees with the run's file.
-`producer.kind` is `hosted`; `producer.host.label` is the environment, from which the discovery probe
+anything. No `ci.yml` job holds `contents: write`.
+`producer.kind` is `hosted`; `producer.host.label` is the environment, from which ingestion
 derives the conventional `junit-<package>-<gate>-<environment>` artifact name.
-`hosted_observations.gh_probe` is the `report_probe` for `verify_cells`: it downloads the producer
-run's artifact and credits the cell only when the cited bytes and proof digests match. Expired
+Ingestion downloads that artifact and stores the cell only when the cited bytes and proof digests
+match. Expired
 artifacts are not recovered; their cells execute. **Unverified:** behavior on a re-run attempt.
 
 ### Execution constraints
@@ -441,7 +429,7 @@ qualifying evidence. It runs no gate and starts no build. It and the hook's
 review differ exactly when the checkout is dirty.
 
 Skipping the local hook with `--no-verify` creates no new evidence but does not
-disable previously published matching notes. CI still verifies those notes.
+disable matching evidence already stored. CI still verifies and reuses it.
 
 A WSL2 guest *is* Linux, so `_ensure-native-libs` keys off `uname -s` and reads
 the package's `ubuntu-latest` list. `native` therefore stays a **runner OS**
@@ -791,7 +779,8 @@ Implemented by the reusable workflow (`_package-ci.yml`), not an arbitrary
 command surface:
 
 - **`ai-provider-stubs`** — inert AI-provider CLI stubs for tests that require
-  provider discovery (claudine-cli).
+  provider discovery. No package declares it: `claudine-cli`'s tests bring their
+  own providers.
 - **`node-22` / `pnpm-10`** — the JavaScript toolchain a companion suite runs
   under (homelab-frontend, owned by homelab-server).
 - **`l2-serial`** — run the L2 tier on `_test_l2`'s shared-pane serial path
@@ -1750,10 +1739,9 @@ Unix script generation quotes them for Bash.
 ## Evidence authority and retirement
 
 Use [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md)
-for main re-checks and protected recovery. The committed authority is `r2`.
-**Planned:** the remaining Git-note code (the hook's, the rigs', and the
-pull-request reader in `ci.yml`) is removed. The
-[cutover guide](../../evidence-client/docs/cutover.md) covers notes bootstrap,
-pausing, R2 activation, and rollback. The
+for main re-checks and protected recovery. The committed authority is `r2`;
+rolling back means `paused`. The
+[cutover guide](../../evidence-client/docs/cutover.md) covers importing old Git
+notes, pausing, and R2 activation. The
 [retirement guide](../../evidence-client/docs/retirement.md) covers exact
 inventory and apply dispatches for the legacy demonstration service.

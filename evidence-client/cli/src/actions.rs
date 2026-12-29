@@ -126,6 +126,10 @@ impl RunArtifacts for GitHubActions {
         self.get(&format!("/pulls/{number}")).await
     }
 
+    async fn commit_pulls(&self, sha: &str) -> Result<Json, EvidenceError> {
+        self.get(&format!("/commits/{sha}/pulls?per_page={PAGE_SIZE}")).await
+    }
+
     async fn commit(&self, sha: &str) -> Result<Json, EvidenceError> {
         self.get(&format!("/git/commits/{sha}")).await
     }

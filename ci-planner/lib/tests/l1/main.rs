@@ -17,7 +17,6 @@ mod golden;
 mod inputs;
 mod lint_credit;
 mod maintenance;
-mod notes;
 mod policy;
 mod projection;
 mod recipes;

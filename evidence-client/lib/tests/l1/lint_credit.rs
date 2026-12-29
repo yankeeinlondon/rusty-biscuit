@@ -363,8 +363,7 @@ fn a_lint_of_another_tree_proves_nothing_without_equal_inputs() {
     refused(&decide_at(LATER, &plan, [Run::on(LINUX).record()]), "gate-inputs-changed");
 }
 
-/// `ci-planner`'s `notes-helper` tests and the Python note verifier's build
-/// their notes from this file, so it must stay a record this crate credits.
+/// The pre-push hook's `capture` tests build from this file, so it must stay a record this crate credits.
 #[test]
 fn the_shared_command_record_fixture_is_the_credited_macos_lint() {
     let shared: Value =

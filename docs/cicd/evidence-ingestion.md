@@ -7,9 +7,8 @@ merge: a developer's Mac proves it for the pull request. Choose `full` to execut
 the full gated workspace on those three systems at the selected revision.
 
 > Everything below describes the `r2`
-> [evidence authority](../topics/ci-cd.md#the-evidence-authority). Today it is
-> `notes`: a push or re-check starts nothing and fails, and only `mode: full`
-> runs.
+> [evidence authority](../topics/ci-cd.md#the-evidence-authority), which is what
+> `main` commits.
 
 ## Follow a merge through CI
 
@@ -72,7 +71,7 @@ flowchart TD
   evidence and [validates the attempt](#certify-each-environment), which is
   what lets the release step run.
 
-Under `notes` and `paused` a scoped request starts nothing and its `scope` job
+Under `paused` a scoped request starts nothing and its `scope` job
 fails; only `mode: full` runs. Nothing is ingested, and each run keeps its
 artifacts. Historical scheduled runs remain readable: ingestion and recovery still accept an
 archived `schedule` run, and an ingestion dispatch records its audit-only
@@ -82,8 +81,7 @@ cells.
 
 ## Recover retained inputs
 
-The repository's committed evidence authority selects `notes`, `paused`,
-or `r2`. A protected workflow reads it at canonical main using the pinned
+The repository's committed evidence authority selects `paused` or `r2`. A protected workflow reads it at canonical main using the pinned
 client when installed and trusted committed source before the pin. An
 unavailable authority pauses reuse and publishing.
 

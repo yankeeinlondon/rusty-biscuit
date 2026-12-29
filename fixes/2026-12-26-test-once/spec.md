@@ -1,12 +1,12 @@
 ---
 kind: fix
 created: 2026-12-26
-status: planned
+status: implemented
 area: ci-planner
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
 reviewed: false
-implemented: false
+implemented: true
 related:
     - 2026-12-25-change-aware-scope
 $schema:

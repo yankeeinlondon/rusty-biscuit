@@ -266,7 +266,6 @@ tiers = ["L1", "L2"]
 features = ["daemon-tests", "terminal-tests", "test-fixtures"]
 local-features = ["test-fixtures"]
 l2-backends = ["tmux", "wezterm"]
-runner-tools = ["ai-provider-stubs"]
 # The `md` binary and the L2 harness broker are other packages' compile-time
 # tools, so the producer builds them as sidecars rather than this package's
 # consumer provisioning them.

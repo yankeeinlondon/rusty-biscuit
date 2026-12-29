@@ -67,19 +67,11 @@ fn staged_fixture(name: &str) -> (CliProcessFixture, PathBuf) {
     (fixture, root)
 }
 
-/// The spelling the launched CLI reports for a fixture path.
-///
-/// On Unix the child's `current_dir()` is symlink-resolved (macOS tempdirs
-/// live under the `/var` → `/private/var` symlink), so expectations must
-/// canonicalize. On Windows `set_current_dir` preserves the given spelling
-/// (including 8.3 short names on CI), and `canonicalize` would instead
-/// produce a verbatim `\\?\` long-name form the CLI never emits.
+/// The spelling the launched CLI reports for a fixture path: the resolved
+/// one on every OS (macOS temp directories are reached through the `/var`
+/// link, and GitHub's Windows runner's through an 8.3 short name).
 fn launched_spelling(path: &Path) -> PathBuf {
-    if cfg!(windows) {
-        path.to_path_buf()
-    } else {
-        path.canonicalize().expect("canonical launch path")
-    }
+    biscuit_file::canonicalize_simplified(path).expect("canonical launch path")
 }
 
 /// Escape: ambient context. Every test in this file is *about* the launch

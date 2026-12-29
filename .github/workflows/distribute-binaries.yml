@@ -289,9 +289,8 @@ jobs:
           path: ${{ runner.temp }}/certificate
 
       # A release authorized from R2 evidence is proved by protected main's
-      # read-only `release distribution-proof`; on the Git-note path no
-      # client exists yet and only a historical, proposal-published release
-      # can be proved. The read-only bucket credential is the only one
+      # read-only `release distribution-proof`. While no client is pinned,
+      # only a historical, proposal-published release can be proved. The read-only bucket credential is the only one
       # offered.
       - name: Set up the pinned evidence reader
         if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''
@@ -1034,9 +1033,8 @@ jobs:
         uses: ./.github/actions/setup-dist
 
       # A release authorized from R2 evidence is proved by protected main's
-      # read-only `release distribution-proof`; on the Git-note path no
-      # client exists yet and only a historical, proposal-published release
-      # can be proved. The read-only bucket credential is the only one
+      # read-only `release distribution-proof`. While no client is pinned,
+      # only a historical, proposal-published release can be proved. The read-only bucket credential is the only one
       # offered.
       - name: Set up the pinned evidence reader
         if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''

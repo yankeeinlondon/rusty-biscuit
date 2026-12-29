@@ -2,9 +2,11 @@
 
 The evidence store accepts the same JSON documents the repository's CI tooling
 already writes: version-2 _receipts_ (one pre-push run's results) and version-3
-_observation collections_ (immutable per-cell results published as Git notes).
-The rules for those documents live in Python, in `scripts/ci/schema.py` and
-`scripts/ci/observation_notes.py`. The TypeScript contract in `src/contracts/`
+_observation collections_ (immutable per-cell results).
+The rules for those documents live in Python, in `scripts/ci/schema.py`. The
+receipt adapter and the hosted builder this page names (`observation_notes`,
+`hosted_observations`, `local_evidence`) are deleted; the parity fixtures keep
+their answers. The TypeScript contract in `src/contracts/`
 must answer exactly as the Python does: the same accept/reject decision, the
 same canonical bytes, and the same SHA-256 identities.
 
@@ -25,43 +27,13 @@ drift as the file changes; the function name is the stable reference.
 
 A _parity fixture_ is a recorded question-and-answer pair: an input exactly as
 written (raw bytes, so number spellings such as `1E+5` survive), and what the
-real Python answered for it. They live in `tests/fixtures/parity/`, indexed by
+real Python answered for it. The set is frozen: nothing regenerates it. They live in `tests/fixtures/parity/`, indexed by
 `manifest.json`.
-
-### Regenerating and checking
-
-```sh
-# Re-run the Python and rewrite tests/fixtures/parity/ (deterministic).
-pnpm --dir tools/evidence-store exec tsx cli/capture-parity.ts
-
-# Re-run the Python and only compare; exits 1 and names each differing file.
-pnpm --dir tools/evidence-store exec tsx cli/capture-parity.ts --check
-```
-
-`cli/capture-parity.ts` contains the Python program as a string and pipes it to
-`python3 -I` (isolated mode: no user site-packages, no `PYTHON*` variables). The
-program imports the real modules from `scripts/ci/`, writes every answer into a
-fresh temporary directory, and the TypeScript side then mirrors that directory
-onto `tests/fixtures/parity/`. Nothing else is written. `HOME` and
-`USERPROFILE` point at a temporary directory so that `~` in a receipt's
-`report_dir` expands the same way on every machine, and `GIT_DIR` points at a
-missing directory so no Git command can read this repository.
-
-```mermaid
-flowchart LR
-    TS[capture-parity.ts] -- program on stdin --> PY["python3 -I"]
-    PY -- imports --> S[schema.py / observation_notes.py / hosted_observations.py]
-    PY -- writes --> TMP[(temporary directory)]
-    TMP -- compare --> FIX[(tests/fixtures/parity)]
-    TMP -- "mirror (without --check)" --> FIX
-```
 
 `tests/node/parity-fixtures.test.ts` checks the fixture set without any port:
 the manifest lists exactly the files present, every recorded identity is the
-SHA-256 of its canonical file, collection ids are sorted, canonical files are
-pure ASCII, and, when `python3` is on `PATH`, `--check` passes (about one
-second). Without `python3` that test is reported as skipped with the reason in
-its name.
+SHA-256 of its canonical file, collection ids are sorted, and canonical files
+are pure ASCII.
 
 ### Case kinds
 
@@ -93,8 +65,7 @@ wording changes between Python releases (3.12 reports a trailing comma as
 `Expecting property name enclosed in double quotes`, 3.15 as `Illegal trailing comma
 before end of object`, at a different column) and between platforms, while
 both versions still reject the same bytes. Those cases record the stage, the
-exception class, and a category decided from the input itself, so `--check`
-passes on every supported Python. Messages that `scripts/ci/` writes itself,
+exception class, and a category decided from the input itself. Messages that `scripts/ci/` writes itself,
 such as `duplicate key 'a'` or a validator problem, are contract and stay
 recorded exactly.
 
@@ -310,8 +281,8 @@ never `utf-8-sig`), so invalid UTF-8 is a decode error before parsing.
 
 ## Receipt adaptation (version 2 to version 3)
 
-`observation_notes.receipt_observations` (`observation_notes.py` 117) with its
-defaults is the hook adapter, and `collection_of` (190) wraps its output:
+`observation_notes.receipt_observations` with its
+defaults was the hook adapter, and `collection_of` wrapped its output:
 
 1. The receipt must pass `validate_receipt`; otherwise the adapter raises with
    the first problem (`adapter-v2-empty-cells`, `adapter-v1-receipt`). The
@@ -549,11 +520,5 @@ already exist. Intentional defaults:
 - **Platform-specific error text.** `adapter-v2-missing-report` records the
   POSIX `[Errno 2] No such file or directory` message; Windows words it
   differently. Ports should compare the leading sentence only.
-- **Hosted inputs built by test helpers.** The hosted cases use the plan and the
-  staged files from `scripts/ci/test_hosted_observations.py`
-  (`HostedFixture.plan` and `stage_cell`), and replace only
-  `local_evidence.revision`, which would otherwise ask Git for the checked-out
-  commit. A change to those helpers changes the hosted cases' ids, and
-  `--check` reports it.
 - **Size limits, page bounds, and service configuration.** These are store
   rules with no Python counterpart.

@@ -356,6 +356,10 @@ credential, writes no receipt, so the ref stays open for the next run.
 | `"publication": "conflicted"` | another selection was published first; a `inbox-conflict:` diagnostic names both |
 | `"state": "acknowledged"` | the receipt was reread and the ref deleted by exact lease |
 
+GitHub's ingestion job deletes the refs only when the repository has the
+`EVIDENCE_INBOX_ACK_TOKEN` secret. Without it the job still ingests, and says that
+it kept them.
+
 ### Submitting: submitted and stored
 
 The transport creates one ref with an empty expected value. An ambiguous

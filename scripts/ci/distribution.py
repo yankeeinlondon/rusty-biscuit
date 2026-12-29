@@ -1036,14 +1036,12 @@ class ClientBootstrap:
     certificate_sha256: str
     plan_sha256: str
     selected_ids: tuple[str, ...]
-    note_refs: tuple[str, ...]
     artifacts: tuple[tuple[str, str], ...]  # (asset name, sha256)
 
     def as_json(self) -> dict[str, Any]:
         return {"kind": "client-bootstrap", "tag": self.tag, "run_id": self.run_id, "run_attempt": self.run_attempt,
                 "source_commit": self.source_commit, "certificate_sha256": self.certificate_sha256,
-                "old_verifier": {"plan_sha256": self.plan_sha256, "selected_ids": list(self.selected_ids),
-                                 "note_refs": list(self.note_refs)},
+                "verifier": {"plan_sha256": self.plan_sha256, "selected_ids": list(self.selected_ids)},
                 "artifacts": [{"name": name, "sha256": digest} for name, digest in self.artifacts]}
 
 
@@ -1463,7 +1461,7 @@ def release_from_payload(payload: Any, *, source: str) -> ReleaseState:
 # `BOOTSTRAP_CERTIFICATE_ARTIFACT` before it writes `BOOTSTRAP_TAG`.
 BOOTSTRAP_CERTIFICATE_KIND = "client_bootstrap_certificate"
 BOOTSTRAP_CERTIFICATE_FIELDS = frozenset({"kind", "schema_version", "repository", "tag", "source_commit", "run",
-                                          "release_app", "old_verifier", "artifacts"})
+                                          "release_app", "verifier", "artifacts"})
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -1474,11 +1472,6 @@ def _digest(fields: Fields, path: list[Any]) -> str:
     return value
 
 
-# Each `old_verifier.note_refs` entry: the note ref the old verifier read and
-# the commit it pointed at, so the certificate pins the exact evidence.
-_NOTE_REF = re.compile(r"^refs/notes/[A-Za-z0-9._/-]+@[0-9a-f]{40}$")
-
-
 @dataclass(frozen=True)
 class BootstrapCertificate:
     source_commit: str
@@ -1487,7 +1480,6 @@ class BootstrapCertificate:
     release_app: str
     plan_sha256: str
     selected_ids: tuple[str, ...]
-    note_refs: tuple[str, ...]
     artifacts: tuple[tuple[str, str], ...]
 
 
@@ -1511,13 +1503,9 @@ def parse_bootstrap_certificate(certificate: bytes, *, source: str, tag: str) ->
     if run_id <= 0 or attempt <= 0:
         raise fields.error(["run"], "must name a positive run id and attempt")
     release_app = fields.string(["release_app"])
-    _exact_keys(fields, ["old_verifier"], frozenset({"plan_sha256", "selected_ids", "note_refs"}))
-    plan = _digest(fields, ["old_verifier", "plan_sha256"])
-    selected = fields.strings(["old_verifier", "selected_ids"], allow_empty=False)
-    notes = fields.strings(["old_verifier", "note_refs"], allow_empty=False)
-    for index, ref in enumerate(notes):
-        if not _NOTE_REF.match(ref):
-            raise fields.error(["old_verifier", "note_refs", index], f"must be a refs/notes/ ref and its commit, `<ref>@<sha>`, found {ref!r}")
+    _exact_keys(fields, ["verifier"], frozenset({"plan_sha256", "selected_ids"}))
+    plan = _digest(fields, ["verifier", "plan_sha256"])
+    selected = fields.strings(["verifier", "selected_ids"], allow_empty=False)
     artifacts: list[tuple[str, str]] = []
     for index in range(len(fields.records(["artifacts"], allow_empty=False))):
         base = ["artifacts", index]
@@ -1526,8 +1514,7 @@ def parse_bootstrap_certificate(certificate: bytes, *, source: str, tag: str) ->
         if any(name == seen for seen, _ in artifacts):
             raise fields.error([*base, "name"], f"duplicate artifact {name!r}")
         artifacts.append((name, _digest(fields, [*base, "sha256"])))
-    return BootstrapCertificate(source_commit, run_id, attempt, release_app, plan, tuple(selected), tuple(notes),
-                                tuple(artifacts))
+    return BootstrapCertificate(source_commit, run_id, attempt, release_app, plan, tuple(selected), tuple(artifacts))
 
 
 def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str | None, release: ReleaseState | None,
@@ -1584,14 +1571,13 @@ def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str |
     if len(stored) != 1 or artifact_fields.boolean(["artifacts", stored[0], "expired"]):
         raise artifact_fields.error(["artifacts"], f"must hold one unexpired {BOOTSTRAP_CERTIFICATE_ARTIFACT!r} artifact")
     return ClientBootstrap(BOOTSTRAP_TAG, run_id, attempt, source_commit, hashlib.sha256(certificate).hexdigest(),
-                           parsed.plan_sha256, parsed.selected_ids, parsed.note_refs, parsed.artifacts)
+                           parsed.plan_sha256, parsed.selected_ids, parsed.artifacts)
 
 
-# The gates the old Git-note verifier (`local_evidence.py verify --cells`)
-# decides, and the Linux-only command gates it cannot: those are proved by the
-# successful post-merge `ci.yml` run at the source commit, whose `ci-gate`
+# The gates `evidence-client verify` proves from `main`'s records, and the
+# command gates, which are proved by the successful post-merge `ci.yml` run at the source commit, whose `ci-gate`
 # folds them.
-BOOTSTRAP_NOTE_GATES = ("L1", "L2", "browser")
+BOOTSTRAP_EVIDENCE_GATES = ("L1", "L2", "browser")
 BOOTSTRAP_CI_GATES = ("lint", "check")
 BOOTSTRAP_ENVIRONMENTS = ("ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu")
 CI_WORKFLOW = ".github/workflows/ci.yml"
@@ -1611,13 +1597,13 @@ def _check_ci_run(run: Any, commit: str, *, source: str) -> int:
 
 
 def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str, accepted: Any, accepted_source: str,
-                          note_refs: Sequence[str], bundle: Path, run_id: int, run_attempt: int, release_app: str,
+                          bundle: Path, run_id: int, run_attempt: int, release_app: str,
                           ci_run: Any = None, ci_run_source: str = "ci run") -> dict[str, Any]:
     """The `client_bootstrap_certificate` the bootstrap run stores before it
     writes `BOOTSTRAP_TAG`.
 
-    Every cell of the frozen release plan must be proven: the note-recorded
-    gates by the old verifier's `accepted` cells, the command gates by
+    Every cell of the frozen release plan must be proven: the test gates by
+    the `accepted` cells of `evidence-client verify`, the command gates by
     `ci_run`. The client must have a cell on each of the four environments.
     The artifacts are every asset of the checked bootstrap bundle, which is
     what the Release later receives byte for byte. Nothing here asks the
@@ -1631,7 +1617,7 @@ def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str
     cells = plan_fields.records(["cells"], allow_empty=False)
     accepted_fields = _json_fields(accepted, accepted_source)
     if not isinstance(accepted, list):
-        raise DistributionError(accepted_source, "must be the old verifier's accepted-cell list")
+        raise DistributionError(accepted_source, "must be the verifier's accepted-cell list")
     credited: dict[tuple[str, str, str], str] = {}
     for index in range(len(accepted)):
         key = tuple(accepted_fields.string([index, name]) for name in ("package", "environment", "gate"))
@@ -1642,7 +1628,7 @@ def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str
         if "observation" in evidence:
             identity = accepted_fields.string([index, "evidence", "observation"])
         elif "commit" in evidence:
-            identity = f"note:{accepted_fields.sha([index, 'evidence', 'commit'])}"
+            identity = f"commit:{accepted_fields.sha([index, 'evidence', 'commit'])}"
         else:
             identity = accepted_fields.string([index, "evidence", "ref"])
         credited[key] = identity  # type: ignore[index]
@@ -1655,7 +1641,7 @@ def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str
         label = f"{package}/{environment}/{gate}"
         if package == selection.package:
             environments.add(environment)
-        if gate in BOOTSTRAP_NOTE_GATES:
+        if gate in BOOTSTRAP_EVIDENCE_GATES:
             identity = credited.get((package, environment, gate))
             if identity is None:
                 unproven.append(label)
@@ -1671,16 +1657,10 @@ def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str
         else:
             raise plan_fields.error(["cells", index, "gate"], f"is {gate!r}, which no bootstrap verifier proves")
     if unproven:
-        raise DistributionError(plan_source, f"has cells with no qualifying old-note evidence at {commit}: {sorted(unproven)}")
+        raise DistributionError(plan_source, f"has cells with no qualifying evidence at {commit}: {sorted(unproven)}")
     missing = sorted(set(BOOTSTRAP_ENVIRONMENTS) - environments)
     if missing:
         raise DistributionError(plan_source, f"plans no {selection.package} cell on {missing}; the bootstrap proves all four environments")
-    refs = sorted(set(note_refs))
-    if not refs:
-        raise DistributionError("--note-ref", "at least one final note ref is required")
-    for ref in refs:
-        if not _NOTE_REF.match(ref):
-            raise DistributionError("--note-ref", f"must be `<refs/notes/...>@<sha>`, found {ref!r}")
     if not release_app.strip():
         raise PendingSetup("RELEASE_APP_BOT_LOGIN", "the release App's identity is recorded in the bootstrap certificate (see docs/releases.md)")
     found = _check_bundle_contents(bundle, selection)
@@ -1692,8 +1672,7 @@ def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str
         "source_commit": commit,
         "run": {"id": run_id, "attempt": run_attempt},
         "release_app": release_app,
-        "old_verifier": {"plan_sha256": hashlib.sha256(plan).hexdigest(), "selected_ids": sorted(selected),
-                         "note_refs": refs},
+        "verifier": {"plan_sha256": hashlib.sha256(plan).hexdigest(), "selected_ids": sorted(selected)},
         "artifacts": [{"name": name, "sha256": hashlib.sha256(_read_file(found.assets[name])).hexdigest()}
                       for name in sorted(found.assets)],
     }
@@ -4294,7 +4273,7 @@ def _command_bootstrap_certificate(args: argparse.Namespace, env: Mapping[str, s
     selection = Selection.from_json(_read_json_file(args.selection), source=args.selection.as_posix())
     certificate = bootstrap_certificate(
         selection, plan=_read_file(args.plan), plan_source=args.plan.as_posix(),
-        accepted=_read_json_file(args.accepted), accepted_source=args.accepted.as_posix(), note_refs=args.note_ref,
+        accepted=_read_json_file(args.accepted), accepted_source=args.accepted.as_posix(),
         bundle=args.bundle, run_id=_run_id(args.run_id, "--run-id"), run_attempt=_run_id(args.run_attempt, "--run-attempt"),
         release_app=env.get("RELEASE_APP_BOT_LOGIN", ""),
         ci_run=_read_json_file(args.ci_run) if args.ci_run else None,
@@ -4461,8 +4440,7 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     cert = commands.add_parser("bootstrap-certificate", help=f"write the {BOOTSTRAP_CERTIFICATE_ARTIFACT} before {BOOTSTRAP_TAG} is tagged")
     cert.add_argument("--selection", type=Path, required=True, help="the bootstrap-select record")
     cert.add_argument("--plan", type=Path, required=True, help="the frozen release-readiness plan")
-    cert.add_argument("--accepted", type=Path, required=True, help="local_evidence.py verify --cells output for that plan")
-    cert.add_argument("--note-ref", action="append", default=[], help="`<refs/notes/...>@<sha>` the verifier read (repeat)")
+    cert.add_argument("--accepted", type=Path, required=True, help="evidence_client.py verify's output for that plan")
     cert.add_argument("--ci-run", type=Path, help="GET /repos/{repo}/actions/runs/{id}: main's ci.yml push run at the commit")
     cert.add_argument("--bundle", type=Path, required=True, help="the checked bootstrap build bundle")
     cert.add_argument("--run-id", required=True, help="this bootstrap run's id")

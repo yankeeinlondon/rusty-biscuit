@@ -18,9 +18,7 @@ library module that implements it.
   `anchors read`) keep that stdout byte for byte and say so below.
 - **Flags.** A command that ports a Python command accepts **the same flag
   names with the same meaning**, so a launcher switches by changing only the
-  program it runs. Flags that only managed Git-note transport (`--remote`,
-  `--no-push`, `--artifact-repo`) are not accepted. New flags are listed
-  below.
+  program it runs.
 - **Configuration.** Storage comes from `EVIDENCE_R2_*` (protected writers),
   `EVIDENCE_R2_READ_*` (read-only jobs), or the owner-only host file
   `~/.rusty-biscuit/evidence-client/config.json`; see `storage.md`.
@@ -135,7 +133,7 @@ one JSON value, and projects the result.
   malformed document prints its reason on stderr and exits 7.
 - **`verify --plan P --base B --head H [--rejections F] [--repo R]`** runs
   `verify --output json` and prints the decision's `accepted` array, writing
-  `rejections` to `F`, exactly as `local_evidence.py verify --cells` did.
+  `rejections` to `F`.
   The array carries no binding, so it is printed only when the decision
   names this repository, the SHA-256 of `P`'s bytes, `H`, and the scope
   asked for; any other decision is a protocol failure. A planner overlay
@@ -175,56 +173,56 @@ and `verify(plan, base, head, repo)` give the same answers;
 
 ## Commands
 
-| Command | Replaces | Reads/writes the bucket | Notes |
-| --- | --- | --- | --- |
-| `compatibility` | — | no | Prints the document-generation table. |
-| `activation` | — | no (reads GitHub) | Prints the [activation decision](#the-activation-decision); exit 0 for any decision, 2 for `--pin` without `--authority`. |
-| `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`, `--advisory FILE`, `--migration-comparison`. |
-| `inputs` | — | no | Each planned cell's input keys at `--head`. |
-| `inspect` | `evidence_index.py` | no (local) | Retained, pending, and unpublished runs. |
-| `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
-| `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--branch REF` (rig), `--repo`. |
-| `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--branch REF`, `--repo`. |
-| `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
-| `capture observe` | — | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
-| `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
-| `publish-bundle` | — | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID`; the retry of a `publish-receipt` that exited 4, and of a push whose results could not be stored. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
-| `inbox submit` | — | Git | Replays one locally staged public bundle. |
-| `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
-| `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |
-| `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`, `--envelope-version 2` with a capture. |
-| `hosted command-proof` | — | no | Writes a lint or check cell's attempt proof; exit 0 written, 1 refused. |
-| `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). New: `--source-receipt-out FILE` also stores the attempt's run records. |
-| `hosted source-receipt` | — | no (reads GitHub) | Writes the ingestion workflow's `source.json`; see [`hosted`](#hosted-emit-and-hosted-ingest). |
-| `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
-| `anchors read` | — | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
-| `anchors certify` | — | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
-| `retention certify` | — | writes | One closed pull request's cleanup. |
-| `retention sweep` | — | writes | A full maintenance sweep. |
-| `release ready` | — | reads | Read-only; see `release.md`. |
-| `release authorize` | — | writes | See `release.md`. |
-| `release record-result` | — | writes | See `release.md`. |
-| `release reconcile` | — | writes | Records every prepared batch's tags and classifies each batch; tags nothing. |
-| `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
-| `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
-| `plan put` | — | writes | Stores a resolved plan by SHA-256. |
-| `plan publish` | — | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. Allowed while the authority is `notes`. |
-| `plan fetch` | — | reads | Writes a commit's stored list to a file: `--commit SHA --out FILE`. Exit 0 written, 7 none is stored. |
-| `open-work read` | — | reads | Writes [what `main` still owes](open-work.md) at a head: `--head SHA --out FILE [--event push] [--repo DIR]`. Exit 0 written, 7 a list or a system's starting commit is missing, or history could not be read. |
-| `open-work advance` | — | writes | Promotes the landed pull requests' results and moves each system's complete commit: `--head SHA [--event push] [--repo DIR]`. |
-| `open-work start-at` | — | writes | Sets a system's first complete commit with this machine's writer key: `--environment NAME --commit SHA`. |
-| `plan candidates` | — | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
-| `operator cutover` | — | reads | The evidence authority. |
-| `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
-| `operator provision apply` | — | no (Cloudflare API) | Creates what is missing; exit 0 converged, 1 refused on drift. |
-| `operator usage` | — | no (Cloudflare analytics) | Account-wide Free-plan usage; exit 0 ok, 1 alert, 7 unavailable. |
-| `operator inventory` | — | reads | Objects and bytes per class of the layout; read-only. |
-| `import-notes` | — | writes | The one-way, resumable note import; `--dry-run` is the inventory. See [migration](#import-notes-and-export-notes). |
-| `export-notes` | — | reads | Writes post-cutover main evidence back to a repository's notes (the rollback). |
-| `failure-report preview` | — | reads | Writes a `main` head's Windows and WSL2 failure-report files to `--out`; read-only. See [`failure-report preview`](#failure-report-preview). |
-| `failure-report evaluate` | — | reads | The reporter workflow's evaluation: validates the event, writes the report files and, for a publishing run, `proposal.json`. See [the workflow commands](#failure-report-evaluate-check-publication-and-publish). |
-| `failure-report check-publication` | — | reads | Read-only; exit 0 may publish, 1 refused, 3 disabled. |
-| `failure-report publish` | — | reads (writes GitHub) | Workflow only: the draft pull request, spec, and comment of each environment. |
+| Command | Reads/writes the bucket | Notes |
+| --- | --- | --- |
+| `compatibility` | no | Prints the document-generation table. |
+| `activation` | no (reads GitHub) | Prints the [activation decision](#the-activation-decision); exit 0 for any decision, 2 for `--pin` without `--authority`. |
+| `verify` | reads | Decision JSON (below). |
+| `inputs` | no | Each planned cell's input keys at `--head`. |
+| `inspect` | no (local) | Retained, pending, and unpublished runs. |
+| `record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). |
+| `publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. |
+| `retry-predecessor` | reads | Prints an observation ID or an empty line. |
+| `capture begin` | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
+| `capture observe` | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
+| `capture finish` | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
+| `publish-bundle` | writes | Stores a pending bundle directly in the bucket with this machine's [writer key](recording.md#the-writer-key-of-a-host): `--bundle ID`; the retry of a `publish-receipt` that exited 4, and of a push whose results could not be stored. Exit 0 stored, 2 no such bundle or no writer key, 7 not stored. |
+| `inbox submit` | Git | Replays one locally staged public bundle. |
+| `inbox inspect` | reads | Verifies inbox attribution and proof. |
+| `inbox ingest` | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |
+| `hosted emit` | no | Writes the artifact; exit 0 written, 1 refused. |
+| `hosted command-proof` | no | Writes a lint or check cell's attempt proof; exit 0 written, 1 refused. |
+| `hosted ingest` | writes | Protected jobs only. Downloads the run's artifacts itself; see [`hosted`](#hosted-emit-and-hosted-ingest). `--source-receipt-out FILE` also stores the attempt's run records. |
+| `hosted source-receipt` | no (reads GitHub) | Writes the ingestion workflow's `source.json`; see [`hosted`](#hosted-emit-and-hosted-ingest). |
+| `promote` | writes | Protected post-merge only; see [`promote`](#promote). |
+| `anchors read` | reads | Stdout is the planner's `--anchors` input. |
+| `anchors certify` | writes | Protected only; also advances each anchor. Workflows pass `--run-id` and `--attempt`; `--plan` with `--gate-result` is for fixtures. |
+| `retention certify` | writes | One closed pull request's cleanup. |
+| `retention sweep` | writes | A full maintenance sweep. |
+| `release ready` | reads | Read-only; see `release.md`. |
+| `release authorize` | writes | See `release.md`. |
+| `release record-result` | writes | See `release.md`. |
+| `release reconcile` | writes | Records every prepared batch's tags and classifies each batch; tags nothing. |
+| `release distribution-proof` | reads | The versioned proof `distribution.py` consumes. |
+| `release comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
+| `plan put` | writes | Stores a resolved plan by SHA-256. |
+| `plan publish` | writes | Stores the one [list of tests of a commit](storage.md#the-list-of-a-commit) with this machine's writer key: `plan publish FILE`. Exit 0 stored (or already stored), 2 not such a list or no writer key, 7 the commit has a different list. Allowed while the authority is not `r2`. |
+| `plan fetch` | reads | Writes a commit's stored list to a file: `--commit SHA --out FILE`. Exit 0 written, 7 none is stored. |
+| `open-work read` | reads | Writes [what `main` still owes](open-work.md) at a head: `--head SHA --out FILE [--event push] [--repo DIR]`. Exit 0 written, 7 a list or a system's starting commit is missing, or history could not be read. |
+| `open-work advance` | writes | Promotes the landed pull requests' results and moves each system's complete commit: `--head SHA [--event push] [--repo DIR]`. |
+| `open-work start-at` | writes | Sets a system's first complete commit with this machine's writer key: `--environment NAME --commit SHA`. |
+| `plan candidates` | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
+| `operator cutover` | reads | The evidence authority. |
+| `operator provision inspect` | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
+| `operator provision apply` | no (Cloudflare API) | Creates what is missing; exit 0 converged, 1 refused on drift. |
+| `operator usage` | no (Cloudflare analytics) | Account-wide Free-plan usage; exit 0 ok, 1 alert, 7 unavailable. |
+| `operator inventory` | reads | Objects and bytes per class of the layout; read-only. |
+| `import-notes` | writes | The one-way, resumable note import; `--dry-run` is the inventory. See [migration](#import-notes-and-export-notes). |
+| `export-notes` | reads | Writes post-cutover main evidence back to a repository's notes, for inspection. |
+| `failure-report preview` | reads | Writes a `main` head's Windows and WSL2 failure-report files to `--out`; read-only. See [`failure-report preview`](#failure-report-preview). |
+| `failure-report evaluate` | reads | The reporter workflow's evaluation: validates the event, writes the report files and, for a publishing run, `proposal.json`. See [the workflow commands](#failure-report-evaluate-check-publication-and-publish). |
+| `failure-report check-publication` | reads | Read-only; exit 0 may publish, 1 refused, 3 disabled. |
+| `failure-report publish` | reads (writes GitHub) | Workflow only: the draft pull request, spec, and comment of each environment. |
 
 The `operator` commands that write the evidence authority (pause,
 activate) and retire the old evidence store belong to the migration and
@@ -240,8 +238,8 @@ evidence-client verify --plan plan.json --base <sha> --head <sha> \
 
 `verify` decides every cell of the plan at `--head` against stored
 evidence and prints the decision. Callers pass `--output json`; without it
-the decision is a human table. `--cells` is accepted for callers of
-`local_evidence.py verify --cells` and changes nothing.
+the decision is a human table. `--cells` is accepted for older callers and
+changes nothing.
 
 - **Scope.** With neither `--pull-request` nor `--branch` only `main/` is
   read. `--pull-request N` also reads the pull request's and its source
@@ -707,9 +705,7 @@ GitHub at `GITHUB_API_URL` with `GITHUB_TOKEN` or `GH_TOKEN`.
 
 For a protected cutover, `import-notes --inventory <journal.json>` requires
 the dry-run journal from the same plan and note refs. It checks the planned
-proof and writes before the bucket is changed. While main is paused,
-`verify --migration-comparison` compares the durable imported records at
-that exact head without applying inbox data or enabling normal reuse. See
+proof and writes before the bucket is changed. See
 [the cutover workflow](cutover.md#rehearse-and-run-the-switch).
 
 These two commands move evidence between Git notes and the bucket; the

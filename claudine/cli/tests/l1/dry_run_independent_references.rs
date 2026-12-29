@@ -380,6 +380,25 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]));
 }
 
+/// A document named through a link to its folder: the walk and the preview
+/// spell its files differently, and the missing one is still one finding.
+#[test]
+fn a_missing_file_is_one_finding_when_the_document_is_named_through_a_link() {
+    let fixture = fixture("dry-run-refs-linked-folder");
+    let (folder, link) = (fixture.cwd().join("folder"), fixture.cwd().join("link"));
+    fs::create_dir(&folder).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&folder).output().unwrap().status.success());
+    fs::write(folder.join("doc.md"), "---\ntitle: p\nagent: claude\n---\nParent\n\n::file ./child.md\n").unwrap();
+    fs::write(folder.join("child.md"), "::file ./missing.md\n").unwrap();
+
+    let (code, rows) = check_rows(&fixture, &["compose", link.join("doc.md").to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error")]), "{rows:?}");
+}
+
 /// Under a tolerant parent, a child decides for itself: `ignore_invalid` is
 /// isolated, so a child that writes nothing, or `false`, is refused, as
 /// composition refuses it, and one that writes `true` is tolerated.

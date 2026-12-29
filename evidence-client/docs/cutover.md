@@ -1,8 +1,8 @@
 # The evidence authority
 
 The evidence client reads the authority from the canonical repository's
-current `refs/heads/main`. The value selects the Git-note path, pauses reuse
-and publication, or enables inbox reuse and durable R2 evidence. Every
+current `refs/heads/main`. The value either pauses reuse and publication or
+enables inbox reuse and durable R2 evidence. Every
 reader and producer uses the same source.
 
 ## Sample the authority
@@ -18,8 +18,7 @@ copy of the file has no authority. Protected merges change the signal.
 
 ```mermaid
 flowchart TD
-    A[Resolve canonical main and read its committed file] -->|notes| N[Use Git notes]
-    A -->|paused or unreadable| P[Schedule work and keep proof locally]
+    A[Resolve canonical main and read its committed file] -->|paused, notes, or unreadable| P[Schedule work and keep proof locally]
     A -->|r2| R[Check the inbox and optional R2 reads]
     A -->|Local transport outage| C{Valid owner-only cache?}
     C -->|Yes| D[Use the last validated main reading]
@@ -29,8 +28,11 @@ flowchart TD
 The committed file is a strict version-1 `cutover_state`.
 
 ```json
-{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"Bootstrap and migration staging"}
+{"kind":"cutover_state","schema_version":1,"state":"paused","reason":"Rehearse the rollback"}
 ```
+
+`state` is `r2` or `paused`. `notes`, from when evidence lived in Git notes, is
+still read and behaves exactly like `paused`.
 
 Both body members are required. The reason is a nonempty string. A missing,
 denied or invalid live read pauses evidence. Local hosts atomically cache
@@ -47,22 +49,16 @@ Rust callers can inject a `MainAuthority` into
 `evidence_client::migration::read_authority`. Python and shell callers can
 run `scripts/ci/evidence_client.py authority` for the selected word.
 
-### What CI does under `notes`
+### What CI does while the authority is not `r2`
 
-- **A pull request** selects its own tests, and reuses the results the pushing
-  machine recorded in Git notes.
-- **A merge**, and a manual re-check of `main`, starts no test and fails. Only
-  the stored lists under `r2` say what `main` still owes
-  ([open work](open-work.md)). `gh workflow run ci.yml -f mode=full` still
-  tests everything.
-- **No GitHub job writes notes.** The pre-push hook and rig legs do.
-
-The committed authority is `r2`. The remaining Git-note code is still to be
-removed (**planned**).
+A pull request, a merge, and a manual re-check of `main` start no test and
+fail, because only the stored lists in the bucket say what to run
+([open work](open-work.md)). `gh workflow run ci.yml -f mode=full` still tests
+everything. Hooks and rig legs keep their results as local pending bundles.
 
 ## Activate the attempt-proof generations
 
-Moving to R2 does not by itself change what producers write. Until
+The `r2` authority does not by itself change what producers write. Until
 canonical main enables more, the planner writes resolved-plan 14, captures
 write version-1 cell records, and hosted jobs write version-1 envelopes.
 Readers already accept both generations, so a mixed deployment, where some
@@ -151,31 +147,27 @@ before it certifies the result.
 
 | Operation | Authority | Inputs and result |
 | --- | --- | --- |
-| `acceptance` | `notes` | Give the setup receipt's commit and digest. The protected writer proves create-only, exact-ETag replacement, stale-ETag refusal, and cleanup. The receipt includes the observed bucket inventory and the next month's projected growth. See [operator setup](operations.md). |
-| `export-rehearsal` | `notes` | Run the isolated Git and fake-store rollback fixture. Its post-activation failure stays visible and is exported without changing source refs. |
+| `acceptance` | `paused` | Give the setup receipt's commit and digest. The protected writer proves create-only, exact-ETag replacement, stale-ETag refusal, and cleanup. The receipt includes the observed bucket inventory and the next month's projected growth. See [operator setup](operations.md). |
+| `export-rehearsal` | `paused` | Run the isolated Git and fake-store rollback fixture. Its post-activation failure stays visible and is exported without changing source refs. |
 | `inventory` | `paused` | Capture the exact plan, note refs, and dry-run migration journal. Bundle IDs in the journal bind the proof bytes. No evidence is written. |
 | `import` | `paused` | Give the successful `inventory-run-id` at this head. The client's `--inventory` validates the same head, plan, refs, observation records, and proof IDs before any bucket write. The receipt requires a reconciled journal. |
-| `compare` | `paused` | Give the inventory ID and its successful `import-run-id`. Compare the notes and R2 decisions on the inventory's plan and refs. Inspect `comparison.json` for accepted cells, selected observations, blockers, and differences. Any unexplained difference fails the run. |
 | `export` | `paused` | Give a fresh `inventory-run-id` at the paused rollback head. Recover newer observations into an isolated Git clone and download `export.bundle`. Inspect and reconcile the exported refs before publishing them. |
 
 ```mermaid
 flowchart LR
-    N[Notes authority] --> A[Verify live setup and rehearse export]
-    A --> P[Merge paused authority and drain note writers]
+    N[Authority notes] --> A[Verify live setup and rehearse export]
+    A --> P[Merge paused authority and drain pending publishers]
     P --> I[Inventory exact head, plan, refs, and proof]
     I --> W[Import or resume from that inventory]
-    W --> C[Compare decisions]
-    C -->|Zero unexplained differences| R[Merge R2 authority]
+    W --> R[Merge R2 authority]
     I -->|Head or notes move| I
     R -->|Rollback| PA[Merge paused authority again]
     PA --> X[Inventory and export to isolated notes]
-    X --> N
 ```
 
-Before inventory, disable host note publishers on hooks, seed hosts and test
-rigs, and drain any running publisher. Retain pending bundles and hosted
-artifacts for replay. The inventory refuses while an older main CI run could
-still publish notes, and it captures final refs after the paused authority
+Retain pending bundles and hosted
+artifacts for replay. The inventory refuses while an older main CI run is still
+running, and it captures final refs after the paused authority
 takes effect. A changed head, note ref, or proof inventory requires a new
 inventory receipt. The previous import journal remains available for
 incremental reconciliation. Recheck the head and refs immediately before
@@ -183,9 +175,9 @@ merging the R2 authority change. The workflow publishes evidence for that PR
 and has read-only GitHub permissions.
 
 After activation, replay retained inputs through protected ingestion and
-verify that an R2-only failure still keeps its cell scheduled. For rollback,
-recover exported notes under a new paused head and restore notes readers and
-publishers after reconciliation. Keep the runtime acceptance, monitoring,
+verify that an R2-only failure still keeps its cell scheduled. A rollback
+is the `paused` authority; exported notes are for inspection, because nothing
+in CI or the hook reads them. Keep the runtime acceptance, monitoring,
 recovery, and activation run IDs with their admitted heads. Each remains
 outstanding until the live result is recorded.
 
@@ -209,8 +201,8 @@ evidence-client import-notes --plan plan.json --repo . --output json
 and its input closures give each imported cell its input keys. The import
 refuses to write once the authority is `r2`; a dry run still answers.
 
-Whether imported evidence is decided as the Python verifier decides it, on
-this repository's real notes, is checked by the differential fixture
+Whether imported evidence is decided as the retired Python verifier decided it,
+on this repository's real notes, is checked by the differential fixture
 ([differential.md](differential.md)).
 
 ```mermaid
@@ -351,10 +343,10 @@ acknowledged target, and finishes the rest; a write whose bytes are
 already stored with the same content counts as done. A run over a
 reconciled journal with no new notes writes nothing.
 
-## Rolling back to notes
+## Exporting to notes
 
-`evidence-client export-notes --repo <target>` is the rollback path. It
-reads the journal, lists every `main/` record, and writes each observation
+`evidence-client export-notes --repo <target>` writes evidence back to Git
+notes, for inspection. It reads the journal, lists every `main/` record, and writes each observation
 the journal does not name (one recorded after cutover), with the
 predecessors it retries, back as a version-3 collection on
 `refs/notes/ci-local/<environment>` of the target repository. Nothing in
@@ -370,12 +362,12 @@ export that adds nothing is `unchanged`. A note is `skipped` (exit 1) when
 the target does not hold the commit, the existing note is not a version-3
 collection (a version-4 note is left alone, so its lint and check records
 survive) or is another environment's, or an observation ID already in
-the note has different content. Without a journal there is nothing to roll
-back (exit 7).
+the note has different content. Without a journal there is nothing to
+export (exit 7).
 
-Under `notes` (and `paused`) the CI planner's shared selections are neither
+Under `paused` the CI planner's shared selections are neither
 looked up nor published: the pre-push hook stores no list of tests and CI's
-scope job calculates every selection. The lookup records
+scope job selects only for `mode: full`. The lookup records
 already in the bucket stay as they are, and a later lookup under `r2` can
 still find one whose planning context matches
 ([plan transport](plan-transport.md)).

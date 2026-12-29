@@ -11,22 +11,18 @@
 //! capture bound before launch ([`super::capture`]); that worktree, not the
 //! developer checkout, must be the outgoing tree before and after the gates.
 //!
-//! The evidence authority decides where a validation receipt goes: the
-//! environment's notes ref (`notes`, with the lints the gates ran), a pending bundle that is not uploaded
-//! (`paused`), or the evidence bucket (`r2`). Under `paused` and `r2` the
+//! The evidence authority decides where a validation receipt goes: a pending
+//! bundle that is not uploaded (`paused`), or the evidence bucket (`r2`). The
 //! bundle is staged by `capture::finish`, in the cell-record generation the
 //! push's activation selects; an activation that refuses writes withholds the
-//! receipt instead. Under `notes` a failed publication is advisory, because CI
-//! then executes the cells itself; under `r2` it blocks the push
+//! receipt instead. Under `r2` a failed publication blocks the push
 //! ([`Validation::unstored`]).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use evidence_client::canonical::{Json, load_strict};
 use evidence_client::contracts::{
-    AdapterOptions, COLLECTION_SIZE_LIMIT, COMMAND_COLLECTION_SIZE_LIMIT, CommandObservation, CommandRecord, HostReportReader,
-    adapt_receipt_with, parse_receipt,
+    AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
 };
 use evidence_client::keys::Scope;
 use evidence_client::pending::PendingBundle;
@@ -42,7 +38,7 @@ use sniff::os::OsType;
 use super::bucket::{self, Authority};
 use super::capture::{self, Capture};
 use super::review::{FirstContext, PushReview};
-use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
+use super::{Diagnostic, Flow, GateRun, WithholdReason};
 
 /// The staging subdirectory the gates write reports into.
 pub(super) const REPORTS_DIRECTORY: &str = "reports";
@@ -72,7 +68,7 @@ pub enum Validation {
     /// that staged only lints or checks could. A lint beside refused tests is
     /// still published.
     RecordFailed { report_dir: PathBuf },
-    /// Recorded and published to the remote.
+    /// Stored in the bucket.
     Published {
         environment: String,
         /// The receipt's cells: 0 for a run of lints or checks alone, `None`
@@ -80,11 +76,8 @@ pub enum Validation {
         cells: Option<usize>,
         report_dir: PathBuf,
     },
-    /// Recorded locally; the remote (publish status 4) or the bucket did not
-    /// take it.
+    /// Recorded locally; the bucket did not take it.
     RecordedLocally { environment: String, report_dir: PathBuf },
-    /// The observation could not be recorded.
-    PublishFailed { report_dir: PathBuf },
     /// Evidence publication is paused: the run is staged as a pending
     /// bundle and not uploaded.
     Paused {
@@ -102,7 +95,7 @@ impl Validation {
     pub(super) fn unstored(&self, again: &str) -> Option<String> {
         let kept = |report_dir: &Path| format!("the reports are kept under {}", report_dir.display());
         match self {
-            Validation::RecordFailed { report_dir } | Validation::PublishFailed { report_dir } => Some(format!(
+            Validation::RecordFailed { report_dir } => Some(format!(
                 "this machine's test results could not be recorded, for the reason above; {}.",
                 kept(report_dir)
             )),
@@ -147,14 +140,13 @@ pub fn ci_environment(os: &OsType, kernel: &str) -> Option<&'static str> {
 /// so the caller keeps the staging directory for the developer to read.
 pub(super) fn publish_validation(
     flow: &mut Flow<'_, '_>,
-    remote_name: &str,
     review: &PushReview,
     gates: &GateRun,
     capture: &Capture,
     staging: &Path,
 ) -> bool {
     let reports = staging.join(REPORTS_DIRECTORY);
-    let staged = Staged::read(&reports, flow.bucket.authority());
+    let staged = Staged::read(&reports);
     if let Some(reason) = withhold_reason(flow, review, gates, capture, staging, &staged) {
         return withhold(flow, reason);
     }
@@ -164,14 +156,11 @@ pub(super) fn publish_validation(
     let Some(environment) = flow.session.environment() else {
         return withhold(flow, WithholdReason::UnsupportedOs);
     };
-    let authority = flow.bucket.authority();
-    if authority != Authority::Notes {
-        if let Err(reason) = destination(review, first) {
-            return withhold(flow, reason);
-        }
-        if !flow.bucket.activation().writes() {
-            return withhold(flow, WithholdReason::ActivationRefused);
-        }
+    if let Err(reason) = destination(review, first) {
+        return withhold(flow, reason);
+    }
+    if !flow.bucket.activation().writes() {
+        return withhold(flow, WithholdReason::ActivationRefused);
     }
     let (session, retries) = match capture {
         Capture::Bound { root, session, retries } => {
@@ -213,9 +202,6 @@ pub(super) fn publish_validation(
     }
 
     let run = Run { session, gates, reports: &reports, retries };
-    // No prior receipt is merged: the note is a collection of observations,
-    // and `observation_notes.py` unions this run into it after fetching the
-    // remote ref itself.
     let receipt = if staged.tests {
         match record_receipt(flow, review, first, &environment, &report_dir, &reports) {
             Ok(bytes) => Tests::Recorded(Receipt::new(bytes)),
@@ -229,140 +215,13 @@ pub(super) fn publish_validation(
     } else {
         Tests::None
     };
-    let publication = Publication { head, environment, report_dir, remote: remote_name };
+    let publication = Publication { head, environment, report_dir };
     let validation = match (&receipt, staged.commands) {
         (Tests::Refused, false) => Validation::RecordFailed { report_dir: publication.report_dir },
-        _ if authority == Authority::Notes => publish_note(flow, review, first, &receipt, publication, &run, staging),
         _ => stage_bundle(flow, first, &receipt, publication, &run, &root),
     };
     flow.report.outcome.validation = Some(validation);
     true
-}
-
-/// The `notes` publication: the receipt, the lints, or both, unioned into
-/// the environment's Git note by `observation_notes.py`.
-fn publish_note(
-    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, tests: &Tests, publication: Publication<'_>,
-    run: &Run<'_>, staging: &Path,
-) -> Validation {
-    let Publication { head, environment, report_dir, remote } = publication;
-    let script = flow.session.root().join("scripts").join("ci").join("observation_notes.py");
-    let checkout = flow.session.root().to_path_buf();
-    let mut publish: Vec<OsString> = vec![
-        script.into(),
-        "publish-receipt".into(),
-        "--plan".into(),
-        first.raw_plan.clone().into(),
-        "--head".into(),
-        review.head.to_string().into(),
-        "--environment".into(),
-        environment.clone().into(),
-        "--remote".into(),
-        remote.into(),
-    ];
-    if let Tests::Recorded(receipt) = tests {
-        let path = staging.join("receipt.json");
-        if let Err(error) = std::fs::write(&path, &receipt.bytes) {
-            flow.say(Diagnostic::Advisory(format!("No validation receipt for {head}: cannot write {}: {error}", path.display())));
-            return Validation::RecordFailed { report_dir };
-        }
-        publish.extend(["--receipt".into(), path.into()]);
-    }
-    let lints = note_lints(flow, first, run, staging);
-    if lints.is_none() && !matches!(tests, Tests::Recorded(_)) {
-        return Validation::RecordFailed { report_dir };
-    }
-    let count = lints.as_ref().map_or(0, |(_, count)| *count);
-    if let Some((path, _)) = lints {
-        publish.extend(["--commands".into(), path.into()]);
-    }
-    let (what, cells) = tests.describe(count, &environment);
-    let published = match flow.helper(&checkout, &publish) {
-        Ok(_) => {
-            flow.info(format!(
-                "Published {what} for {head} (base {}). Reports retained under {}.",
-                short(first.base),
-                report_dir.display()
-            ));
-            Validation::Published { environment, cells, report_dir: report_dir.clone() }
-        }
-        // `observation_notes.py`'s status for "recorded locally, not pushed".
-        Err(HelperError::Failed { code: Some(4), .. }) => {
-            flow.say(Diagnostic::Advisory(format!(
-                "Local evidence recorded but could not be published; CI will retain {environment}."
-            )));
-            Validation::RecordedLocally { environment, report_dir: report_dir.clone() }
-        }
-        Err(error) => {
-            let detail = match error {
-                HelperError::Interrupted(code) => format!("it was interrupted (exit {code})"),
-                HelperError::Failed { detail, .. } => detail,
-            };
-            flow.say(Diagnostic::Advisory(format!(
-                "No validation receipt for {head}: the observation could not be recorded. {detail}"
-            )));
-            Validation::PublishFailed { report_dir: report_dir.clone() }
-        }
-    };
-    match tests {
-        Tests::Refused => Validation::RecordFailed { report_dir },
-        _ => published,
-    }
-}
-
-/// The file `publish-receipt --commands` reads, a command record of each lint
-/// the gates ran, and how many it holds; `None` when they recorded none. The
-/// records are the ones a bundle would hold, a failed lint's included, and the same proof decides
-/// them. One that cannot be built is reported, and costs only the lints.
-fn note_lints(flow: &mut Flow<'_, '_>, first: &FirstContext, run: &Run<'_>, staging: &Path) -> Option<(PathBuf, usize)> {
-    let recorded = lint_records(flow, first, run, &staging.join("lints")).and_then(|records| {
-        if records.is_empty() {
-            return Ok(None);
-        }
-        let list = Json::Array(records.iter().map(CommandRecord::to_json).collect());
-        let path = staging.join("lints.json");
-        std::fs::write(&path, evidence_client::canonical::canonical(&list))
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-        Ok(Some((path, records.len())))
-    });
-    recorded.unwrap_or_else(|detail| {
-        flow.say(Diagnostic::Advisory(format!("No lint is recorded, so CI runs them: {detail}")));
-        None
-    })
-}
-
-fn lint_records(flow: &mut Flow<'_, '_>, first: &FirstContext, run: &Run<'_>, scratch: &Path) -> Result<Vec<CommandRecord>, String> {
-    let run_root = scratch.join("members");
-    std::fs::create_dir_all(&run_root).map_err(|error| format!("cannot create {}: {error}", run_root.display()))?;
-    let (mut commands, mut companions) = local_activities(flow, run, &run_root, ProofWrites::AttemptProof);
-    commands.retain(|(gate, _)| gate == "lint");
-    companions.retain(|companion| companion.gate == "lint");
-    if commands.is_empty() {
-        return Ok(Vec::new());
-    }
-    let commands: Vec<CommandCapture> = commands.into_iter().map(|(_, command)| command).collect();
-    let request = command_request(first, run, run_root.clone(), commands.clone(), companions, ProofWrites::AttemptProof)?;
-    // The bundle `finish` stages is discarded with the push's staging
-    // directory: under `notes` nothing submits it.
-    let mut finished = flow.bucket.finish(&mut *flow.session, &request, scratch).map_err(|error| error.to_string())?;
-    commands
-        .iter()
-        .map(|command| {
-            let value = load_strict(&command.observation, COMMAND_COLLECTION_SIZE_LIMIT).map_err(|problem| problem.to_string())?;
-            let observation = CommandObservation::read(&value, "").map_err(|problems| problems_text("a command observation", &problems))?;
-            let proof = finished.proofs.remove(observation.id()).ok_or_else(|| format!("{} got no proof", observation.id()))?;
-            let body = observation.body();
-            let cited = std::iter::once(&body.status.reference)
-                .chain(body.completion.as_ref().map(|completion| &completion.reference))
-                .chain(proof.coverage.references.iter().map(|reference| &reference.name));
-            let members = cited
-                .map(|name| {
-                    std::fs::read_to_string(run_root.join(name)).map(|text| (name.clone(), text)).map_err(|error| format!("{name}: {error}"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(CommandRecord { observation, proof, members })
-        })
-        .collect()
 }
 
 /// The capture's finish of `commands` alone, recorded under the reviewed
@@ -499,15 +358,13 @@ impl Tests {
 }
 
 /// Where a run's evidence goes and what its messages name.
-struct Publication<'a> {
+struct Publication {
     head: String,
     environment: String,
     report_dir: PathBuf,
-    remote: &'a str,
 }
 
-/// The `paused` and `r2` publication: the receipt becomes the version-3
-/// collection `observation_notes.py` would have written, `capture::finish`
+/// The receipt becomes a version-3 collection, `capture::finish`
 /// stages it with the run's lints and checks as a pending bundle in the
 /// evidence directory, and, under `r2` only, the bundle is stored in the
 /// bucket.
@@ -517,7 +374,7 @@ struct Publication<'a> {
 /// an empty collection and no test cell, and the result returned is still
 /// that of the tests.
 fn stage_bundle(
-    flow: &mut Flow<'_, '_>, first: &FirstContext, tests: &Tests, publication: Publication<'_>, run: &Run<'_>, root: &Path,
+    flow: &mut Flow<'_, '_>, first: &FirstContext, tests: &Tests, publication: Publication, run: &Run<'_>, root: &Path,
 ) -> Validation {
     let Publication { head, report_dir, .. } = &publication;
     let failed = || Validation::RecordFailed { report_dir: report_dir.clone() };
@@ -533,7 +390,6 @@ fn stage_bundle(
     let writes = flow.bucket.activation().proof_writes();
     let (commands, companions) = local_activities(flow, run, &run_root, writes);
     let count = commands.len();
-    let commands = commands.into_iter().map(|(_, command)| command).collect();
     let request = match link_commands(commands, run.retries).and_then(|(commands, retried)| {
         command_request(first, run, run_root, commands, companions, writes).map(|request| FinishRequest { retried, ..request })
     }) {
@@ -633,7 +489,7 @@ fn finish_bundle(flow: &mut Flow<'_, '_>, request: &FinishRequest, root: &Path) 
 /// reports cannot be projected to what may be shared, if they cannot; `what` is [`Tests::describe`]'s.
 fn deliver(
     flow: &mut Flow<'_, '_>, bundle: &PendingBundle, public: Result<(), String>, what: (String, Option<usize>),
-    publication: &Publication<'_>,
+    publication: &Publication,
 ) -> Validation {
     let Publication { head, environment, report_dir, .. } = publication;
     let (what, cells) = what;
@@ -685,10 +541,8 @@ fn place_listings(run_root: &Path, listings: &public_staging::PublicListings) ->
     Ok(())
 }
 
-/// The version-3 collection of `receipt`, adapted exactly as
-/// `observation_notes.py publish-receipt` adapts a hook receipt: from its
-/// public projection in `run_root` when there is one, else from the retained
-/// reports.
+/// The version-3 collection of `receipt`, from its public projection in
+/// `run_root` when there is one, else from the retained reports.
 fn test_collection(
     first: &FirstContext, receipt: &[u8], home: PathBuf, projected: Option<&(Json, public_staging::PublicListings)>,
     run_root: &Path,
@@ -710,13 +564,13 @@ fn test_collection(
 /// The lint and check commands and the companion suites the gates recorded
 /// for the session's cells (`just ci-local`'s [`COMMANDS_DIRECTORY`] and
 /// [`COMPANIONS_DIRECTORY`]), with every public member they cite written
-/// into `run_root`. Each command comes with its gate, and its observation
+/// into `run_root`. Each command's observation
 /// names the capture session as its run. One that cannot be recorded is
 /// reported and left out, so its cell stays unproved instead of the whole run
 /// going unrecorded.
 fn local_activities(
     flow: &mut Flow<'_, '_>, run: &Run<'_>, run_root: &Path, writes: ProofWrites,
-) -> (Vec<(String, CommandCapture)>, Vec<CompanionOutcome>) {
+) -> (Vec<CommandCapture>, Vec<CompanionOutcome>) {
     let place = |name: &str, bytes: &[u8]| -> Result<(), String> {
         let path = run_root.join(name);
         path.parent()
@@ -730,7 +584,10 @@ fn local_activities(
     for cell in &run.session.document().cells {
         let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
         let name = format!("{}-{}", cell.package, cell.gate);
-        let results = run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json"));
+        let results = [
+            run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json")),
+            run.reports.join(evidence_client::qualification::maintenance::results_path(&cell.package, &cell.gate)),
+        ];
         match evidence_client::recording::capture::staged_companions(run.session, cell, &results, run_root) {
             Ok(outcomes) => companions.extend(outcomes),
             Err(error) => problems.push(format!("the companion suites of {label}: {error}")),
@@ -754,7 +611,7 @@ fn local_activities(
                 Ok(local.capture)
             });
         match recorded {
-            Ok(command) => commands.push((cell.gate.clone(), command)),
+            Ok(command) => commands.push(command),
             Err(problem) => problems.push(format!("the {} of {label}: {problem}", cell.gate)),
         }
     }
@@ -767,7 +624,7 @@ fn local_activities(
     (commands, companions)
 }
 
-/// `observation_notes.hook_features`: each package's plan `test_args`, the
+/// Each package's plan `test_args`, the
 /// feature arguments its hook-run cells ran with.
 fn hook_features(plan: &[u8]) -> Vec<(String, String)> {
     let Ok(plan) = serde_json::from_slice::<serde_json::Value>(plan) else {
@@ -844,19 +701,19 @@ fn withhold_reason(
 struct Staged {
     /// A result a receipt records, or a manifest the recorder must refuse.
     tests: bool,
-    /// A lint or check result of a gate the authority carries.
+    /// A lint or check result.
     commands: bool,
 }
 
 impl Staged {
-    fn read(reports: &Path, authority: Authority) -> Self {
+    fn read(reports: &Path) -> Self {
         let records = staged_records(reports);
         let tests = !matches!(records, Ok(records) if records.is_empty()) || staged_maintenance_result(reports);
-        // The directories are `<package>-<gate>`; a Git note carries lints alone.
+        // The directories are `<package>-<gate>`.
         let commands = std::fs::read_dir(reports.join(COMMANDS_DIRECTORY)).into_iter().flatten().flatten().any(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let carried = name.ends_with("-lint") || (authority != Authority::Notes && name.ends_with("-check"));
+            let carried = name.ends_with("-lint") || name.ends_with("-check");
             carried && nonempty(&entry.path().join("status.json"))
         });
         Self { tests, commands }

@@ -28,7 +28,7 @@ qualification, the activation decision, plan transport (publishing and
 looking up the CI planner's shared selections), and the Windows and WSL2
 failure reports are implemented. Read the
 current authority before planning or publishing. The protected cutover
-guide covers the transition from Git notes to R2.
+guide covers importing old Git notes and pausing.
 
 ## Install
 
@@ -42,9 +42,9 @@ just install          # from this directory
 $ evidence-client compatibility
 {"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":2,...},"kind":"compatibility","schema_version":1}
 $ evidence-client operator cutover --output json
-{"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
-$ evidence-client activation --authority notes
-{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
+{"authority":"r2","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Stored evidence is active","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
+$ evidence-client activation --authority paused
+{"authority":"paused","credit":true,"detail":"the evidence authority is paused, so the previous generations stay in use","envelope_version":1,"plan_generation":12,"proof_writes":"legacy","reason":"authority-paused","state":"legacy","writes":true}
 ```
 
 On GitHub Actions, a push to `main` or a main re-check recovers hosted
@@ -70,8 +70,8 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
 - [Overview](docs/overview.md): modules, operations, and their status
 - [Command line](docs/cli.md): every command, its flags, output, and exit
   codes
-- [The evidence authority and protected cutover](docs/cutover.md): how callers choose between Git
-  notes and R2
+- [The evidence authority and protected cutover](docs/cutover.md): the committed switch, and how old
+  Git notes are imported
 - [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), and
   [Local inspection](docs/inspection.md)
 - [Input routes and recipes](docs/input-routes.md): which targets compile a

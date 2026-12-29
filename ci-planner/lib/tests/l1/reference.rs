@@ -473,8 +473,15 @@ const RELEASE_ALLOWLIST_AMENDMENT: &str = "\n[[package]]\nname = \"ci-planner-cl
 /// these names from the frozen manifest and metadata, and from the frozen plan
 /// and stdout, where they appear only as `repo-deps`'s companion records; every
 /// other byte of a case is still compared.
-const RETIRED_COMPANION_SUITES: [&str; 4] =
-    ["test_affected_scope.py", "test_build_key.py", "test_reuse_validation.py", "test_seed.py"];
+const RETIRED_COMPANION_SUITES: [&str; 7] = [
+    "test_affected_scope.py",
+    "test_build_key.py",
+    "test_evidence_reuse.py",
+    "test_hosted_observations.py",
+    "test_local_evidence.py",
+    "test_reuse_validation.py",
+    "test_seed.py",
+];
 
 /// `repo-deps` companions registered after the earliest case was frozen.
 /// Planning refuses a snapshot whose present owner leaves a registered

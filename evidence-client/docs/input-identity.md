@@ -31,10 +31,7 @@ flowchart LR
     digest --> identity[Identity, or Unproved]
 ```
 
-The Rust code is the only implementation. Python callers that work with Git
-notes ask it through `ci-planner notes-helper`
-([protocol](../../ci-planner/docs/overview.md#ask-for-a-gate-input-identity)),
-so a note and a bucket record of the same run always carry the same identity.
+The Rust code is the only implementation.
 
 ## What the identity covers
 
@@ -149,9 +146,7 @@ the native libraries a cell needs still use the full `input_paths`.
 | `orchestration_paths`, `orchestration_prefixes` | files that decide what CI runs but not what a gate produces |
 | `lockfile_path` | `Cargo.lock` |
 
-The Rust client embeds the file at compile time.
-`scripts/ci/local_evidence.py` loads it only for the global-path tables, and
-refuses any other version. Edit the JSON, never a copy in code. The cell gates
+The Rust client embeds the file at compile time. Edit the JSON, never a copy in code. The cell gates
 `L1`, `L2`, and `browser` all read the planner's `test` tables.
 
 A gate's global inputs are the all-gate paths, its own gate's paths, the

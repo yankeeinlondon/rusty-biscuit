@@ -27,7 +27,7 @@ HEX = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NUMBER = re.compile(r"[1-9][0-9]*")
 REF = re.compile(r"refs/notes/ci-(?:local|remote)/[a-z0-9-]+")
-OPERATIONS = ("acceptance", "export-rehearsal", "inventory", "import", "compare", "export")
+OPERATIONS = ("acceptance", "export-rehearsal", "inventory", "import", "export")
 CAPABILITIES = {
     "storage_management", "account_tokens_read", "account_tokens_write", "analytics",
     "repository_reader", "operator_writer_read", "metrics_reader", "default_branch_only",
@@ -273,28 +273,6 @@ def inventory_binding(record: dict, head: str, plan: bytes, refs: dict[str, str]
     exact(strict(plan, "plan.json"), "head", head, "plan.json")
 
 
-def settle_comparison(python_pass: list, python_blocked: list, rust: dict) -> dict:
-    def cells(rows, accepted):
-        result = set()
-        for row in rows:
-            key = tuple(row[name] for name in ("package", "environment", "gate"))
-            if accepted:
-                evidence = row["evidence"]
-                observation = "legacy" if evidence.get("schema_version") == 1 else evidence.get("observation")
-                key += (row["origin"], evidence.get("commit"), observation)
-            result.add(key)
-        return result
-
-    differences = {}
-    for label, earlier, later in (("accepted", python_pass, rust["accepted"]),
-                                  ("blocked", python_blocked, rust["blocked"])):
-        old, new = cells(earlier, label == "accepted"), cells(later, label == "accepted")
-        differences[label] = {"notes_only": sorted(old - new, key=str), "r2_only": sorted(new - old, key=str)}
-    return {"differences": differences, "unexplained": sum(
-        len(items) for sides in differences.values() for items in sides.values()
-    )}
-
-
 def export_isolated(output: Path, refs: dict[str, str]) -> None:
     target = output.parent / "export-repository"
     git("clone", "--no-checkout", "--no-hardlinks", ".", str(target))
@@ -311,7 +289,7 @@ def export_isolated(output: Path, refs: dict[str, str]) -> None:
 
 def operate(args: argparse.Namespace) -> None:
     op, head, out = args.operation, args.expected_main, args.output.resolve()
-    expected = "notes" if op in {"acceptance", "export-rehearsal"} else "paused"
+    expected = "paused"
     admit(head, expected)
     require(matches(NUMBER, os.environ.get("GITHUB_RUN_ID")), "GITHUB_RUN_ID", "expected run ID")
     require(matches(NUMBER, os.environ.get("GITHUB_RUN_ATTEMPT")), "GITHUB_RUN_ATTEMPT", "expected attempt")
@@ -379,35 +357,6 @@ def operate(args: argparse.Namespace) -> None:
             if op == "import":
                 exact(migration, "state", "reconciled", "migration.json")
             receipt["migration_sha256"] = digest(body)
-        elif op == "compare":
-            imported_dir = out.parent / "import-source"
-            imported = receipt_from(args.import_run_id, "import", head, imported_dir)
-            for field in ("inventory_run_id", "inventory_sha256", "plan_sha256", "note_refs"):
-                exact(imported, field, receipt[field], "import receipt")
-            migrated = (imported_dir / "migration.json").read_bytes()
-            exact(imported, "migration_sha256", digest(migrated), "import receipt")
-            exact(strict(migrated, "migration.json"), "state", "reconciled", "migration.json")
-            # Import only after a matching inventory. Compare over those exact
-            # Git refs and the stored proof, excluding inbox and promotion.
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import hosted_observations
-            import local_evidence
-
-            probe = hosted_observations.gh_probe(REPO)
-            accepted, rejected = local_evidence.verify_cells(str(plan_path), ZERO, head, report_probe=probe)
-            # The migration imports no command record, so R2 holds no lint.
-            accepted = [cell for cell in accepted if cell["gate"] != "lint"]
-            blocked = [dict(zip(("package", "environment", "gate"), cell))
-                       for cell in local_evidence.blocking_evidence(read(plan_path), head, report_probe=probe)]
-            rust = strict(command("evidence-client", "verify", "--migration-comparison", "--plan",
-                                  str(plan_path), "--base", ZERO, "--head", head, "--output", "json"), "R2 comparison")
-            for field, value in {"head": head, "plan_sha256": receipt["plan_sha256"], "scope": "main"}.items():
-                exact(rust, field, value, "R2 comparison")
-            result = settle_comparison(accepted, blocked, rust)
-            write(out / "comparison.json", {**result, "notes": {"accepted": accepted, "blocked": blocked,
-                  "rejections": rejected}, "r2": rust})
-            require(result["unexplained"] == 0, "comparison.json", "unexplained decisions differ")
-            receipt.update(import_run_id=args.import_run_id, unexplained=0)
         else:
             export_isolated(out, refs)
         require(remote_refs() == refs, "remote notes refs", "moved during operation; inventory must be refreshed")
@@ -420,7 +369,6 @@ def main(argv: list[str] | None = None, execute: Callable = operate) -> int:
     parser.add_argument("--operation", required=True, choices=OPERATIONS)
     parser.add_argument("--expected-main", required=True)
     parser.add_argument("--inventory-run-id", default="")
-    parser.add_argument("--import-run-id", default="")
     parser.add_argument("--setup-receipt-ref", default="")
     parser.add_argument("--setup-receipt-sha256", default="")
     parser.add_argument("--output", required=True, type=Path)
@@ -428,8 +376,7 @@ def main(argv: list[str] | None = None, execute: Callable = operate) -> int:
     try:
         require(matches(HEX, args.expected_main), "expected-main", "expected a full lowercase commit SHA")
         for option, used, pattern in (
-            ("inventory-run-id", args.operation in {"import", "compare", "export"}, NUMBER),
-            ("import-run-id", args.operation == "compare", NUMBER),
+            ("inventory-run-id", args.operation in {"import", "export"}, NUMBER),
             ("setup-receipt-ref", args.operation == "acceptance", HEX),
             ("setup-receipt-sha256", args.operation == "acceptance", DIGEST),
         ):

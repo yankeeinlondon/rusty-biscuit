@@ -59,7 +59,6 @@ that install it fail at the install step
 | Start the entries of a stored list, or what `main` still owes, without selecting | `ci_planner::start::start_list`, `ci_planner::start::start_open_work` | `ci-planner start --list FILE --event EVENT [--all-environments] --plan-out FILE`, `ci-planner start --open-work FILE --plan-out FILE` |
 | Re-project an existing plan onto workflow rows | `ci_planner::project_workflow` | `ci-planner project --plan FILE` |
 | Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
-| Ask what a cell reads at a commit, one JSON line at a time | `ci_planner::notes::serve` | `ci-planner notes-helper` |
 | Print what an install check pins (the `ci_planner_compatibility` report) | — | `ci-planner compatibility --json` |
 
 `select` and `apply` take the same flags the retired Python planner
@@ -123,7 +122,7 @@ A changed file selects the package whose directory holds it. It must also
 select any other package that compiles it: if `beta`'s library embeds
 `docs/guide.md`, an edit of that document changes `beta`. `select` answers
 this for every plan that compares two commits, whatever the event.
-[A file that a package compiles](docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+[A file that a package compiles](../../docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
 shows what a developer sees.
 
 1. **Read both sides.** `Tools::source_tree` gives the files of the base commit
@@ -220,76 +219,6 @@ tools.
 the planner reads the decision document and binds it itself before calling
 `verify_selection` and `apply_evidence`.
 
-## Ask for a gate-input identity
-
-A passing test result can be reused on a later commit when the **gate-input
-identity** of its cell, a digest of everything the cell reads, is the same on
-both ([input identity](../../evidence-client/docs/input-identity.md)). The
-Python scripts that keep evidence in Git notes do not compute it themselves.
-They start `ci-planner notes-helper` once and ask it.
-
-The command reads one JSON request per line on stdin and writes one JSON
-answer per line on stdout, until stdin ends:
-
-```sh
-ci-planner notes-helper --repo . <<'EOF'
-{"commit":"5033ec8e5…","package":"sniff","gate":"L1","paths":["biscuit-file/lib","sniff/lib"],"additions":[],"exclusions":["biscuit-file/lib/tests/l1/main.rs"],"plan_digest":"9f2c…"}
-{"commit":"5033ec8e5…","package":null,"gate":null,"paths":["scripts/sweep.sh"],"additions":null,"exclusions":null,"plan_digest":null}
-EOF
-{"identity":"c0a1…"}
-{"identity":"77de…"}
-```
-
-Every member is required in every identity request:
-
-| Member | Meaning |
-| --- | --- |
-| `commit` | the commit to read, as a full 40-digit ID |
-| `package`, `gate` | the cell to answer for; both `null` asks for the identity of exactly `paths`, which is how a maintenance suite's inputs are identified |
-| `paths` | the package's `input_paths` from the plan, or the exact paths |
-| `additions`, `exclusions` | the plan's `input_additions` and `input_exclusions` when `commit` is the plan's head; `null` for any other commit, or when the plan states none |
-| `plan_digest` | the SHA-256 of that plan, repeated in an `unproved` answer; `null` exactly when the two lists are |
-
-| Situation | Answer |
-| --- | --- |
-| the identity can be computed | `{"identity":"<64 hex>"}` |
-| a commit, tree, or file is not in this repository, or the plan's lists are not what its head has | `{"unproved":true,"reason":"…"}`: the older result is not reused |
-| a line that is not one valid request (unknown member, wrong type, two values, over 8 MiB) | no answer; the process prints the line number and member on stderr and exits with status 2 |
-
-### Ask whether recorded lints satisfy the plan
-
-A Git note can also hold **command records**: what a developer's machine
-recorded when it ran `just _lint`. The same helper decides which lint cells
-they satisfy, so no rule about a lint is written in Python. A note's lint
-satisfies only the cell of its own environment. One request covers
-every lint cell of a plan:
-
-```json
-{"command":"lint","plan":"/tmp/resolved-plan.json","head":"5033ec8e5…","notes":[{"environment":"macos-latest","commit":"5033ec8e5…","blob":"9ab1…"}]}
-```
-
-`notes` names each note by the environment it was published for, the commit it
-is attached to, and the Git blob that holds it. The answer has one entry per
-lint cell the notes say something about:
-
-```json
-{"cells":[{"package":"alpha","environment":"macos-latest","gate":"lint","state":"accepted","evidence":{"outcome":"pass"},"blocking":null,"reasons":[]}],"rejections":[]}
-```
-
-| Member | Meaning |
-| --- | --- |
-| `evidence` | what the planner's `apply --accepted-cells` reads, or `null`. An `outcome` of `command-pass` proves Clippy alone, and `remaining_companions` names the checks the cell still has to run |
-| `blocking` | the newest failed lint, or results that disagree and have no order: the cell runs whatever else passed |
-| `reasons`, `rejections` | why a record, or a whole note, was not used |
-
-An unreadable plan or note is an answer with a rejection, not an error, and
-credits nothing.
-
-A caller must treat a crash, a missing answer, or a nonzero exit like
-`unproved`. `scripts/ci/local_evidence.py` does this. It uses the binary
-`BISCUIT_CI_PLANNER` names, and otherwise builds the checkout's planner through
-`scripts/ci/ci-planner.sh`.
-
 ## Byte parity with the Python planner
 
 The planner is a port of the retired Python planner, so its main test is
@@ -353,7 +282,6 @@ drop a file that no longer matters.
 | `context` | planning contexts, the implementation and policy digests, approval state, selection claims |
 | `admission` | lookup admission, named misses, `resolve_selection` |
 | `adapter` | the `context`, `resolve`, and bound `apply` steps: context files, lookup snapshot files, decision documents |
-| `notes` | the `notes-helper` conversation: request reading and answers, and which lint cells the command records of a note satisfy |
 | `apply` | the evidence overlay shared by both apply paths |
 | `projection` | rows, preflight, owner matrix, slices, the legacy scope document |
 

@@ -162,8 +162,8 @@ is skipped.
 
 ## The receipt adapter
 
-A version-2 receipt becomes the version-3 collection that
-`observation_notes.receipt_observations` would build. Report bytes come from a
+A version-2 receipt becomes the version-3 collection its
+cells describe. Report bytes come from a
 `ReportReader`, so the adapter itself never opens a path. `HostReportReader`
 reads them from the host's report directory, with `~` expanded against the
 home directory it is given:

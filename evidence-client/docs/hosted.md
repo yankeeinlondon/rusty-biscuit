@@ -51,8 +51,8 @@ evidence-client hosted emit --plan plan.json --cell alpha/ubuntu-latest/L1 \
   --workflow "$GITHUB_WORKFLOW_REF" --out observation.json
 ```
 
-The envelope is byte for byte what `scripts/ci/hosted_observations.py emit`
-wrote (the frozen copies under `tests/fixtures/hosted/emit/` prove it). It
+A version 1 envelope is byte for byte what the retired Python emitter wrote (the
+frozen copies under `tests/fixtures/hosted/emit/` prove it). The command
 needs no credential and reads no evidence authority. A refusal is exit 1,
 removes any file already at `--out`, and never changes the cell's own
 verdict: the gate step already passed or failed on its own.
@@ -224,18 +224,15 @@ advertises the attempt-proof generations.
 
 | Value | What each producer records |
 | --- | --- |
-| `legacy` (default) | exactly what it recorded before: the Python emitter's version 1 envelope, and no capture |
-| `attempt-proof` | the pinned client captures every check, lint, and test cell; a test cell uploads a version 2 envelope, a check or lint cell an `attempt-proof-` artifact |
+| `legacy` (default) | nothing: no envelope, no attempt proof, and no capture |
+| `attempt-proof` | the client captures every check, lint, and test cell; a test cell uploads a version 2 envelope, a check or lint cell an `attempt-proof-` artifact |
 
 In proof mode a native cell's capture binds the runner's checkout; a WSL2
 cell installs the pinned **Linux** client inside the guest (no Cargo there)
 and captures the guest's own clone, so its proof describes the machine that
-ran the tests. If the client cannot be set up, the producer falls back to
-the version 1 envelope. Every capture step is advisory: none can change a
-cell's verdict, and none holds a credential. The Git-note publisher
-(`hosted_observations.py publish`, which no GitHub job runs; you can run it by
-hand) reads only version 1, so proof mode is
-for runs whose evidence authority is `r2`.
+ran the tests. If the client cannot be set up, the cell records nothing,
+stays open, and runs again. Every capture step is advisory: none can change a
+cell's verdict, and none holds a credential.
 
 A second input, the required boolean `evidence-writes`, is the scope job's
 `evidence_writes` output. When it is `false` (the decision is `refused`, or
@@ -279,7 +276,9 @@ Nothing of the run is written (exit 1) unless GitHub reports all of this:
 - its head repository is this repository: **a fork's run is never imported**;
 - for a pull-request run: it names exactly one pull request of this
   repository, whose head is the run's head SHA and branch, and `/pulls/<n>`
-  agrees;
+  agrees. GitHub lists only open pull requests on a run, so a run that names
+  none, because its pull request already merged, is matched by its head commit
+  (`/commits/<sha>/pulls`) under the same conditions;
 - for a `main` run: `/git/ref/heads/main` names `main`'s current tip, and
   the local `--repo` objects show the run's head is that tip or one of its
   ancestors. A head that is not, or that the objects cannot place because

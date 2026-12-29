@@ -29,7 +29,7 @@ use evidence_client::recording::capture::{
     SessionDocument, SmokeCode,
 };
 use evidence_client::recording::observe;
-use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext, ReceiptHost, RigRun};
+use evidence_client::recording::staged::{self, VERSION_1_RIG_ENVIRONMENTS, ReceiptContext, ReceiptHost, RigRun};
 use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 
@@ -442,9 +442,6 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
         Ok(reading) => reading,
         Err(error) => return failed(&error),
     };
-    if reading.authority == Authority::Notes {
-        return failed(&not_authoritative(&reading, "publish-receipt"));
-    }
     let context = RepositoryContext::rusty_biscuit();
     let bundle = match pending_store(&context).and_then(|pending| pending.bundle(&bundle_id)) {
         Ok(Some(bundle)) => bundle,
@@ -458,7 +455,7 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
             head.0, args.environment
         )));
     }
-    let outcome = if reading.authority == Authority::Paused {
+    let outcome = if reading.authority != Authority::R2 {
         Err(not_authoritative(&reading, "publish-receipt").to_string())
     } else {
         store_once(&bundle).await
@@ -622,7 +619,7 @@ async fn publish_rig(args: &PublishReceiptArgs) -> ExitCode {
 
 enum Rig {
     Declined(Declined),
-    /// The authority is `notes`, or its reading failed: nothing recorded.
+    /// The authority could not be read: nothing recorded.
     Refused(EvidenceError),
 }
 
@@ -734,7 +731,7 @@ const RIG_COMPANIONS_DIRECTORY: &str = "companions";
 /// unproved rather than the leg going unrecorded.
 fn rig_companions(before: &Session, cell: &CellKey, reports: &Path, run_root: &Path) -> Vec<capture::CompanionOutcome> {
     let results = reports.join(RIG_COMPANIONS_DIRECTORY).join(format!("{}-{}.json", cell.package, cell.gate));
-    capture::staged_companions(before, cell, &results, run_root).unwrap_or_else(|error| {
+    capture::staged_companions(before, cell, &[results], run_root).unwrap_or_else(|error| {
         let _ = writeln!(
             std::io::stderr(),
             "cross-check: the companion suites of {}/{}/{} are not recorded: {error}",
@@ -869,7 +866,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     };
     // A version-1 record carries no proof of where it ran, and its readers
     // have only ever credited rig records of these two environments.
-    if writes == ProofWrites::Legacy && !CROSS_CHECK_HOSTS.iter().any(|(name, _, _)| *name == environment) {
+    if writes == ProofWrites::Legacy && !VERSION_1_RIG_ENVIRONMENTS.contains(&environment) {
         return Err(Declined(format!(
             "{environment} is not a rig environment for a version-1 record; a WSL2 result is never filed as native Windows, nor the reverse"
         ))
@@ -898,9 +895,6 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     };
 
     let reading = authority().await.map_err(Rig::Refused)?;
-    if reading.authority == Authority::Notes {
-        return Err(Rig::Refused(not_authoritative(&reading, "publish-receipt")));
-    }
 
     let chain = match &args.retry_of {
         Some(predecessor) => {
@@ -967,7 +961,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
             return Err(declined.into());
         }
     };
-    if reading.authority == Authority::Paused {
+    if reading.authority != Authority::R2 {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
     Ok(match store_once(&finished.bundle).await {

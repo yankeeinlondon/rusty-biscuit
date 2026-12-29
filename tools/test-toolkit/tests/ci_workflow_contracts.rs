@@ -4100,14 +4100,11 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
             vec!["Download this cell's build status".to_owned()],
             capture,
             measurement.clone(),
-            vec![
-                "Record this cell's observation".to_owned(),
-                "Record this cell's observation with its attempt proof".to_owned(),
-            ],
+            vec!["Record this cell's observation with its attempt proof".to_owned()],
         ]
         .concat(),
         "_package-ci.yml: `test` may hide the build-status download, the capture, the measurement \
-         steps, and the two observation recorders only"
+         steps, and the observation recorder only"
     );
     // `ci.yml`'s build owner hides nothing: a failed produce, a failed upload,
     // and a lost runner must all reach the fold and the dependent cells.
@@ -4130,12 +4127,11 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
             "Begin this cell's attempt capture in the guest",
             "Collect guest diagnostics",
             "Collect host diagnostics",
-            "Record this cell's observation",
             "Record this cell's observation in the guest",
         ],
         "_wsl-ci.yml: `wsl` may ignore only the build-status download, the first \
-         provisioning attempt, diagnostics, the proof-mode capture, and the two \
-         observation recorders — never tests, staging, or upload"
+         provisioning attempt, diagnostics, the proof-mode capture, and the \
+         observation recorder — never tests, staging, or upload"
     );
     // The audit tool's own exit 2 is normalized so its enforcement step can
     // explain a coverage block; `package-ci` is a `uses:` job with no steps.
@@ -5886,10 +5882,7 @@ fn ci_recheck_and_full_dispatch_have_distinct_admission() {
     }
 
     let scope = executable_lines(&named_job("ci.yml", "scope"));
-    let full = scope.find(r#"if [[ "$MODE" == "full" ]]; then"#).expect("the full branch");
-    let all = scope.find("scope_args=(--all)").expect("a full dispatch selects everything");
-    let diff = scope.find("git diff --name-status").expect("a pull request on notes selects from its diff");
-    assert!(full < all && all < diff, "only a full dispatch selects `--all`");
+    assert_eq!(scope.matches(r#""${event_args[@]}" --all)"#).count(), 1, "a full dispatch selects everything");
     assert!(!scope.contains("DISPATCH_MODE"), "scope routes on the admitted mode alone");
     let promote = executable_lines(&named_job("ci.yml", "promote"));
     assert!(promote.find("evidence-client inbox ingest").unwrap() < promote.find("evidence-client open-work advance").unwrap());
@@ -8611,24 +8604,13 @@ fn the_rollup_binary_is_still_built_without_the_monorepo_crates() {
 fn the_scope_job_consumes_verified_cells_not_one_environment() {
     let ci = workflow("ci.yml");
     assert!(
-        ci.contains("verify --cells") && ci.contains("--accepted-cells"),
-        "the scope job must verify per cell and pass the accepted set to the planner"
+        read("scripts/ci/start-list.sh").contains("--verification evidence-decision.json"),
+        "the stored list's cells are decided one by one, with the reason for each refusal"
     );
     assert!(
         !ci.contains("--accepted-environment") && !ci.contains("--exclude-environment"),
         "no whole-environment exclusion may remain: it cannot express two hosts, \
          and the retired form omitted the cell along with its execution"
-    );
-}
-
-/// AC7: a refused receipt is reported, never silently dropped.
-#[test]
-fn refused_evidence_is_carried_into_the_plan() {
-    let ci = workflow("ci.yml");
-    assert!(
-        ci.contains("--rejections") && ci.contains("--evidence-rejections"),
-        "the coded rejection reasons must reach the plan, or a reviewer cannot \
-         tell a missing receipt from a rejected one"
     );
 }
 
@@ -8646,8 +8628,8 @@ fn the_resolved_plan_is_uploaded_for_review() {
         .clone();
     assert!(
         upload.contains("name: ${{ steps.names.outputs.plan_artifact }}")
-            && upload.contains("path: |\n            resolved-plan.json\n            gate-input-identities.json\n"),
-        "the resolved plan must be uploaded for the rollup and for reviewers, with its identities beside it"
+            && upload.contains("path: resolved-plan.json\n"),
+        "the resolved plan must be uploaded for the rollup and for reviewers"
     );
     // A scoped request binds the plan and policy names to the attempt that
     // planned it; every other event keeps the historical names.
@@ -8766,7 +8748,7 @@ fn the_ci_documentation_states_the_implemented_behavior() {
         (
             ".claude/skills/os/SKILL.md",
             "only one excluded environment",
-            "evidence is verified and omitted per cell across every environment's notes ref",
+            "evidence is verified and omitted per cell from every environment",
         ),
         (
             ".claude/skills/os/SKILL.md",
@@ -9670,6 +9652,24 @@ fn the_wsl2_guest_consumes_the_same_build_as_native_linux() {
         guest.contains("BISCUIT_CI_ENVIRONMENT: wsl2-ubuntu"),
         "the guest's results must never merge into the native Windows cell"
     );
+}
+
+/// Nextest creates `target/nextest` even when it only lists an archive, so the
+/// first guest step to run it decides who may write the reports.
+#[test]
+fn every_guest_step_that_runs_nextest_is_unprivileged() {
+    let guest = steps(&job_block("_wsl-ci.yml", "  wsl:"));
+    for name in [
+        "Verify the build in the guest",
+        "List this cell's expected tests",
+        "Run Level 1 tests from the archive",
+    ] {
+        let script = run_script(required_step(&guest, "_wsl-ci.yml wsl", name));
+        assert!(
+            script.contains("exec runuser -u biscuit --"),
+            "`{name}` must run as the user that stages the reports"
+        );
+    }
 }
 
 /// The consumers report what they ran, so a reader can confirm the claim.
@@ -11306,45 +11306,32 @@ fn named_job(file: &str, id: &str) -> String {
     job_block(file, &format!("  {id}:"))
 }
 
-/// Only the stored lists say what a merge owes, so a scoped request under any
-/// authority but `r2` stops before a planner runs, and no route plans the push.
-#[test]
-fn a_scoped_request_without_the_bucket_starts_nothing() {
-    let (_, selected, rest) = scope_routes();
-    let refusal = rest
-        .find(r#"if [[ "$AUTHORITY" == "notes" && ( "$MODE" == "push" || "$MODE" == "recheck" ) ]]; then"#)
-        .expect("the refusal");
-    let planner = rest.find(r#"planner="${BISCUIT_CI_PLANNER:-}""#).expect("the planner");
-    assert!(refusal < planner && rest[refusal..planner].contains("exit 1"), "it stops before the planner is even found");
-    assert!(!selected.contains(r#""$MODE" == "push""#) && !selected.contains("recheck"), "no push is planned:\n{selected}");
-}
-
 /// The scope step's two routes (starting stored lists, and selecting from the
 /// checkout), then everything outside both.
 fn scope_routes() -> (String, String, String) {
     let run = step_script(&scope_step("Choose the tests to start"));
     let started = run.find("start_stored_lists() {").expect("the stored-list route");
     let selected = run.find("select_from_checkout() {").expect("the planning route");
-    let end = run.find("\nif [[ \"$AUTHORITY\" == \"r2\" && \"$MODE\"").expect("the choice of route") + 1;
+    let end = run.find("\nif [[ \"$MODE\" != \"full\" ]]; then\n  start_stored_lists").expect("the choice of route") + 1;
     (run[started..selected].to_owned(), run[selected..end].to_owned(), run[..started].to_owned() + &run[end..])
 }
 
 /// Under the bucket authority GitHub reads the stored lists and computes no
-/// selection: a planner selection is reachable only for `mode: full` and, on the
-/// Git-note path, for a pull request, and nothing the promotion does plans.
+/// selection: a planner selection is reachable only for `mode: full`, and nothing
+/// the promotion does plans.
 #[test]
 fn the_bucket_authority_starts_stored_lists_and_selects_nothing() {
     let (started, selected, rest) = scope_routes();
     assert!(
         rest.contains(
-            "if [[ \"$AUTHORITY\" == \"r2\" && \"$MODE\" != \"full\" ]]; then\n  start_stored_lists\nelse\n  select_from_checkout\nfi"
+            "if [[ \"$MODE\" != \"full\" ]]; then\n  start_stored_lists\nelse\n  select_from_checkout\nfi"
         ),
-        "the authority and the mode alone pick the route:\n{rest}"
+        "the mode alone picks the route:\n{rest}"
     );
     for planning in ["\"$planner\" resolve", "\"$planner\" context", "--all)", "cargo metadata", "diff_scope.py"] {
         assert!(!started.contains(planning) && !rest.contains(planning), "`{planning}` is outside the planning route");
     }
-    assert!(selected.contains("\"$planner\" resolve") && selected.contains("scope_args=(--all)"));
+    assert!(selected.contains("\"$planner\" resolve") && selected.contains(r#""${event_args[@]}" --all)"#));
     assert!(started.contains("bash scripts/ci/start-list.sh \"${request[@]}\" --repo \"$GITHUB_WORKSPACE\" \"${release_args[@]}\""));
 
     let script = read("scripts/ci/start-list.sh");
@@ -11358,12 +11345,12 @@ fn the_bucket_authority_starts_stored_lists_and_selects_nothing() {
     }
 }
 
-/// While the authority is paused nothing vouches for a list or a result, so
+/// Under any authority but `r2` nothing vouches for a list or a result, so
 /// every request but a full dispatch stops before a planner runs, and starts
 /// nothing rather than everything.
 #[cfg(unix)]
 #[test]
-fn a_paused_authority_starts_nothing_but_a_full_dispatch() {
+fn any_authority_but_r2_starts_nothing_but_a_full_dispatch() {
     let (_, _, rest) = scope_routes();
     let guard = rest.split("# The planner set up above").next().expect("the guard precedes the planner");
     for (authority, mode, refused) in [
@@ -11373,7 +11360,8 @@ fn a_paused_authority_starts_nothing_but_a_full_dispatch() {
         ("unheard-of", "push", true),
         ("paused", "full", false),
         ("r2", "push", false),
-        ("notes", "pull_request", false),
+        ("notes", "pull_request", true),
+        ("notes", "full", false),
     ] {
         let output = std::process::Command::new("bash")
             .args(["-c", guard])
@@ -11397,47 +11385,6 @@ fn preflight_builds_the_unpinned_client_only_for_jobs_that_record_proof() {
         step_guard(build).expect("a guard"),
         "needs.scope.outputs.evidence_writes == 'true' && needs.scope.outputs.evidence_proof == 'attempt-proof' && \
          hashFiles('.github/ci/evidence-client-pin.json') == ''"
-    );
-}
-
-/// The Git-note verifier runs for a pull request and never for a full dispatch.
-/// Its result is overlaid only when it accepted or refused something.
-#[test]
-fn the_evidence_verifier_runs_for_pull_requests_and_skips_full_dispatch() {
-    let scope = executable_lines(&named_job("ci.yml", "scope"));
-    assert!(
-        scope.contains(r#"if [[ "$MODE" != "full" ]]; then"#),
-        "the verifier and overlay run for every mode but a full dispatch"
-    );
-    assert!(
-        !scope.contains(r#""$EVENT_NAME" != "schedule""#) && !scope.contains("--failure-decision"),
-        "no schedule exclusion, and the typed overlay replaced the failure decision"
-    );
-    assert!(!scope.contains("blocking-evidence"), "no merge asks the note verifier what to run again");
-    assert_eq!(
-        0,
-        scope.matches("--overlay-failures").count(),
-        "a failed cell of a landed list is open and runs again, so no failure is overlaid"
-    );
-    assert!(
-        scope.contains(r#"elif [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]]"#)
-            && scope.contains("jq -e 'type == \"array\" and length > 0' evidence-rejections.json")
-            && scope.contains("overlay=(apply --selection resolved-plan.json --accepted-cells accepted-cells.json"),
-        "a verification that saw no evidence leaves the selection as it was"
-    );
-}
-
-#[test]
-fn the_evidence_verifier_vouches_for_hosted_artifacts_through_the_token() {
-    let scope = named_job("ci.yml", "scope");
-    let lines = executable_lines(&scope);
-    assert!(
-        lines.contains(r#"--artifact-repo "$GITHUB_REPOSITORY""#),
-        "discovery must fetch hosted artifacts, or a hosted observation earns no credit"
-    );
-    assert!(
-        scope.contains("GH_TOKEN: ${{ github.token }}"),
-        "the artifact lookup needs the read-only job token"
     );
 }
 
@@ -11551,7 +11498,7 @@ fn each_event_proves_its_environments() {
 
 /// The producer jobs that finish a hosted cell, as `(file, job header, the
 /// step id of the gate command, the artifact name the upload uses, the
-/// proof-mode recorder's step name, the step id that says the client is
+/// recorder's step name, the step id that says the client is
 /// available)`. An empty id means the job-level `BISCUIT_EVIDENCE_CLIENT`
 /// the setup action exports.
 type ObservationProducer = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
@@ -11580,7 +11527,7 @@ fn observation_producers() -> [ObservationProducer; 2] {
 #[test]
 fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
     let guard = "if: ${{ !cancelled() && inputs.evidence-writes }}";
-    for (file, header, gate_id, artifact, proof_name, client_id) in observation_producers() {
+    for (file, header, gate_id, artifact, recorder_name, client_id) in observation_producers() {
         let job = job_block(file, header);
         let all = steps(&job);
         let names: Vec<String> = all.iter().map(|step| step_name(step)).collect();
@@ -11591,61 +11538,41 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
                 .unwrap_or_else(|| panic!("{file}: `{}` must carry the `{name}` step", header.trim()))
         };
         let completion = position("Upload this cell's completion record");
-        let record = position("Record this cell's observation");
-        let proof = position(proof_name);
+        let record = position(recorder_name);
         let upload = position("Upload this cell's observation");
         assert!(
-            completion < record && record + 1 == proof && proof + 1 == upload && upload + 1 == all.len(),
-            "{file}: the observation is recorded after the completion record is uploaded, by the \
-             legacy recorder or the proof-mode one, uploaded straight after, and is the job's last step"
+            completion < record && record + 1 == upload && upload + 1 == all.len(),
+            "{file}: the observation is recorded after the completion record is uploaded, \
+             uploaded straight after, and is the job's last step"
         );
 
-        // The two recorders' guards are complements over the same two facts,
-        // so exactly one records the cell: the default (`legacy`) and a proof
-        // mode whose client could not be set up keep the Python emitter.
         let available = if client_id.is_empty() {
-            ("env.BISCUIT_EVIDENCE_CLIENT == ''".to_owned(), "env.BISCUIT_EVIDENCE_CLIENT != ''".to_owned())
+            "env.BISCUIT_EVIDENCE_CLIENT != ''".to_owned()
         } else {
-            (format!("steps.{client_id}.outcome != 'success'"), format!("steps.{client_id}.outcome == 'success'"))
+            format!("steps.{client_id}.outcome == 'success'")
         };
-        let legacy_guard = format!(
-            "if: ${{{{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || {}) }}}}",
-            available.0
+        let recorder_guard = format!(
+            "if: ${{{{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && {available} }}}}"
         );
-        let proof_guard = format!(
-            "if: ${{{{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && {} }}}}",
-            available.1
-        );
-        for (index, step_guard, emitter) in [
-            (record, &legacy_guard, "scripts/ci/hosted_observations.py emit"),
-            (proof, &proof_guard, "hosted emit"),
-        ] {
-            let recorder = executable_lines(&all[index]);
-            assert!(
-                recorder.contains(step_guard.as_str()) && recorder.contains("continue-on-error: true"),
-                "{file}: `{}` runs on `!cancelled()` (a failed gate records its honest failure, \
-                 a cancelled job records nothing), on every event whose activation permits \
-                 writes, under its half of the `evidence-proof` guard, and never changes the verdict",
-                names[index]
-            );
-            assert!(
-                recorder.contains(emitter)
-                    && recorder.contains(&format!("steps.{gate_id}.outcome"))
-                    && recorder.contains("--completion"),
-                "{file}: `{}` must emit from the gate's own outcome and the completion record",
-                names[index]
-            );
-            assert!(
-                !recorder.contains("success()") && !recorder.contains("always()"),
-                "{file}: neither a green-only nor a cancel-proof guard"
-            );
-        }
-        let proof_recorder = executable_lines(&all[proof]);
+        let recorder = executable_lines(&all[record]);
         assert!(
-            proof_recorder.contains("--envelope-version 2")
-                && proof_recorder.contains("--status")
-                && !proof_recorder.contains("hosted_observations.py"),
-            "{file}: the proof-mode recorder writes a version 2 envelope that cites the status"
+            recorder.contains(&recorder_guard) && recorder.contains("continue-on-error: true"),
+            "{file}: `{recorder_name}` runs on `!cancelled()` (a failed gate records its honest failure, \
+             a cancelled job records nothing), on every event whose activation permits \
+             writes, and never changes the verdict"
+        );
+        assert!(
+            recorder.contains("hosted emit")
+                && recorder.contains(&format!("steps.{gate_id}.outcome"))
+                && recorder.contains("--completion")
+                && recorder.contains("--envelope-version 2")
+                && recorder.contains("--status"),
+            "{file}: `{recorder_name}` must emit a version 2 envelope from the gate's own outcome, \
+             the completion record, and the status"
+        );
+        assert!(
+            !recorder.contains("success()") && !recorder.contains("always()"),
+            "{file}: neither a green-only nor a cancel-proof guard"
         );
 
         // A name the cell contract supplies is empty when the contract never
@@ -11681,7 +11608,7 @@ fn the_observation_recorder_changes_nothing_a_pull_request_can_reach() {
         for job in jobs(&workflow(file)) {
             for step in steps(&job) {
                 let text = executable_lines(&step);
-                if text.contains("hosted_observations.py") || text.contains("name: observation-") {
+                if text.contains("hosted emit") || text.contains("name: observation-") {
                     assert!(
                         !text.contains("secrets.") && !text.contains("github.token"),
                         "{file}: `{}` handles observations and must hold no credential",
@@ -11901,36 +11828,6 @@ fn every_node_capable_capture_declares_the_workspace_install_directories() {
     );
 }
 
-/// Producers have no planner, so the scope job computes
-/// every recorded identity: from the plan as the evidence overlay left it, and
-/// before the upload that hands both files on. A failure there loses the
-/// observations and never the plan.
-#[test]
-fn the_scope_job_supplies_every_recorded_gate_input_identity() {
-    let scope = steps(&named_job("ci.yml", "scope"));
-    let position = |name: &str| {
-        scope.iter().position(|step| step_name(step) == name).unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
-    };
-    let write = position("Write the plan's gate-input identities");
-    assert!(position("Choose the tests to start") < write && write < position("Upload the resolved execution plan"));
-    let step = executable_lines(&scope[write]);
-    for required in [
-        "if: steps.activation.outputs.evidence_writes == 'true'",
-        "continue-on-error: true",
-        "hosted_observations.py identities",
-        "--plan resolved-plan.json",
-        "--out gate-input-identities.json",
-    ] {
-        assert!(step.contains(required), "the identities step must carry `{required}`");
-    }
-    for (file, plan) in [("_package-ci.yml", "ci-artifacts/ci-resolved-plan"), ("_wsl-ci.yml", "ci-resolved-plan")] {
-        let emit = format!(
-            "hosted_observations.py emit \\\n            --plan {plan}/resolved-plan.json \\\n            --identities {plan}/gate-input-identities.json \\\n"
-        );
-        assert!(executable_lines(&workflow(file)).contains(&emit), "{file}: the recorder reads the scope job's identities");
-    }
-}
-
 /// A run whose publication never happened leaves its finished cells as
 /// artifacts. On the R2 path the next scoped request's protected `promote`
 /// ingests the newest completed runs before it promotes; the scope job
@@ -11939,9 +11836,7 @@ fn the_scope_job_supplies_every_recorded_gate_input_identity() {
 fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_credential() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
-        !scope.contains("hosted_observations.py publish")
-            && !scope.contains("hosted_observations.py emit")
-            && !scope.contains("hosted ingest"),
+        !scope.contains("hosted emit") && !scope.contains("hosted ingest"),
         "the scope job reads evidence and writes nothing, recovered or not"
     );
 
@@ -11965,10 +11860,9 @@ fn earlier_runs_unpublished_evidence_is_recovered_by_promotion_without_a_new_cre
 
 #[test]
 fn the_observation_artifact_prefix_is_the_one_the_publisher_collects() {
-    let python = read("scripts/ci/hosted_observations.py");
+    let client = read("evidence-client/lib/src/hosted.rs");
     assert!(
-        python.contains(r#"name.startswith("observation-")"#)
-            && python.contains(r#"f"observation-{package}-{gate}-{environment}""#),
+        client.contains("observation-{package}-{gate}-{environment}"),
         "the publisher collects `observation-*` and the module derives names the workflows upload"
     );
     for (file, _, _, artifact, _, _) in observation_producers() {
@@ -13409,13 +13303,12 @@ fn the_client_bootstrap_is_a_default_branch_dispatch_on_the_shared_publication_g
     }
 }
 
-/// The bootstrap proves the client from Git notes with the Python verifier
-/// against the frozen plan the canonical planner (`ci-planner`, built from this
-/// revision by `scripts/ci/ci-planner.sh`) resolves, stores its certificate before
-/// the job that writes the tag can start, and never runs the evidence client
-/// it is bootstrapping.
+/// The bootstrap proves the client from the stored evidence against the frozen
+/// plan the canonical planner (`ci-planner`, built from this revision by
+/// `scripts/ci/ci-planner.sh`) resolves, and stores its certificate before the
+/// job that writes the tag can start.
 #[test]
-fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
+fn the_client_bootstrap_certifies_stored_evidence_before_any_tag_is_written() {
     let source = executable_lines(&workflow(BOOTSTRAP));
     for forbidden in ["evidence-client ", "evidence-client\"", "setup-evidence-client", "release authorize", "secrets.EVIDENCE_R2_ENDPOINT"] {
         assert!(!source.contains(forbidden), "{BOOTSTRAP} must not use `{forbidden}`");
@@ -13431,17 +13324,17 @@ fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
     let authority = position("evidence_client.py authority");
     assert!(
         verify[authority].contains("[ -e .github/ci/evidence-client-pin.json ]"),
-        "the first release requires the pre-pin notes path"
+        "the first release is made before any pin"
     );
     let check = position("release_path.py bootstrap-check");
     let plan = position("bash scripts/ci/ci-planner.sh calc select");
     assert!(!source.contains("affected_scope.py"), "{BOOTSTRAP} runs no Python planner");
-    let notes = position("local_evidence.py verify --cells");
+    let evidence = position("evidence_client.py verify");
     let certificate = position("distribution.py bootstrap-certificate");
     let stored = position("name: client-bootstrap-certificate\n");
     assert!(
-        check < plan && plan < notes && notes < certificate && certificate < stored,
-        "the candidate, frozen plan, note verification, certificate, and its upload run in that order"
+        check < plan && plan < evidence && evidence < certificate && certificate < stored,
+        "the candidate, frozen plan, evidence verification, certificate, and its upload run in that order"
     );
     assert!(
         verify[plan].contains("--release-packages-file ") && verify[plan].contains("--base 0000000000000000000000000000000000000000"),
@@ -13449,9 +13342,9 @@ fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
         verify[plan]
     );
     assert!(
-        verify[notes].contains("refs/notes/ci-local/*") && verify[notes].contains("--plan \"${work}/plan.json\""),
-        "the note verifier reads the fetched notes against the frozen plan:\n{}",
-        verify[notes]
+        verify[evidence].contains("--plan \"${work}/plan.json\""),
+        "the verifier reads the stored evidence against the frozen plan:\n{}",
+        verify[evidence]
     );
     assert!(verify[stored].contains("uses: actions/upload-artifact@"), "the certificate is stored as an artifact");
 
@@ -13797,7 +13690,11 @@ fn post_merge_ingestion_certifies_before_it_releases() {
     let inbox = executable_lines(&named_job(FILE, "inbox"));
     assert!(inbox.contains("group: protected-inbox-acknowledgment"));
     assert!(inbox.contains(r#"recovery=(--expected-main "$EXPECTED_MAIN")"#));
-    assert!(inbox.contains("evidence-client inbox ingest --acknowledge"));
+    assert!(inbox.contains(r#"evidence-client inbox ingest "${acknowledge[@]}""#));
+    assert!(
+        inbox.contains(r#"if [[ -z "$EVIDENCE_INBOX_ACK_TOKEN" ]]; then"#),
+        "a repository without the token still ingests, and only keeps the refs"
+    );
     let mut token_uses = Vec::new();
     for file in workflow_files() {
         for block in jobs(&workflow(&file)) {
@@ -14340,7 +14237,7 @@ fn the_scope_job_decides_activation_once_before_planning() {
     );
 }
 
-/// Every planner command (context, resolve, and the overlay) is asked for the
+/// Every planner command (context and resolve) is asked for the
 /// one generation `plan-generation.sh` derives from the activation output and
 /// what the installed planner can write.
 #[test]
@@ -14356,18 +14253,15 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     assert!(calculate.contains(
         "plan_generation=\"$(bash scripts/ci/plan-generation.sh \"$planner\" \"${PLAN_GENERATION:-}\")\"\n          generation_args=(--plan-generation \"$plan_generation\")"
     ));
-    for reader in [
-        r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
-        r#"overlaid_json="$("$planner" "${overlay[@]}" "${generation_args[@]}" --plan-out applied-plan.json)""#,
-    ] {
-        assert!(calculate.contains(reader), "`{reader}` must take the activation's generation");
-    }
+    assert!(
+        calculate.contains(r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#),
+        "the shared request takes the activation's generation"
+    );
     // Context and resolve both read the shared request, so they name one
     // generation.
     for command in [r#""$planner" context --context-out context.json "${request_args[@]}""#, r#""$planner" resolve --context context.json --plan-out resolved-plan.json "${request_args[@]}""#] {
         assert!(calculate.contains(command), "`{command}` must read the shared request");
     }
-    assert!(!calculate.contains("local_evidence.py scope-verify"), "the retired receipt check is gone");
 }
 
 /// `promote` runs before the scope job, so it makes the activation decision
@@ -14391,17 +14285,12 @@ fn promotion_decides_the_activation_before_it_advances() {
     assert!(activation.contains("git show 'origin/main:.github/ci/evidence-client-pin.json'"));
 }
 
-/// A refused activation credits nothing: no verifier runs on either route, and
-/// the existing conservative path (nothing reused, a warning) reports why.
+/// A refused activation credits nothing: `start-list.sh` is told the decision,
+/// runs no verifier, and reports why.
 #[test]
 fn refused_evidence_credit_runs_no_verifier() {
     let (scope, _, plan) = scope_steps();
     let calculate = executable_lines(&scope[plan]);
-    let guard = calculate
-        .find("if [[ \"${EVIDENCE_CREDIT:-}\" == \"true\" ]]; then")
-        .expect("the note verifier is behind the credit guard");
-    assert!(guard < calculate.find("local_evidence.py verify --cells").unwrap());
-    assert!(calculate.contains(r#"evidence_failure="evidence credit refused: ${ACTIVATION_REASON:-activation-unread}""#));
     assert!(calculate.contains("EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}"));
     assert!(calculate.contains(r#"--credit "${EVIDENCE_CREDIT:-false}""#), "the stored-list route is told the decision");
 }
@@ -14869,7 +14758,6 @@ fn runnable_steps(job: &str, inputs: &[(&str, GuardValue)]) -> Vec<(String, bool
 fn writes_evidence(step: &str) -> bool {
     let text = executable_lines(step);
     [
-        "hosted_observations.py emit",
         "hosted emit",
         "hosted command-proof",
         "capture begin",
@@ -14925,11 +14813,8 @@ fn withheld_evidence_writes_record_no_producer_evidence() {
                 let permitted = [("evidence-writes", GuardValue::Bool(true)), ("evidence-proof", GuardValue::Text(proof.to_owned()))];
                 for (step, runs) in runnable_steps(&job, &permitted) {
                     let text = executable_lines(&step);
-                    let recorder = if proof == "legacy" {
-                        text.contains("hosted_observations.py emit")
-                    } else {
-                        text.contains("hosted emit") || text.contains("hosted command-proof")
-                    };
+                    let recorder = proof == "attempt-proof"
+                        && (text.contains("hosted emit") || text.contains("hosted command-proof"));
                     if recorder {
                         recorders_seen += 1;
                         assert!(runs, "{file} {header} `{}` can run when writes are permitted ({proof})", step_name(&step));
@@ -14938,7 +14823,7 @@ fn withheld_evidence_writes_record_no_producer_evidence() {
             }
         }
     }
-    assert!(recorders_seen >= 6, "the recorders went missing ({recorders_seen} found)");
+    assert!(recorders_seen >= 4, "the recorders went missing ({recorders_seen} found)");
 }
 
 /// The write decision travels from the scope job's activation output to
@@ -15728,11 +15613,9 @@ fn job_runs_on(block: &str) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
-/// No workflow or composite action runs the Python planner, and none reads
-/// the retired scope receipt: the only spelling of `refs/notes/ci-local/scope`
-/// left is the exclusion that keeps a wildcard notes fetch from carrying it.
+/// No workflow or composite action runs the Python planner or reads a Git note.
 #[test]
-fn no_workflow_runs_the_python_planner_or_the_scope_note_transport() {
+fn no_workflow_runs_the_python_planner_or_reads_git_notes() {
     let mut sources: Vec<(String, String)> =
         workflow_files().into_iter().map(|file| (file.clone(), workflow(&file))).collect();
     for entry in fs::read_dir(repo_root().join(".github/actions")).expect("the actions directory is readable") {
@@ -15746,20 +15629,9 @@ fn no_workflow_runs_the_python_planner_or_the_scope_note_transport() {
     for (file, source) in &sources {
         let executable = executable_lines(source);
         assert!(!executable.contains("affected_scope.py"), "{file} must not run the Python planner");
-        for (index, _) in executable.match_indices("refs/notes/ci-local/scope") {
-            assert!(
-                index > 0 && &executable[index - 1..index] == "^",
-                "{file} names the retired scope-receipt ref other than as a fetch exclusion"
-            );
-        }
+        assert!(!executable.contains("refs/notes/"), "{file} must not read or write a Git note");
         assert!(!executable.contains("scope-verify"), "{file} must not verify a scope receipt");
     }
-    // The run's own notes fetch is a wildcard, so it states the exclusion.
-    let fetch = scope_step("Fetch local test evidence");
-    assert!(
-        fetch.contains(r#"git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'"#),
-        "the scope job's notes fetch must exclude the retired scope receipt:\n{fetch}"
-    );
 }
 
 /// The Python planner and its helpers are gone, not merely unused: no
@@ -15770,6 +15642,9 @@ fn the_python_planner_and_its_helpers_are_retired() {
     let root = repo_root();
     for retired in [
         root.join("scripts/ci/affected_scope.py"),
+        root.join("scripts/ci/local_evidence.py"),
+        root.join("scripts/ci/observation_notes.py"),
+        root.join("scripts/ci/hosted_observations.py"),
         root.join("scripts/ci/test_affected_scope.py"),
         root.join("scripts/ci/test_inputs.py"),
         root.join("scripts/ci/build_key.py"),

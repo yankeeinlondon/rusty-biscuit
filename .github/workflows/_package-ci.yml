@@ -86,7 +86,7 @@ on:
         required: false
         default: false
       evidence-proof:
-        description: "`legacy` (the default) records each cell exactly as before: a version 1 observation and no attempt proof. `attempt-proof` captures every check, lint, and test cell with the pinned evidence client and records its attempt proof: a test cell's in its version 2 observation, a check or lint cell's in an `attempt-proof-{package}-{gate}-{environment}` artifact. Only the protected R2 ingestion reads either; the Git-note publisher refuses a version 2 observation."
+        description: "`legacy` (the default) records nothing. `attempt-proof` captures every check, lint, and test cell with the pinned evidence client and records its attempt proof: a test cell's in its version 2 observation, a check or lint cell's in an `attempt-proof-{package}-{gate}-{environment}` artifact. Only the protected R2 ingestion reads either."
         type: string
         required: false
         default: legacy
@@ -1436,15 +1436,12 @@ jobs:
       # The JUnit and completion artifacts above die with the run's verdict:
       # nothing outside the run can find them, so a run that failed elsewhere
       # used to discard every cell it had proved. This records the finished
-      # cell as an observation (`hosted_observations.py emit`) and uploads it
+      # cell as an observation (`evidence-client hosted emit`) and uploads it
       # before the area or the workflow knows how it ended. The
-      # protected `evidence-ingest.yml` collects it on the R2 path; on the
-      # Git-note path nothing does. The step holds no credential: the artifact
-      # is data that a protected job validates before anything is written.
-      # The Python emitter stays until the cutover; `evidence-client hosted
-      # emit` writes the same bytes and replaces it then. In proof mode the
-      # client emits instead (the next step), unless it could not be set up;
-      # the two guards are disjoint, so exactly one of them records the cell.
+      # protected `evidence-ingest.yml` collects it. The step holds no
+      # credential: the artifact is data that a protected job validates before
+      # anything is written. A cell whose client could not be set up records
+      # nothing.
       #
       # `!cancelled()` is `always()` minus cancellation, which is the point: a
       # failed gate still records its honest failure, while a cancelled job
@@ -1453,29 +1450,9 @@ jobs:
       # `continue-on-error` because the recorder must never change a cell's
       # verdict; it refuses (and annotates why) rather than invent proof for a
       # cell with no usable report, an unfinished gate, or no completion record.
-      - name: Record this cell's observation
-        if: ${{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || env.BISCUIT_EVIDENCE_CLIENT == '') }}
-        continue-on-error: true
-        shell: bash
-        env:
-          CELL: ${{ steps.cell.outputs.cell }}
-          # A Bash-only row's gate is its companion step.
-          GATE_OUTCOME: ${{ steps.cell.outputs.cargo_work == 'true' && steps.gate.outcome || steps.companion.outcome }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/hosted_observations.py emit \
-            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
-            --identities ci-artifacts/ci-resolved-plan/gate-input-identities.json \
-            --cell "$CELL" \
-            --stage target/nextest/ci-reports \
-            --completion "$RUNNER_TEMP/completion/completion.json" \
-            --gate-outcome "$GATE_OUTCOME" \
-            --run-id "$GITHUB_RUN_ID" \
-            --attempt "$GITHUB_RUN_ATTEMPT" \
-            --workflow "$GITHUB_WORKFLOW_REF" \
-            --out "$RUNNER_TEMP/observation/observation.json"
-      # PROOF MODE ONLY. A version 2 observation: the same observation, plus
-      # the attempt proof when the capture began, finished here against the
+      #
+      # PROOF MODE ONLY. A version 2 observation: the cell's result, plus the
+      # attempt proof when the capture began, finished here against the
       # same reports, completion record, and status the run uploaded. A
       # failed gate finishes a failing proof; a refused proof leaves the
       # observation without one (and annotates why), never without the

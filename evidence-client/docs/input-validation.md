@@ -732,6 +732,7 @@ inside one artifact rejects that artifact only.
 | run `/id`, `/run_attempt`, `/repository/id`, `/head_repository/id` | positive integer | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
 | run `/path`, `/event`, `/status`, `/head_sha`, `/head_branch` | non-empty `string` | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
 | run `/pull_requests/{i}` | object with `number`, `head.sha`, `head.ref`, `base.repo.id` | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
+| commit pull requests `/{i}`, read when the run names none | as `/pull_requests/{i}`; entries of another head or branch are passed over | | `hosted::a_run_whose_pull_request_already_merged_is_matched_by_its_head_commit` |
 | run bindings | the requested ID and attempt, `ci.yml`, `pull_request` (or `push`, `schedule`, `workflow_dispatch` of `main`), completed, this repository, not a fork, one matching pull request, GitHub's tree equal to the local one | | `hosted::a_run_is_refused_unless_github_reports_this_repositorys_ci_pull_request_run`, `hosted::a_push_or_schedule_run_of_another_branch_is_refused` |
 | `main` tip `/git/ref/heads/main` `/object/sha`, `/object/type` | a full object ID of type `commit` | | `hosted::a_push_run_on_main_is_written_to_main_and_nothing_under_prs` |
 | `main` run head | the local objects show it is `main`'s tip or one of its ancestors | **unverifiable (missing objects) is refused** | `hosted::a_main_run_whose_head_is_not_verified_as_mains_history_is_refused` |

@@ -88,31 +88,25 @@ already stages, so a receipt reports what the run *measured* rather than what it
 reports themselves are retained on the producing host under
 `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/` (root default `~/.rusty-biscuit/ci-evidence`)
 before the receipt is written; `host.report_dir` names that directory, and a copy that fails
-publishes no receipt. The directories are named by commit SHA because the receipt, a git note on
-that commit, points at its own; `just ci-evidence` (`evidence-client inspect`) lists them readably,
+publishes no receipt. The directories are named by commit SHA; `just ci-evidence` (`evidence-client inspect`) lists them readably,
 newest first, with each commit's branch, environments, cell count, result, total cell time and
 subject. It reads only this host's directory, so it needs no bucket configuration, and it lists runs
 that were never published and commits Git no longer has. It takes `--limit N`, `--json`, and
 `--repo PATH`.
 
-The receipt is not stored as-is. `scripts/ci/observation_notes.py` turns each of its cells into an
-immutable **observation** (cited by report digest) and unions them into the **observation
-collection** (schema version 3, or 4 when it also carries the lints the hook ran) on `refs/notes/ci-local/<environment>`, so the next package, a
-retry, or another host at the same head adds to the note instead of replacing it. The union is
-written locally first, then the remote ref is fetched, merged, and pushed without force, retrying a
-lost race up to five times; a failure leaves the proof on the local ref and the covered cells
-scheduled for CI. A retry of a cell links to the observation it replaces (`retry_of`), and the
-verifier orders results only by that link and by commit ancestry, never by time: a later failure
-beats an earlier pass, a later pass beats an earlier failure, and results nothing orders that
-disagree make the cell execute. This is the hook's `notes` path; [The evidence
-authority](#the-evidence-authority) describes the other two.
+The receipt is not stored as-is. The hook turns each of its cells into an immutable **observation**
+(cited by report digest), keeps them as a local pending bundle, and stores that in the evidence
+bucket under the pushed branch, where it joins what other runs and hosts recorded for the commit
+([the evidence authority](#the-evidence-authority)). A retry of a cell links to the observation it
+replaces (`retry_of`), and the verifier orders results only by that link and by commit ancestry,
+never by time: a later failure beats an earlier pass, a later pass beats an earlier failure, and
+results nothing orders that disagree make the cell execute.
 
 The link is set by whoever ran the retry, from what it knew when the retry started, never from the
-order observations reach the note:
+order observations reach the bucket:
 
 - a `cross-check.sh` rig leg asks `retry-predecessor` before it runs and names the cell's one
-  unsuperseded observation, if there is exactly one (`observation_notes.py` under the `notes`
-  authority, `evidence-client` under `r2`; under `paused` it names none). Under `r2` it names one
+  unsuperseded observation, if there is exactly one (while the authority is `paused` it names none). It names one
   only when its publication can carry the predecessor and its reports into the new collection,
   where the link must resolve, and names none for a filtered leg; otherwise the leg is recorded
   unlinked and clears nothing;
@@ -137,18 +131,16 @@ environment the event did not schedule. For example, a change to a library with 
 consumer gets a dependents check on Linux and macOS on the pull request. The merge runs the same list's
 check on Windows, and runs Linux's again only if the pull request's pass no longer covers the files that landed.
 
-CI reads **every** note on every environment's notes ref from the merge base (included) to the
-outgoing head, so a macOS receipt from this push and a prior `cross-check` WSL receipt combine in
-one answer, and results on one environment covering different packages combine across commits and
-across observations of one commit; each cell is resolved among the observations that qualify for it,
-newest by retry link and commit ancestry. A receipt from an
+The verifier reads the results recorded on every environment from the merge base (included) to the
+outgoing head, so a macOS result from this push and a prior `cross-check` WSL2 result combine in
+one answer, and results on one environment covering different packages combine across commits;
+each cell is resolved among the observations that qualify for it,
+newest by retry link and commit ancestry. A result from an
 **older head** is accepted per cell when that cell's *gate-input identity* is unchanged — the
 `git ls-tree` entries of the tested package's build closure (dev-dependencies and the lockfile
 included) plus that gate's global inputs, plus the Just recipes the gate's CI entry recipes
 reach, compared by recipe rather than by file — and the comparison is recomputed over both
-trees rather than read out of the receipt. `schema_version: 1` notes are exact-tree, pass-only,
-whole-environment, never upgraded in place, and render their measurements as
-`not recorded (v1 receipt)`.
+trees rather than read out of the result.
 
 An accepted cell has its *execution* omitted and stays a *cell* with local origin, so the rollup
 expects a local-origin result for it instead of reporting `MISSING`. Suppressing the matrix entry
@@ -208,9 +200,7 @@ evidence its pull request reads; a detached unmerged head has no scope and publi
 the script requests version-1 records, which are filed only for `wsl2-ubuntu` and
 `windows-latest`, so a Linux or macOS leg prints why it published nothing; under `active` it passes
 `--proof-writes attempt-proof`, and a qualifying leg on any of the four environments publishes a
-version-2 record with its attempt proof. Every run that does not qualify prints why. Under the
-`notes` authority the legacy publisher
-still records archive-mode `wsl2-ubuntu` and `windows-latest` legs only. The script ships the
+version-2 record with its attempt proof. Every run that does not qualify prints why. The script ships the
 developer's local tree, uncommitted work included, so most of its runs test a tree no head names.
 Worked examples of a native Windows leg, an archive WSL2 leg, and a native WSL2 smoke leg are in
 [CI evidence](../cicd/evidence.md#worked-examples).
@@ -222,17 +212,16 @@ records nothing, so an earlier leg's proof survives it.
 Each run reads the activation decision once, before it plans
 (`python3 scripts/ci/evidence_client.py activation`, printed as `evidence generations: …`). That
 one reading supplies the [evidence authority](#the-evidence-authority), the plan generation, and
-the proof writes for every leg, and each leg uses one publisher:
+the proof writes for every leg:
 
 | Authority | Predecessor and publication |
 | --- | --- |
-| `notes` | `observation_notes.py retry-predecessor`, then `observation_notes.py publish-receipt --kind rig --remote origin` |
-| `r2` | `evidence-client retry-predecessor`, then `evidence-client publish-receipt --kind rig` with the same flags minus `--remote` |
+| `r2` | `evidence-client retry-predecessor`, then `evidence-client publish-receipt --kind rig` |
 | `paused` | no predecessor; the leg prints `evidence publication paused; rerun after cutover` and `evidence-client publish-receipt --kind rig` keeps it as a local pending bundle (exit `4`), which uploads after cutover |
 | `r2`, with the decision `refused` | the leg runs and prints that evidence writes are refused; nothing is published |
 
-The publisher's exit keeps its meaning on every path: `0` published, `3` nothing recorded, `4`
-recorded locally only, each with its own printed line; from `evidence-client`, `7` means the bucket
+The publisher's exit says what happened: `0` published, `3` nothing recorded, `4`
+recorded locally only, each with its own printed line; `7` means the bucket
 or the authority could not answer, and any other status is reported as a publisher failure. None
 of them changes the leg's result.
 
@@ -307,8 +296,7 @@ just test-evidence claudine-cli     # one package, or an area such as `claudine`
 just test-evidence --all            # every package in the repository
 ```
 
-With a name or `--all`, saved results are looked up only over your branch's own commits, or on `main`
-over the last merge's, so an older pass can show as not tested.
+With a name or `--all` there is no diff to bind saved results to, so the report reuses none of them.
 
 Add `--verbose` for every cell with its execution, origin, state, and reason, the changed files, and
 the evidence that was rejected. Both forms exit non-zero when a prohibited cell has no qualifying
@@ -316,8 +304,8 @@ evidence in an environment the push would start. Neither runs a gate; the only t
 and after its sources change. `--plan-out <path>` writes
 the same cells as canonical JSON. Over a diff it plans the `pull_request` event, as the hook plans
 a branch push, and adds the environments that run only after the merge. Its reuse preview
-follows the [evidence authority](#the-evidence-authority): `local_evidence.py verify --cells`
-under `notes`, and no reuse under `paused`, which it says. Under `r2` the preview binds evidence
+follows the [evidence authority](#the-evidence-authority): under anything but `r2` it reuses
+nothing, and says so. Under `r2` the preview binds evidence
 the way the scope job does. It writes its own planning context for the request it planned
 (this repository, `refs/heads/main`, the merge base, and `HEAD`), keeps the whole decision
 `evidence-client verify --output json` prints for `main` and the checked-out branch, and overlays it with
@@ -383,9 +371,9 @@ silently replacing the branch's current evidence protocol.
 #### The evidence authority
 
 Evidence lives in a private Cloudflare R2 bucket: the committed authority is
-`r2`. The Git-note steps described above apply only while the authority is
-`notes`. **Planned:** the remaining Git-note code (the hook's, the rigs', and the
-pull-request reader in `ci.yml`) is removed. The switch is the **evidence authority**,
+`r2`, and `paused` is the way to stop using it. A document that still says
+`notes`, the value from when evidence lived in Git notes, is treated as
+`paused` everywhere. The switch is the **evidence authority**,
 which `ci-push` reads once per push, before the review, from the committed
 `.github/ci/evidence-authority.json` on the canonical repository's current
 `main` ([the evidence authority](../../evidence-client/docs/cutover.md)). The
@@ -400,32 +388,28 @@ to this repository needs this machine's
 ```mermaid
 flowchart TD
     A[git push] --> R{".github/ci/evidence-authority.json on canonical main"}
-    R -->|state notes| N[notes]
-    R -->|state paused, missing, unreadable, or invalid| P[paused]
+    R -->|state paused or notes, missing, unreadable, or invalid| P[paused]
     R -->|state r2| B[r2]
     R -->|transport outage| C{validated host cache?}
     C -->|yes| R2[use the cached reading]
     C -->|no| P
-    N --> N1[Python helpers: verify against refs/notes/ci-local/*, publish to the environment's notes ref]
     P --> P1[reuse nothing; keep the run as a local pending bundle]
     B --> B1[evidence client in-process: read or store the commit's list, verify against the bucket, store each result under the pushed branch's scope]
 ```
 
-| Step | `notes` | `paused` | `r2` |
-| --- | --- | --- | --- |
-| Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
-| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then stored in the bucket |
-| The commit's list of tests | none | none | read from the bucket, or computed and stored there before any gate |
-| Execution constraints | enforced | enforced | enforced |
+| Step | `paused` | `r2` |
+| --- | --- | --- |
+| Reuse during the review | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
+| Validation receipt | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then stored in the bucket |
+| The commit's list of tests | none | read from the bucket, or computed and stored there before any gate |
+| Execution constraints | enforced | enforced |
 
-The hook writes no scope note in any state; `refs/notes/ci-local/scope` is
-historical. Under `r2` the hook reads no `refs/notes/ci-local/<environment>`
-ref, and it applies the evidence client's decisions to the plan in process.
+The hook applies the evidence client's decisions to the plan in process.
 
 The hook records branch evidence. The destination is the pushed branch of
 this repository, keyed by its branch digest; a pull-request number is never
 used, because the branch already identifies the pull request's evidence and
-needs no GitHub lookup. Under `paused` and `r2` a
+needs no GitHub lookup. A
 run publishes nothing, and says which reason applies, when:
 
 - it pushes `main`: before the push lands, `origin/main` does not reach the
@@ -437,7 +421,7 @@ Every withholding rule above (dirty checkout, override, interruption, and
 the rest) still applies first, and reports are still copied to
 `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/` before anything names
 them. Bundles are staged under `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/`.
-Under `notes` and `paused` publication is advisory. Under `r2` a push whose results
+Under `paused` publication is advisory. Under `r2` a push whose results
 cannot be stored is refused (exit 1), because nobody else would know they passed:
 
 | Outcome | What the hook reports |
@@ -496,7 +480,7 @@ computing another could give the commit two. When only the results cannot be
 read, nothing is reused and every planned cell is scheduled; the hook still
 checks execution constraints on that plan. Input the client
 cannot evaluate (an invalid plan, for example) blocks the review with exit
-status 2, as a failed verifier does on the notes path.
+status 2.
 
 #### How the hook runs
 
@@ -679,11 +663,9 @@ start** step reads it:
 | Push to `main`, or a re-check | every Linux, Windows, and WSL2 entry of the lists that landed and is [still open](../../evidence-client/docs/open-work.md) | fails at once, naming the merge |
 | `mode: full` | the whole workspace on Linux, Windows, and WSL2 | needs none |
 
-This holds once the [evidence authority](#the-evidence-authority) is `r2`. Today
-it is `notes`, which stores no list: a pull request selects its own tests from
-the checkout and reuses the Git notes of the machine that pushed it, and a merge
-starts nothing and fails. While the authority is `paused`, or cannot be read,
-only `mode: full` starts anything.
+This holds while the [evidence authority](#the-evidence-authority) is `r2`, as it
+is today. While it is `paused`, or cannot be read, only `mode: full` starts
+anything.
 
 There is no scheduled `ci.yml` run: the push that lands a merge, or a
 re-check you dispatch, is what proves native Windows and WSL2 after merge.
@@ -721,8 +703,7 @@ The committed evidence authority decides where all of this is read:
 
 | Authority | What a push or re-check does |
 |---|---|
-| `notes` (today) | Nothing starts and the scope job fails, except for `mode: full`: no stored list says what is owed. No GitHub job writes Git notes. |
-| `paused` | Nothing starts and the scope job fails, except for `mode: full`. Every artifact is retained for recovery. |
+| `paused` | No pull request, push, or re-check starts anything and the scope job fails, except for `mode: full`: no stored list says what is owed. Every artifact is retained for recovery. |
 | `r2` | `promote` ingests recent runs' artifacts (`hosted ingest --recent 20`) and eligible inbox submissions, then runs `evidence-client open-work advance`, which promotes the landed pull requests' proof and moves each system past what is finished; `scope` starts what is left. A failed read starts nothing: re-run the workflow. |
 
 The GitHub gate folds the blocking job results.
@@ -859,7 +840,7 @@ keeps its old anchor. A cancelled attempt advances nothing.
 Release publication is reached only when certification validated a scoped
 request (the job's `scoped_request=true` output), whatever coverage it
 earned, or through ingestion's own manual recovery. A full dispatch never
-reaches it. Under `notes` and `paused` nothing is certified. The commands,
+reaches it. Under `paused` nothing is certified. The commands,
 exit codes, and recovery steps are in
 [evidence ingestion and post-merge CI](../cicd/evidence-ingestion.md).
 
@@ -961,7 +942,7 @@ What each decision changes in the scope job:
 
 - **A stored list keeps the generation it was stored with.** The decision
   sets the generation only where the scope job selects for itself
-  (`mode: full`, and under `notes`).
+  (`mode: full`).
 - **Credit refused.** No verifier runs. The summary's evidence-processing row
   and a warning read `evidence credit refused: <reason>`, and nothing is
   reused, the same path a failed verifier takes. If the activation step
@@ -991,7 +972,7 @@ written, the scope output `advisory_unavailable` says why:
 
 | Code | Meaning |
 |---|---|
-| `authority-notes`, `authority-paused` | the authority is not `r2` (`paused` only on a `mode: full` run) |
+| `authority-notes`, `authority-paused` | the authority is not `r2` (only on a `mode: full` run) |
 | `full-run` | a manual `full` run verifies no evidence |
 | `credit-refused` | the activation decision refused credit, so no verifier ran |
 | `plan-generation-14` (or `12`) | the plan states no reporting requirements |
@@ -1022,26 +1003,22 @@ A run that fails in one place no longer discards the cells it proved elsewhere. 
 hosted producer, on every event, (a native test job in `_package-ci.yml`, or the WSL2 guest job in `_wsl-ci.yml`)
 records its finished cell as an observation and uploads it before its area or the workflow knows how
 it ended; the step holds no credential, so the upload is data only. Under `r2`,
-`evidence-ingest.yml` validates the artifacts and stores them in the bucket. Under `notes` no GitHub
-job publishes them: they stay artifacts of their run unless someone publishes them by hand.
+`evidence-ingest.yml` validates the artifacts and stores them in the bucket. Otherwise they stay
+artifacts of their run, for recovery.
 
 ```mermaid
 flowchart LR
     gate[gate command] --> junit[upload junit-pkg-gate-env]
     junit --> cert[completion.py]
     cert --> comp[upload completion-pkg-gate-env]
-    comp --> emit["hosted_observations.py emit"]
+    comp --> emit["evidence-client hosted emit"]
     gate -. "failed: no completion record" .-> emit
     emit --> obs[upload observation-pkg-gate-env]
     obs -->|r2| ingest["evidence-ingest: hosted ingest"]
     ingest --> bucket[(Cloudflare R2)]
     bucket --> qualify[evidence-client verifies the stored report]
-    qualify -->|qualifies| reuse
-    qualify -->|does not| run
-    obs -. "notes, by hand: publish --run-id N" .-> notes["refs/notes/ci-local/ENV"]
-    notes --> verify["verify_cells + gh_probe"]
-    verify -->|"artifact bytes match"| reuse[cell reused]
-    verify -->|"expired, altered, or API down"| run[cell executes]
+    qualify -->|qualifies| reuse[cell reused]
+    qualify -->|does not| run[cell executes]
 ```
 
 What each stage records, and what it refuses:
@@ -1061,42 +1038,33 @@ What each stage records, and what it refuses:
   failure or a cancelled sibling.
 - **A run that was never ingested** keeps its `observation-*` artifacts. Under `r2` the `promote`
   job's `hosted ingest --recent 20` recovers recent runs before every scoped request starts anything.
-  Under `notes` only the by-hand `hosted_observations.py publish --run-id N` files one run's
-  observations, checking each first; `publish --recent --main-recovery` does the same for the newest
-  completed push and dispatch runs on `main`. Repeating either changes nothing. An observation whose
+  Repeating it changes nothing. An observation whose
   artifact expired is not recovered, so its cell executes.
 - **Names are conventions, not stored.** The report lives in `junit-<package>-<gate>-<environment>`
-  of the producer run; the observation's `producer.host.label` is the environment, which is how the
-  probe recomputes that name. The observation itself records `workflow`, `run_id`, and `attempt` and
+  of the producer run; the observation's `producer.host.label` is the environment, which is how
+  ingestion recomputes that name. The observation itself records `workflow`, `run_id`, and `attempt` and
   is never rewritten: a retry at a new head is verified, not copied, and a re-run attempt is a new
   observation linked with `retry_of` to the earlier attempt of the same run and cell. An attempt
   published before its predecessor stays unlinked, because a stored observation is never
   re-identified, and the cell executes.
 
-Discovery fetches the artifact. `local_evidence.py verify --artifact-repo OWNER/REPO` (what `ci.yml` passes) builds
-`hosted_observations.gh_probe` and hands it to `verify_cells` as its `report_probe`; the probe
-lists the producer run's artifacts through `gh api`, requires the conventional artifact to exist and
-be unexpired, downloads it, and compares the cited member's bytes and the proof's digests. Anything
-else (expired, altered, deleted, API failure) answers "unavailable" and the cell executes, with the
-`observation-report-unavailable` reason in the plan. A failure is kept regardless.
-
-The report artifacts keep the repository's default artifact retention, so hosted proof is reusable
-for that long and no longer; an expired artifact makes the cell run again rather than fail.
+Ingestion lists the producer run's artifacts through the GitHub API, requires the conventional
+artifact to exist and be unexpired, downloads it, and compares the cited member's bytes and the
+proof's digests before it stores anything. An artifact that expired, changed, or was deleted before
+that earns nothing, so the cell executes.
 
 **Attempt proofs (proof mode).** `_package-ci.yml` and `_wsl-ci.yml` take one input,
-`evidence-proof`, defaulting to `legacy`, which records every cell exactly as described above.
-With `attempt-proof`, the pinned evidence client captures each check, lint, and test cell: it binds
+`evidence-proof`. With `attempt-proof`, the evidence client captures each check, lint, and test cell: it binds
 the cell and the clean checkout before the gate and finishes the capture afterward, on a failed gate
 too. A test cell then uploads a version 2 observation carrying its attempt proof, and a check or lint
 cell uploads `attempt-proof-<package>-<gate>-<environment>`. A WSL2 cell is captured inside the
-guest with the pinned Linux client. No capture step holds a credential or can change a verdict, and
-only `evidence-ingest.yml`'s `hosted ingest` reads the proofs (`hosted_observations.py publish` refuses a
-version 2 observation). `ci.yml` sets the input from its scope job's `evidence_proof` output (see
+guest with the Linux client. No capture step holds a credential or can change a verdict, and
+only `evidence-ingest.yml`'s `hosted ingest` reads the proofs. `ci.yml` sets the input from its scope job's `evidence_proof` output (see
 [which evidence generations a run uses](#which-evidence-generations-a-run-uses)), and `_area-ci.yml`
-forwards it, so a run captures attempt proofs only when that decision is `active`; every other run
-records in `legacy` mode. A second, required boolean input, `evidence-writes`, comes from the scope
+forwards it, so a run records its cells only when that decision is `active`. With `legacy`, the
+default, and in a job whose client could not be set up, a cell runs but records nothing. A second, required boolean input, `evidence-writes`, comes from the scope
 job's `evidence_writes` output: when it is `false`, no cell records an observation, installs the
-capture client, or begins a capture, in either mode, while the status and completion records the
+capture client, or begins a capture, while the status and completion records the
 area audit reads are still uploaded. The commands and checks are in
 `evidence-client/docs/hosted.md`.
 
@@ -1641,8 +1609,6 @@ are applied, can be published and reused by another caller for exactly the same 
   which disables reuse for that context.
 - A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes work.
   An invalid request fails the scope job before dispatch.
-- Nothing reads or writes the old scope receipt, `refs/notes/ci-local/scope`; the ref is
-  historical.
 
 ```mermaid
 flowchart TD
@@ -2218,7 +2184,7 @@ report renders as usual:
 | `artifact-missing` | no `--evidence-advisory`, or the file does not exist |
 | a code from `--evidence-unavailable` | the scope job said why it published none (for example `credit-refused`; see [the evidence advisory](#which-evidence-generations-a-run-uses)), and no file exists |
 | `artifact-invalid` | the file is unreadable or breaks the contract; each problem is printed to stderr as a JSON pointer and a rule, never a value from the file |
-| `authority-notes` | `--evidence-authority notes`: scheduling reuses Git-note evidence as before, and advisory evidence is unavailable under the R2 contract |
+| `authority-notes` | `--evidence-authority notes`, a retired value: nothing is reused or published, as under `paused` |
 | `authority-paused` | `--evidence-authority paused`: nothing is reused or published, and every attempt is retained |
 | `invalid-argument` | an evidence flag has a value outside its spelling |
 
@@ -2388,9 +2354,7 @@ attaches archives, checksums, and a shell installer to an approved CLI package's
 and publishes its Homebrew formula when that channel is enabled. No package is approved yet, so
 these channels are **planned** until their first live release; see
 [Binary distribution](../distribution.md). npm and PyPI publication are planned. The release job
-runs only while the evidence authority is `r2`; under `notes` or `paused` it does nothing, so the
-four-environment readiness check above is implemented but takes effect in production when the
-repository switches to `r2`.
+runs only while the evidence authority is `r2`; under anything else it does nothing.
 
 ## Caching and Performance
 
@@ -2550,9 +2514,8 @@ Before adding a new workflow, check:
 
 Run `just test-evidence` on your committed branch to see what your push would
 reuse. A completed pre-push run stores its results where the
-[evidence authority](#the-evidence-authority) says: Git notes today, Cloudflare
-R2 after the switch. When a report expires or cannot be retrieved, CI executes
-its cell. Which generation a host writes, and whether it may write at all,
+[evidence authority](#the-evidence-authority) says: in Cloudflare R2 while it is
+`r2`. When a report cannot be retrieved, CI executes its cell. Which generation a host writes, and whether it may write at all,
 is the [activation decision](#which-evidence-generations-a-run-uses); check
 it with `python3 scripts/ci/evidence_client.py activation`.
 [CI evidence](../cicd/evidence.md#worked-examples) walks through a native

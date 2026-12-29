@@ -258,7 +258,11 @@ pub(crate) fn test_refusal(
         if archive.verdict != ArchiveVerdict::Verified {
             return Some(format!("execution-archive: {label} consumed an archive its verification rejected"));
         }
+        // A build key names its source commit, so it differs at every other
+        // commit; there the cell's inputs, already matched, stand for it.
+        let another_commit = expectation.plan.head().is_some_and(|head| head.0 != proof.binding.head);
         if let Some(build) = &planned.build
+            && !another_commit
             && planned.cell.environment == expectation.ran_on
             && &archive.build_key != build
         {

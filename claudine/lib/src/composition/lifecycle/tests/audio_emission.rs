@@ -24,8 +24,6 @@ fn install_fixture_program(temp: &Path, name: &str) -> std::path::PathBuf {
 #[tokio::test]
 #[serial_test::serial]
 async fn default_emitter_publishes_audio_in_stack_order_without_waiting_for_playback() {
-    use std::time::{Duration, Instant};
-
     let temp = tempfile::tempdir().unwrap();
     let spool = temp.path().join("spool");
     let bin = install_fixture_program(temp.path(), "espeak");
@@ -42,6 +40,8 @@ async fn default_emitter_publishes_audio_in_stack_order_without_waiting_for_play
     assert_eq!(biscuit_speaks::run_if_worker().await, None);
 
 
+    // Nothing can play while the test owns the spool's worker lock, so an
+    // emission that waited for playback would never return.
     let _audio_spool = LockedAudioSpool::new(&spool);
 
     let settings = GlobalSettings {
@@ -64,7 +64,6 @@ async fn default_emitter_publishes_audio_in_stack_order_without_waiting_for_play
         context: None,
     };
     let emitter = DefaultLifecycleEmitter;
-    let start = Instant::now();
 
     // A dictionary plays its effect before speech; a list keeps its order.
     for frontmatter in [
@@ -77,11 +76,8 @@ async fn default_emitter_publishes_audio_in_stack_order_without_waiting_for_play
         guard.defuse();
     }
 
-    assert!(
-        start.elapsed() < Duration::from_secs(4),
-        "lifecycle emission must return after durable publication"
-    );
     let snapshot = playa::detached::snapshot().unwrap();
+    assert!(snapshot.journal.is_empty(), "nothing has played: {:?}", snapshot.journal);
     assert_eq!(
         snapshot
             .pending

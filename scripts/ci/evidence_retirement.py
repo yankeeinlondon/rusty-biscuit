@@ -9,11 +9,10 @@ import sys
 
 from evidence_cutover import (DIGEST, ENVIRONMENT, HEX, REPO, REPO_ID, Refusal,
     admit, api, command, digest, exact, git, matches, positive, read,
-    receipt_from, require, strict, write)
+    require, strict, write)
 
 WORKFLOW = ".github/workflows/evidence-retirement.yml"
 RECOVERY = ".github/workflows/evidence-ingest.yml"
-CUTOVER = ".github/workflows/evidence-cutover.yml"
 PIN = Path(".github/ci/evidence-client-pin.json")
 PROOFS = Path(".github/ci/evidence-retirement-proofs.json")
 DEMO = ".github/workflows/evidence-store-demo.yml"
@@ -49,23 +48,15 @@ def protected_run(run_id, workflow, job_names):
 def prerequisites(head, directory):
     proof = read(PROOFS)
     exact(proof, "schema_version", 1, str(PROOFS))
-    require(set(proof) == {"schema_version", "comparison_run_id", "recovery_run_id",
-                           "legacy_demo_workflow_id", "release_pin_sha256"},
+    require(set(proof) == {"schema_version", "recovery_run_id", "legacy_demo_workflow_id", "release_pin_sha256"},
             str(PROOFS), "expected the exact prerequisite fields")
-    for field in ("comparison_run_id", "recovery_run_id", "legacy_demo_workflow_id"):
+    for field in ("recovery_run_id", "legacy_demo_workflow_id"):
         require(positive(proof[field]), f"{PROOFS} /{field}", "expected a positive ID")
     require(matches(DIGEST, proof["release_pin_sha256"]) and digest(PIN.read_bytes()) == proof["release_pin_sha256"],
             f"{PROOFS} /release_pin_sha256", "current installed release pin differs")
-    compare_id = proof["comparison_run_id"]
-    compare_head, _ = protected_run(compare_id, CUTOVER, ("Protected cutover (compare)",))
-    compare = receipt_from(compare_id, "compare", compare_head, directory / "comparison")
-    exact(compare, "unexplained", 0, "migration comparison")
-    require(positive(compare.get("inventory_run_id")) and positive(compare.get("import_run_id")),
-            "migration comparison", "receipt lacks its inventory or import run")
     recovery_id = proof["recovery_run_id"]
     recovery_head, _ = protected_run(recovery_id, RECOVERY,
                                      ("Ingest the run's evidence", "Drain verified inbox refs"))
-    git("merge-base", "--is-ancestor", compare_head, recovery_head)
     git("merge-base", "--is-ancestor", recovery_head, head)
     authority = command("git", "show", f"{recovery_head}:.github/ci/evidence-authority.json")
     exact(strict(authority, "recovery authority"), "state", "r2", "recovery authority")

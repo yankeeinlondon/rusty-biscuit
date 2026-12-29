@@ -124,6 +124,14 @@ limit, which a "latest"-resolving installer hits
 `JUST_VERSION` release tarball, so no API call remains. The nearby "the WSL2
 guest failed to provision" text is a later diagnostic, not the cause.
 
+### Every guest refuses the build: `GLIBC_2.xx not found`
+
+The guest runs what `ubuntu-latest` built. When GitHub moves that label to a
+newer Ubuntu, an older guest cannot load the binaries, and every WSL2 cell fails
+at "Verify the build in the guest" with `build-runtime-incompatible`. It
+happened in December 2026, when `ubuntu-latest` became 26.04 and the guest was
+still 24.04. Raise the `distribution` default in `_wsl-ci.yml` to match.
+
 ### Lost runner during provisioning (open)
 
 "The hosted runner lost communication with the server", the job killed about

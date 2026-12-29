@@ -7,8 +7,7 @@ identities, stops the old Worker, empties its bucket, and records each deletion.
 
 ## Prepare the current main commit
 
-1. Finish the protected [cutover](cutover.md) comparison with zero unexplained
-   differences. Activate R2 and run the protected
+1. Activate R2 and run the protected
    [manual ingestion recovery](../../docs/cicd/evidence-ingestion.md#recover-retained-inputs).
 2. Install a released client that includes `operator retire-worker-store`
    through the committed [client pin](installation.md).
@@ -21,7 +20,6 @@ identities, stops the old Worker, empties its bucket, and records each deletion.
    ```json
    {
      "schema_version": 1,
-     "comparison_run_id": 101,
      "recovery_run_id": 102,
      "legacy_demo_workflow_id": 103,
      "release_pin_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

@@ -164,9 +164,6 @@
 #                  The leg's scope follows its head, not this script: `main`
 #                  when `origin/main` reaches it, else the current branch
 #                  (`--branch`), and none for a detached checkout.
-#   `notes`        the frozen legacy path: `observation_notes.py
-#                  publish-receipt --kind rig`, for archive-mode `wsl` and
-#                  `windows` legs only, from the tree/dirty/filter markers.
 #
 # The proof directory (`$BISCUIT_CI_EVIDENCE_DIR`, default
 # `~/.rusty-biscuit/ci-evidence/<head>/<environment>/<package>-L1-<run id>/`) is
@@ -234,13 +231,6 @@ powershell_args() {
 # `.github/ci/environments.json`'s `archive_only`.
 declare -a MODES=([linux]="archive native" [windows]="archive native" [wsl]="archive native" [macos]="archive native")
 declare -a ARCHIVE_ONLY=([linux]=0 [windows]=0 [wsl]=1 [macos]=0)
-
-# The legacy `notes` publisher's own contract: it records archive-mode WSL2
-# and native-Windows legs only, from the tree/dirty/filter markers. Every other
-# authority judges a leg by its captured facts instead.
-notes_records() {
-    [[ "${mode}" == "archive" ]] && [[ "$1" == "wsl" || "$1" == "windows" ]]
-}
 
 os_sel="all"
 mode_sel=""
@@ -677,6 +667,12 @@ leg_companions() {
         | (.companions // [])[] | .name | select(. != "archive-path-guard")] | unique' "${plan_file}"
 }
 
+# The same suites as `_expected_manifest` reads them. The listing must name
+# what the plan attaches, or `completion.py` refuses the leg.
+manifest_companions() {
+    leg_companions "$1" | jq -r 'join(",")'
+}
+
 # The remote fragment that runs a leg's companion suites into the staged
 # reports, after the tier and before the after capture, from the records the
 # shipped plan carries on the leg's cell. Their outcome never
@@ -787,7 +783,7 @@ export BISCUIT_JUNIT_STAGE_DIR="\$reports"
 export BISCUIT_CI_ENVIRONMENT='${environment}'
 capture before
 set +e
-just _expected_manifest L1 '${package}' $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
+BISCUIT_CI_COMPANION_SUITES='$(manifest_companions "${os}")' just _expected_manifest L1 '${package}' $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
 manifest_code=\$?
 set -e
 echo "cross-check-manifest-exit: \$manifest_code"
@@ -906,7 +902,7 @@ fi
 #    The capture binds the consumer checkout first.
 capture before
 set +e
-just _expected_manifest L1 '${package}' \\
+BISCUIT_CI_COMPANION_SUITES='$(manifest_companions "${os}")' just _expected_manifest L1 '${package}' \\
     --archive-file "\$archive_file" --workspace-remap "\$src" $(shell_args ${run_args[@]+"${run_args[@]}"})
 manifest_code=\$?
 set -e
@@ -1005,18 +1001,17 @@ discard_remote_reports() {
 # Turn one finished captured leg into a published `rig` observation for that
 # leg's own environment, or print why it cannot be one.
 #
-# "Qualifying" is the publisher's decision (`publish-receipt --kind rig`, from
-# `evidence-client` or, under `notes`, `observation_notes.py`), not this
-# script's: the client judges the captured facts (a reusable before session,
-# an unchanged after session, a verified archive), the legacy publisher the
-# tree/dirty/filter markers; both need a real expected-test manifest and a
-# `completion.py` verdict over the fetched staging directory. Anything else
+# "Qualifying" is the decision of `evidence-client publish-receipt --kind rig`,
+# not this script's: it judges the captured facts (a reusable before session,
+# an unchanged after session, a verified archive), and needs a real
+# expected-test manifest and a `completion.py` verdict over the fetched
+# staging directory. Anything else
 # prints the reason and publishes nothing (spec section 3.8). The uncaptured
 # build-flag fallback never gets here.
 publish_rig_observation() {
     local os="$1" environment="${ENVIRONMENT[$1]}"
     local raw="${work_dir}/${os}.log" log="${work_dir}/${os}.clean.log"
-    if [[ "${AUTHORITY[${os}]}" != "notes" && "${EVIDENCE_WRITES}" != "true" ]]; then
+    if [[ "${EVIDENCE_WRITES}" != "true" ]]; then
         echo "cross-check: publishing no ${environment} observation - evidence writes are refused: ${ACTIVATION_SUMMARY}"
         return 0
     fi
@@ -1027,9 +1022,7 @@ publish_rig_observation() {
     # PowerShell and `jq.exe` end lines with CRLF; a marker must not keep the CR.
     tr -d '\r' < "${raw}" > "${log}"
     marker() { sed -n "s/^cross-check-$1: //p" "${log}" | tail -n1; }
-    local tested_tree dirty exit_code duration build_key build_digest manifest_exit
-    tested_tree="$(marker tree)"
-    dirty="$(marker dirty)"
+    local exit_code duration build_key build_digest manifest_exit
     exit_code="$(marker exit)"
     duration="$(marker duration)"
     manifest_exit="$(marker manifest-exit)"
@@ -1094,26 +1087,18 @@ publish_rig_observation() {
         --exit-code "${exit_code}" --duration "${duration:-0}"
         --host-label "${rig_label} (${HOST[${os}]}, cross-check ${mode} mode)"
     )
-    if [[ "${AUTHORITY[${os}]}" == "notes" ]]; then
-        local -a legacy=(--tested-tree "${tested_tree:-}")
-        [[ -n "${run_args[*]:-}" ]] && legacy+=(--run-filters "${run_args[*]}")
-        [[ "${dirty:-1}" != "0" ]] && legacy+=(--remote-dirty)
-        python3 scripts/ci/observation_notes.py publish-receipt --kind rig \
-            "${receipt[@]}" --remote origin "${legacy[@]}" "${extra[@]+"${extra[@]}"}" || status=$?
-    else
-        [[ -d "${reports}/capture" ]] && receipt+=(--capture "${reports}/capture")
-        receipt+=("${captured_facts[@]}" ${branch_scope[@]+"${branch_scope[@]}"})
-        # `legacy` is the client's default and is passed as no flag, which a
-        # client older than `--proof-writes` also accepts.
-        [[ "${PROOF_WRITES}" != "legacy" ]] && receipt+=(--proof-writes "${PROOF_WRITES}")
-        # `r2` uploads; `paused` (or an unreadable authority) makes the client
-        # keep the leg as a pending bundle and exit 4, so nothing reaches a
-        # remote and the proof outlives this script's work directory.
-        [[ "${AUTHORITY[${os}]}" == "r2" ]] \
-            || echo "cross-check: evidence publication paused; rerun after cutover - the ${environment} leg is kept as a pending bundle"
-        python3 scripts/ci/evidence_client.py exec -- publish-receipt --kind rig \
-            "${receipt[@]}" --repo . "${extra[@]+"${extra[@]}"}" || status=$?
-    fi
+    [[ -d "${reports}/capture" ]] && receipt+=(--capture "${reports}/capture")
+    receipt+=("${captured_facts[@]}" ${branch_scope[@]+"${branch_scope[@]}"})
+    # `legacy` is the client's default and is passed as no flag, which a
+    # client older than `--proof-writes` also accepts.
+    [[ "${PROOF_WRITES}" != "legacy" ]] && receipt+=(--proof-writes "${PROOF_WRITES}")
+    # `r2` uploads; `paused` (or an unreadable authority) makes the client
+    # keep the leg as a pending bundle and exit 4, so nothing reaches a
+    # remote and the proof outlives this script's work directory.
+    [[ "${AUTHORITY[${os}]}" == "r2" ]] \
+        || echo "cross-check: evidence publication paused; rerun after cutover - the ${environment} leg is kept as a pending bundle"
+    python3 scripts/ci/evidence_client.py exec -- publish-receipt --kind rig \
+        "${receipt[@]}" --repo . "${extra[@]+"${extra[@]}"}" || status=$?
     case "${status}" in
         0 | 4 | 3) ;; # the publisher printed which
         7) echo "cross-check: publishing no ${environment} observation - canonical evidence authority or inbox capability was unavailable (exit 7)" ;;
@@ -1471,7 +1456,7 @@ on_interrupt() {
         if [[ "${phase}" == "leg" ]]; then
             echo "cross-check: ${current_os} interrupted; no observation recorded" >&2
         else
-            echo "cross-check: ${current_os} interrupted while recording its observation; the local notes ref or pending evidence may or may not hold it, and it was not reported as published" >&2
+            echo "cross-check: ${current_os} interrupted while recording its observation; the pending evidence may or may not hold it, and it was not reported as published" >&2
         fi
     else
         echo "cross-check: interrupted between legs; observations already published are unchanged" >&2
@@ -1510,13 +1495,6 @@ for os in "${ORDER[@]}"; do
     if ((captured)); then
         AUTHORITY[${os}]="${EVIDENCE_AUTHORITY}"
         case "${AUTHORITY[${os}]}" in
-            notes)
-                RETRY_OF[${os}]=""
-                if notes_records "${os}"; then
-                    RETRY_OF[${os}]="$(python3 scripts/ci/observation_notes.py retry-predecessor \
-                        --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" 2> /dev/null || true)"
-                fi
-                ;;
             r2)
                 RETRY_OF[${os}]=""
                 [[ "${EVIDENCE_WRITES}" == "true" && -z "${capture_filter}" ]] \
@@ -1551,8 +1529,7 @@ for os in "${ORDER[@]}"; do
     esac
     # The leg is recorded the moment it finishes, before the next one starts. A
     # lock-busy or unreachable rig ran nothing, so there is nothing to record.
-    if ((captured)) && [[ "${leg_status}" != 75 && "${leg_status}" != 255 ]] \
-        && { [[ "${AUTHORITY[${os}]}" != "notes" ]] || notes_records "${os}"; }; then
+    if ((captured)) && [[ "${leg_status}" != 75 && "${leg_status}" != 255 ]]; then
         publish_rig_observation "${os}" || true
     fi
     discard_remote_reports "${os}"

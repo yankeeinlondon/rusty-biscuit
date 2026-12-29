@@ -38,16 +38,16 @@ SETUP = {
 
 class CutoverTests(unittest.TestCase):
     def test_dispatch_refuses_bad_inputs_before_executing(self):
-        control = ["--operation", "compare", "--expected-main", HEAD, "--output", "unused",
-                   "--inventory-run-id", "123", "--import-run-id", "124"]
+        control = ["--operation", "import", "--expected-main", HEAD, "--output", "unused",
+                   "--inventory-run-id", "123"]
         invoked = []
         self.assertEqual(cutover.main(control, invoked.append), 0)
-        self.assertEqual((invoked[0].inventory_run_id, invoked[0].import_run_id), (123, 124))
+        self.assertEqual(invoked[0].inventory_run_id, 123)
         cases = [
             ("expected-main", "aaaa", "/main"),
             ("inventory-run-id", "0", "--inventory-run-id"),
-            ("import-run-id", "", "--import-run-id"),
-            ("import-run-id", "1;2", "--import-run-id"),
+            ("inventory-run-id", "", "--inventory-run-id"),
+            ("inventory-run-id", "1;2", "--inventory-run-id"),
         ]
         for key, invalid, _ in cases:
             with self.subTest(key=key, value=invalid), contextlib.redirect_stderr(io.StringIO()) as out:
@@ -165,7 +165,7 @@ class CutoverTests(unittest.TestCase):
             resources.assert_called_once_with(SETUP)
             writer.assert_called_once_with(SETUP)
             self.assertEqual(calls.count(("just", "test-real")), 1)
-            self.assertTrue(all(call.args == (HEAD, "notes") for call in admitted.call_args_list))
+            self.assertTrue(all(call.args == (HEAD, "paused") for call in admitted.call_args_list))
             receipt = cutover.source_receipt(out / "receipt.json", "acceptance", 123, 2, HEAD)
             self.assertEqual(receipt["conditional_write"]["prefix"], "rb/acceptance/123/")
             self.assertEqual(cutover.read(out / "capacity.json")["projection"]["projected_bytes"], 60)
@@ -198,16 +198,6 @@ class CutoverTests(unittest.TestCase):
         with patch.object(cutover, "api", return_value={"workflow_runs": [old_run], "total_count": 1}):
             with self.assertRaisesRegex(cutover.Refusal, "CI run 27"):
                 cutover.require_drained_publishers(HEAD)
-
-    def test_comparison_records_pass_and_blocker_differences(self):
-        cell = {"package": "evidence-client", "environment": "macos-latest", "gate": "L1"}
-        accepted = {**cell, "origin": "local", "evidence": {"commit": HEAD, "observation": "pass-id"}}
-        self.assertEqual(cutover.settle_comparison([accepted], [], {"accepted": [accepted], "blocked": []})["unexplained"], 0)
-        changed = {**accepted, "evidence": {"commit": HEAD, "observation": "another-pass-id"}}
-        self.assertEqual(cutover.settle_comparison([accepted], [], {"accepted": [changed], "blocked": []})["unexplained"], 2)
-        result = cutover.settle_comparison([accepted], [], {"accepted": [], "blocked": [cell]})
-        self.assertEqual(result["unexplained"], 2)
-        self.assertEqual(result["differences"]["blocked"]["r2_only"], [tuple(cell.values())])
 
     def test_shipped_dispatch_keeps_write_credentials_on_the_protected_operations(self):
         workflow = (Path(__file__).resolve().parents[2] / cutover.WORKFLOW).read_text(encoding="utf-8")

@@ -6110,8 +6110,8 @@ fn render_evidence_coverage(plan: Option<&ResolvedPlan>, coverage: &EvidenceCove
         CoverageState::Unavailable { reason, note } => {
             let why = match reason.as_str() {
                 "authority-notes" => {
-                    "the evidence authority is `notes`: scheduling reuses Git-note evidence as before, and \
-                     advisory evidence is unavailable under the R2 contract"
+                    "the evidence authority is `notes`, which is retired: no evidence is reused or published, \
+                     as under `paused`"
                 }
                 "authority-paused" => {
                     "the evidence authority is `paused`: no evidence is reused or published and every attempt \

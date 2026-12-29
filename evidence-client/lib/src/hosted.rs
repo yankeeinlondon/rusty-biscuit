@@ -66,7 +66,7 @@ pub const MAX_PAGES: usize = 10;
 /// 1,144 artifacts (four from each executing L1 cell) before lint and check
 /// proofs, builds, and area results, and a rerun uploads its jobs' artifacts
 /// again, so 100 pages hold several full attempts. Kept equal to the bounds
-/// of `scripts/ci/artifact_dirs.py` and `scripts/ci/hosted_observations.py`.
+/// of `scripts/ci/artifact_dirs.py`.
 pub const ARTIFACT_MAX_PAGES: usize = 100;
 /// The one workflow whose runs are imported.
 pub const WORKFLOW_FILE: &str = "ci.yml";
@@ -920,6 +920,8 @@ pub trait RunArtifacts: Send + Sync {
     async fn attempt_jobs_page(&self, run: u64, attempt: u64, page: usize) -> Result<Json, EvidenceError>;
     /// `/pulls/{number}`.
     async fn pull_request(&self, number: u64) -> Result<Json, EvidenceError>;
+    /// `/commits/{sha}/pulls?per_page=100`.
+    async fn commit_pulls(&self, sha: &str) -> Result<Json, EvidenceError>;
     /// `/git/commits/{sha}`.
     async fn commit(&self, sha: &str) -> Result<Json, EvidenceError>;
     /// `/git/ref/heads/{branch}`.
@@ -978,6 +980,26 @@ pub struct RunPull {
     pub base_repository_id: u64,
 }
 
+impl RunPull {
+    fn list(value: &Json, source: &str, pointer: &str) -> Result<Vec<Self>, String> {
+        let pulls = value.as_array().ok_or_else(|| shape(source, pointer, "must be a list"))?;
+        let parse = |(index, pull): (usize, &Json)| {
+            let pointer = format!("{pointer}/{index}");
+            let pull = pull.as_object().ok_or_else(|| shape(source, &pointer, "must be an object"))?;
+            let head = object_at(pull, source, &pointer, "head")?;
+            let base = object_at(pull, source, &pointer, "base")?;
+            let base_repo = object_at(base, source, &format!("{pointer}/base"), "repo")?;
+            Ok(Self {
+                number: id_at(pull, source, &pointer, "number")?,
+                head_sha: text_at(head, source, &format!("{pointer}/head"), "sha")?,
+                head_ref: text_at(head, source, &format!("{pointer}/head"), "ref")?,
+                base_repository_id: id_at(base_repo, source, &format!("{pointer}/base/repo"), "id")?,
+            })
+        };
+        pulls.iter().enumerate().map(parse).collect()
+    }
+}
+
 /// What a workflow run is, as GitHub reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunFacts {
@@ -1001,23 +1023,7 @@ impl RunFacts {
         let run = root(value, source)?;
         let repository = object_at(run, source, "", "repository")?;
         let head_repository = object_at(run, source, "", "head_repository")?;
-        let pulls = field(run, source, "", "pull_requests")?
-            .as_array()
-            .ok_or_else(|| shape(source, "/pull_requests", "must be a list"))?;
-        let mut pull_requests = Vec::new();
-        for (index, pull) in pulls.iter().enumerate() {
-            let pointer = format!("/pull_requests/{index}");
-            let pull = pull.as_object().ok_or_else(|| shape(source, &pointer, "must be an object"))?;
-            let head = object_at(pull, source, &pointer, "head")?;
-            let base = object_at(pull, source, &pointer, "base")?;
-            let base_repo = object_at(base, source, &format!("{pointer}/base"), "repo")?;
-            pull_requests.push(RunPull {
-                number: id_at(pull, source, &pointer, "number")?,
-                head_sha: text_at(head, source, &format!("{pointer}/head"), "sha")?,
-                head_ref: text_at(head, source, &format!("{pointer}/head"), "ref")?,
-                base_repository_id: id_at(base_repo, source, &format!("{pointer}/base/repo"), "id")?,
-            });
-        }
+        let pull_requests = RunPull::list(field(run, source, "", "pull_requests")?, source, "/pull_requests")?;
         Ok(Self {
             id: id_at(run, source, "", "id")?,
             attempt: id_at(run, source, "", "run_attempt")?,
@@ -1982,11 +1988,19 @@ pub(crate) fn is_object_id(text: &str) -> bool {
 }
 
 /// The one same-repository pull request a pull-request run names, checked
-/// against `/pulls/{number}`.
+/// against `/pulls/{number}`. GitHub empties a run's list once its pull request
+/// closes, so a run that names none is matched by its head commit instead.
 async fn pull_request_of(source: &dyn RunArtifacts, context: &RepositoryContext, run: &RunFacts) -> Result<u64, IngestFailure> {
     let unlisted = |error: EvidenceError| IngestFailure::Unlisted(error.to_string());
     let refuse = |reason: String| Err(IngestFailure::Refused(format!("run {}: {reason}", run.id)));
-    let pulls: Vec<&RunPull> = run.pull_requests.iter().filter(|pull| pull.base_repository_id == context.repository_id).collect();
+    let mut named = run.pull_requests.clone();
+    if named.is_empty() {
+        let label = format!("/commits/{}/pulls", run.head_sha);
+        let listed = source.commit_pulls(&run.head_sha).await.map_err(unlisted)?;
+        named = RunPull::list(&listed, &label, "").map_err(IngestFailure::Unlisted)?;
+        named.retain(|pull| pull.head_sha == run.head_sha && pull.head_ref == run.head_branch);
+    }
+    let pulls: Vec<&RunPull> = named.iter().filter(|pull| pull.base_repository_id == context.repository_id).collect();
     let [pull] = pulls.as_slice() else {
         return refuse(format!("names {} pull requests of this repository; exactly one is required", pulls.len()));
     };

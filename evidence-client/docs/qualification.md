@@ -88,8 +88,7 @@ names it. Each entry repeats the cell's `blocked` reason and lists
 the order the resolver sorted them (newest first, then by identifier).
 `identifier` is the full observation ID; `source` is the locator an
 accepted entry's `evidence.ref` would carry for the same attempt
-(`r2:<index key>#<id>`, `inbox:<ref>@<commit>#<id>`, `r2:<legacy key>`, or
-`refs/notes/ci-local/<environment>`).
+(`r2:<index key>#<id>`, `inbox:<ref>@<commit>#<id>`, or `r2:<legacy key>`).
 
 ```json
 {"kind": "failure",
@@ -471,6 +470,10 @@ always `provided`: it is there or not, and has nothing to compare.
 | native-capable (`archive_only: false`) | a compatible native run, or a verified archive of the planned build |
 | archive-only (WSL2) | only a verified, relocated archive of the planned build |
 
+A build's key includes the commit it was built from, so it is compared only when
+the attempt ran at the plan's own commit. At any other commit, such as the merge
+of a pull request, the matching gate inputs and the settings below stand for it.
+
 A narrowed cell is proved only in its own environment. A plan of version 10 to
 13 also accepts a `test-input` run from another environment, and the attempt
 must then satisfy the contract of the environment it ran on.
@@ -494,7 +497,7 @@ Each mismatch has its own code:
 | `execution-checkout` | ran in a checkout whose isolation or before/after checks do not prove a pass |
 | `execution-contract-unknown` | ran on an environment the plan has no usable record for |
 | `execution-mode` | ran natively where only an archive is admitted, or a test where native compilation is required |
-| `execution-archive` | consumed an archive whose verification failed, or another build than the plan's |
+| `execution-archive` | consumed an archive whose verification failed, or, at the plan's own commit, another build than the plan's |
 | `execution-platform` | ran on another OS, WSL classification, architecture, or target |
 | `execution-toolchain` | was built by another compiler than the plan's `rust_toolchain`, or (version 11) under a plan that states none |
 | `execution-tools` | records no nextest version, another pinned one, or a required runner tool missing or in the wrong form or major version |

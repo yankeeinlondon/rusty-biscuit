@@ -1,10 +1,8 @@
 # Comparing verifier decisions on real evidence
 
-Before the evidence authority moves from Git notes to the R2 bucket, the
-Rust verifier has to decide this repository's real evidence the way the
-Python verifier in `scripts/ci/` decides it. The differential fixture checks
-that. It holds a frozen window of `main` with the Git notes recorded on it,
-real plans, and the decisions the Python made over them. A Rust test imports
+The Rust verifier has to decide this repository's real evidence the way the
+retired Python verifier decided it. The differential fixture checks that. It holds a frozen window of `main` with the Git notes recorded on it,
+real plans, and the frozen decisions the Python made over them. A Rust test imports
 the same notes into an in-memory bucket, evaluates the same plans, and
 compares the results. Every difference is either an expected change, with
 its cause written down, or a defect. A defect fails the test.
@@ -19,14 +17,15 @@ Everything lives in `evidence-client/tests/fixtures/differential/`:
 | File | Holds |
 | --- | --- |
 | `objects.pack` | the Git objects of a 369-commit window of `main`, the six note refs `refs/notes/{ci-local,ci-remote}/{macos-latest,windows-latest,wsl2-ubuntu}` as they stood at capture, the report and proof files those notes cite that were still on the capturing host, and the plans |
-| `manifest.json` | the window, the refs, which note is on which commit, which report directories and files existed, the scenarios, and the Git blob ID of each `scripts/ci` module the Python verifier imports |
+| `manifest.json` | the window, the refs, which note is on which commit, which report directories and files existed, the scenarios, and the Git blob ID of each `scripts/ci` module the Python verifier imported |
 | `python.json` | the Python's decisions for each scenario, plus the gate-input identities it computed for each evaluated cell |
 | `expected/<class>.json` | the expected changes, one file per class |
 | `report.json` | the machine-readable result: per-dimension counts, every expected change observed, and every unexplained difference |
-| `capture.py`, `classify.py` | the generators (standard-library Python, POSIX hosts) |
+| `capture.py`, `classify.py` | the report and expected-change writers (standard-library Python, POSIX hosts) |
 
-The fixture is captured from local refs only; `capture.py` never fetches
-and never writes a ref in this repository.
+The Python verifier is deleted, so the objects, manifest, and Python decisions
+are fixed. `capture.py` can recapture them only from a checkout that still has
+that Python, such as `41df3cce5`.
 
 ### Scenarios
 
@@ -67,44 +66,30 @@ not ask about, so it is not compared.
 From `evidence-client/`:
 
 ```sh
-just differential-check   # today's Python replays python.json, then the Rust tests
-just fixtures-check       # all three frozen corpora, including this one
+just differential-check
 ```
 
-`differential-check` does two things:
+It runs the `differential::` tests, which need no Python. Each takes under 2
+seconds.
 
-1. It runs `capture.py --check`. This rebuilds the fixture repository under
-   `/tmp/evidence-client-differential/`, replays the Python verifier on it,
-   and requires the result to equal `python.json` byte for byte. It also
-   fails if a `scripts/ci` module the verifier imports changed since
-   capture.
-2. It runs the `differential::` tests, which need no Python.
-
-The replay takes about two minutes; each test takes under 2 seconds.
-
-The tests alone run in the normal suite. They fail when a difference has no
+The same tests run in the normal suite. They fail when a difference has no
 expected-change entry, when an entry is no longer observed, or when the
 computed counts differ from `report.json`.
 
-## Regenerating
+## Rewriting the report
 
 ```sh
-just differential          # recapture from this repository's notes, then the report
 just differential-report   # reclassify and rewrite report.json from the checked-in fixture
 ```
 
 ```mermaid
 flowchart LR
-    A[capture.py] -->|objects.pack, manifest.json,<br/>python.json| B[differential tests<br/>with EVIDENCE_CLIENT_DIFFERENTIAL_OUT]
+    A[(objects.pack, manifest.json,<br/>python.json)] --> B[differential tests<br/>with EVIDENCE_CLIENT_DIFFERENTIAL_OUT]
     B -->|one section per test| C[classify.py]
     C -->|expected/*.json| D[differential tests again]
     D -->|sections| E[capture.py --report]
     E --> F[report.json]
 ```
-
-To move the window, edit `MAIN_TIP`, `WINDOW_BOTTOM`, and `NOTE_TIPS` in
-`capture.py` and run `just differential`. Recapture when the Python
-verifier changes on purpose, too.
 
 `classify.py` rewrites `expected/` from scratch on every run. It writes an
 entry only when the fixture proves one of the causes below, and it leaves

@@ -43,7 +43,7 @@ name: Evidence ingestion
 # CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
 # environment, whose deployment branch policy admits the default branch
 # alone, and only the jobs that write declare it. Ingestion runs only on the
-# R2 path (`evidence-client/docs/cutover.md`); on the Git-note path it writes
+# R2 path (`evidence-client/docs/cutover.md`); under any other authority it writes
 # nothing. A failed or paused ingestion leaves the run's
 # artifacts in place (90 days), and a main re-check ingests them
 # through the same validator. A dispatch naming `source_run_id` and
@@ -82,8 +82,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The evidence authority, read with the read-only credential, so a run on
-  # the Git-note path never deploys to the writer environment.
+  # The evidence authority, read with the read-only credential, so a run
+  # under any authority but `r2` never deploys to the writer environment.
   authority:
     name: Read the evidence authority
     if: >-
@@ -125,8 +125,7 @@ jobs:
           esac
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
           case "$authority" in
-            notes) echo "::notice title=evidence ingestion::the Git-note path is authoritative; ci.yml publishes notes and nothing is ingested" ;;
-            paused) echo "::notice title=evidence ingestion::the evidence authority is paused; the run's artifacts are kept for recovery" ;;
+            notes|paused) echo "::notice title=evidence ingestion::the evidence authority is ${authority}; the run's artifacts are kept for recovery" ;;
           esac
 
   # Every same-repository pull-request run is ingested into its pull
@@ -313,7 +312,12 @@ jobs:
             [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
             recovery=(--expected-main "$EXPECTED_MAIN")
           fi
-          evidence-client inbox ingest --acknowledge "${recovery[@]}" --repo . --output json > inbox-ingest.json
+          acknowledge=(--acknowledge)
+          if [[ -z "$EVIDENCE_INBOX_ACK_TOKEN" ]]; then
+            echo "::notice title=inbox refs kept::EVIDENCE_INBOX_ACK_TOKEN is not set, so ingested refs are not deleted"
+            acknowledge=()
+          fi
+          evidence-client inbox ingest "${acknowledge[@]}" "${recovery[@]}" --repo . --output json > inbox-ingest.json
       - name: Keep the inbox report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6

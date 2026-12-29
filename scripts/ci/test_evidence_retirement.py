@@ -15,7 +15,7 @@ from workflow_reading import job_run_steps
 
 HEAD = "a" * 40
 INVENTORY_RUN = 12
-PROOFS = {"active_legacy_callers": 0, "comparison_run_id": 10, "recovery_run_id": 11}
+PROOFS = {"active_legacy_callers": 0, "recovery_run_id": 11}
 
 
 class RetirementAdmissionTests(unittest.TestCase):

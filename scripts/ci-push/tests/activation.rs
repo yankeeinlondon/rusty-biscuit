@@ -9,7 +9,7 @@ use rstest::rstest;
 
 use super::bucket::{MemoryStore, advised, bucket_fake, pending_bundles};
 use super::capture::{staged_records, stored};
-use super::orchestration::{Call, Fake, HEAD, MAIN_TIP, blocked, feature, main_push, push};
+use super::orchestration::{Call, Fake, HEAD, blocked, feature, push};
 use crate::ci_push::{BlockReason, Validation};
 
 /// A pin that advertises every generation this build does.
@@ -107,14 +107,16 @@ fn a_refusal_on_another_repositorys_push_reuses_and_records_nothing() {
     assert!(store.reads().is_empty() && store.writes().is_empty());
 }
 
-#[test]
-fn a_rollback_to_paused_after_activation_is_legacy_and_keeps_the_paused_behavior() {
-    let store = MemoryStore::with_state("paused");
+#[rstest]
+#[case::paused("paused")]
+#[case::retired_notes("notes")]
+fn a_rollback_after_activation_is_legacy_and_keeps_the_paused_behavior(#[case] state: &'static str) {
+    let store = MemoryStore::with_state(state);
     let mut fake = bucket_fake(&store);
     fake.pin = capable_pin();
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(advised(&fake, "Evidence generations: legacy (authority-paused)"), "{:#?}", fake.emitted);
+    assert!(advised(&fake, &format!("Evidence generations: legacy (authority-{state})")), "{:#?}", fake.emitted);
     assert!(advised(&fake, "Evidence reuse and publication are paused"), "{:#?}", fake.emitted);
     assert_eq!(requested_generations(&fake), [None]);
     assert_eq!(fake.reviewed_field("accepted_evidence"), serde_json::json!([]));
@@ -122,16 +124,4 @@ fn a_rollback_to_paused_after_activation_is_legacy_and_keeps_the_paused_behavior
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 1), "{versions:?}");
     assert!(store.writes().is_empty());
-}
-
-#[test]
-fn notes_ignores_an_enabling_pin() {
-    let mut fake = Fake::new();
-    fake.pin = capable_pin();
-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
-    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
-    assert!(advised(&fake, "Evidence generations: legacy (authority-notes)"), "{:#?}", fake.emitted);
-    assert_eq!(requested_generations(&fake), [None]);
-    assert_eq!(fake.python_args("local_evidence.py verify").len(), 1);
-    assert_eq!(fake.python_args("observation_notes.py publish-receipt").len(), 1);
 }

@@ -915,13 +915,15 @@ def concerns(job: dict[str, Any], packages: set[str]) -> bool:
 
 
 def fetch_bytes(path: str) -> bytes:
-    """`gh api` bytes for an artifact zip, through the hosted-observation seam."""
-    from hosted_observations import HostedError, gh_fetch
-
+    """`gh api <path>`, as bytes. Needs `GH_TOKEN` on a runner."""
     try:
-        return gh_fetch(path)
-    except HostedError as error:
-        raise RuntimeError(str(error)) from None
+        result = subprocess.run(["gh", "api", path], capture_output=True, timeout=180, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"gh api {path} could not run: {error}") from error
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"gh api {path} failed: {detail[-1] if detail else result.returncode}")
+    return result.stdout
 
 
 def main(argv: list[str] | None = None) -> int:

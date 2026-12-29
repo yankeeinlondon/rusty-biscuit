@@ -296,6 +296,11 @@ impl Plan {
         }
     }
 
+    /// The commit the plan was resolved for, when it states one.
+    pub(crate) fn head(&self) -> Option<&ObjectId> {
+        self.head.as_ref()
+    }
+
     pub fn generation(&self) -> PlanGeneration {
         self.generation
     }
