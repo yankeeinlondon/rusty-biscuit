@@ -779,7 +779,8 @@ Implemented by the reusable workflow (`_package-ci.yml`), not an arbitrary
 command surface:
 
 - **`ai-provider-stubs`** — inert AI-provider CLI stubs for tests that require
-  provider discovery (claudine-cli).
+  provider discovery. No package declares it: `claudine-cli`'s tests bring their
+  own providers.
 - **`node-22` / `pnpm-10`** — the JavaScript toolchain a companion suite runs
   under (homelab-frontend, owned by homelab-server).
 - **`l2-serial`** — run the L2 tier on `_test_l2`'s shared-pane serial path
