@@ -101,6 +101,10 @@ on:
         default: ci-resolved-plan
 
 env:
+  # Git gives up on a connection that carried nothing for two minutes, and
+  # `actions/checkout` then retries; without this a dead one held a job an hour.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # CI's Python prints non-ASCII (`completion.py`'s check mark). On a Windows
   # runner a piped stdout is cp1252 without UTF-8 mode, so the print raised
@@ -205,9 +209,6 @@ jobs:
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
-        # GitHub sometimes stalls here for an hour; a normal checkout takes
-        # under two minutes.
-        timeout-minutes: 10
         with:
           ref: ${{ inputs.tested-revision }}
       - name: Install just
@@ -573,9 +574,6 @@ jobs:
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
-        # GitHub sometimes stalls here for an hour; a normal checkout takes
-        # under two minutes.
-        timeout-minutes: 10
         with:
           ref: ${{ inputs.tested-revision }}
           # Shallow, like every other checkout here. The one suite that needed
@@ -1527,9 +1525,6 @@ jobs:
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
-        # GitHub sometimes stalls here for an hour; a normal checkout takes
-        # under two minutes.
-        timeout-minutes: 10
         with:
           ref: ${{ inputs.tested-revision }}
       - name: Install just
