@@ -13,10 +13,15 @@ fn invalid(detail: &str) -> EvidenceError {
     EvidenceError::InvalidInput(detail.to_owned())
 }
 
+/// The target kinds nextest writes into a binary ID, as in
+/// `claudine-cli::bin/claudine`. It leaves out `lib` and `test`.
+const BINARY_KINDS: [&str; 3] = ["bin/", "example/", "bench/"];
+
 pub(crate) fn test_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 512 && name.split("::").all(|part| {
+    !name.is_empty() && name.len() <= 512 && name.split("::").enumerate().all(|(index, part)| {
+        let kind = BINARY_KINDS.iter().find(|kind| index == 1 && part.starts_with(**kind));
         // A test named with a Rust keyword is listed as `r#try`.
-        let part = part.strip_prefix("r#").unwrap_or(part);
+        let part = part.strip_prefix(kind.map_or("r#", |kind| *kind)).unwrap_or(part);
         !part.is_empty() && part.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'@')
         })
@@ -42,7 +47,16 @@ pub(crate) fn public_filter(filter: &str) -> bool {
     }) {
         return false;
     }
-    let parts = filter.split('/').collect::<Vec<_>>();
+    let mut terms = filter.split("binary_id(=");
+    let mut unnamed = terms.next().unwrap_or_default().to_owned();
+    for term in terms {
+        // A binary ID may hold a `/`, which delimits a matcher elsewhere.
+        unnamed.push_str(match term.split_once(')') {
+            Some((binary, rest)) if test_name(binary) => rest,
+            _ => term,
+        });
+    }
+    let parts = unnamed.split('/').collect::<Vec<_>>();
     parts.len() % 2 == 1 && (1..parts.len()).step_by(2).all(|index| {
         parts[index - 1].trim_end().ends_with("test(")
             && parts[index + 1].starts_with(')')
@@ -401,6 +415,30 @@ mod tests {
         for selector in [Selector::exact("darkmatter::l1", "rows::r#try"), Selector::family("darkmatter::l1", "rows::r#try")] {
             let filter = selector_filter(&[selector]);
             assert!(public_filter(&filter), "{filter}");
+        }
+    }
+
+    #[test]
+    fn a_test_of_a_program_may_be_recorded_and_selected() {
+        for binary in ["alpha-cli::bin/alpha", "alpha::example/demo", "alpha::bench/speed"] {
+            assert!(test_name(binary), "{binary}");
+            assert!(test_name(&format!("{binary}::args::tests::r#try")), "{binary}");
+            for selector in [
+                Selector::binary(binary), Selector::exact(binary, "args::parses"), Selector::family(binary, "args::parses"),
+            ] {
+                let filter = selector_filter(&[selector, Selector::family("alpha::l1", "cases")]);
+                assert!(public_filter(&filter), "{filter}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_slash_elsewhere_in_a_name_or_filter_is_still_refused() {
+        for name in [
+            "bin/alpha", "alpha::bin/", "alpha::bin/a/b", "alpha::home/someone", "alpha::l1::bin/alpha", "alpha::/bin/alpha",
+        ] {
+            assert!(!test_name(name), "{name}");
+            assert!(!public_filter(&format!("binary_id(={name})")), "{name}");
         }
     }
 
