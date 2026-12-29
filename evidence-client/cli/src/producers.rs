@@ -731,7 +731,7 @@ const RIG_COMPANIONS_DIRECTORY: &str = "companions";
 /// unproved rather than the leg going unrecorded.
 fn rig_companions(before: &Session, cell: &CellKey, reports: &Path, run_root: &Path) -> Vec<capture::CompanionOutcome> {
     let results = reports.join(RIG_COMPANIONS_DIRECTORY).join(format!("{}-{}.json", cell.package, cell.gate));
-    capture::staged_companions(before, cell, &results, run_root).unwrap_or_else(|error| {
+    capture::staged_companions(before, cell, &[results], run_root).unwrap_or_else(|error| {
         let _ = writeln!(
             std::io::stderr(),
             "cross-check: the companion suites of {}/{}/{} are not recorded: {error}",

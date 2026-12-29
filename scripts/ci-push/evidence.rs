@@ -584,7 +584,10 @@ fn local_activities(
     for cell in &run.session.document().cells {
         let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
         let name = format!("{}-{}", cell.package, cell.gate);
-        let results = run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json"));
+        let results = [
+            run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json")),
+            run.reports.join(evidence_client::qualification::maintenance::results_path(&cell.package, &cell.gate)),
+        ];
         match evidence_client::recording::capture::staged_companions(run.session, cell, &results, run_root) {
             Ok(outcomes) => companions.extend(outcomes),
             Err(error) => problems.push(format!("the companion suites of {label}: {error}")),

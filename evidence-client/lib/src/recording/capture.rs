@@ -759,27 +759,44 @@ pub fn local_companions(
     Ok((outcomes, (name, record)))
 }
 
-/// [`local_companions`] for the results document a local or rig producer
-/// staged at `results`, with the public companion record written into
-/// `run_root`, where its activities cite it. No staged document is no
-/// activity: the cell's planned suites then stay unproved.
+/// [`local_companions`] for the results documents a local or rig producer
+/// staged at `results`, with one public companion record of them all written
+/// into `run_root`, where its activities cite it. A producer stages ordinary
+/// suites and maintenance attachments apart; a cell may have both. No staged
+/// document is no activity: the cell's planned suites then stay unproved.
 ///
 /// # Errors
 ///
-/// What [`local_companions`] refuses, and `Unavailable` when `results`
-/// exists but cannot be read or the record cannot be written.
+/// What [`local_companions`] refuses, `InvalidInput` when two documents
+/// record one suite, and `Unavailable` when a document exists but cannot be
+/// read or the record cannot be written.
 pub fn staged_companions(
     session: &Session,
     cell: &CellKey,
-    results: &Path,
+    results: &[PathBuf],
     run_root: &Path,
 ) -> Result<Vec<CompanionOutcome>, EvidenceError> {
-    let bytes = match std::fs::read(results) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(disk(results, error)),
-    };
-    let (outcomes, (name, record)) = local_companions(session, cell, &bytes)?;
+    let mut suites = Object::new();
+    for path in results {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(disk(path, error)),
+        };
+        let document = load_strict(&bytes, MEMBER_LIMIT).map_err(|problem| invalid(format!("companion results: {problem}")))?;
+        let recorded = document.as_object().ok_or_else(|| invalid("companion results: must be an object of suite results"))?;
+        for (suite, result) in recorded.sorted() {
+            let suite = suite.to_string_lossy();
+            if suites.contains(&suite) {
+                return Err(invalid(format!("companion results: suite {suite} of {} is recorded twice", spell_cell(cell))));
+            }
+            suites.insert(&suite, result.clone());
+        }
+    }
+    if suites.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (outcomes, (name, record)) = local_companions(session, cell, canonical(&Json::Object(suites)).as_bytes())?;
     let path = run_root.join(&name);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| disk(parent, error))?;

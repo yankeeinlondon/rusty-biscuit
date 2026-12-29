@@ -11,7 +11,7 @@ use rstest::rstest;
 
 use super::bucket::{MemoryStore, bucket_fake};
 use super::orchestration::{
-    Call, Fake, Gates, HEAD, OTHER, WSL_EXECUTING, blocked, feature, id, push,
+    Call, Fake, Gates, HEAD, MACOS_COMPANION_ONLY, OTHER, WSL_EXECUTING, blocked, feature, id, push,
     record,
 };
 use crate::ci_push::process::CancelSignal;
@@ -246,6 +246,30 @@ fn attempt_proof_writes_stage_version_2_records(#[case] fake: Fake) {
     for record in records {
         assert_eq!(record["schema_version"], 2, "{record}");
         assert!(record.get("attempt_proofs").is_some(), "{record}");
+    }
+}
+
+/// The gates stage a maintenance attachment's results apart from the ordinary
+/// suites', and the cell's proof names the suite with its outcome.
+#[rstest]
+#[case::passing(true, "pass")]
+#[case::failing(false, "fail")]
+fn a_maintenance_attachment_is_proved_by_the_results_the_gates_staged(#[case] pass: bool, #[case] outcome: &str) {
+    let mut fake = activated();
+    fake.plans.insert(id(HEAD), MACOS_COMPANION_ONLY);
+    fake.gates = Gates {
+        manifest: false, report: None, maintenance: true, cases_pass: pass, plan_document: Some(MACOS_COMPANION_ONLY),
+        ..Gates::default()
+    };
+    let (_, fake) = push(fake, "strict", None, &feature(HEAD));
+    let companions: Vec<_> = staged_records(&fake)
+        .iter()
+        .flat_map(|record| record["attempt_proofs"].as_object().into_iter().flat_map(|proofs| proofs.values().cloned()))
+        .map(|proof| proof["coverage"]["companions"].clone())
+        .collect();
+    assert!(!companions.is_empty(), "{:#?}", fake.emitted);
+    for listed in &companions {
+        assert_eq!((listed[0]["name"].as_str(), listed[0]["outcome"].as_str()), (Some("sweep"), Some(outcome)), "{:#?}", fake.emitted);
     }
 }
 

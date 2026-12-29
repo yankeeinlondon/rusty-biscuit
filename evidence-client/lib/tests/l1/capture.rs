@@ -1431,7 +1431,7 @@ fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
             std::fs::write(&staged, results.to_string()).expect("results");
         }
         let mut request = finish_request(&dirs, &session, Some(collection));
-        request.companions = capture::staged_companions(&session, &target, &staged, &dirs.path("run")).expect("staged");
+        request.companions = capture::staged_companions(&session, &target, std::slice::from_ref(&staged), &dirs.path("run")).expect("staged");
         let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
         let record = only_record(&finished);
         let result = crate::execution::decide_v11_with(
@@ -1460,6 +1460,35 @@ fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
         assert_ne!(decision.state, CellState::Accepted, "{label}");
         assert!(decision.reasons.iter().any(|reason| reason.starts_with("execution-companions: ")), "{label}: {:?}", decision.reasons);
     }
+}
+
+/// A cell's ordinary suites and its maintenance attachments are staged in
+/// two documents, and one record holds both. A suite in both is refused.
+#[test]
+fn companions_staged_in_two_documents_are_recorded_together() {
+    let target = cell("alpha", ENVIRONMENT, "L1");
+    let dirs = Dirs::new();
+    let mut begin = begin_request(&dirs, HEAD, alpha());
+    begin.plan = serde_json::to_vec(&crate::execution::v11_plan_document(owing_test_audit)).expect("plan");
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let place = |name: &str, suite: &str| {
+        let path = dirs.path("evidence").join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, json!({suite: {"outcome": "success", "duration_s": 1.0}}).to_string()).expect("results");
+        path
+    };
+    let ordinary = place("companions/alpha-L1.json", "test-audit-typecheck");
+    let attached = place("companions/L1/alpha/companions.json", "test-audit-vitest");
+    let absent = dirs.path("evidence").join("companions/none.json");
+
+    let both = capture::staged_companions(&session, &target, &[ordinary.clone(), absent, attached], &dirs.path("run")).expect("staged");
+    let mut names: Vec<&str> = both.iter().map(|companion| companion.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["test-audit-typecheck", "test-audit-vitest"]);
+    assert!(both.iter().all(|companion| companion.outcome == "pass" && companion.reports == both[0].reports));
+
+    let twice = capture::staged_companions(&session, &target, &[ordinary.clone(), ordinary], &dirs.path("run"));
+    assert!(twice.is_err_and(|error| error.to_string().contains("recorded twice")));
 }
 
 /// A hook lint cell run inside the capture: its local command observation,
