@@ -71,9 +71,11 @@ fn an_enabling_pin_routes_the_reporting_generation_and_stages_version_2_records(
 /// A client main may have moved past can store no list, so the push stops
 /// before anything is planned or run.
 #[rstest]
-#[case::runtime_not_capable(capable_pin(), Capabilities::default(), "refused (runtime-not-capable)")]
-#[case::pin_invalid(PinReading::Invalid("truncated".to_owned()), Capabilities::runtime(), "refused (pin-invalid)")]
-fn a_refusal_blocks_the_push_before_it_plans(#[case] pin: PinReading, #[case] runtime: Capabilities, #[case] announced: &str) {
+#[case::runtime_not_capable(capable_pin(), Capabilities::default(), "refused (runtime-not-capable)", "update the branch from main")]
+#[case::pin_invalid(PinReading::Invalid("truncated".to_owned()), Capabilities::runtime(), "refused (pin-invalid)", "main's settings on GitHub could not be used")]
+fn a_refusal_blocks_the_push_before_it_plans(
+    #[case] pin: PinReading, #[case] runtime: Capabilities, #[case] announced: &str, #[case] advice: &str,
+) {
     let store = MemoryStore::with_state("r2");
     let mut fake = bucket_fake(&store);
     fake.pin = pin;
@@ -82,7 +84,7 @@ fn a_refusal_blocks_the_push_before_it_plans(#[case] pin: PinReading, #[case] ru
     assert_eq!(outcome.exit_code, 1, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, &format!("Evidence generations: {announced}")), "{:#?}", fake.emitted);
     let BlockReason::NotStored { problem } = blocked(&outcome) else { panic!("{:#?}", outcome.diagnostics) };
-    assert!(problem.contains("update the branch from main"), "{problem}");
+    assert!(problem.contains(advice), "{problem}");
     assert!(fake.selections().is_empty() && fake.gate_calls().is_empty());
     assert!(store.reads().is_empty() && store.writes().is_empty());
 }

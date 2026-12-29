@@ -212,6 +212,20 @@ impl Activation {
         }
     }
 
+    /// Why a refusal stops a push from storing anything, and what to do.
+    pub fn refusal_advice(&self) -> String {
+        match self.reason {
+            ActivationReason::PinInvalid => format!(
+                "main's settings on GitHub could not be used, so nothing can be stored yet ({}: {}); if GitHub refused the request, try again later or run `gh auth login`.",
+                self.reason.as_str(), self.detail
+            ),
+            _ => format!(
+                "this checkout's tools are too old to store results ({}: {}); update the branch from main.",
+                self.reason.as_str(), self.detail
+            ),
+        }
+    }
+
     /// False: no evidence is reused, so every planned cell executes.
     pub fn credit(&self) -> bool {
         self.state != ActivationState::Refused

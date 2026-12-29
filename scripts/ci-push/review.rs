@@ -200,11 +200,7 @@ pub(super) fn review_push(
     let keeps_lists = this_repository && flow.bucket.authority() == Authority::R2;
     if keeps_lists && !activation.writes() {
         return Err(BlockReason::NotStored {
-            problem: format!(
-                "this checkout's tools are too old to store the list of tests ({}: {}); update the branch from main.",
-                activation.reason.as_str(),
-                activation.detail
-            ),
+            problem: activation.refusal_advice(),
         });
     }
     let mut review = PushReview {

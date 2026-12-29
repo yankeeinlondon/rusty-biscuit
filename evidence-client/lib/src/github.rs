@@ -490,7 +490,7 @@ fn inbox_token(
     })
 }
 
-fn gh_token() -> Option<String> {
+pub(crate) fn gh_token() -> Option<String> {
     let output = Command::new("gh")
         .args(["auth", "token", "--hostname", "github.com"])
         .env("GH_PROMPT_DISABLED", "1")

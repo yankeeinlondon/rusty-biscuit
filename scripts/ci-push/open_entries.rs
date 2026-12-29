@@ -88,11 +88,7 @@ fn review(flow: &mut Flow<'_, '_>, request: &OpenEntriesRequest, staging: &Path)
     }
     let activation = flow.bucket.activation().clone();
     if !activation.writes() || !activation.credit() {
-        return Err(refused(format!(
-            "this checkout's tools are too old to store results ({}: {}); use a newer commit of main.",
-            activation.reason.as_str(),
-            activation.detail
-        )));
+        return Err(refused(activation.refusal_advice()));
     }
     let url = flow.session.remote_url().unwrap_or_default().to_owned();
     if !review::is_this_repository(&url) {

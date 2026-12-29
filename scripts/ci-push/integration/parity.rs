@@ -1252,7 +1252,10 @@ fn with_no_interpreter_one_error_names_every_candidate_and_nothing_runs() {
         run.assert_says("; py -3 not found on PATH");
     }
     run.assert_says("; python not found on PATH");
-    assert_eq!(fixture.tools.invocations(), Vec::<Value>::new());
+    // Main's settings are read from GitHub with this host's login, before any gate.
+    let login = json!(["auth", "token", "--hostname", "github.com"]);
+    let ran: Vec<Value> = fixture.tools.invocations().into_iter().filter(|call| call["tool"] != "gh" || call["argv"] != login).collect();
+    assert_eq!(ran, Vec::<Value>::new());
 }
 
 /// SIGINT while the gates hang with a grandchild: the whole tree ends, the
