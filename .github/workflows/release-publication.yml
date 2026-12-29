@@ -17,8 +17,8 @@ name: Release publication
 # interrupting it. The workflow's own token only reads: the bucket's writer
 # credential comes from the `evidence-operator` environment (default branch
 # only), and every GitHub write uses the release App's short-lived
-# installation token, minted immediately before release-plz runs. It runs on
-# the R2 path only; on the Git-note path there is nothing to authorize with,
+# installation token, minted immediately before release-plz runs. It runs
+# under the `r2` authority only; otherwise there is nothing to authorize with,
 # so nothing is published.
 on:
   workflow_call:

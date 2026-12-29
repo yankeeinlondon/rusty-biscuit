@@ -283,7 +283,7 @@ opens a second report. After fixing the cause, [reconcile](#reconcile-main).
 | a commit on `ci/report-state` "is not an App-signed update" | something other than the App wrote to the state branch | revert that commit (or restore the branch to its last App commit), then reconcile |
 | the ingestion "is not attributed to a push or recheck of main" | the waking ingestion read a pull request, fork, full-mode, or unknown run, or has no source receipt | nothing for an unrelated run; otherwise [replay the ingestion](#replay-one-ingestion) |
 | publication is disabled; read-only evaluation | `OS_FAILURE_REPORTS_ENABLED` is not `true` | set it when you intend to publish |
-| the evidence authority is `notes` or `paused` | the bucket is not the evidence record | nothing is read or written until the authority is `r2` |
+| the evidence authority is not `r2` | the bucket is not the evidence record | nothing is read or written until the authority is `r2` |
 
 If the state document is lost, the reporter rebuilds what the App's pull
 requests into `main` prove, even when their report branches were deleted: a
@@ -354,7 +354,7 @@ is written.
    `evidence-ingest.yml` stores run records (its run-record receipt is
    `complete`), and `python3 scripts/ci/evidence_client.py authority`
    prints `r2`. *Diagnostic otherwise:* "the evidence authority is
-   `notes`/`paused`; no report was read or written", or run events naming
+   `paused`; no report was read or written", or run events naming
    attempts without run records.
 2. **Install the report App and protect the state branch.** Create a
    GitHub App with Contents and Pull requests write only, install it on this

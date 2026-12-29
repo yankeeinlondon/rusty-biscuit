@@ -187,9 +187,9 @@ records.
 
 ## Bootstrap the first release
 
-1. Record the exact merged main SHA while notes are authoritative. Require a
-   successful main push run of `ci.yml` at that SHA and verify the notes and
-   cited report bytes for all four environments. The bootstrap certificate
+1. Record the exact merged main SHA while the authority is `r2`. Require a
+   successful main push run of `ci.yml` at that SHA and verify that the bucket holds
+   its evidence for all four environments. The bootstrap certificate
    also binds the hosted lint and check evidence.
 2. Dispatch `distribute-binaries.yml` on main with `mode=bootstrap`. Record
    the successful run ID and verify its head equals the merged SHA. Its

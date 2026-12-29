@@ -22,7 +22,8 @@ requests still cancel superseded runs on `ci-<ref>`). `validation` (`Admit
 CI request`) admits one head, re-reading `main`'s tip when a queued run
 starts and uploading `ci-admission-<attempt>` before the full checkout, and
 `promote` and `scope` check out what it admitted. The evidence authority
-(`scripts/ci/evidence_client.py authority`: `notes`, `paused`, `r2`) is read
+(`scripts/ci/evidence_client.py authority`: `r2` or `paused`; a document that
+still says `notes` behaves as `paused`) is read
 once in `validation`. Under `r2` **GitHub selects nothing**: `promote` runs `hosted
 ingest --recent 20`, the inbox, and `evidence-client open-work advance`; `scope`'s
 "Choose the tests to start" step then runs `scripts/ci/start-list.sh`: the head
@@ -36,11 +37,7 @@ Release runs afterwards in `evidence-ingest.yml`: its `ingest` writes a pull-req
 `prs/<n>/` and a `main` push or dispatch run (or a historical schedule run)
 to `main/` (head
 verified as `main`'s history; the checkout has `fetch-depth: 0`). Under
-`notes` (today's authority) a pull request selects from its checkout and reuses
-the pushing machine's Git notes (`local_evidence.py verify`), and a push or
-re-check starts nothing and fails, because no stored list says what is owed. No
-GitHub job writes notes. **Planned:** the remaining note code (hook, rigs, that
-reader) goes after the switch. Under `paused` nothing starts except `mode: full`. The writer credential is reached
+`paused` nothing starts except `mode: full`. The writer credential is reached
 only through the `evidence-operator` GitHub Environment (default branch only);
 `docs/cicd/evidence-ingestion.md` is the record. Protected cutover admission
 and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
@@ -175,7 +172,7 @@ deliberately narrow:
   dispatch plans the selected revision in full. Under R2, a push or re-check
   starts the open entries of the lists that landed. Historical scheduled jobs can
   explain their audit context and grant no durable coverage. The bootstrap
-  still verifies the exact successful push run as well as notes at its SHA.
+  still verifies the exact successful push run as well as stored evidence at its SHA.
   See `docs/cicd/evidence-ingestion.md` and `docs/cicd/schema-versions.md`.
 
 - A package owning changed source receives lint, L1, and its declared higher
@@ -585,7 +582,7 @@ changing it:
   verdict under proof staging. Other environments' attachments print as
   OUTSTANDING. The hook decides tests and commands apart (`evidence.rs`,
   `Staged`): a manifest record or an L1/L2/browser attachment's case results
-  make a receipt, and a lint (or, off `notes`, a check) is published without
+  make a receipt, and a lint or check is published without
   one. `EmptyManifest` means neither was staged. Refused or unpublishable
   tests never cost the lint: `stage_bundle` finishes the session again with
   the commands alone. A bound capture
@@ -664,9 +661,7 @@ semantics:
   top-level names absent from the committed tree, such as the scope job's
   `context.json` and `planner-trusted/`, do not count. On an `r2` pull request
   `ci.yml` starts the stored list (`scripts/ci/start-list.sh`) and selects
-  nothing; under `notes` it calculates and applies `local_evidence.py verify --cells`
-  output with `ci-planner apply --accepted-cells`. No scope note is read or
-  written; `refs/notes/ci-local/scope` is historical.
+  nothing.
   Validation evidence never reopens selection: accepted cells are overlaid
   on the carried plan and `scope.json` is re-projected from it, reading
   nothing from the checkout. The
@@ -685,16 +680,15 @@ semantics:
 - Local evidence may suppress only the equivalent L1/L2/browser cells it
   actually measured. `lint` and `check` stage no JUnit report, so they can
   never come from a receipt cell; the hook's local command observations prove
-  them through the command decision (lint alone under `notes`, both under an
-  `active` activation). A receipt is keyed by environment, so it never stands
+  them through the command decision, under an
+  `active` activation. A receipt is keyed by environment, so it never stands
   in for another OS, for Level 3, or for a companion suite it did not execute.
   A maintenance check's Bash result proves only its
   own environment (a WSL2 run proves the WSL2 cell), is bound to the content
   of its registration's inputs, and never supplies compile coverage.
 - **A recorded lint satisfies its own environment's Clippy, never the cell's
   other checks.**
-  `evidence-client`'s `decide_lint` is the only judge; Python asks it through
-  `ci-planner notes-helper` (`{"command":"lint",…}`) and holds no lint rule.
+  `evidence-client verify` is the only judge; no lint rule lives in Python.
   Clippy proved with a suite unproved (always so for `archive-path-guard` and
   maintenance checks) is `outcome: command-pass`: `apply` makes the cell
   `companions_only` and records `clippy_evidence`. Never rewrite the record's
@@ -747,8 +741,8 @@ inventing one. `just ci-evidence` (`evidence-client inspect`, through
 `scripts/ci/evidence_client.py exec`) lists the store by branch and subject,
 pending bundles included, without changing its SHA-keyed layout. Every
 non-Rust launcher (`just test-evidence`, the planner's inherited blockers) asks
-`evidence_client.py authority` first: `notes` keeps the Python path, `r2`
-calls `evidence-client`, `paused` reuses nothing and only records locally;
+`evidence_client.py authority` first: `r2`
+calls `evidence-client`, anything else reuses nothing and only records locally;
 under `r2`, `just test-evidence` then reads `evidence_client.py activation` for
 its generation and credit, as the hook does.
 `cross-check.sh` (once per run) and `release_path.py admit` ask
@@ -762,10 +756,10 @@ adapter that cannot hear the decision must not grant more than the decision
 could. Release admission refuses on a `refused` or unreadable decision.
 
 Same-head retries must update that evidence cumulatively. The planner skips
-the already-passing cells, so replacing the note or clearing the retained
+the already-passing cells, so replacing the collection or clearing the retained
 report directory with only the retry's staged files silently discards exactly
 the evidence that caused those skips. Overlay the report directory and publish
-through the collection (never `git notes add -f` a receipt over the note). A
+through the collection. A
 hook observation carries no `retry_of`, so a same-head retry that disagrees
 with the earlier result is unordered and the cell executes. Retry lineage is
 established at execution, never from the order observations are published: a
@@ -774,7 +768,7 @@ hosted re-run attempt names the earlier attempt of the same run.
 
 The rollup consumes that evidence. `ci-rollup rollup --plan` reads the resolved
 execution plan, so a cell a receipt satisfied is reported as a completed
-local-origin result with its counts, duration, and the notes ref behind it —
+local-origin result with its counts, duration, and the evidence behind it —
 not as `MISSING`. Result documents are `schema_version: 5` — version 4 made a
 cell's `counts` an optional measurement, so an unmeasured cell omits it instead
 of reporting zero, and version 5 added `completion` (above) — and a document from another generation is refused by its
@@ -1286,7 +1280,7 @@ reads run-wide downloads itself (`scripts/ci/artifact_dirs.py fetch`);
 refuses a direct one.
 
 **A run-wide artifact listing is complete at its `total_count`.**
-`artifact_dirs.py`, `hosted_observations.py`, and evidence-client's
+`artifact_dirs.py` and evidence-client's
 `hosted::list_artifacts` read 100-artifact pages up to 100 pages (10,000
 artifacts, several full-scope attempts), stop as soon as the listed count
 equals the page's `total_count` (so a full last page needs no extra request),
@@ -1678,20 +1672,15 @@ others, see `just route-index`) ignores no dependency file.
 Verification recomputes it over both trees rather than trusting the identity
 the receipt stored, and a missing Git object is *unproved*, never a mismatch.
 
-**One implementation.** Only `evidence_client::git_inputs` computes it. The
-Python note scripts ask `ci-planner notes-helper` (one JSON request per line);
-do not reimplement any of it in Python. Producers
-have no planner, so the scope job writes `gate-input-identities.json` for every
-planned cell inside the plan artifact, `emit` copies from it, and a by-hand
-`publish --identities` refuses a disagreement. Changing how the digest is computed
+**One implementation.** Only `evidence_client::git_inputs` computes it;
+do not reimplement any of it in Python. Changing how the digest is computed
 needs a new `identity_algorithm` in the policy file and invalidates every
 identity once; algorithm 1 survives only under `test-fixtures` for corpus
 replay. The planner's orchestration files
 (`ORCHESTRATION_PATHS`: `ci.yml`, `_area-ci.yml`, `_package-ci.yml`,
 `_wsl-ci.yml`, `environments.json`, `.github/actions/`;
 this and the other gate-input tables live in `scripts/ci/gate-input-policy.json`,
-which the Rust evidence client embeds and `local_evidence.py` reads for the
-global-path tables)
+which the Rust evidence client embeds)
 are **not**
 gate inputs: they decide what CI runs, never what a local gate produces, so a
 workflow edit leaves every published cell reusable. Before that rule one such
@@ -1723,9 +1712,8 @@ was mistakenly promoted to a permanent ban; Ken corrected it on 2026-09-12.
 Missing qualifying passing evidence schedules required coverage, including WSL.
 
 The planner takes a verified **per-cell** result set (`--accepted-cells`),
-either while selecting or, on the `notes` paths of `ci.yml` and
-`just test-evidence`, applied afterwards to the plan already in hand
-(`ci-planner apply`). Under `r2` both of those overlays are bound instead:
+either while selecting or applied afterwards to the plan already in hand
+(`ci-planner apply`). In CI and `just test-evidence` that overlay is bound:
 `apply --verification <decision> --context <own context> --scope <scope>`
 takes `evidence-client verify --output json`'s whole decision and refuses one
 made for another selection, head, tree, scope, or cell order; no R2 caller
@@ -1736,12 +1724,9 @@ rollup expects a local-origin result for it instead of reporting `MISSING`;
 suppressing the matrix entry while leaving the policy expecting a CI result was
 the PR #76 seven-cell regression.
 
-`local_evidence.py verify --cells` produces that set by reading **every**
-note on every environment's notes ref from the coverage boundary (the merge
-base, included) to the outgoing head — or, for an all-zero base, the annotated
-ancestors of the head, bounded at 500 — so a macOS receipt from this push and a
-prior WSL receipt combine in one run. A note is a version-3 **observation
-collection**; version-1 and -2 notes are read as one observation per cell. All
+`evidence-client verify` produces that set from the results of every
+environment between the coverage boundary and the outgoing head, so a macOS
+result from this push and a prior WSL2 result combine in one run. All
 candidates are gathered first and resolved per `{package, environment, gate}`
 afterwards: among those that qualify (exact tree, or an unchanged gate-input
 identity), a `retry_of` link or a descendant commit supersedes, and results
@@ -1753,26 +1738,19 @@ A passing observation also needs its reports (`observation-report-unavailable`).
 Each refusal describes one candidate, carries a code from `schema.REJECTIONS`,
 and is published with the plan.
 
-Publication goes through `scripts/ci/observation_notes.py`: local write first,
-then fetch, union, and a non-force push retried up to five times, so concurrent
-publishers keep each other's observations and a remote failure keeps the proof
-local. `rig`, `hosted`, and `seed` producer kinds need a `proof` object (a
+`rig`, `hosted`, and `seed` producer kinds need a `proof` object (a
 failing cell may omit it); the hook publishes `hook` observations,
-`cross-check.sh` publishes `rig` ones for its archive-mode WSL2 and native Windows
-legs, and `hosted_observations.py publish`, by hand only, files `hosted` ones.
+`cross-check.sh` `rig` ones, and hosted jobs `hosted` ones.
 
-**Hosted observations** (`scripts/ci/hosted_observations.py`). Each hosted test producer records its finished cell after its completion
-step (`emit`, `continue-on-error`, `!cancelled()`) and uploads
+**Hosted observations** (`evidence-client hosted emit`). Each hosted test producer records its finished cell after its completion
+step (`continue-on-error`, `!cancelled()`) and uploads
 `observation-<package>-<gate>-<environment>`; passes need a succeeded gate plus a
 completion record bound to the cell, head, run, and attempt, honest failures are
 recorded without one, and a cancelled, skipped, or report-less cell records
-nothing. Under `r2`, `evidence-ingest.yml` stores them; under `notes` no GitHub
-job does. By hand, `publish --run-id N` files one run's, and `publish --recent
---main-recovery` the newest `RECOVERY_RUNS` completed `ci.yml` runs' on `main`
-(any conclusion). Discovery passes `hosted_observations.gh_probe`
-as `verify_cells`' `report_probe`, which downloads the producer run's artifact
-and credits the cell only when the cited bytes and proof digests match
-(`producer.host.label` is the environment it derives the artifact name from).
+nothing, nor does a job whose client could not be set up. `evidence-ingest.yml`
+downloads the producer run's artifact and stores the cell only when the cited
+bytes and proof digests match (`producer.host.label` is the environment it
+derives the artifact name from).
 No `ci.yml` job may hold `contents: write`; `accepted-gaps` remains the only
 `checks: write` job. Unverified on a hosted run: re-run attempts that repeat an
 artifact name.
@@ -1816,8 +1794,8 @@ installs the pinned client (`setup-evidence-client`; in the WSL2 guest,
 and finishes it on `!cancelled()`: tests through `hosted emit
 --envelope-version 2`, lint and check through `hosted command-proof` plus an
 `attempt-proof-<package>-<gate>-<environment>` upload. All of these steps are
-`continue-on-error` and credential-free, and the Python recorder takes over
-when the client is missing; the contracts are
+`continue-on-error` and credential-free, and a cell whose client is missing
+records nothing, stays open, and runs again; the contracts are
 `the_attempt_proof_capture_is_dormant_and_credential_free` and
 `every_command_cell_uploads_its_attempt_proof_after_its_completion_record`.
 `ci-artifacts/` is added to `.git/info/exclude` and declared an output, or
@@ -1826,9 +1804,7 @@ the capture's checkout check refuses it as untracked.
 `scripts/cross-check.sh` offers each finished leg for publication under that
 leg's environment and prints why when it publishes nothing. It ships the
 developer's local tree, uncommitted work included, so most of its runs test a
-tree no head names. Under `notes`, `observation_notes.py` files archive-mode
-`wsl2-ubuntu` and `windows-latest` legs only, from the tree, dirty, and filter
-markers. Under `paused`/`r2`, `evidence-client publish-receipt --kind rig`
+tree no head names. `evidence-client publish-receipt --kind rig`
 judges the leg by its two remote `capture begin` sessions, never by the
 producer kind: the captured tree is the head's, the head has a scope (`main`
 when `origin/main` reaches it, else the `--branch` the script passes; never
@@ -1860,13 +1836,12 @@ The hook decides them per **branch update**, in the order Git supplies them:
 each pushed revision's committed `base..head` path set, planned by the planner,
 manifests, and policy committed there — in a temporary detached worktree unless
 the revision is the clean checkout — with published evidence applied in
-process (`ci_planner::apply_evidence`, or `apply_carried_evidence` under
-`notes`). Each update is checked under its own identity: the repository is
+process (`ci_planner::apply_evidence`). Each update is checked under its own identity: the repository is
 the remote URL Git hands the hook, the branch is the remote branch the update
 writes, and a renamed refspec (`feature:other`) binds a record under either
 name; the checked-out branch and `origin` are never substituted. Deletions,
 tags, and other non-branch refs trigger no run and are skipped by name; the
-first failing update blocks the push before any note is published. HEAD's
+first failing update blocks the push before any result is published. HEAD's
 pristine selection, the plan before evidence and local bans, is what it
 submits, so the two cannot disagree. `just test-evidence` is the
 working-tree preview; a committed change masked by an unstaged revert is
@@ -1979,11 +1954,11 @@ are a coarse filter, not the authority.
    until the author merges it.
    The one exception is the client's own first release,
    `evidence-client-cli-v0.1.0`: `evidence-client-bootstrap.yml` (dispatch on
-   `main`, same concurrency group, `notes` authority only) proves it from Git
-   notes, stores a `client-bootstrap-certificate` artifact before writing the
-   tag, and never runs the evidence client; distribution accepts that
-   certificate for that tag alone (`docs/distribution.md`). It is retired at
-   cutover.
+   `main`, same concurrency group, `r2` authority and no pin only) proves it from
+   the stored evidence with a client built from the checkout, and stores a
+   `client-bootstrap-certificate` artifact before writing the tag; distribution accepts that
+   certificate for that tag alone (`docs/distribution.md`). It is removed once
+   that release is pinned.
 2. **Writes use only a release App installation token**, minted before
    draft maintenance or publication, scoped to this
    repository with contents and pull-requests write. Configuration is
@@ -2118,9 +2093,9 @@ questions are in `2026-10-03-binary-releases`.
 
 ### Evidence transition and retirement
 
-Canonical main declares `notes`, `paused`, or `r2`. Use the
-[cutover guide](../../../evidence-client/docs/cutover.md) for bootstrap,
-paused comparison and rollback. R2 ingestion, certification and publication
+Canonical main declares `paused` or `r2`. Use the
+[cutover guide](../../../evidence-client/docs/cutover.md) for importing old Git
+notes and for pausing. R2 ingestion, certification and publication
 use protected workflows. Use the
 [retirement guide](../../../evidence-client/docs/retirement.md) to bind each
 retirement dispatch to a current pin and protected inventory. See

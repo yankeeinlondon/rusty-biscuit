@@ -1,8 +1,9 @@
 //! `cutover_state` (version 1): which evidence authority producers and
 //! readers use, committed at `.github/ci/evidence-authority.json` on main.
 //!
-//! `notes` keeps the Git-note path authoritative, `paused` refuses reuse
-//! and publication while retaining work, and `r2` selects the bucket. Protected merges change it; every caller reads it before it
+//! `paused` refuses reuse and publication while retaining work, and `r2`
+//! selects the bucket. `notes`, the retired Git-note path, still parses and
+//! means `paused`. Protected merges change it; every caller reads it before it
 //! publishes or reuses. See `evidence-client/docs/cutover.md`.
 
 use crate::canonical::{Json, Object};

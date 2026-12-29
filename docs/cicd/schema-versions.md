@@ -78,7 +78,7 @@ at a time.
 **One decision selects them.** `evidence-client activation` (or
 `python3 scripts/ci/evidence_client.py activation`) decides from two inputs
 read at the same canonical `main` commit: the evidence authority
-(`notes`, `paused`, or `r2`) and the client pin
+(`r2` or `paused`) and the client pin
 `.github/ci/evidence-client-pin.json`. While `main` commits no pin, the client
 is built from its checkout and is `active` under `r2` when it supports the
 generations below itself. With a pin, the decision is `active` only when the
@@ -287,9 +287,8 @@ The scope receipt validator refuses a receipt from any earlier generation as `sc
 
 ## Validation receipt
 
-What the pre-push hook (and `scripts/cross-check.sh`) proved on one host, stored
-under `refs/notes/ci-local/<environment>` and read by
-`scripts/ci/local_evidence.py`.
+What the pre-push hook (and `scripts/cross-check.sh`) proved on one host. The
+evidence client turns each cell into an observation before anything stores it.
 
 | Version | Change | Source |
 |---|---|---|
@@ -302,17 +301,16 @@ Every plan bump since has left this at 2 on purpose.
 
 ## Observation collection
 
-What a note under `refs/notes/ci-local/<environment>` carries from version 3 on:
-one commit's **observations**, each one run of one cell by one producer. A note
-used to hold a single receipt, so a second package, a retry, or a second host at
-the same head overwrote the first; a collection is unioned instead. The format
-and the publication rules are in the
+One commit's **observations** in one environment, each one run of one cell by one
+producer. Older collections also sit in Git notes under
+`refs/notes/ci-local/<environment>`; nothing writes those now. The format is in
+the
 [evidence documentation](../../.github/ci/schemas/README.md#observation-collection).
 
 | Version | Change | Source |
 |---|---|---|
 | 3 | Introduced. Version-1 and -2 notes stay readable as one observation per cell and are never upgraded in place; an older reader that meets a version-3 note fails safe (the cells execute). The observation's `cell` is the unchanged version-2 receipt cell, which is why `RECEIPT_SCHEMA_VERSION` stays at 2. | `2026-10-08-windows-to-nightly` |
-| 4 | Version 3 plus the required `commands`: the lint and check runs recorded at the same commit, each with its proof and the bytes they cite. A note only: R2, the inbox, and hosted runs stay at version 3, and a note without a command record stays at version 3 too. The bound is 1 MiB, because a record carries its bytes; the version-3 collection inside keeps 256 KiB. A bump rather than an amendment, because a reader of 3 refuses an unknown field. Validated by `schema.validate_command_collection` and `contracts::parse_note_collection`. The pre-push hook writes one when it recorded a lint. | — |
+| 4 | Version 3 plus the required `commands`: the lint and check runs recorded at the same commit, each with its proof and the bytes they cite. A note only: R2, the inbox, and hosted runs stay at version 3, and a note without a command record stays at version 3 too. The bound is 1 MiB, because a record carries its bytes; the version-3 collection inside keeps 256 KiB. A bump rather than an amendment, because a reader of 3 refuses an unknown field. Validated by `schema.validate_command_collection` and `contracts::parse_note_collection`. No longer written: lints are recorded in R2 as command observations. | — |
 
 The Python readers now check the version **before** the field set and accept only
 an exact integer, as the rules above always required: a boolean `true` or the
@@ -349,7 +347,7 @@ publish it under `refs/notes/ci-local/scope`, and CI adopted it as the plan on
 an exact match.
 
 It is **retired as a transport**: the hook no longer writes it, and no workflow
-fetches or adopts it (CI's notes fetch excludes the ref). A selection is now
+fetches or adopts it. A selection is now
 shared through the evidence store's planning-context lookup (`ci_planning_context`,
 `plan_context`; see [Evidence store documents](#evidence-store-documents)).
 The evidence client's reader and its `scope record|verify` commands were

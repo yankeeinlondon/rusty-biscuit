@@ -180,7 +180,7 @@ prints why and records from the private reports.
 The projection also drops report entries that are not selected tests,
 such as the `@setup-script:exec-preflight` suite nextest writes into every
 macOS report. The private receipt still counts them, because
-`junit_counts` (and Python's `local_evidence.junit_counts`) counts every
+`junit_counts` counts every
 suite of the original report. So each projected cell's `counts`,
 `failed_tests`, and `failure_detail_truncated` are recounted from the
 public reports, with the same tally the inbox checks them against
@@ -343,7 +343,6 @@ only the ones that passed here, and CI then runs just the others.
 
 | Authority | What the pre-push hook records | Where |
 | --- | --- | --- |
-| `notes` | lints | the commit's Git note, beside any test results |
 | `r2`, proofs enabled | lints and checks | the bundle it stores |
 | `paused` | lints and checks, without attempt proofs | the pending bundle it keeps; nothing is stored, and it credits no cell |
 
@@ -353,7 +352,7 @@ hook records what the run staged:
 | The run staged | What is recorded |
 | --- | --- |
 | tests and a lint | both together |
-| a lint alone, because prior evidence covers every test | the lint: a version-4 note with an empty `observations` list, or a bundle with an empty collection |
+| a lint alone, because prior evidence covers every test | the lint: a bundle with an empty collection |
 | tests the recorder refuses, and a lint | the lint, as above; the hook reports that the tests are not recorded |
 | tests with no public listing, and a lint, under `r2` | a full bundle kept on this machine, and a second one of the lint alone, which is stored |
 | the results of a lint cell's maintenance check, and no lint | nothing |

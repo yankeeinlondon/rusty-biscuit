@@ -88,8 +88,7 @@ names it. Each entry repeats the cell's `blocked` reason and lists
 the order the resolver sorted them (newest first, then by identifier).
 `identifier` is the full observation ID; `source` is the locator an
 accepted entry's `evidence.ref` would carry for the same attempt
-(`r2:<index key>#<id>`, `inbox:<ref>@<commit>#<id>`, `r2:<legacy key>`, or
-`refs/notes/ci-local/<environment>`).
+(`r2:<index key>#<id>`, `inbox:<ref>@<commit>#<id>`, or `r2:<legacy key>`).
 
 ```json
 {"kind": "failure",

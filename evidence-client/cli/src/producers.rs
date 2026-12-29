@@ -619,7 +619,7 @@ async fn publish_rig(args: &PublishReceiptArgs) -> ExitCode {
 
 enum Rig {
     Declined(Declined),
-    /// The authority is `notes`, or its reading failed: nothing recorded.
+    /// The authority could not be read: nothing recorded.
     Refused(EvidenceError),
 }
 

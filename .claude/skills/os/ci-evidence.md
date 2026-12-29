@@ -13,18 +13,16 @@ page covers what differs per OS, and [execution bans](#execution-bans).
 Which reader decides depends on the evidence authority
 (`python3 scripts/ci/evidence_client.py authority`) and the activation
 (`python3 scripts/ci/evidence_client.py activation`: `legacy`, `refused`, or
-`active`). Today `main` commits `notes`, so the activation is `legacy`; run the
-two commands rather than trusting this line.
+`active`). Off `r2` nothing is reused, and results stay local as pending bundles.
 
-- **Under `notes`** the hook names its environment with `sniff os --json`
-  (macOS, Linux, native Windows, or WSL2) and publishes per-`{package, gate}`
-  observations under `refs/notes/ci-local/<environment>`. CI reads **every**
-  environment's ref from the merge base to the outgoing head and combines
-  them per cell. Observations accumulate; none overwrites another. So:
-  - a macOS receipt from this push and an earlier `just cross-check --os wsl`
-    receipt suppress their own cells together;
-  - a WSL2 receipt for one package does not hide an earlier one for another;
-  - a macOS receipt alone **never** suppresses WSL2 or Windows.
+- The hook names its environment with `sniff os --json` (macOS, Linux, native
+  Windows, or WSL2) and records per-`{package, gate}` observations. CI reads
+  **every** environment's results and combines them per cell. Observations
+  accumulate; none overwrites another. So:
+  - a macOS result from this push and an earlier `just cross-check --os wsl`
+    result suppress their own cells together;
+  - a WSL2 result for one package does not hide an earlier one for another;
+  - a macOS result alone **never** suppresses WSL2 or Windows.
 - **Once the activation is `active`** (authority `r2` and a pin on `main`
   advertising resolved-plan 15 and the attempt-proof generations), a pass
   counts for the environment its attempt proof shows it ran in, whichever
@@ -119,8 +117,7 @@ two commands rather than trusting this line.
     legacy writes only `wsl2-ubuntu` and `windows-latest` legs can be filed;
     the activation's `attempt-proof` writes lift that.
 - Under `paused` a qualifying leg is kept as a local pending bundle (exit 4)
-  and nothing is uploaded; under `notes` the legacy publisher files
-  archive-mode `wsl2-ubuntu` and `windows-latest` legs only. The full rule
+  and nothing is uploaded. The full rule
   list is [build-hosts.md](build-hosts.md#publication).
 - A passing rig retry names the failure it retries (`retry_of`); a rerun
   without that link conflicts with the failure and the cell still executes.
@@ -143,7 +140,7 @@ two commands rather than trusting this line.
   `junit-<package>-<gate>-<environment>` artifact. Its pass counts only while
   that artifact is retrievable and matches; once it expires, the cell runs
   again. A pass in one environment survives a later unrelated failure, so a
-  retry runs only what is unproven (`scripts/ci/hosted_observations.py`).
+  retry runs only what is unproven.
 
 ## Execution bans
 
@@ -169,4 +166,4 @@ consume it open. The rules are in
 - A failed entry stays open, so every later merge runs it again until it passes.
 - To answer "why did this merge run that", read which landed lists the scope
   job's summary names as its source.
-- Under `notes` a merge starts nothing and fails.
+- While the authority is not `r2`, a merge starts nothing and fails.

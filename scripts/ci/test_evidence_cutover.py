@@ -165,7 +165,7 @@ class CutoverTests(unittest.TestCase):
             resources.assert_called_once_with(SETUP)
             writer.assert_called_once_with(SETUP)
             self.assertEqual(calls.count(("just", "test-real")), 1)
-            self.assertTrue(all(call.args == (HEAD, "notes") for call in admitted.call_args_list))
+            self.assertTrue(all(call.args == (HEAD, "paused") for call in admitted.call_args_list))
             receipt = cutover.source_receipt(out / "receipt.json", "acceptance", 123, 2, HEAD)
             self.assertEqual(receipt["conditional_write"]["prefix"], "rb/acceptance/123/")
             self.assertEqual(cutover.read(out / "capacity.json")["projection"]["projected_bytes"], 60)

@@ -289,7 +289,7 @@ def export_isolated(output: Path, refs: dict[str, str]) -> None:
 
 def operate(args: argparse.Namespace) -> None:
     op, head, out = args.operation, args.expected_main, args.output.resolve()
-    expected = "notes" if op in {"acceptance", "export-rehearsal"} else "paused"
+    expected = "paused"
     admit(head, expected)
     require(matches(NUMBER, os.environ.get("GITHUB_RUN_ID")), "GITHUB_RUN_ID", "expected run ID")
     require(matches(NUMBER, os.environ.get("GITHUB_RUN_ATTEMPT")), "GITHUB_RUN_ATTEMPT", "expected attempt")

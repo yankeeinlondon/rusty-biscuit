@@ -1456,7 +1456,7 @@ on_interrupt() {
         if [[ "${phase}" == "leg" ]]; then
             echo "cross-check: ${current_os} interrupted; no observation recorded" >&2
         else
-            echo "cross-check: ${current_os} interrupted while recording its observation; the local notes ref or pending evidence may or may not hold it, and it was not reported as published" >&2
+            echo "cross-check: ${current_os} interrupted while recording its observation; the pending evidence may or may not hold it, and it was not reported as published" >&2
         fi
     else
         echo "cross-check: interrupted between legs; observations already published are unchanged" >&2

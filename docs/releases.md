@@ -30,11 +30,11 @@ the archives for three home-automation integrations (see
 > **Current state.** Only `sniff-detection-cli`, `git-wt-cli`, `evidence-client-cli`, and
 > `ci-planner-cli` are eligible for release ([why](#the-temporary-four-package-restriction)). Publication acts only on
 > an authorization from the evidence client (see
-> [How publication is authorized](#how-publication-is-authorized)), and it runs only once the
-> repository's evidence authority is `r2` (the evidence bucket). Until then the release job reads
+> [How publication is authorized](#how-publication-is-authorized)), and it runs only while the
+> repository's evidence authority is `r2` (the evidence bucket). Otherwise the release job reads
 > the authority, prints a notice, and publishes nothing. The one exception is
 > `evidence-client-cli-v0.1.0`, the client's own first release, which a one-time manual workflow
-> publishes from Git-note evidence before that cutover (see
+> publishes from the stored evidence (see
 > [Bootstrapping the evidence client](distribution.md#bootstrapping-the-evidence-client)).
 
 ## 1. How a release flows
@@ -377,7 +377,7 @@ release's tags and GitHub Releases have been verified.
 Open **Actions → Release publication** (or the **Evidence ingestion** run that followed the merge's
 **Continuous integration** run) and inspect **Authorize and publish releases**:
 
-- **A notice that the evidence authority is `notes` or `paused`.** Publication runs on the R2 path
+- **A notice that the evidence authority is not `r2`.** Publication runs on the R2 path
   only; nothing is authorized or published until the authority is `r2`.
 - **The job did not run.** The `ci` run was for a pull request or another branch, or came from a
   fork. Only post-merge runs on `main`, or a manual dispatch on `main`, reach it.

@@ -43,7 +43,7 @@ name: Evidence ingestion
 # CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
 # environment, whose deployment branch policy admits the default branch
 # alone, and only the jobs that write declare it. Ingestion runs only on the
-# R2 path (`evidence-client/docs/cutover.md`); on the Git-note path it writes
+# R2 path (`evidence-client/docs/cutover.md`); under any other authority it writes
 # nothing. A failed or paused ingestion leaves the run's
 # artifacts in place (90 days), and a main re-check ingests them
 # through the same validator. A dispatch naming `source_run_id` and
@@ -82,8 +82,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The evidence authority, read with the read-only credential, so a run on
-  # the Git-note path never deploys to the writer environment.
+  # The evidence authority, read with the read-only credential, so a run
+  # under any authority but `r2` never deploys to the writer environment.
   authority:
     name: Read the evidence authority
     if: >-

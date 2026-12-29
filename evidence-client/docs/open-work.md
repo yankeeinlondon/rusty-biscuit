@@ -64,8 +64,8 @@ event runs. The complete commit never moves backward.
 `start-at` sets the starting point: before the first run there is no complete
 commit, and `read` stops with an error naming this command rather than guess.
 It uses this machine's [writer key](recording.md#the-writer-key-of-a-host) and
-works while the evidence authority is `notes`, so it can be run before the
-switch to the bucket:
+works while the evidence authority is not `r2`, so it can be run before
+activation:
 
 ```sh
 evidence-client open-work start-at --environment windows-latest --commit <commit of main>

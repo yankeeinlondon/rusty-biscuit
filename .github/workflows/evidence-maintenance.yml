@@ -9,9 +9,8 @@ name: Evidence maintenance
 # PROTECTED. It runs by dispatch on the default branch
 # only, never on a pull request event, and checks out the default branch.
 # The writer credential comes from the `evidence-operator` environment, whose
-# deployment branch policy admits the default branch alone. On the Git-note
-# path, and while the authority is paused, there is nothing to maintain and
-# nothing runs. A failure fails this workflow, never `ci-gate`.
+# deployment branch policy admits the default branch alone. While
+# the authority is not `r2`, nothing runs. A failure fails this workflow, never `ci-gate`.
 on:
   workflow_dispatch:
     inputs:

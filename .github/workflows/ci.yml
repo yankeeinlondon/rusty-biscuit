@@ -298,7 +298,7 @@ jobs:
   # post-merge queue's events only, checks out the admitted head without
   # persisting credentials, and reads GitHub with read-only scopes. Not in
   # `ci-gate`'s `needs`: publication never gates a merge, and a failure fails
-  # this run instead. On the Git-note path it does not run.
+  # this run instead. It runs only under `r2`.
   promote:
     name: Promote merged evidence
     needs: validation

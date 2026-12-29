@@ -86,7 +86,7 @@ on:
         required: false
         default: false
       evidence-proof:
-        description: "`legacy` (the default) records each cell exactly as before: a version 1 observation and no attempt proof. `attempt-proof` captures every check, lint, and test cell with the pinned evidence client and records its attempt proof: a test cell's in its version 2 observation, a check or lint cell's in an `attempt-proof-{package}-{gate}-{environment}` artifact. Only the protected R2 ingestion reads either; the Git-note publisher refuses a version 2 observation."
+        description: "`legacy` (the default) records nothing. `attempt-proof` captures every check, lint, and test cell with the pinned evidence client and records its attempt proof: a test cell's in its version 2 observation, a check or lint cell's in an `attempt-proof-{package}-{gate}-{environment}` artifact. Only the protected R2 ingestion reads either."
         type: string
         required: false
         default: legacy

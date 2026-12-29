@@ -19,9 +19,9 @@ observations cite, so they can be looked up and fetched later from any host.
 
 Its current status matters more than its features:
 
-- **Git notes remain the authoritative evidence store.** CI, the pre-push hook,
-  and reuse decisions read and write `refs/notes/ci-local/<environment>` exactly
-  as before. Nothing in CI reads from or writes to the service, no CI cell
+- **It is not CI's evidence store.** CI, the pre-push hook, and reuse decisions
+  use the R2 bucket described in
+  [CI evidence and recovery](evidence-ingestion.md). Nothing in CI reads from or writes to the service, no CI cell
   runs its tests, and nothing is scheduled for it.
 - **Evidence reaches it only when someone sends it explicitly**, with the
   ingestion commands below or the manual demonstration workflow.
@@ -396,8 +396,8 @@ thresholds and allowances are `quotas.capacity` in `SERVICE_CONFIG`. See
 ### Forecast capacity with the inventory
 
 The alerts above react to usage. To see *ahead* whether the free tier holds
-for a year, run the read-only inventory. It reads the existing evidence (the
-remote `refs/notes/ci-local/*` notes, retained report and proof files on this
+for a year, run the read-only inventory. It reads the older evidence (the
+remote `refs/notes/ci-local/*` Git notes, retained report and proof files on this
 host, recent GitHub Actions artifacts) and the whole Cloudflare account's
 current D1 and R2 usage, then projects 12 months:
 
@@ -820,4 +820,4 @@ deployed check settles a bound.
 The demonstration Worker described above remains staged for retirement.
 For the production R2 evidence path, see [CI evidence and recovery](evidence-ingestion.md).
 Use the [protected retirement workflow](../../evidence-client/docs/retirement.md)
-after migration comparison, activation, and recovery have receipts.
+after activation and recovery have receipts.

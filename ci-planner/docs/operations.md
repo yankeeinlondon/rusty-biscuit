@@ -50,9 +50,9 @@ cells, see [How the CI planner works](overview.md).
 - **Protected ingestion** is the set of GitHub Actions jobs that hold the
   bucket's writer credential (the `evidence-operator` environment). They are
   the only writers of selections, lookup records, and conflict markers.
-- The **evidence authority** (`notes`, `paused`, or `r2`) is read from
-  canonical `main` and decides where evidence lives. Selections are shared
-  only under `r2`; under `notes` or `paused` every caller calculates and
+- The **evidence authority** (`r2` or `paused`) is read from
+  canonical `main` and decides whether evidence is used. Selections are shared
+  only under `r2`; under `paused` every caller calculates and
   nothing is published.
 - The **pin** (`.github/ci/ci-planner-pin.json`) names the one published
   planner release hosted CI installs.
@@ -194,7 +194,7 @@ was planned. The line before it says why. Usually nothing is wrong with the
 plan, and the run only does more than it had to. The exception is a line that
 begins `not every package that compiles a changed file is known`: Git could not
 supply a commit's files, so a package that
-[compiles a changed file from another directory](docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+[compiles a changed file from another directory](../../docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
 may be missing. Fetch the base commit and plan again. If either repeats, look at
 the scope job's duration, or at whether its checkout has the base commit.
 
@@ -317,8 +317,8 @@ nothing to the inbox.
 
 | Caller | Looks up? | Publishes? | Notes |
 | --- | --- | --- | --- |
-| Pull request scope job (`ci.yml`) | by commit only | no | under `r2`, starts the entries of the commit's stored list; under `notes`, calculates and applies the Git-note evidence |
-| Push to `main`, and re-check dispatch (`mode: recheck`) | by commit only | no | under `r2`, starts `main`'s open entries from the landed lists; under `notes` or `paused`, fails and starts no test |
+| Pull request scope job (`ci.yml`) | by commit only | no | under `r2`, starts the entries of the commit's stored list; otherwise fails and starts no test |
+| Push to `main`, and re-check dispatch (`mode: recheck`) | by commit only | no | under `r2`, starts `main`'s open entries from the landed lists; otherwise fails and starts no test |
 | Full dispatch (`mode: full`) | no (`unpublishable`) | no | selects the whole workspace from the checkout and reuses nothing |
 | Pre-push hook | by commit only | by commit only, as above | reads the commit's list, or stores a new one |
 | `just ci-seed` | by commit only | no | see below |

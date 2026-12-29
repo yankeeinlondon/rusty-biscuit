@@ -78,7 +78,7 @@ on:
         type: string
         default: Ubuntu-24.04
       evidence-proof:
-        description: "`legacy` (the default) records the guest cell exactly as before. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
+        description: "`legacy` (the default) records nothing. `attempt-proof` installs the pinned Linux evidence client in the guest, captures the archive run there, and records a version 2 observation carrying its attempt proof. See the same input of `_package-ci.yml`."
         type: string
         required: false
         default: legacy

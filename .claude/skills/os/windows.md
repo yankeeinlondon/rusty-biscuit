@@ -455,7 +455,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   and Bash with `SHELLOPTS=xtrace PS4='+${EPOCHREALTIME} '` in the child's
   environment; both reach every descendant without editing the code.
 - **`PYTHONDONTWRITEBYTECODE=1` stops writing bytecode, not reading it.**
-  Importing `local_evidence` and `observation_notes` took about 130 ms
+  Importing two large helper modules took about 130 ms
   uncached and 76 ms with a valid `__pycache__` beside them. A fixture that
   compiles its committed helpers once (`compileall`, in the interpreter start
   it already makes; `__pycache__/` is ignored there) saves every later
@@ -481,8 +481,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   wait, such as an un-faked network call.
 - **Batch `git` reads in a Python helper.** One
   `git cat-file --batch-check=%(objectname)` answers every
-  `rev-parse --verify` a helper makes and whether a ref exists (an absent
-  notes ref needs no `git notes list`), and `git ls-tree` takes several
+  `rev-parse --verify` a helper makes and whether a ref exists, and `git ls-tree` takes several
   pathspecs and lists their union. In the `ci-push` parity fixtures that took
   a push from 24 helper `git` children to 13. A fixture's `PATH` that names
   Git's `<prefix>\bin` (and the `usr\bin` the launcher would add, for the

@@ -93,7 +93,6 @@ Run these from this directory, or from the repository root as
 just typecheck            # strict TypeScript check
 just test                 # node, workers (spike), and service projects (local Miniflare D1)
 just lint
-just capture-parity --check   # confirm the frozen fixtures still match Python
 just inventory --out /tmp/evidence-inventory.json
 just provision                                               # needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 just deploy --manifest /abs/deploy.json                     # needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID

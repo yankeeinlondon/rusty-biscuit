@@ -233,19 +233,18 @@ retried up to five times.
 The client cannot authorize the release that ships it, so
 `evidence-client-cli-v0.1.0` is the one release published without it. A
 one-time manual workflow, `evidence-client-bootstrap.yml`, publishes that
-tag alone while Git notes are still the evidence authority: it checks the
-client's cells in the canonical release plan with the Git-note verifier
-(`local_evidence.py verify --cells`), stores a `client_bootstrap_certificate`
-before the tag exists, and then tags and releases the client with the same
-per-package release-plz step that `release_path.py publish` uses. It never
-runs `evidence-client`, writes nothing to the bucket, and refuses once any
+tag alone: it checks the client's cells in the canonical release plan against
+the stored evidence, with a client built from the checkout, stores a
+`client_bootstrap_certificate` before the tag exists, and then tags and
+releases the client with the same per-package release-plz step that
+`release_path.py publish` uses. It writes nothing to the bucket, and refuses once any
 `evidence-client-cli` tag exists.
 
 No `release_manifest` or `publication_result` exists for that tag, so
 `release distribution-proof --tag evidence-client-cli-v0.1.0` reports
 `absent`; binary distribution proves that one tag from the bootstrap
 certificate instead. Every later client release is authorized like any other
-package. The workflow is removed at cutover. The step-by-step procedure is in
+package. The workflow is removed once that release is pinned. The step-by-step procedure is in
 [Bootstrapping the evidence client](../../docs/distribution.md#bootstrapping-the-evidence-client).
 
 ## Release comparison

@@ -478,9 +478,8 @@ workflow runs at the tag's commit and downloads the certificate from it; preflig
 it as `--bootstrap-certificate`. Preflight accepts it only when all of these hold:
 
 - the certificate is version 1, has exactly the expected fields, names this repository and the tag
-  `evidence-client-cli-v0.1.0`, a source commit, a run id and attempt, the release App, the old
-  verifier's plan digest, selected cell ids, and the `refs/notes/` refs it read, each spelled
-  `<ref>@<commit>`, and the SHA-256 of each archive it built;
+  `evidence-client-cli-v0.1.0`, a source commit, a run id and attempt, the release App, the
+  verifier's plan digest and selected cell ids (`verifier`), and the SHA-256 of each archive it built;
 - GitHub reports that run attempt as a `workflow_dispatch` of the bootstrap workflow on `main`, in
   this repository, at the source commit, with the jobs `Verify bootstrap evidence` and
   `Publish bootstrap release` both successful, and the certificate artifact still stored;
@@ -514,8 +513,8 @@ uploaded assets stay on the Release, and nothing is deleted to "undo" a partial 
 `evidence-client-cli-v0.1.0` is the one release the evidence client cannot authorize, because the
 client is what it releases. It is published once, by hand, through
 [`evidence-client-bootstrap.yml`](../.github/workflows/evidence-client-bootstrap.yml), which proves
-it from the Git-note evidence that is authoritative until the cutover to R2. This path is retired
-at cutover; every later release goes through the evidence client.
+it from the stored evidence, read by a client built from the checkout. Every later release is
+authorized by the released evidence client.
 
 ```mermaid
 sequenceDiagram
@@ -526,7 +525,7 @@ sequenceDiagram
     M->>D: dispatch mode=bootstrap on main
     D->>D: build and smoke the five archives (no upload)
     M->>B: dispatch on main with bundle-run-id
-    B->>B: Verify bootstrap evidence: notes, CI run, bundle
+    B->>B: Verify bootstrap evidence: stored evidence, CI run, bundle
     B->>G: store client-bootstrap-certificate
     B->>G: Publish bootstrap release: tag and Release (release App)
     G->>D: release published
@@ -536,8 +535,8 @@ sequenceDiagram
 
 To run it, on `main` at the commit to release:
 
-1. Make sure that commit has a successful post-merge **ci** run, that Git notes still hold its
-   L1 evidence on all four environments, and that no `evidence-client-cli` tag exists.
+1. Make sure that commit has a successful post-merge **ci** run, that the evidence bucket
+   holds its L1 evidence on all four environments, and that no `evidence-client-cli` tag exists.
 2. Build the client before it is tagged:
 
    ```bash
@@ -552,16 +551,16 @@ To run it, on `main` at the commit to release:
    gh workflow run evidence-client-bootstrap.yml --ref main -f bundle-run-id=1234567890
    ```
 
-**Verify bootstrap evidence** refuses unless the evidence authority is `notes`, no
-`evidence-client-cli` tag exists, and the build run is at the same commit. It resolves the
-canonical planner's release plan for the client (the **frozen plan**), checks it with the Git-note
-verifier (`local_evidence.py verify --cells`), proves the lint and check cells that notes do not
-record from `main`'s successful post-merge **ci** run at the commit, and checks the bundle against
+**Verify bootstrap evidence** refuses unless the evidence authority is `r2`, `main` commits no
+client pin, no `evidence-client-cli` tag exists, and the build run is at the same commit. It resolves the
+canonical planner's release plan for the client (the **frozen plan**), checks it with
+`python3 scripts/ci/evidence_client.py verify`, proves the lint and check cells
+from `main`'s successful post-merge **ci** run at the commit, and checks the bundle against
 a fresh selection. It then writes and stores the certificate. A cell that nothing proved fails the
 job and is named in the error. **Publish bootstrap release** then tags and releases the client
 alone with the release App, the same per-package release-plz step every release uses, in the
 protected `client-bootstrap` environment (create it under **Settings → Environments** with `main`
-as its only deployment branch before the first run). Neither job runs the evidence client.
+as its only deployment branch before the first run).
 
 The Release event starts **Distribute binaries**, which waits for the bootstrap run to finish and
 then attaches the certified archives. If any `evidence-client-cli` tag already exists, the
@@ -1345,8 +1344,8 @@ A missing credential is never skipped. Without `RELEASE_APP_BOT_LOGIN` where a p
 without the pinned evidence client (`distribution.py preflight --evidence-client PATH`, also given
 to `publish`), preflight reports "setup pending" (exit status 3) and the run fails with the
 instruction; it is never treated as a pass. `distribute-binaries.yml` reads the evidence
-authority in `preflight` and `upload` and passes `--evidence-client` only when it is `r2`, so on
-the Git-note path every `release` run reports setup pending. Without the tap token or author, an enabled `brew` channel fails `homebrew-tap` with an
+authority in `preflight` and `upload` and passes `--evidence-client` only when it is `r2`; otherwise
+every `release` run reports setup pending. Without the tap token or author, an enabled `brew` channel fails `homebrew-tap` with an
 instruction.
 
 ## 11. Refreshing the build image
@@ -1503,10 +1502,10 @@ bash scripts/distribution/pinned-python.sh bash -c '"${PYTHON}" scripts/distribu
   [`dist-workspace.toml`](../dist-workspace.toml), and [`about.toml`](../about.toml) pin the build
   images, `dist`, and license notices.
 
-## After the evidence cutover
+## The client that reads evidence
 
 The pinned client is installed before a protected job reads evidence.
 [Installing the client in CI](../evidence-client/docs/installation.md) covers
-release asset selection and verification. The bootstrap workflow supplies the
-first pin while Git notes are authoritative. The normal release workflow
+release asset selection and verification. The bootstrap workflow publishes the
+release the first pin names. The normal release workflow
 uses authorization tied to the accepted Release PR.

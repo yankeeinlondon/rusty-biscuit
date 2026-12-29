@@ -3,8 +3,7 @@
 //! rolls post-cutover records back to notes.
 //!
 //! - [`read_authority`], which every producer and reader calls before it
-//!   publishes or reuses, so callers staged on the R2 path stay on the
-//!   Git-note path until the operator activates the bucket.
+//!   publishes or reuses.
 //! - [`import_notes`]: plans every note on main's history into main records
 //!   and writes them through the recording and append paths, journaled in
 //!   `rb/control/migration.json` and resumable without repeating an effect.

@@ -12,8 +12,8 @@ pushed commit's
 [list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit) under
 the commit, not under a planning context, and under the `r2` authority a pull
 request, a push to `main`, and a re-check start from stored lists. The `ci.yml`
-scope job runs `context` and `resolve` for a full dispatch, and for a pull
-request under the `notes` authority, and always calculates.
+scope job runs `context` and `resolve` only for a full dispatch, and always
+calculates.
 
 This page is the reference for the library calls and commands. What each
 caller does with selections, what a miss costs an operator, how to repair a
@@ -144,7 +144,7 @@ One more reason is known only once the selection is calculated:
 
 | Reason | When |
 | --- | --- |
-| `analysis-unavailable` | the search for affected tests ran out of time, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it; or a commit's files could not be read, so [a package that compiles a changed file](docs/cicd/test-inputs.md#a-file-that-a-package-compiles) may be missing where another host would find it |
+| `analysis-unavailable` | the search for affected tests ran out of time, so [ordinary scope](../../docs/cicd/test-inputs.md#when-a-package-never-narrows) was planned where another host might narrow it; or a commit's files could not be read, so [a package that compiles a changed file](../../docs/cicd/test-inputs.md#a-file-that-a-package-compiles) may be missing where another host would find it |
 
 Such a request keeps its key and may still reuse a recorded selection, but its
 own result is not published: `Outcome::withheld` is set, `selection_claim`
