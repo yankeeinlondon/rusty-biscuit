@@ -14,13 +14,12 @@ const fn allow(gate: Gate, path: &'static str, identifier: &'static str, count: 
 }
 
 const ALLOWLIST: &[Allowance] = &[
-    allow(Gate::Construction, "main.rs", "RequestSnapshot::from_process", 1, "the `md` binary's one process read (R8)"),
     allow(
         Gate::Construction,
         "request.rs",
         "RequestSnapshot::from_process",
         1,
-        "shell completion's own process read: `CompleteEnv` answers a Tab press and exits before `main` reaches its read",
+        "the `md` binary's one process read (R8), shared by `main` and shell completion, which exits before `main` reaches it",
     ),
     allow(Gate::AmbientState, "main.rs", "std::env::var", 1, "`RUST_LOG` tracing filter"),
     allow(

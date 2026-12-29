@@ -146,13 +146,9 @@ fn compose_with_the_shipped_baseline_renders_ctx_cwd_from_the_launch_directory()
     let launch = fixture.cwd();
     let prompt = fixture.write_file("cwd/cwd.md", "Launch: {{ ctx.cwd }}\n");
 
-    // ctx.cwd carries the child's `current_dir()` spelling: symlink-resolved
-    // on Unix (macOS /var/folders), exactly as-launched on Windows, where CI
-    // tempdirs use 8.3 short names that `canonicalize` would re-spell.
-    #[cfg(windows)]
-    let expected_launch = launch.to_path_buf();
-    #[cfg(not(windows))]
-    let expected_launch = std::fs::canonicalize(launch).expect("canonical launch directory");
+    // `md` resolves its launch directory, so `ctx.cwd` never shows a link or
+    // a Windows 8.3 short name.
+    let expected_launch = biscuit_file::canonicalize_simplified(launch).expect("canonical launch directory");
 
     fixture
         .command_builder()
