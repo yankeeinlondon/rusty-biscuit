@@ -973,6 +973,11 @@ class CrossCheckShipTests(CrossCheckHarness):
                     "--environment 'ubuntu-latest' --gate L1"
                 )
                 self.assertEqual(1, remote.count(invocation), remote)
+                # The listing names the same suites, or the leg proves nothing.
+                self.assertIn(
+                    "BISCUIT_CI_COMPANION_SUITES='test-audit-typecheck,test-audit-vitest' just _expected_manifest L1",
+                    remote,
+                )
                 # The suites run the records the shipped plan carries on the cell.
                 self.assertIn(
                     '--plan "$plan" --package \'alpha\' --install-node --out "$reports/companions/alpha-L1.json"',

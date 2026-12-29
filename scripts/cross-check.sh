@@ -677,6 +677,12 @@ leg_companions() {
         | (.companions // [])[] | .name | select(. != "archive-path-guard")] | unique' "${plan_file}"
 }
 
+# The same suites as `_expected_manifest` reads them. The listing must name
+# what the plan attaches, or `completion.py` refuses the leg.
+manifest_companions() {
+    leg_companions "$1" | jq -r 'join(",")'
+}
+
 # The remote fragment that runs a leg's companion suites into the staged
 # reports, after the tier and before the after capture, from the records the
 # shipped plan carries on the leg's cell. Their outcome never
@@ -787,7 +793,7 @@ export BISCUIT_JUNIT_STAGE_DIR="\$reports"
 export BISCUIT_CI_ENVIRONMENT='${environment}'
 capture before
 set +e
-just _expected_manifest L1 '${package}' $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
+BISCUIT_CI_COMPANION_SUITES='$(manifest_companions "${os}")' just _expected_manifest L1 '${package}' $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
 manifest_code=\$?
 set -e
 echo "cross-check-manifest-exit: \$manifest_code"
@@ -906,7 +912,7 @@ fi
 #    The capture binds the consumer checkout first.
 capture before
 set +e
-just _expected_manifest L1 '${package}' \\
+BISCUIT_CI_COMPANION_SUITES='$(manifest_companions "${os}")' just _expected_manifest L1 '${package}' \\
     --archive-file "\$archive_file" --workspace-remap "\$src" $(shell_args ${run_args[@]+"${run_args[@]}"})
 manifest_code=\$?
 set -e

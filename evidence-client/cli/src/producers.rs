@@ -29,7 +29,7 @@ use evidence_client::recording::capture::{
     SessionDocument, SmokeCode,
 };
 use evidence_client::recording::observe;
-use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext, ReceiptHost, RigRun};
+use evidence_client::recording::staged::{self, VERSION_1_RIG_ENVIRONMENTS, ReceiptContext, ReceiptHost, RigRun};
 use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 
@@ -869,7 +869,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     };
     // A version-1 record carries no proof of where it ran, and its readers
     // have only ever credited rig records of these two environments.
-    if writes == ProofWrites::Legacy && !CROSS_CHECK_HOSTS.iter().any(|(name, _, _)| *name == environment) {
+    if writes == ProofWrites::Legacy && !VERSION_1_RIG_ENVIRONMENTS.contains(&environment) {
         return Err(Declined(format!(
             "{environment} is not a rig environment for a version-1 record; a WSL2 result is never filed as native Windows, nor the reverse"
         ))

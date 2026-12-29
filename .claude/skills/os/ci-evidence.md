@@ -93,8 +93,10 @@ two commands rather than trusting this line.
   them after the tier, in the checkout the tests read, through
   `companion_suites.py --install-node` (one `pnpm install --frozen-lockfile`
   first when a suite needs Node), and stages `companions/<package>-L1.json`
-  with the reports; every capture declares the workspace's `node_modules`
-  directories as outputs. Only the Linux leg has any today (the registry
+  with the reports. The leg's expected listing names the same suites
+  (`BISCUIT_CI_COMPANION_SUITES`); a listing that omits them is refused with
+  `completion-manifest-selection`. Every capture declares the workspace's
+  `node_modules` directories as outputs. Only the Linux leg has any today (the registry
   attaches suites to `ubuntu-latest`). The rig needs `python3`, and `node`
   and `pnpm` for a Node suite; without them the suite is recorded as a
   failure and the cell is recorded but not reusable. The native Windows leg

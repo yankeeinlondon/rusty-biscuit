@@ -36,12 +36,16 @@ pub const STAGING_MANIFEST: &str = "manifest.jsonl";
 pub const BACKEND_EXECUTIONS_FILE: &str = "backend-executions.jsonl";
 pub const BACKEND_PROOFS_FILE: &str = "backend-proofs.json";
 pub const GATE_BACKENDS_FILE: &str = "gate-backends.jsonl";
-/// `local_evidence.CROSS_CHECK_HOSTS`: a rig environment, its host OS, and
-/// its default kernel label.
-pub const CROSS_CHECK_HOSTS: &[(&str, &str, &str)] = &[
+/// A rig environment, its host OS, and its default kernel label.
+pub const RIG_HOSTS: &[(&str, &str, &str)] = &[
     ("wsl2-ubuntu", "Linux", "WSL2 (cross-check archive mode)"),
     ("windows-latest", "Windows", "native Windows (cross-check archive mode)"),
+    ("ubuntu-latest", "Linux", "Linux (cross-check archive mode)"),
+    ("macos-latest", "Darwin", "macOS (cross-check archive mode)"),
 ];
+
+/// The rig environments a version-1 record may name.
+pub const VERSION_1_RIG_ENVIRONMENTS: &[&str] = &["wsl2-ubuntu", "windows-latest"];
 
 const COUNT_FIELDS: [&str; 5] = ["total", "passed", "failed", "skipped", "errored"];
 
@@ -820,10 +824,11 @@ pub struct RigRun<'a> {
 /// `InvalidInput` for a non-rig environment, a plan without the leg's L1
 /// cell, a report that is not usable, or a receipt that would not validate.
 pub async fn rig_receipt(git: &dyn GitObjects, context: &ReceiptContext<'_>, run: &RigRun<'_>) -> Result<Json, EvidenceError> {
-    let Some((_, os, kernel)) = CROSS_CHECK_HOSTS.iter().find(|(name, _, _)| *name == context.environment) else {
+    let Some((_, os, kernel)) = RIG_HOSTS.iter().find(|(name, _, _)| *name == context.environment) else {
         return Err(invalid(format!(
-            "{} is not a rig environment; a cross-check run can only be recorded for ['windows-latest', 'wsl2-ubuntu']",
-            context.environment
+            "{} is not a rig environment; a cross-check run can only be recorded for {}",
+            context.environment,
+            RIG_HOSTS.iter().map(|(name, _, _)| *name).collect::<Vec<_>>().join(", ")
         )));
     };
     let planned = context.plan.cells().iter().any(|planned| {

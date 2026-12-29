@@ -184,8 +184,11 @@ fn a_receipt_refuses_an_unretained_report_and_a_run_that_staged_nothing() {
 // --- rig legs ------------------------------------------------------------------
 
 fn rig(environment: &str, package: &str, report: &Path) -> Result<Json, EvidenceError> {
-    let value = lossless(&plan_value(None));
-    let parsed = plan(plan_value(None));
+    let cells = ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"]
+        .map(|environment| json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true}));
+    let planned = json!({"cells": cells});
+    let value = lossless(&planned);
+    let parsed = plan(planned);
     let (base, head, tree) = (ObjectId("a".repeat(40)), ObjectId(HEAD.to_owned()), ObjectId(TREE.to_owned()));
     let context = ReceiptContext {
         plan_value: &value,
@@ -210,10 +213,23 @@ fn a_rig_receipt_is_one_complete_planned_l1_cell_on_a_rig_host() {
     assert_eq!(receipt["host"]["report_dir"], temp.path().display().to_string());
     assert_eq!(receipt["cells"][0]["build"], json!({"key": "1".repeat(64), "digest": "2".repeat(64)}));
 
-    assert!(invalid(rig(ENVIRONMENT, "alpha", &report)).contains("is not a rig environment"));
+    assert!(invalid(rig("freebsd-latest", "alpha", &report)).contains("is not a rig environment"));
     assert!(invalid(rig("wsl2-ubuntu", "beta", &report)).contains("no beta/wsl2-ubuntu/L1 cell"));
     std::fs::write(&report, "<testsuite tests=\"x\"/>").expect("report");
     assert!(invalid(rig("wsl2-ubuntu", "alpha", &report)).contains("no usable report"));
+}
+
+#[test]
+fn a_rig_receipt_names_the_host_system_of_every_ci_environment() {
+    let temp = tempfile::tempdir().expect("proof");
+    let report = temp.path().join("alpha.xml");
+    std::fs::write(&report, PASSING).expect("report");
+    let hosts = [("ubuntu-latest", "Linux"), ("macos-latest", "Darwin"), ("windows-latest", "Windows"), ("wsl2-ubuntu", "Linux")];
+    for (environment, os) in hosts {
+        let receipt: Value = serde_json::from_str(&canonical(&rig(environment, "alpha", &report).expect("receipt"))).expect("json");
+        assert_eq!(receipt["environment"], environment);
+        assert_eq!(receipt["host"]["os"], os, "{environment}");
+    }
 }
 
 // --- retry predecessors ------------------------------------------------------------
