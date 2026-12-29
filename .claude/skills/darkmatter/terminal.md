@@ -109,16 +109,16 @@ theme in their light slot: `Dracula`, `Nord`, and `Monokai` all use One Half
 Light, and `VS-Dark` uses GitHub Light. Do not confuse the user-facing name with
 a concrete light/dark theme.
 
-### Code blocks invert for page contrast (terminal and HTML)
+### Code blocks match the page by default (terminal and HTML)
 
-Code blocks resolve their theme *variant* against the **inverted** terminal mode
-(`ColorMode::inverted`): a *light* code panel in a dark terminal, and vice versa.
-This lifts the code panel off the page. Prose, headings, tables, and the page
-background follow the terminal's real mode so body text stays readable.
+Code blocks resolve their theme *variant* through `CodeBlockMode`. The default,
+`Same`, matches the page: a *dark* code panel in a dark terminal, a light one in
+a light terminal. `Inverse` (`style.page.code.mode=inverse`) takes the opposite
+variant (`ColorMode::inverted`), and `Dark`/`Light` pin one. Prose, headings,
+tables, and the page background always follow the terminal's real mode.
 
-- Every pair contrasts correctly because every pair has both a light and a dark
-  theme: a dark terminal resolves the light theme and a light terminal the dark
-  one. For `dracula`/`nord`/`monokai` the light theme is One Half Light and for
+- Every pair works in every mode because it has both a light and a dark theme.
+  For `dracula`/`nord`/`monokai` the light theme is One Half Light and for
   `vs-dark` it is GitHub Light (the light slots several pairs share).
 - Because no pair is mode-invariant, the same `ThemePair` produces **different**
   terminal and HTML output under dark vs light pages — do not expect identical
@@ -132,8 +132,8 @@ background follow the terminal's real mode so body text stays readable.
 - The panel's *internal* contrast (header-pill text color, highlight-line
   background math) keys off the **resolved** theme background
   (`code_block::mode_for_background`), not the requested mode.
-- **HTML inverts too** (Defect D): the `color_mode` is the caller-declared page
-  mode, and the code theme resolves against its inverse just like the terminal,
+- **HTML resolves the same way**: the `color_mode` is the caller-declared page
+  mode, and `HtmlOptions::code_block_mode` selects the variant as on a terminal,
   so a Markdown code fence and a `YamlBlock` render byte-identically.
 
 ## Color Mode Detection

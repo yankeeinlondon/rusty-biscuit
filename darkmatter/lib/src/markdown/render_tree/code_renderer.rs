@@ -134,8 +134,8 @@ struct CodeSurface {
     /// The surrounding page's color mode, unresolved (`Unknown` preserved) —
     /// the value `TerminalOptions::color_mode` carries.
     page_mode: ColorMode,
-    /// The code panel's own color mode (the page mode's inversion under the
-    /// default [`CodeBlockMode::Inverse`]).
+    /// The code panel's own color mode (the page mode under the default
+    /// [`CodeBlockMode::Same`]).
     panel_mode: ColorMode,
     /// Header/body chrome contrast, keyed off the *resolved theme background*
     /// rather than the requested mode, so single-variant themes still get
@@ -354,10 +354,9 @@ impl TerminalCodeRenderer {
         if let Some(theme) = self.theme_override {
             options.code_theme = theme;
         }
-        // Code blocks contrast against the page: resolve the theme *variant*
-        // against the page color mode using the configured `CodeBlockMode`
-        // (default `Inverse`: a light code panel on a dark page, and vice
-        // versa — Defect D / spec.md:394-397). Single-variant themes
+        // Resolve the theme *variant* against the page color mode using the
+        // configured `CodeBlockMode` (default `Same`: a dark code panel on a
+        // dark page). Single-variant themes
         // (dracula/nord/monokai/vs-dark) are a deliberate no-op.
         let resolved = options.code_theme.resolve_for_surface(
             crate::markdown::highlighting::Surface::Mode(options.color_mode),
@@ -569,7 +568,7 @@ impl CodeRenderer for TerminalCodeRenderer {
             code_theme,
             prose_theme: code_theme,
             // `page_mode` is the resolved page color mode the code panel
-            // inverted against. Threading it through `TerminalOptions`
+            // resolved against. Threading it through `TerminalOptions`
             // here keeps `render_terminal_code_block`'s padding/header
             // math consistent with the panel background.
             color_mode: page_mode,
@@ -1305,8 +1304,8 @@ last: 4
     }
 
     #[test]
-    fn terminal_code_inverts_theme_for_dark_pages() {
-        let renderer = TerminalCodeRenderer::new();
+    fn inverse_terminal_code_inverts_theme_for_dark_pages() {
+        let renderer = TerminalCodeRenderer::new_with_code_block_mode(CodeBlockMode::Inverse);
         let rendered = renderer
             .render_terminal_code(
                 Some("yaml"),
@@ -1355,8 +1354,8 @@ last: 4
     }
 
     #[test]
-    fn terminal_code_inverts_theme_for_light_pages() {
-        let renderer = TerminalCodeRenderer::new();
+    fn inverse_terminal_code_inverts_theme_for_light_pages() {
+        let renderer = TerminalCodeRenderer::new_with_code_block_mode(CodeBlockMode::Inverse);
         let rendered = renderer
             .render_terminal_code(
                 Some("yaml"),
@@ -1511,46 +1510,31 @@ last: 4
         assert!(fragment.render().contains("language-yaml"));
     }
 
-    /// Defect D (review-1 finding 2): the render-tree browser hook must invert
-    /// the code theme for page contrast, exactly like `as_html` and `YamlBlock`.
-    /// `HtmlOptions::default()` is a `github` (paired) theme on a `Dark` page, so
-    /// the panel must resolve to github-*light*, not github-dark. The fragment carries no stylesheet, so the inversion shows up
-    /// in the `<span style="color: …">` syntax colors. We render the same
-    /// `render_html_code_block` helper with the inverted (correct) and
-    /// non-inverted (buggy) highlighters and assert the hook reproduces the
-    /// inverted one — independent of concrete hex values.
+    /// The render-tree browser hook resolves the code theme with the default
+    /// code-block mode, exactly like `as_html` and `YamlBlock`: a `Dark` page
+    /// gets the dark variant of the paired `github` theme. The fragment carries
+    /// no stylesheet, so the choice shows up in the `<span style="color: …">`
+    /// syntax colors.
     #[test]
-    fn render_browser_code_inverts_theme_for_page_contrast() {
+    fn render_browser_code_matches_theme_to_page() {
         let opts = HtmlOptions::default();
+        assert_eq!(opts.color_mode, ColorMode::Dark);
         let code = "fn main() {}";
         let meta = build_code_meta("rust", None);
-
-        let inverted_resolved = opts.code_theme.resolve_for_surface(
-            crate::markdown::highlighting::Surface::Mode(opts.color_mode),
-            Some(opts.code_theme),
-            crate::markdown::highlighting::CodeBlockMode::default(),
-        );
         let rust_grammar = LanguageGrammar::rust();
-        let inverted = render_html_code_block(
-            code,
-            &rust_grammar,
-            &meta,
-            &CodeHighlighter::from_theme(inverted_resolved.theme, inverted_resolved.color_mode),
-            &opts,
-        )
-        .expect("inverted highlight");
-        let non_inverted = render_html_code_block(
-            code,
-            &rust_grammar,
-            &meta,
-            &CodeHighlighter::new(opts.code_theme, opts.color_mode),
-            &opts,
-        )
-        .expect("non-inverted highlight");
-        assert_ne!(
-            inverted, non_inverted,
-            "github is a paired theme; inverted vs non-inverted output must differ",
-        );
+        let block_in = |mode| {
+            render_html_code_block(
+                code,
+                &rust_grammar,
+                &meta,
+                &CodeHighlighter::new(opts.code_theme, mode),
+                &opts,
+            )
+            .expect("highlighted block")
+        };
+        let dark = block_in(ColorMode::Dark);
+        let light = block_in(ColorMode::Light);
+        assert_ne!(dark, light, "github is a paired theme; its variants must differ");
 
         let html = TerminalCodeRenderer::new()
             .render_browser_code(Some("rust"), code, None, &NodeAttrs::default())
@@ -1558,12 +1542,12 @@ last: 4
             .render();
 
         assert!(
-            html.contains(inverted.trim()),
-            "render-tree HTML on a dark page must use the INVERTED (light) github theme; got:\n{html}",
+            html.contains(dark.trim()),
+            "render-tree HTML on a dark page must use the dark github theme; got:\n{html}",
         );
         assert!(
-            !html.contains(non_inverted.trim()),
-            "render-tree HTML must not use the non-inverted (dark) github theme; got:\n{html}",
+            !html.contains(light.trim()),
+            "render-tree HTML on a dark page must not use the light github theme; got:\n{html}",
         );
     }
 

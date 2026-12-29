@@ -13,6 +13,7 @@ use std::io::{IsTerminal as _, Write as _};
 use biscuit_terminal::discovery::detection::ColorDepth;
 use biscuit_terminal::output::{
     OutputTarget, RenderedOutput, WidthRequest, render_output, resolve_stderr_width, resolve_width, stderr_terminal_columns,
+    terminal_target_options,
 };
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Result, eyre};
@@ -202,6 +203,16 @@ pub struct ResolvedOutput {
     pub width_warning: Option<String>,
     /// Timestamp preference for human log entries only, independent of the deliverable.
     pub timestamps: bool,
+}
+
+impl ResolvedOutput {
+    /// The [`Terminal`] a page for this output is built on. It has the profile
+    /// the output renders with, so `plain`, and a `terminal` that degrades to
+    /// it, carry none of the stream's color.
+    #[must_use]
+    pub fn page_terminal(&self) -> Terminal {
+        Terminal::from_output_options(&terminal_target_options(self.target, &self.options))
+    }
 }
 
 /// Resolves `target` and `--width`, with `default_width` when `--width` is

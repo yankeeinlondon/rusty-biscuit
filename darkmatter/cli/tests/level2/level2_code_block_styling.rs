@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::level2::{
-    CODE_DOC, is_sentinel_line, max_bg_luma_on_line, max_fg_luma_on_line, min_fg_luma_on_line,
+    CODE_DOC, is_sentinel_line, max_bg_luma_on_line, max_fg_luma_on_line,
     blank_raw_rows, rendered_region, rtrim, run_md, run_md_env, run_md_in_tmux,
 };
 use biscuit_test_harness::tmux::TmuxHarness;
@@ -128,12 +128,12 @@ fn level2_align_code_block_center_indents_more_than_left() {
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_code_block_inverts_to_light_in_dark_terminal() {
+fn level2_inverse_code_block_is_light_in_dark_terminal() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let frame = run_md_in_tmux(
         CODE_DOC,
         None,
-        "style.page.code.theme=github style.max-width=60",
+        "style.page.code.theme=github style.page.code.mode=inverse style.max-width=60",
         &[("COLORFGBG", "15;0")], // bg index 0 => dark terminal
     );
 
@@ -145,7 +145,7 @@ fn level2_code_block_inverts_to_light_in_dark_terminal() {
     });
     assert!(
         code_luma > 140.0,
-        "code panel should be LIGHT (high luma) in a dark terminal, got luma {code_luma:.0}. \
+        "an inverse code panel should be LIGHT (high luma) in a dark terminal, got luma {code_luma:.0}. \
          plain:\n{}",
         frame.plain
     );
@@ -153,11 +153,10 @@ fn level2_code_block_inverts_to_light_in_dark_terminal() {
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_default_code_block_inverts_background_and_foreground() {
+fn level2_default_code_block_matches_dark_terminal() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let mut captured = None;
     let mut bg: Option<f32> = None;
-    let mut min_fg: Option<f32> = None;
     let mut max_fg: Option<f32> = None;
 
     for _ in 0..3 {
@@ -169,10 +168,9 @@ fn level2_default_code_block_inverts_background_and_foreground() {
         );
 
         bg = max_bg_luma_on_line(&frame.raw, "FooBar");
-        min_fg = min_fg_luma_on_line(&frame.raw, "FooBar");
         max_fg = max_fg_luma_on_line(&frame.raw, "FooBar");
         captured = Some(frame);
-        if bg.is_some() && min_fg.is_some() && max_fg.is_some() {
+        if bg.is_some() && max_fg.is_some() {
             break;
         }
     }
@@ -184,12 +182,6 @@ fn level2_default_code_block_inverts_background_and_foreground() {
             frame.raw
         )
     });
-    let darkest_fg = min_fg.unwrap_or_else(|| {
-        panic!(
-            "no truecolor foreground found on the default-theme code line. raw:\n{}",
-            frame.raw
-        )
-    });
     let brightest_fg = max_fg.unwrap_or_else(|| {
         panic!(
             "no truecolor foreground found on the default-theme code line. raw:\n{}",
@@ -198,20 +190,14 @@ fn level2_default_code_block_inverts_background_and_foreground() {
     });
 
     assert!(
-        code_bg > 175.0,
-        "default code block should use a light page-inverted background in a dark terminal, got luma {code_bg:.0}. \
+        code_bg < 80.0,
+        "default code block should use a dark background in a dark terminal, got luma {code_bg:.0}. \
          plain:\n{}",
         frame.plain
     );
     assert!(
-        darkest_fg < 140.0,
-        "default code block should use dark token foregrounds on the light inverted background, got darkest luma {darkest_fg:.0}. \
-         plain:\n{}",
-        frame.plain
-    );
-    assert!(
-        brightest_fg < 190.0,
-        "default code block should not keep bright dark-theme foregrounds on the light inverted background, got brightest luma {brightest_fg:.0}. \
+        brightest_fg > 150.0,
+        "default code block should use bright token foregrounds on its dark background, got brightest luma {brightest_fg:.0}. \
          plain:\n{}",
         frame.plain
     );
@@ -227,7 +213,7 @@ fn level2_code_block_clears_inherited_dim_before_theme_colors() {
         let frame = run_md_in_tmux(
             CODE_DOC,
             Some("printf '\\033[2m'"),
-            "style.max-width=60",
+            "style.page.code.mode=inverse style.max-width=60",
             &[("COLORFGBG", "15;0")],
         );
         bg = max_bg_luma_on_line(&frame.raw, "FooBar");
@@ -247,20 +233,19 @@ fn level2_code_block_clears_inherited_dim_before_theme_colors() {
 
     assert!(
         code_bg > 175.0,
-        "code block must clear inherited dim before applying the page-inverted background, got luma {code_bg:.0}. \
+        "code block must clear inherited dim before applying the inverse background, got luma {code_bg:.0}. \
          plain:\n{}",
         frame.plain
     );
 }
 
-// #0 mirror — "light terminal -> dark code panel" is not repeated here. The
-// inversion in that direction is covered where the light surface is the test's
-// primary subject:
-//   - level2_schema_about_light_terminal_uses_dark_code_theme (L2, tmux: OSC-11
+// "light terminal -> light code panel" is not repeated here. That direction is
+// covered where the light surface is the test's primary subject:
+//   - level2_schema_about_light_terminal_uses_light_code_theme (L2, tmux: OSC-11
 //     unanswered, so COLORFGBG=0;15 is honored)
-//   - i7_code_block_inverts_theme_against_light_terminal (L1, sets the terminal
+//   - i7_code_block_matches_theme_to_light_terminal (L1, sets the terminal
 //     color mode directly)
-//   - html_code_block_inverts_for_light_page (HTML)
+//   - html_code_block_matches_the_page_by_default (HTML)
 
 /// #1/#2 — With left+right margins the code panel must stay within the content
 /// rectangle: no rendered line exceeds the content width, and the right-margin
@@ -385,8 +370,8 @@ fn level2_style_page_code_theme_changes_terminal_rendering() {
 ///
 /// The document pins `style.page.code.mode: dark`, which the setter does not
 /// name and so survives the merge; it makes each pair resolve to its own
-/// (distinct) dark theme. Under the default `inverse` mode on a dark terminal both nord and
-/// dracula would resolve to their light theme — and they share the same one
+/// (distinct) dark theme whatever the terminal reports. On a light terminal the
+/// default mode would resolve both nord and dracula to their light theme — and they share the same one
 /// (OneHalfLight) — collapsing the panel backgrounds and erasing the
 /// discriminator this test relies on.
 

@@ -348,7 +348,13 @@ fn index_doc_help_sample_matches_generated_help() {
         .into_iter()
         .find(|fence| fence.body.contains("Usage: md"))
         .expect("docs/cli/index.md shows `md --help`");
-    let generated = Cli::command().bin_name("md").render_long_help().to_string();
+    // Parsed, not `render_long_help()`: clap prints the compact layout for
+    // `--help` when no visible argument has separate long help.
+    let generated = Cli::command()
+        .bin_name("md")
+        .try_get_matches_from(["md", "--help"])
+        .expect_err("`--help` stops parsing")
+        .to_string();
     let normalize = |text: &str| text.trim().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     assert_eq!(normalize(&sample.body), normalize(&generated), "regenerate the sample in docs/cli/index.md with `md --help`");
 }

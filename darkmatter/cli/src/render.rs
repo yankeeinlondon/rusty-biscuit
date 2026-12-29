@@ -80,6 +80,10 @@ pub struct PagePresentation<'a> {
 /// terminal, `Terminal::from_output_options`), with page-relative assets
 /// beside `input_path`.
 ///
+/// On a color terminal the page starts with `md`'s default margins, two
+/// columns at each side and one row above and below; the effective style
+/// replaces only the sides it sets. A `term` that degrades to plain gets none.
+///
 /// ## Errors
 ///
 /// The style cannot be applied.
@@ -100,6 +104,10 @@ pub fn terminal_page(
         && path.to_str() != Some("-")
     {
         page = page.with_base_path(path.parent().map(Path::to_path_buf).unwrap_or_default());
+    }
+
+    if !term.output_profile().degrades_to_plain() {
+        page = page.with_margin_x(2).with_margin_y(1);
     }
 
     let page = apply_presentation(page, inputs, presentation, OutputTarget::Terminal)?;

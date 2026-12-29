@@ -77,7 +77,7 @@ pub struct CodeStyle {
     #[serde(deserialize_with = "deserialize_optional_theme")]
     pub theme: Option<ThemePair>,
     /// How a code block's theme variant relates to the page color mode;
-    /// `inverse` when absent.
+    /// `same` when absent.
     #[serde(deserialize_with = "deserialize_optional_code_block_mode")]
     pub mode: Option<CodeBlockMode>,
 }

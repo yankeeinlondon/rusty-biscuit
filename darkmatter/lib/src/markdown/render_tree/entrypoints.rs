@@ -620,10 +620,9 @@ fn browser_options_from_html_options(opts: &HtmlOptions) -> (BrowserRenderOption
 ///
 /// The background color resolves through
 /// [`code_block_background_hex`](crate::markdown::output::html::code_block_background_hex),
-/// which applies the same `CodeHighlighter` / inverted-color-mode path the code
+/// which applies the same `CodeHighlighter` / code-block-mode path the code
 /// renderer uses, so the injected `.code-block` rule and the highlighted code
-/// markup agree on the value (Defect D: code blocks invert their theme variant
-/// for page contrast). Only the load-bearing `.code-block` background rule is injected;
+/// markup agree on the value. Only the load-bearing `.code-block` background rule is injected;
 /// the remaining cosmetic rules (`.code-block-title`, gutter, `pre`/`code`, …)
 /// are emitted inline by the code-renderer hook's own markup.
 fn code_block_stylesheet(opts: &HtmlOptions) -> renderable::stylesheet::Stylesheet {
@@ -798,8 +797,8 @@ fn render_options_with_capabilities(
         strictness: RenderStrictness::Warn,
         // Bind a code renderer with no terminal: the renderer's
         // `terminal_mode` falls back to `context.color_mode()` (set from
-        // `opts.color_mode` above), so the code panel inverts the caller's
-        // mode — the same source feeds the page and the panel. The
+        // `opts.color_mode` above), so the code panel resolves against the
+        // caller's mode — the same source feeds the page and the panel. The
         // caller's `opts.code_block_mode` is forwarded so direct
         // `Markdown::as_terminal(opts)` callers (e.g. `md schema about
         // --code-block ...`) still control the panel's contrast against
@@ -2039,17 +2038,16 @@ mod tests {
     }
 
     #[test]
-    fn render_tree_terminal_inverts_code_theme_against_terminal_source() {
+    fn render_tree_terminal_matches_code_theme_to_terminal_source() {
         // Phase 2: the entry point's single source of truth for the page
         // surface and the nested code panel is `opts.color_mode` (which
         // the page path sets from the captured terminal's mode and
         // direct `Markdown::as_terminal` callers set from their request).
         // The `Terminal` constructed for the capability profile is
         // transport only — its own `color_mode` is not used for theme
-        // resolution. The code panel inverts `opts.color_mode` under the
-        // default `CodeBlockMode::Inverse`, so a dark request yields a
-        // light panel and vice versa — the same source feeds the page
-        // and the panel.
+        // resolution. The code panel takes `opts.color_mode` under the
+        // default `CodeBlockMode::Same`, so the same source feeds the
+        // page and the panel.
         use crate::markdown::highlighting::ColorMode as DmColorMode;
 
         let md: Markdown = "```yaml\n$schema:\n  foo: string\n```\n".into();
@@ -2057,19 +2055,17 @@ mod tests {
         let dark_output = render_tree_terminal(&md, &terminal_opts_for_pipeline(DmColorMode::Dark))
             .expect("dark terminal render")
             .output;
-        assert_yaml_colors(&dark_output, DmColorMode::Light);
+        assert_yaml_colors(&dark_output, DmColorMode::Dark);
 
         let light_output =
             render_tree_terminal(&md, &terminal_opts_for_pipeline(DmColorMode::Light))
                 .expect("light terminal render")
                 .output;
-        // A light request yields a light page, so the panel inverts to
-        // dark — the cross-surface invariant.
-        assert_yaml_colors(&light_output, DmColorMode::Dark);
+        assert_yaml_colors(&light_output, DmColorMode::Light);
     }
 
     #[test]
-    fn markdown_as_terminal_inverts_code_theme_against_terminal_source() {
+    fn markdown_as_terminal_matches_code_theme_to_terminal_source() {
         use crate::markdown::highlighting::ColorMode as DmColorMode;
 
         let md: Markdown = "```yaml\n$schema:\n  foo: string\n```\n".into();
@@ -2077,14 +2073,12 @@ mod tests {
         let dark_output = md
             .as_terminal(terminal_opts_for_pipeline(DmColorMode::Dark))
             .expect("dark as_terminal render");
-        assert_yaml_colors(&dark_output, DmColorMode::Light);
+        assert_yaml_colors(&dark_output, DmColorMode::Dark);
 
         let light_output = md
             .as_terminal(terminal_opts_for_pipeline(DmColorMode::Light))
             .expect("light as_terminal render");
-        // Same rationale as the tree-entry-point test: the caller's
-        // `color_mode` is the source, and the panel inverts it.
-        assert_yaml_colors(&light_output, DmColorMode::Dark);
+        assert_yaml_colors(&light_output, DmColorMode::Light);
     }
 
     /// The terminal entry point must thread `TerminalOptions::base_path` into

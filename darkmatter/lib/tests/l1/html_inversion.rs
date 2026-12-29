@@ -1,9 +1,9 @@
-//! Defect D — HTML code blocks invert their light/dark theme variant for page
-//! contrast, matching the terminal renderer (code-blocks-only). A dark page
-//! emits a *light* code panel and vice versa; prose is unaffected.
+//! An HTML code panel's light/dark variant follows
+//! `HtmlOptions::code_block_mode`: by default the page's own variant (`same`),
+//! and the opposite one under `inverse`. Prose is unaffected.
 
 use darkmatter::markdown::Markdown;
-use darkmatter::markdown::highlighting::{CodeHighlighter, ColorMode, ThemePair};
+use darkmatter::markdown::highlighting::{CodeBlockMode, CodeHighlighter, ColorMode, ThemePair};
 use darkmatter::markdown::output::HtmlOptions;
 
 /// `#rrggbb` background of a resolved (theme-pair, mode) pair.
@@ -16,72 +16,46 @@ fn theme_bg_hex(pair: ThemePair, mode: ColorMode) -> String {
     format!("#{:02x}{:02x}{:02x}", bg.r, bg.g, bg.b)
 }
 
-fn github_html(mode: ColorMode) -> String {
+/// A fenced block on a `page` surface; `None` leaves the default code mode.
+fn html(pair: ThemePair, page: ColorMode, code_block_mode: Option<CodeBlockMode>) -> String {
     let md: Markdown = "```rust\nfn main() {}\n```\n".into();
     let mut opts = HtmlOptions::default();
-    opts.code_theme = ThemePair::Github;
-    opts.prose_theme = ThemePair::Github;
-    opts.color_mode = mode;
+    opts.code_theme = pair;
+    opts.prose_theme = pair;
+    opts.color_mode = page;
+    if let Some(mode) = code_block_mode {
+        opts.code_block_mode = mode;
+    }
     md.as_html(opts).expect("as_html")
 }
 
-#[test]
-fn html_code_block_inverts_for_dark_page() {
-    let html = github_html(ColorMode::Dark);
-    let light = theme_bg_hex(ThemePair::Github, ColorMode::Light);
-    let dark = theme_bg_hex(ThemePair::Github, ColorMode::Dark);
-
-    assert!(
-        html.contains(&format!("background-color: {light};")),
-        "dark page should emit the LIGHT github code background {light}"
-    );
-    assert!(
-        !html.contains(&format!("background-color: {dark};")),
-        "dark page must not emit the dark github code background {dark}"
-    );
+/// The panel paints `pair`'s `panel` variant and never the other one.
+fn assert_panel(html: &str, pair: ThemePair, panel: ColorMode) {
+    let rule = |mode| format!("background-color: {};", theme_bg_hex(pair, mode));
+    assert!(html.contains(&rule(panel)), "expected the {panel:?} {pair:?} panel");
+    assert!(!html.contains(&rule(panel.inverted())), "unexpected {:?} {pair:?} panel", panel.inverted());
 }
 
 #[test]
-fn html_code_block_inverts_for_light_page() {
-    let html = github_html(ColorMode::Light);
-    let dark = theme_bg_hex(ThemePair::Github, ColorMode::Dark);
-
-    assert!(
-        html.contains(&format!("background-color: {dark};")),
-        "light page should emit the DARK github code background {dark}"
-    );
+fn html_code_block_matches_the_page_by_default() {
+    // Dracula pairs with OneHalfLight, so no pair is mode-invariant.
+    for pair in [ThemePair::Github, ThemePair::Dracula] {
+        for page in [ColorMode::Dark, ColorMode::Light] {
+            assert_panel(&html(pair, page, None), pair, page);
+        }
+    }
 }
 
 #[test]
-fn theme_pair_code_panel_inverts_with_page_mode() {
-    // Every `ThemePair` resolves to both a light and a dark variant; Dracula's
-    // pairing is dark=Dracula, light=OneHalfLight. With the default `Inverse`
-    // code-block mode the panel takes the opposite variant of the page, so a
-    // dark page yields the light variant and a light page the dark one — the
-    // two renders differ. No `ThemePair` is mode-invariant.
-    let md: Markdown = "```rust\nfn main() {}\n```\n".into();
-    let render = |mode| {
-        let mut opts = HtmlOptions::default();
-        opts.code_theme = ThemePair::Dracula;
-        opts.prose_theme = ThemePair::Dracula;
-        opts.color_mode = mode;
-        md.as_html(opts).expect("as_html")
-    };
-
-    let dark_variant = theme_bg_hex(ThemePair::Dracula, ColorMode::Dark);
-    let light_variant = theme_bg_hex(ThemePair::Dracula, ColorMode::Light);
-
-    let dark_page = render(ColorMode::Dark);
-    assert!(
-        dark_page.contains(&format!("background-color: {light_variant};")),
-        "dark page should invert to the light variant panel {light_variant}"
-    );
-
-    let light_page = render(ColorMode::Light);
-    assert!(
-        light_page.contains(&format!("background-color: {dark_variant};")),
-        "light page should invert to the dark variant panel {dark_variant}"
-    );
-
-    assert_ne!(dark_page, light_page);
+fn html_code_block_honors_every_explicit_mode() {
+    for page in [ColorMode::Dark, ColorMode::Light] {
+        for (mode, panel) in [
+            (CodeBlockMode::Same, page),
+            (CodeBlockMode::Inverse, page.inverted()),
+            (CodeBlockMode::Dark, ColorMode::Dark),
+            (CodeBlockMode::Light, ColorMode::Light),
+        ] {
+            assert_panel(&html(ThemePair::Github, page, Some(mode)), ThemePair::Github, panel);
+        }
+    }
 }

@@ -64,6 +64,10 @@ fn level2_render_no_input_on_a_terminal_prints_root_help_in_both_spellings() {
     for expected in ["`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`", "Commands:", "Shared controls:"] {
         assert!(root_help.contains(expected), "no {expected:?} in:\n{root_help}");
     }
+    assert!(root_help.trim_end().ends_with("see `md render --help`."), "the shorthand note is the footer:\n{root_help}");
+    for hidden in ["Render:", "--style", "--output", "--mermaid"] {
+        assert!(!root_help.contains(hidden), "root help lists {hidden}:\n{root_help}");
+    }
     for spelling in ["root", "render"] {
         assert_eq!(read(cwd, &format!("{spelling}.status")).trim(), "1", "{spelling}");
         assert_eq!(read(cwd, &format!("{spelling}.out")), "", "{spelling}: stdout");

@@ -10,17 +10,27 @@ last_updated: 2026-11-06
     - Export readable Markdown with portable file links and locate [composition warnings and errors](./docs/errors/composition-problems.md)
     - List documents with [`::file-links`](./docs/inline/file-links.md), using directory context labels and terminal-aware icons
 - Transform expression collections with [inline callbacks](./docs/topics/darkmatter-expressions.md#inline-collection-callbacks), such as `map(people, p => p.name)` and `filter(people, p -> p.active)`
-- [Load data files](./docs/topics/loading-data.md) (YAML, JSON, JSON Lines, CSV, TSV, TOML, JSON5) into an expression, checked against a type in the call (`load_data("hosts.csv", "{ name: string, port: number }[]")`) or by the schema of the frontmatter property that receives it (`hosts: "{{ load_data('hosts.csv') }}"`)
+- [Load data files](./docs/topics/loading-data.md) (YAML, JSON, JSON Lines, CSV, TSV, TOML, JSON5) into an expression, checked against a type in the call (`load_data("hosts.csv", "{ name: string, port: number }[]")`) or by the schema of the frontmatter property that receives it:
+
+  ```yaml
+  hosts: "{{ load_data('hosts.csv') }}"
+  ```
+
     - Write rosters as [list documents](./docs/topics/list-documents.md) (`kind: list`): `load_data` returns their rows with template defaults, generated IDs, and per-row `$state` checks applied
 - Render to [multiple output formats](./docs/topics/output-formats.md)
     - Render [focused terminal code excerpts](./docs/topics/code-blocks.md) with source line numbers and gap markers in one panel
 - Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, with actions written as mappings or as [calls](./docs/topics/lifecycle/index.md#writing-an-action-as-a-call) such as `set_frontmatter(spec, 'status', 'ready')`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
 - Compose supports body `::shell` expansion, `::shell-block` / `::end-block` multi-command blocks, and top-level frontmatter `$(...)` shell expansion with shared approval and timeout controls
 - [Shell approval](./docs/inline/preflight-checks.md) supports exact commands and
-  reusable typed shapes such as `template ls {{ string }}/build`. Shape-approved
-  commands validate each value and pass its containing word as one argument
-  directly to the program; missing values stop composition. Section targets
-  must be known before approval.
+  reusable typed shapes, such as:
+
+  ```text
+  template ls {{ string }}/build
+  ```
+
+  Shape-approved commands validate each value and pass its containing word as
+  one argument directly to the program; missing values stop composition.
+  Section targets must be known before approval.
 - YAML frontmatter rejects duplicate keys at every mapping depth; explicit
   document merges continue to use their selected conflict strategy
 - [Frontmatter](./docs/topics/frontmatter.md) keeps the key order you wrote at
@@ -48,7 +58,12 @@ last_updated: 2026-11-06
 
 - One set of [policy verbs](./docs/cli/policy.md) on every command: `--allow <id|all>` to recover from a known problem, `--deny <id|all>` to make diagnostics blocking (for example `md compose doc.md --deny all` in CI), and `--disable <id>` to turn a feature off
 - Recover a missing inclusion with `md compose doc.md --allow missing-transclusions`. The report keeps one finding per inclusion. [Compose reporting](./docs/cli/compose.md#reporting)
-- Include a file only when it exists with `::file "{{ focus }}" when="focus && file_exists(focus)"`: a guard is decided before the target is read, while shell approval still sees every child. [Conditional Transclusion](./docs/transclusion/block-transclusion.md#conditional-transclusion)
+- Include a file only when it exists, with a guard that is decided before the target is read, while shell approval still sees every child. [Conditional Transclusion](./docs/transclusion/block-transclusion.md#conditional-transclusion)
+
+  ```md
+  ::file "{{ focus }}" when="focus && file_exists(focus)"
+  ```
+
 - An empty composed document warns and suggests where to supply text. [Empty body diagnostics](./docs/errors/composition-problems.md#an-empty-body-warns)
 - One [`--output` and `--width`](./docs/cli/output-and-width.md) on every command: print for a person (`terminal`, `plain`, `markdown`, `markdown-plus`, `html`) or as [data](./docs/cli/data-contracts.md) (`json`, `json5`, `yaml`, `toml`). For example, `md compose --output json` prints one value with the outcome, every diagnostic (with the same codes and positions the editor shows), and the composed document
 

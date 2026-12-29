@@ -476,9 +476,9 @@ pub struct TerminalOptions {
     /// Controls how a code block's theme variant is chosen relative to the page
     /// color mode.
     ///
-    /// - `Inverse` (default): opposite variant from the page (dark page -> light panel)
+    /// - `Inverse`: opposite variant from the page (dark page -> light panel)
     /// - `Dark` / `Light`: force the named variant
-    /// - `Same`: match the page variant
+    /// - `Same` (default): match the page variant
     pub code_block_mode: CodeBlockMode,
 }
 
@@ -758,7 +758,7 @@ mod tests {
         let options = TerminalOptions::default();
         assert_eq!(
             options.code_theme, options.prose_theme,
-            "code blocks should use the page ThemePair and let the renderer invert the color mode",
+            "code blocks should use the page ThemePair and let the renderer resolve the color mode",
         );
     }
 

@@ -1202,7 +1202,7 @@ mod tests {
         use crate::markdown::output::terminal::ColorDepth;
 
         let code = "fn a() {}\nfn b() {}\nfn c() {}\n";
-        // A paired theme so the inverse-mode resolution is observable and the
+        // A paired theme so the code-block-mode resolution is observable and the
         // override genuinely differs from the surface default.
         let theme = ThemePair::from_str_or_default("one-half");
         let raw_meta = "title=\"Demo Snippet\" line-numbering=true highlight=2";
@@ -1256,7 +1256,7 @@ mod tests {
         // Fenced through DarkmatterPage::render_to_browser. The page resolves
         // its browser mode from the captured `Terminal` (new_optimistic =>
         // Dark), matching the direct path's HtmlOptions::default() Dark mode, so
-        // the inverse-resolved paired theme lands on the same variant.
+        // the mode-resolved paired theme lands on the same variant.
         let md: Markdown = format!("```rust {raw_meta}\n{code}```\n").into();
         let term = Terminal::new_optimistic(80);
         let page_html = DarkmatterPage::new(&term)

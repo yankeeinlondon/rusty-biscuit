@@ -275,6 +275,7 @@ fn the_render_subcommand_carries_its_own_options() {
 fn render_help_lists_every_render_option_and_root_help_does_not() {
     let mut root = Cli::command();
     let root_help = root.render_help().to_string();
+    let long_root_help = root.render_long_help().to_string();
     let render_help = root
         .find_subcommand_mut("render")
         .expect("render subcommand")
@@ -283,15 +284,17 @@ fn render_help_lists_every_render_option_and_root_help_does_not() {
     for flag in ["--style", "--output", "--show", "--indent", "--deny", "--feature", "--mermaid", "[ARGS]"] {
         assert!(render_help.contains(flag), "`md render --help` lacks {flag}:\n{render_help}");
     }
-    for hidden in ["--output", "--show", "--indent", "--deny", "--feature", "--mermaid"] {
-        assert!(!root_help.contains(hidden), "`md --help` lists {hidden}:\n{root_help}");
+    for help in [&root_help, &long_root_help] {
+        for hidden in ["Render:", "--style", "--output", "--show", "--indent", "--deny", "--feature", "--mermaid", "[ARGS]..."] {
+            assert!(!help.contains(hidden), "root help lists {hidden}:\n{help}");
+        }
     }
     // Removed, so in neither help.
     for removed in ["--max-width", "--margin", "--theme", "--code-theme", "--fill", "--align-", "--line-numbers", "--page-bg"] {
         assert!(!root_help.contains(removed), "`md --help` lists {removed}:\n{root_help}");
         assert!(!render_help.contains(removed), "`md render --help` lists {removed}:\n{render_help}");
     }
-    for shown in ["--style", "--width", "--verbose", "--magic-root", "Commands:", "Shared controls:", "see `md render --help`"] {
+    for shown in ["--width", "--verbose", "--magic-root", "Commands:", "Shared controls:", "see `md render --help`"] {
         assert!(root_help.contains(shown), "`md --help` lacks {shown}:\n{root_help}");
     }
     assert!(!render_help.contains("see `md render --help`"), "the alias sentence is root-only:\n{render_help}");

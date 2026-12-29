@@ -187,7 +187,7 @@ impl LayoutContext {
                 // resolve against the SAME mode. `surface_mode` is the terminal's
                 // mode (Unknown falls back to the option mode); keying the render
                 // mode off it — not the independent `options_color_mode` — keeps
-                // the inverted code panel separated from the page surface.
+                // the code panel resolved against the page surface it sits on.
                 (Some(bg), surface_mode)
             }
             PageBackground::Pronounced => {

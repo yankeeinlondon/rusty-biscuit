@@ -49,7 +49,7 @@ pub struct HtmlOptions {
     pub prose_theme: ThemePair,
     /// Color mode (light/dark).
     pub color_mode: ColorMode,
-    /// Controls how a fenced code block's theme variant contrasts against the
+    /// Controls how a fenced code block's theme variant relates to the
     /// resolved page [`color_mode`](HtmlOptions::color_mode).
     ///
     /// The browser code path resolves the code `ThemePair` against this mode
@@ -140,10 +140,9 @@ impl Default for HtmlOptions {
 
 /// Computes the `.code-block` panel background color (`#rrggbb`) for `options`.
 ///
-/// Code blocks contrast against the page, so the code `ThemePair` resolves
-/// against the page color mode using the configured
-/// [`code_block_mode`](HtmlOptions::code_block_mode) (by default `Inverse`: a
-/// dark page gets a light code panel and vice versa — Defect D). The
+/// The code `ThemePair` resolves against the page color mode using the
+/// configured [`code_block_mode`](HtmlOptions::code_block_mode) (by default
+/// `Same`: a dark page gets a dark code panel). The
 /// render-tree browser entry point reuses this so its injected `.code-block`
 /// rule matches the computed code-panel background, rather than re-deriving the
 /// theme/inversion math. Routes through

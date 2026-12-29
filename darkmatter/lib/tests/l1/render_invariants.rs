@@ -22,7 +22,7 @@
 //! - I5  VerticalRhythm      — no run of >=2 consecutive interior blank lines.
 //! - I5b MarginBlanks        — leading/trailing blanks equal top/bottom margin.
 //! - I6  BlankLineIdempotence — 1 vs N source blank lines render identically.
-//! - I7  ColorModeContract   — code resolves its theme against the inverted mode.
+//! - I7  ColorModeContract   — code resolves its theme to match the page's mode.
 //!
 //! `render` is itself a first-class invariant id: any `DarkmatterPage::render`
 //! error in the matrix sweep is recorded as `(shape, scenario, "render")` and
@@ -494,12 +494,12 @@ fn theme_bg_ansi(pair: ThemePair, mode: ColorMode) -> String {
     format!("\x1b[48;2;{};{};{}m", bg.r, bg.g, bg.b)
 }
 
-/// I7 ColorModeContract — a code block resolves its theme against the
-/// **inverted** terminal color mode, so it contrasts against the page. With a
-/// paired theme (`github`) in a dark terminal, the code body must paint the
-/// *light* variant's background and never the dark variant's.
+/// I7 ColorModeContract — by default a code block resolves its theme to the
+/// terminal's own color mode. With a paired theme (`github`) in a dark
+/// terminal, the code body must paint the *dark* variant's background and never
+/// the light variant's.
 #[test]
-fn i7_code_block_inverts_theme_against_dark_terminal() {
+fn i7_code_block_matches_theme_to_dark_terminal() {
     let term = Terminal::new_optimistic(80);
     // `new_optimistic` reports TrueColor, which the page captures and threads
     // through its decorated render path — so the asserted truecolor
@@ -518,23 +518,23 @@ fn i7_code_block_inverts_theme_against_dark_terminal() {
     let dark_bg = theme_bg_ansi(ThemePair::Github, ColorMode::Dark);
 
     assert!(
-        out.contains(&light_bg),
-        "dark terminal should paint the code block with the LIGHT github background {light_bg:?}"
+        out.contains(&dark_bg),
+        "dark terminal should paint the code block with the DARK github background {dark_bg:?}"
     );
     assert!(
-        !out.contains(&dark_bg),
-        "dark terminal must NOT paint the code block with the dark github background {dark_bg:?}"
+        !out.contains(&light_bg),
+        "dark terminal must NOT paint the code block with the light github background {light_bg:?}"
     );
 }
 
-/// The mirror of I7: a light terminal must use the dark variant for code.
+/// The mirror of I7: a light terminal must use the light variant for code.
 ///
 /// The terminal is the source of truth for color mode (Decision #4), and
 /// `with_color_mode` only takes effect when detection is `Unknown`. So a real
 /// *light* terminal is built by setting `color_mode` directly — overriding a
 /// definite-`Dark` `new_optimistic` terminal would be ignored.
 #[test]
-fn i7_code_block_inverts_theme_against_light_terminal() {
+fn i7_code_block_matches_theme_to_light_terminal() {
     let mut term = Terminal::new_optimistic(80);
     term.color_mode = biscuit_terminal::discovery::detection::ColorMode::Light;
     let page = DarkmatterPage::new(&term)
@@ -544,10 +544,10 @@ fn i7_code_block_inverts_theme_against_light_terminal() {
     let md: Markdown = "```rust\nfn main() {}\n```\n".into();
     let out = page.render(&md).unwrap();
 
-    let dark_bg = theme_bg_ansi(ThemePair::Github, ColorMode::Dark);
+    let light_bg = theme_bg_ansi(ThemePair::Github, ColorMode::Light);
     assert!(
-        out.contains(&dark_bg),
-        "light terminal should paint the code block with the DARK github background {dark_bg:?}"
+        out.contains(&light_bg),
+        "light terminal should paint the code block with the LIGHT github background {light_bg:?}"
     );
 }
 

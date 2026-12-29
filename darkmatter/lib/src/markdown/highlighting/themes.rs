@@ -29,14 +29,14 @@ impl std::fmt::Display for InvalidThemeName {
 /// How a code block's theme variant is chosen relative to the page color mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CodeBlockMode {
-    /// Opposite variant from the page (default): dark page -> light panel.
-    #[default]
+    /// Opposite variant from the page: dark page -> light panel.
     Inverse,
     /// Always the dark variant.
     Dark,
     /// Always the light variant.
     Light,
-    /// Same variant as the page.
+    /// Same variant as the page (default).
+    #[default]
     Same,
 }
 
@@ -381,7 +381,7 @@ lazy_static! {
 /// Returns the default code theme for a given prose theme.
 ///
 /// Code blocks use the page theme pair, resolved against a color mode chosen by
-/// the code renderer's [`CodeBlockMode`] (default `Inverse`). This function
+/// the code renderer's [`CodeBlockMode`] (default `Same`). This function
 /// therefore returns the prose theme unchanged; explicit code-theme overrides
 /// are handled by [`detect_code_theme`].
 ///
@@ -429,8 +429,8 @@ pub fn detect_prose_theme() -> ThemePair {
 /// First checks the `CODE_THEME` environment variable. If not set or invalid,
 /// uses the given prose theme. Code blocks resolve that theme pair against a
 /// color mode chosen by the code renderer's [`CodeBlockMode`] (default
-/// `Inverse`), so by default the code block theme is the page theme on the
-/// opposite surface.
+/// `Same`), so by default the code block theme is the page theme on the
+/// page's own surface.
 ///
 /// ## Examples
 ///
@@ -675,20 +675,20 @@ mod tests {
     }
 
     #[test]
-    fn all_theme_pair_code_block_backgrounds_are_lighter_in_dark_terminals() {
+    fn all_theme_pair_inverse_code_block_backgrounds_are_lighter_in_dark_terminals() {
         for theme_pair in ThemePair::all() {
             let dark_terminal_code_theme = theme_pair
                 .resolve_for_surface(
                     crate::markdown::highlighting::Surface::Mode(ColorMode::Dark),
                     Some(*theme_pair),
-                    CodeBlockMode::default(),
+                    CodeBlockMode::Inverse,
                 )
                 .theme;
             let light_terminal_code_theme = theme_pair
                 .resolve_for_surface(
                     crate::markdown::highlighting::Surface::Mode(ColorMode::Light),
                     Some(*theme_pair),
-                    CodeBlockMode::default(),
+                    CodeBlockMode::Inverse,
                 )
                 .theme;
             let dark_terminal_bg = load_resolved_theme(dark_terminal_code_theme)
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_resolve_for_surface_code_block_inverts_terminal_mode_for_all_pairs() {
+    fn test_resolve_for_surface_inverse_code_block_inverts_terminal_mode_for_all_pairs() {
         let _env = ScopedEnv::unset("THEME");
         for theme_pair in ThemePair::all() {
             let light = terminal_with_color_mode(TerminalColorMode::Light);
@@ -945,7 +945,7 @@ mod tests {
             let code_light = theme_pair.resolve_for_surface(
                 crate::markdown::highlighting::Surface::Terminal(&light),
                 None,
-                CodeBlockMode::default(),
+                CodeBlockMode::Inverse,
             );
             assert_eq!(
                 code_light.theme,
@@ -956,7 +956,7 @@ mod tests {
             let code_dark = theme_pair.resolve_for_surface(
                 crate::markdown::highlighting::Surface::Terminal(&dark),
                 None,
-                CodeBlockMode::default(),
+                CodeBlockMode::Inverse,
             );
             assert_eq!(
                 code_dark.theme,
@@ -967,7 +967,7 @@ mod tests {
             let code_unknown = theme_pair.resolve_for_surface(
                 crate::markdown::highlighting::Surface::Terminal(&unknown),
                 None,
-                CodeBlockMode::default(),
+                CodeBlockMode::Inverse,
             );
             assert_eq!(
                 code_unknown.theme,
@@ -995,7 +995,7 @@ mod tests {
             None,
             CodeBlockMode::default(),
         );
-        assert_eq!(code.theme, ThemePair::Github.resolve(ColorMode::Light));
+        assert_eq!(code.theme, ThemePair::Github.resolve(ColorMode::Dark));
     }
 
     #[test]
@@ -1015,7 +1015,7 @@ mod tests {
             Some(ThemePair::Gruvbox),
             CodeBlockMode::default(),
         );
-        assert_eq!(code.theme, ThemePair::Gruvbox.resolve(ColorMode::Light));
+        assert_eq!(code.theme, ThemePair::Gruvbox.resolve(ColorMode::Dark));
     }
 
     #[test]
@@ -1108,8 +1108,8 @@ mod tests {
     }
 
     #[test]
-    fn code_block_mode_default_is_inverse() {
-        assert_eq!(CodeBlockMode::default(), CodeBlockMode::Inverse);
+    fn code_block_mode_default_is_same() {
+        assert_eq!(CodeBlockMode::default(), CodeBlockMode::Same);
     }
 
     #[test]

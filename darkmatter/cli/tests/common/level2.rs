@@ -463,22 +463,6 @@ pub fn max_bg_luma_on_line(raw: &str, needle: &str) -> Option<f32> {
     None
 }
 
-pub fn min_fg_luma_on_line(raw: &str, needle: &str) -> Option<f32> {
-    let re = regex_lite_fg();
-    for line in raw.lines().rev() {
-        let plain = biscuit_test_harness::strip_ansi(line);
-        if plain.contains(needle) {
-            let mut best: Option<f32> = None;
-            for (r, g, b) in re(line) {
-                let l = luma(r, g, b);
-                best = Some(best.map_or(l, |m: f32| m.min(l)));
-            }
-            return best;
-        }
-    }
-    None
-}
-
 pub fn max_fg_luma_on_line(raw: &str, needle: &str) -> Option<f32> {
     let re = regex_lite_fg();
     for line in raw.lines().rev() {

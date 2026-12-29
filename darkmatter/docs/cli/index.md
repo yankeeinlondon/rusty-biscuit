@@ -4,16 +4,12 @@ The Darkmatter CLI works off of a "subcommand" structure, and **`md FILE …` is
 
 Render options, such as `--style`, `--output`, and the `style…=VALUE` setters, go after `md render` or anywhere on `md` alone, never before another subcommand; `--width`, `--timestamps`, `-v`, and `--debug` may go anywhere; `--magic-root` and `--completions` go before any subcommand. See [Where options go](./render.md#where-options-go).
 
-Here's the layout of the help system you'll get when you run `md --help`. Root help lists the commands, the shared controls, and `--style`; `md render --help` lists every render option.
+Here's the layout of the help system you'll get when you run `md --help`. Root help lists the commands and the shared controls; `md render --help` lists every render option.
 
 ```txt
-Command-line interface for the darkmatter markdown renderer.
-
-Use `md --help` to see all available options.
+Darkmatter CLI
 
 Usage: md [OPTIONS] [COMMAND]
-
-`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.
 
 Commands:
   render       Render a markdown document (same as default behavior without a subcommand)
@@ -34,37 +30,24 @@ Commands:
   code-block   Render a single code block from a file or literal content
 
 Options:
-  -h, --help
-          Print help (see a summary with '-h')
-
-  -V, --version
-          Print version
+  -h, --help     Print help
+  -V, --version  Print version
 
 Shared controls:
-      --width <WIDTH>
-          Width the output is wrapped to: N columns, N%, `auto` (`OUTPUT_COLUMNS`, else the
-          terminal, else unlimited), `source` (keep authored line breaks), or `unlimited`. `md
-          render`'s `style.max-width` caps content inside it
+      --width <WIDTH>        Width the output is wrapped to: N columns, N%, `auto`
+                             (`OUTPUT_COLUMNS`, else the terminal, else unlimited), `source` (keep
+                             authored line breaks), or `unlimited`. `md render`'s `style.max-width`
+                             caps content inside it
+      --timestamps           Show local occurrence times in human-readable log entry headers
+  -v, --verbose...           Increase verbosity for styled user-facing output (-v summary, -vv
+                             detailed)
+      --magic-root <DIR>     Search DIR for `@` references, before the default roots (repeatable;
+                             searched in the order given; give it before the subcommand). A relative
+                             DIR is relative to the launch directory; DIR must exist
+      --completions <SHELL>  Generate shell completions for the specified shell [possible values:
+                             bash, elvish, fish, powershell, zsh]
 
-      --timestamps
-          Show local occurrence times in human-readable log entry headers
-
-  -v, --verbose...
-          Increase verbosity for styled user-facing output (-v summary, -vv detailed)
-
-      --magic-root <DIR>
-          Search DIR for `@` references, before the default roots (repeatable; searched in the order
-          given; give it before the subcommand). A relative DIR is relative to the launch directory;
-          DIR must exist
-
-      --completions <SHELL>
-          Generate shell completions for the specified shell
-
-          [possible values: bash, elvish, fish, powershell, zsh]
-
-Render:
-      --style <FILE>
-          A JSON, JSON5, YAML, or TOML style file (repeatable; later files merge over earlier ones)
+`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.
 ```
 
 Three things work the same way on every command:

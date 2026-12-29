@@ -1291,11 +1291,11 @@ mod tests {
     }
 
     #[test]
-    fn schema_about_markdown_code_uses_inverted_theme_for_both_terminal_modes() {
+    fn schema_about_markdown_code_matches_both_terminal_modes() {
         let dark_output = render_schema_about_markdown(TerminalColorMode::Dark);
-        assert_yaml_uses_exact_theme(&dark_output, MarkdownColorMode::Light);
+        assert_yaml_uses_exact_theme(&dark_output, MarkdownColorMode::Dark);
 
         let light_output = render_schema_about_markdown(TerminalColorMode::Light);
-        assert_yaml_uses_exact_theme(&light_output, MarkdownColorMode::Dark);
+        assert_yaml_uses_exact_theme(&light_output, MarkdownColorMode::Light);
     }
 }

@@ -678,8 +678,8 @@ mod tests {
     /// The render-tree path resolves color mode from the `Terminal` snapshot
     /// (not an ambient env probe), so the test sets `color_mode` directly on two
     /// optimistic terminals. A *paired* code theme (`github`) is pinned via
-    /// `CODE_THEME` so the property holds: a code block inverts the requested
-    /// mode for page contrast, so the two terminals resolve to opposite concrete
+    /// `CODE_THEME` so the property holds: a code block follows the requested
+    /// mode, so the two terminals resolve to opposite concrete
     /// variants and thus different backgrounds. Single-variant themes (the
     /// `monokai` default) render identically under both modes and cannot
     /// demonstrate this.

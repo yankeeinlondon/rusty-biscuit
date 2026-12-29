@@ -45,8 +45,8 @@ impl Surface<'_> {
 /// Resolved theme + color mode for a render surface.
 ///
 /// Returned by [`ThemePair::resolve_for_surface`]. The `color_mode` field is
-/// the code-panel mode — for `CodeBlockMode::Inverse` (default) it is the
-/// page mode's inversion, for `CodeBlockMode::Same` it equals the page mode,
+/// the code-panel mode — for `CodeBlockMode::Same` (default) it equals the
+/// page mode, for `CodeBlockMode::Inverse` it is the page mode's inversion,
 /// etc. Callers building a [`CodeHighlighter`](super::CodeHighlighter) pass
 /// both fields to [`CodeHighlighter::from_theme`](super::CodeHighlighter::from_theme).
 pub(crate) struct ResolvedTheme {
@@ -58,8 +58,8 @@ pub(crate) struct ResolvedTheme {
     /// The specific `Theme` variant to load — the resolved pair, narrowed
     /// to the panel color mode.
     pub theme: Theme,
-    /// The code-panel color mode (the inversion of the page mode under
-    /// the default `CodeBlockMode::Inverse`).
+    /// The code-panel color mode (the page mode under the default
+    /// `CodeBlockMode::Same`).
     pub color_mode: ColorMode,
 }
 
@@ -76,13 +76,12 @@ impl ThemePair {
     ///   the `THEME` environment variable is honored (see
     ///   [`Self::selected`]).
     /// * `code_block_mode` chooses the variant the code panel adopts relative
-    ///   to the page mode — `Inverse` (default) for the contrasting panel,
-    ///   `Same` for the matching one, `Dark` / `Light` to pin.
+    ///   to the page mode — `Same` (default) for the matching panel,
+    ///   `Inverse` for the contrasting one, `Dark` / `Light` to pin.
     ///
     /// The single boundary keeps the page surface and the code panel
-    /// resolving against the same source of truth — no more "panel does not
-    /// invert in dark mode" defect from an env-only detector disagreeing with
-    /// a real terminal.
+    /// resolving against the same source of truth, so an env-only detector
+    /// cannot disagree with a real terminal.
     pub(crate) fn resolve_for_surface(
         self,
         surface: Surface<'_>,
@@ -136,17 +135,16 @@ mod tests {
         assert_eq!(Surface::Mode(ColorMode::Dark).page_mode(), ColorMode::Dark);
     }
 
-    /// Dark terminal, default `Inverse` code-block mode: panel must be `Light`
-    /// (the dark-vs-light contrast default). This is the cross-surface
-    /// invariant: the *same* `Terminal::color_mode()` feeds both surfaces, so
-    /// a dark page always inverts to a light panel and vice versa.
+    /// Dark terminal, `Inverse` code-block mode: panel must be `Light`. This
+    /// is the cross-surface invariant: the *same* `Terminal::color_mode()`
+    /// feeds both surfaces.
     #[test]
-    fn resolve_for_surface_inverts_default_dark_terminal_to_light_panel() {
+    fn resolve_for_surface_inverse_dark_terminal_gives_light_panel() {
         let dark = terminal_with_color_mode(TerminalColorMode::Dark);
         let resolved = ThemePair::OneHalf.resolve_for_surface(
             Surface::Terminal(&dark),
             None,
-            CodeBlockMode::default(),
+            CodeBlockMode::Inverse,
         );
         assert_eq!(resolved.color_mode, ColorMode::Light);
         // OneHalf light variant is `OneHalfLight`.
@@ -156,15 +154,14 @@ mod tests {
         ));
     }
 
-    /// Light terminal, default `Inverse` code-block mode: panel must be
-    /// `Dark`.
+    /// Light terminal, `Inverse` code-block mode: panel must be `Dark`.
     #[test]
-    fn resolve_for_surface_inverts_default_light_terminal_to_dark_panel() {
+    fn resolve_for_surface_inverse_light_terminal_gives_dark_panel() {
         let light = terminal_with_color_mode(TerminalColorMode::Light);
         let resolved = ThemePair::OneHalf.resolve_for_surface(
             Surface::Terminal(&light),
             None,
-            CodeBlockMode::default(),
+            CodeBlockMode::Inverse,
         );
         assert_eq!(resolved.color_mode, ColorMode::Dark);
     }
@@ -192,18 +189,18 @@ mod tests {
     }
 
     /// `Unknown` terminal mode falls back to `Dark` (page-mode default) and
-    /// the panel inverts to `Light`. The terminal is still the source of
+    /// the default panel matches it. The terminal is still the source of
     /// truth — the fallback is *not* an env-derived mode, just the standard
     /// `Unknown → Dark` mapping.
     #[test]
-    fn resolve_for_surface_unknown_terminal_resolves_to_dark_page_light_panel() {
+    fn resolve_for_surface_unknown_terminal_resolves_to_dark_page_and_panel() {
         let unknown = terminal_with_color_mode(TerminalColorMode::Unknown);
         let resolved = ThemePair::OneHalf.resolve_for_surface(
             Surface::Terminal(&unknown),
             None,
             CodeBlockMode::default(),
         );
-        assert_eq!(resolved.color_mode, ColorMode::Light);
+        assert_eq!(resolved.color_mode, ColorMode::Dark);
     }
 
     /// The `mode_override` parameter wins over the default theme pair
@@ -219,7 +216,7 @@ mod tests {
         assert_eq!(resolved.theme_pair, ThemePair::Gruvbox);
         assert!(matches!(
             resolved.theme,
-            super::super::themes::Theme::GruvboxLight
+            super::super::themes::Theme::GruvboxDark
         ));
     }
 
@@ -239,8 +236,8 @@ mod tests {
             CodeBlockMode::default(),
         );
         assert_eq!(from_term.color_mode, from_mode.color_mode);
-        assert!(matches!(from_term.theme, super::super::themes::Theme::OneHalfLight));
-        assert!(matches!(from_mode.theme, super::super::themes::Theme::OneHalfLight));
+        assert!(matches!(from_term.theme, super::super::themes::Theme::OneHalfDark));
+        assert!(matches!(from_mode.theme, super::super::themes::Theme::OneHalfDark));
     }
 
     /// `CodeBlockMode::Dark` pins the panel to `Dark` regardless of the

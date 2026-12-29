@@ -35,6 +35,9 @@ terminal glyph selection happens at render time; fallback Markdown stays Unicode
 `DarkmatterPage` is a viewport assembler. It owns page width, margin, padding,
 background, max-width centering, browser wrapper metadata, and stylesheet
 assembly. It cannot inspect component kinds or rewrite their content.
+A page has no margins of its own: `md render` adds two columns left and right
+and one row above and below (`cli/src/render.rs::terminal_page`), beneath every
+`style:` layer, and only when the terminal output is styled.
 
 ## Style authority
 
@@ -78,8 +81,8 @@ max-width are mutually exclusive where the component contract says so.
 `darkmatter/lib/src/markdown/code_block.rs`. `YamlBlock` is a deprecated
 compatibility wrapper that retains validation constructors.
 
-Code-block mode defaults to inverse page color for contrast and supports
-`inverse`, `dark`, `light`, and `same`. Terminal and browser paths must use the
+Code-block mode defaults to `same` (the page's own light/dark mode) and also
+supports `inverse`, `dark`, and `light`. Terminal and browser paths must use the
 same resolved mode. A direct component theme or `md code-block --theme` wins
 over page/context defaults.
 

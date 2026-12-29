@@ -161,7 +161,7 @@ pub enum SchemaTarget {
 
         /// Choose the code block theme variant relative to the page color mode:
         /// `inverse` (dark page -> light panel), `dark`, `light`, or `same`.
-        #[arg(long, value_enum, value_name = "MODE", default_value = "inverse")]
+        #[arg(long, value_enum, value_name = "MODE", default_value = "same")]
         code_block: CodeBlockArg,
     },
 }

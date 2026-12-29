@@ -6,33 +6,28 @@ use std::path::PathBuf;
 /// The root help's heading for options every command shares.
 const SHARED_HEADING: &str = "Shared controls";
 
-/// The root help's heading for the render options it lists.
-const RENDER_HEADING: &str = "Render";
-
-/// `md --help`'s layout: the root is also `md render`, so it says so and
-/// points at the full render help instead of listing every render option.
+/// `md --help`'s layout: the root is also `md render`, so it ends by saying
+/// so and pointing at the full render help instead of listing render options.
 const ROOT_HELP_TEMPLATE: &str = "\
 {before-help}{about-with-newline}
 {usage-heading} {usage}
 
-`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.
+{all-args}{after-help}
 
-{all-args}{after-help}";
+`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.";
 
-/// Command-line interface for the darkmatter markdown renderer.
-///
-/// Use `md --help` to see all available options.
+/// Darkmatter CLI
 #[derive(Parser)]
-#[command(name = "md", about = "Darkmatter CLI", version)]
+#[command(name = "md", version)]
 #[command(subcommand_precedence_over_arg = true, disable_help_subcommand = true)]
-// Root help only: the root shows commands, shared controls, and `--style`; the
-// flattened render options stay visible on `md render --help`, so they are
-// hidden here rather than in `RenderOptions`.
+// Root help only: the root shows commands and shared controls; the flattened
+// render options stay visible on `md render --help`, so they are hidden here
+// rather than in `RenderOptions`.
 #[command(help_template = ROOT_HELP_TEMPLATE)]
 #[command(
     mut_arg("args", |arg| arg.hide(true)),
     mut_arg("literal_args", |arg| arg.hide(true)),
-    mut_arg("style", |arg| arg.help_heading(RENDER_HEADING)),
+    mut_arg("style", |arg| arg.hide(true)),
     mut_arg("output", |arg| arg.hide(true)),
     mut_arg("show", |arg| arg.hide(true)),
     mut_arg("indent", |arg| arg.hide(true)),
@@ -323,12 +318,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_about_code_block_defaults_to_inverse() {
+    fn schema_about_code_block_defaults_to_same() {
         let cli = Cli::try_parse_from(["md", "schema", "about"]).unwrap();
         assert!(matches!(
             cli.command,
             Some(crate::args::Command::Schema {
-                target: crate::args::SchemaTarget::About { code_block: crate::args::CodeBlockArg::Inverse, .. },
+                target: crate::args::SchemaTarget::About { code_block: crate::args::CodeBlockArg::Same, .. },
             })
         ));
     }

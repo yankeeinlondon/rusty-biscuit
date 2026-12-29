@@ -265,7 +265,7 @@ fn assert_schema_about_yaml_uses_theme(frame: &CapturedFrame, expected_mode: Col
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_schema_about_dark_terminal_uses_light_code_theme() {
+fn level2_schema_about_dark_terminal_uses_dark_code_theme() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut guard =
@@ -273,12 +273,12 @@ fn level2_schema_about_dark_terminal_uses_light_code_theme() {
     let harness = guard.as_mut().expect("shared tmux harness present");
     let frame = capture_schema_about(harness, "15;0");
 
-    assert_schema_about_yaml_uses_theme(&frame, ColorMode::Light);
+    assert_schema_about_yaml_uses_theme(&frame, ColorMode::Dark);
 }
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_schema_about_light_terminal_uses_dark_code_theme() {
+fn level2_schema_about_light_terminal_uses_light_code_theme() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut guard =
@@ -286,5 +286,5 @@ fn level2_schema_about_light_terminal_uses_dark_code_theme() {
     let harness = guard.as_mut().expect("shared tmux harness present");
     let frame = capture_schema_about(harness, "0;15");
 
-    assert_schema_about_yaml_uses_theme(&frame, ColorMode::Dark);
+    assert_schema_about_yaml_uses_theme(&frame, ColorMode::Light);
 }

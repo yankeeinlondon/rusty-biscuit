@@ -8,7 +8,7 @@ pub(super) use biscuit_test_harness::wezterm::WezTermHarness;
 pub(super) use biscuit_test_harness::{CLEAR_SCREEN, CapturedFrame, run_to_sentinel, shell_path};
 pub(super) use darkmatter::layout::{ComponentPolicy, DarkmatterPage, PageComponent};
 pub(super) use darkmatter::markdown::Markdown;
-pub(super) use darkmatter::markdown::highlighting::{CodeHighlighter, ColorMode, ThemePair};
+pub(super) use darkmatter::markdown::highlighting::{CodeBlockMode, CodeHighlighter, ColorMode, ThemePair};
 pub(super) use darkmatter::markdown::output::{ColorDepth, TerminalOptions};
 pub(super) use darkmatter::markdown::render_tree::{
     TerminalCodeRenderer, fold_markdown_spanned_with_frontmatter, fold_markdown_to_document,
@@ -481,14 +481,15 @@ pub(super) fn osc8_openers(raw: &str) -> Vec<String> {
 // emitted SGR sequences actually paint the intended *cell grid* — e.g. an
 // `\x1b[K` clear-to-edge versus background-padded spaces look different on the
 // real grid but both "contain a background". These tests drive the real repro
-// configuration (`--ml 4 --mr 4`, github theme, dark page) into a WezTerm pane
+// configuration (`--ml 4 --mr 4`, github theme, dark page, `Inverse` panels so
+// the panel stands apart from the pane) into a WezTerm pane
 // and assert on the captured cell grid: the inverted (light) code-panel
 // background, a single contiguous background rectangle (no gap), and a shared
 // right boundary across all panel rows.
 // ---------------------------------------------------------------------------
 
-/// The github *light* theme background (the variant a dark page inverts to for
-/// code-block contrast). The renderer emits exactly this RGB when truecolor is
+/// The github *light* theme background (the variant an `Inverse` panel uses on a
+/// dark page). The renderer emits exactly this RGB when truecolor is
 /// forced, so the capture can match it cell-for-cell.
 pub(super) fn github_light_bg() -> (u8, u8, u8) {
     let bg = CodeHighlighter::new(ThemePair::Github, ColorMode::Light)
@@ -670,6 +671,7 @@ pub(super) fn run_page_in_pane(
         .with_color_mode(ColorMode::Dark)
         .with_color_depth(ColorDepth::TrueColor)
         .with_code_theme("github")
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_margin_left(ml)
         .with_margin_right(mr)
         .with_margin_top(mt)

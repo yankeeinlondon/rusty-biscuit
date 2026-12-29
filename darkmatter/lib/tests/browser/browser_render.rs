@@ -39,9 +39,8 @@ use std::rc::Rc;
 use test_toolkit::{Level, require_level};
 
 /// The `.code-block` background darkmatter emits for a `github` + dark page must
-/// compute, in a real browser, to the github-*light* panel color (`#ffffff`).
-/// Code blocks invert their theme variant for page contrast (Defect D), so a
-/// dark page gets a light code panel — matching the terminal renderer. This
+/// compute, in a real browser, to the github-*light* panel color (`#ffffff`)
+/// when the panel is asked to invert. This
 /// proves the emitted CSS is valid and applied — not just present in the source.
 #[tokio::test]
 #[serial(browser)]
@@ -55,6 +54,7 @@ async fn browser_code_block_background_computes_in_browser() {
     options.code_theme = ThemePair::Github;
     options.prose_theme = ThemePair::Github;
     options.color_mode = ColorMode::Dark;
+    options.code_block_mode = CodeBlockMode::Inverse;
     let fragment = md.as_html(options).expect("as_html");
     let doc = wrap_fragment(&fragment, "#202020");
 
@@ -1134,8 +1134,8 @@ async fn page_code_block_computed_styles(
 
 /// Review-2 finding 2: `DarkmatterPage::render_to_browser_document` must resolve
 /// the code panel's theme variant against the *captured terminal mode* in a real
-/// browser. A dark terminal inverts (default) to a light panel and a light
-/// terminal to a dark panel; both the `.code-block` computed `background-color`
+/// browser. By default a dark terminal gets a dark panel and a light
+/// terminal a light one; both the `.code-block` computed `background-color`
 /// and a representative syntax `<span>`'s computed `color` must follow that
 /// page-resolved mode — not a fixed default theme.
 #[tokio::test]
@@ -1157,14 +1157,14 @@ async fn browser_page_code_block_theme_follows_captured_terminal_mode() {
     let light_bg_lum = rgb_luminance(&light_bg)
         .unwrap_or_else(|| panic!("unparseable light panel bg {light_bg:?}"));
 
-    // Dark page -> inverse -> light panel; light page -> inverse -> dark panel.
+    // The default `same` mode: the panel is the page's own variant.
     assert!(
-        dark_bg_lum > 0.6,
-        "a dark terminal must invert to a light code panel; got {dark_bg:?} (lum {dark_bg_lum:.3})",
+        dark_bg_lum < 0.4,
+        "a dark terminal must get a dark code panel; got {dark_bg:?} (lum {dark_bg_lum:.3})",
     );
     assert!(
-        light_bg_lum < 0.4,
-        "a light terminal must invert to a dark code panel; got {light_bg:?} (lum {light_bg_lum:.3})",
+        light_bg_lum > 0.6,
+        "a light terminal must get a light code panel; got {light_bg:?} (lum {light_bg_lum:.3})",
     );
     assert!(
         (dark_bg_lum - light_bg_lum).abs() > 0.4,
@@ -1172,7 +1172,7 @@ async fn browser_page_code_block_theme_follows_captured_terminal_mode() {
     );
 
     // The syntax markup color must follow the page-resolved mode too (the L1
-    // bug: markup painted a fixed default theme while the panel inverted).
+    // bug: markup painted a fixed default theme while the panel did not).
     assert_ne!(
         dark_span, light_span,
         "syntax span color must follow the captured terminal mode; dark {dark_span:?} vs light {light_span:?}",
@@ -1182,7 +1182,7 @@ async fn browser_page_code_block_theme_follows_captured_terminal_mode() {
 
 /// Review-2 finding 2: `CodeBlockMode::Same` vs `Inverse` must be
 /// browser-observable through `DarkmatterPage::render_to_browser_document`. On a dark
-/// page, `Inverse` (default) computes a light panel while `Same` keeps a dark
+/// page, `Inverse` computes a light panel while `Same`, the default, keeps a dark
 /// panel, so the `.code-block` computed `background-color` must differ and
 /// `Inverse` must be the lighter of the two.
 #[tokio::test]
@@ -1203,6 +1203,9 @@ async fn browser_page_code_block_mode_same_vs_inverse_computes() {
     let (same_bg, _) =
         page_code_block_computed_styles(&mut harness, ColorMode::Dark, Some(CodeBlockMode::Same))
             .await;
+
+    let (default_bg, _) = page_code_block_computed_styles(&mut harness, ColorMode::Dark, None).await;
+    assert_eq!(default_bg, same_bg, "an absent mode is `Same`");
 
     let inverse_lum = rgb_luminance(&inverse_bg)
         .unwrap_or_else(|| panic!("unparseable inverse panel bg {inverse_bg:?}"));

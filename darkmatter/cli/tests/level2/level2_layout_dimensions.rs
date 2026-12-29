@@ -1,7 +1,34 @@
 use crate::common;
 
-use common::level2::{rtrim, run_md, run_md_env};
+use biscuit_test_harness::TerminalHarness as _;
+use biscuit_test_harness::tmux::TmuxHarness;
+use common::level2::{TTY_COLOR_ENV, rtrim, run_md, run_md_env, run_md_in_tmux};
 use serial_test::serial;
+use test_toolkit::{Backend, Level, require_level};
+
+/// The binary applies its default page margins by the real stream: on a color
+/// terminal, unless the request is `plain`, `NO_COLOR`, or an explicit margin.
+#[test]
+#[serial(level2_terminal)]
+fn level2_default_page_margins_follow_the_real_terminal() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
+    // Rows from the blank rows above `Alpha` through those below `Omega`.
+    let rows = |args: &str, env: &[(&str, &str)]| -> Vec<String> {
+        let frame = run_md_in_tmux("Alpha\n\nOmega\n", None, args, env);
+        frame.plain.lines().map(|line| rtrim(line).to_string()).collect()
+    };
+    // The harness prints one blank row before its completion marker.
+    let framed = |indent: &str| vec![String::new(), format!("{indent}Alpha"), String::new(), format!("{indent}Omega")];
+    // The pane exports the force-color variables, which outrank `NO_COLOR`.
+    let no_color = &[("NO_COLOR", "1"), ("FORCE_COLOR", ""), ("CLICOLOR_FORCE", "")][..];
+    let styled = rows("", TTY_COLOR_ENV);
+    assert_eq!(styled[..4], framed("  "), "{styled:?}");
+    for (args, env) in [("--output plain", TTY_COLOR_ENV), ("", no_color), ("style.margin=0", TTY_COLOR_ENV)] {
+        let unframed = rows(args, env);
+        assert_eq!(unframed[..3], framed("")[1..], "{args:?} {env:?}: {unframed:?}");
+        assert_eq!(styled.len(), unframed.len() + 2, "a top and a bottom row: {styled:?} vs {unframed:?}");
+    }
+}
 
 #[test]
 #[serial(level2_terminal)]

@@ -266,7 +266,7 @@ impl Render<'_> {
         let page = match target {
             OutputTarget::Terminal | OutputTarget::Plain => {
                 let inputs = PageInputs::for_opened(self.request, opened)?;
-                terminal_page(input, &inputs, &presentation, &Terminal::from_output_options(&self.output.options))?
+                terminal_page(input, &inputs, &presentation, &self.output.page_terminal())?
             }
             OutputTarget::Html | OutputTarget::MarkdownPlus => {
                 let inputs = PageInputs::for_opened(self.request, opened)?;
@@ -366,7 +366,7 @@ pub(crate) fn document_value<D>(
     let presentation = PagePresentation { style: &style, features: &[], mermaid: false };
     let page = match target {
         OutputTarget::Html | OutputTarget::MarkdownPlus => html_page(&inputs, &presentation)?,
-        _ => terminal_page(input.map(PathBuf::as_path), &inputs, &presentation, &Terminal::from_output_options(&output.options))?,
+        _ => terminal_page(input.map(PathBuf::as_path), &inputs, &presentation, &output.page_terminal())?,
     };
     let prepared = DocumentOutput::prepare(document, &page, target, &output.options)
         .wrap_err_with(|| format!("Failed to render {target} output"))?;
@@ -380,6 +380,31 @@ pub(crate) fn document_value<D>(
         OutputTarget::Terminal | OutputTarget::Plain => value.with_terminal(move |_| rendered.clone()),
         _ => value,
     })
+}
+
+#[cfg(test)]
+mod document_value_tests {
+    use super::*;
+    use darkmatter::markdown::compose::RequestSnapshot;
+
+    /// An edit's rendered document is framed like a render's: `md clean` and
+    /// `md set` build their page here rather than in [`Render::write`].
+    #[test]
+    fn an_edited_document_gets_the_default_margins_on_a_color_terminal_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let request = MdRequest::new(RequestSnapshot::new(dir.path()));
+        let document = Markdown::try_from_content("Body text.\n").expect("document parses");
+        let text = |target| {
+            let options = renderable::OutputOptions::new(Width::Columns(40), Terminal::new_optimistic(40).output_profile());
+            let output = ResolvedOutput { target, options, explicit_width: false, width_warning: None, timestamps: false };
+            let value = document_value((), &document, String::new(), None, &output, &request).expect("document renders");
+            let rendered = renderable::CommandOutput::render_terminal(&value, &output.options).expect("a terminal rendering");
+            biscuit_terminal::utils::escape_codes::strip_escape_codes(&rendered)
+        };
+        let styled = text(OutputTarget::Terminal);
+        assert_eq!(styled.lines().map(str::trim_end).collect::<Vec<_>>(), ["", "  Body text.", ""], "{styled:?}");
+        assert_eq!(text(OutputTarget::Plain).trim_end(), "Body text.");
+    }
 }
 
 #[cfg(test)]

@@ -23,9 +23,9 @@ fn test_help_flag() {
         .stdout(predicate::str::contains("graph"));
 }
 
-/// Root help is the command list, the shared controls, `--style`, and the
-/// sentence that `md` is `md render`; every other render option is on
-/// `md render --help`.
+/// Root help, short and long, describes the CLI, lists the commands and the
+/// shared controls, and ends with the sentence that `md` is `md render`; every
+/// render option is on `md render --help` alone.
 #[test]
 fn root_help_points_at_render_help_for_render_options() {
     let fixture = CliProcessFixture::named("root_help_points_at_render_help_for_render_options");
@@ -35,20 +35,19 @@ fn root_help_points_at_render_help_for_render_options() {
         // Help wraps at the detected width; compare on collapsed whitespace.
         String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ")
     };
+    let note = "`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.";
     let root = help(&["--help"]);
-    for expected in [
-        "`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.",
-        "Commands:",
-        "Shared controls:",
-        "--width <WIDTH>",
-        "--verbose",
-        "--magic-root <DIR>",
-        "--style <FILE>",
-    ] {
-        assert!(root.contains(expected), "`md --help` lacks {expected:?}:\n{root}");
-    }
-    for hidden in ["--output", "--show", "--indent", "--deny", "--feature", "--mermaid"] {
-        assert!(!root.contains(&format!("{hidden} ")), "`md --help` lists {hidden}:\n{root}");
+    for (flag, root) in [("--help", &root), ("-h", &help(&["-h"]))] {
+        assert!(root.starts_with("Darkmatter CLI Usage: md "), "`md {flag}` opens with the CLI's description:\n{root}");
+        assert!(!root.contains("to see all available options"), "`md {flag}` points at itself:\n{root}");
+        assert!(root.ends_with(note), "`md {flag}` ends with the shorthand note:\n{root}");
+        assert_eq!(root.matches(note).count(), 1, "{flag}");
+        for expected in ["Commands:", "Options:", "Shared controls:", "--width <WIDTH>", "--verbose", "--magic-root <DIR>"] {
+            assert!(root.contains(expected), "`md {flag}` lacks {expected:?}:\n{root}");
+        }
+        for hidden in ["Render:", "--style", "--output", "--show", "--indent", "--deny", "--feature", "--mermaid"] {
+            assert!(!root.contains(hidden), "`md {flag}` lists {hidden}:\n{root}");
+        }
     }
 
     let render = help(&["render", "--help"]);

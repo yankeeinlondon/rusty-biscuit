@@ -341,8 +341,8 @@ pub(crate) fn render_html_code_block(
 /// background, by perceived luminance.
 ///
 /// Code blocks resolve their theme *variant* via [`CodeBlockMode`](crate::markdown::highlighting::CodeBlockMode)
-/// (default `Inverse`, i.e. the opposite of the page mode for contrast), and a
-/// few theme names are single-variant and do not invert. Downstream contrast
+/// (default `Same`, the page's own variant), and a few theme names are
+/// single-variant whatever the mode. Downstream contrast
 /// decisions — the header pill's text color and the
 /// highlighted-line background math — must therefore key off the panel's
 /// **actual** background, not the requested mode, so a single-variant dark theme

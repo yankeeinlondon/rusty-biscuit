@@ -241,10 +241,10 @@ mod presentation {
     }
 
     #[test]
-    fn absent_values_resolve_to_one_half_and_inverse() {
+    fn absent_values_resolve_to_one_half_and_same() {
         let page = applied(json!({}), &PresentationDefaults::default());
         assert_eq!(themes(&page), (ThemePair::OneHalf, get_code_theme_for_prose(ThemePair::OneHalf)));
-        assert_eq!(page.code_block_mode(), CodeBlockMode::Inverse);
+        assert_eq!(page.code_block_mode(), CodeBlockMode::Same);
         assert!(!page.line_numbers());
     }
 
@@ -302,10 +302,13 @@ mod presentation {
         assert_eq!((dark.code_block_mode(), light.code_block_mode()), (CodeBlockMode::Dark, CodeBlockMode::Light));
         assert_ne!(dark.render(&md).unwrap(), light.render(&md).unwrap());
         assert_ne!(dark.render_to_browser(&md).unwrap(), light.render_to_browser(&md).unwrap());
-        // On the dark surface `Terminal::new_optimistic` reports, the default
-        // inverse mode is the light variant.
-        let inverse = apply(&prepare(&[]), OutputTarget::Html);
-        assert_eq!(inverse.render(&md).unwrap(), light.render(&md).unwrap());
+        // On the dark surface `Terminal::new_optimistic` reports, `same` and
+        // an absent mode are the dark variant and `inverse` is the light one.
+        let absent = apply(&prepare(&[]), OutputTarget::Html);
+        for (page, variant) in [(&absent, &dark), (&mode("same"), &dark), (&mode("inverse"), &light)] {
+            assert_eq!(page.render(&md).unwrap(), variant.render(&md).unwrap());
+            assert_eq!(page.render_to_browser(&md).unwrap(), variant.render_to_browser(&md).unwrap());
+        }
     }
 }
 

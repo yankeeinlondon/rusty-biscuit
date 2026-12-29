@@ -8,7 +8,7 @@
 //! 2. the request's captured environment (`THEME`, `CODE_THEME`), held by
 //!    [`PresentationDefaults`];
 //! 3. the built-in defaults: the `one-half` prose theme, a code theme derived
-//!    from the effective prose theme, the `inverse` code-block mode, and no
+//!    from the effective prose theme, the `same` code-block mode, and no
 //!    line numbers.
 //!
 //! A fence's own `theme=` and a directly constructed code block's theme sit
@@ -92,7 +92,7 @@ impl PresentationDefaults {
         let code_block_mode = page
             .and_then(|page| page.code.as_ref())
             .and_then(|code| code.mode)
-            .unwrap_or(CodeBlockMode::Inverse);
+            .unwrap_or_default();
         let line_numbers = style
             .code_block
             .as_ref()
@@ -149,7 +149,7 @@ mod tests {
         let resolved = PresentationDefaults::default().resolve(&StyleFrontmatter::default());
         assert_eq!(resolved.prose_theme, ThemePair::OneHalf);
         assert_eq!(resolved.code_theme, get_code_theme_for_prose(ThemePair::OneHalf));
-        assert_eq!(resolved.code_block_mode, CodeBlockMode::Inverse);
+        assert_eq!(resolved.code_block_mode, CodeBlockMode::Same);
         assert!(!resolved.line_numbers);
         assert_eq!(resolved.page_code_theme, None);
     }

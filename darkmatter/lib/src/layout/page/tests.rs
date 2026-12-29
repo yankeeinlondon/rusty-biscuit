@@ -480,6 +480,7 @@ fn code_panel_separates_from_page_surface_in_dark_terminal() {
         "# TitleMarker\n\nProseMarker paragraph.\n\n```rust\nfn codemarker() {}\n```\n".into();
 
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_page_background(PageBackground::Subtle)
         .with_color_mode(ColorMode::Light)
         .render(&md)
@@ -510,6 +511,7 @@ fn code_panel_inverts_against_terminal_not_option_in_transparent_default() {
     let md: Markdown = "```rust\nfn codemarker() {}\n```\n".into();
 
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_margin_left(1)
         .with_color_mode(ColorMode::Light)
         .render(&md)
@@ -536,6 +538,7 @@ fn code_panel_separates_from_page_surface_in_light_terminal() {
         "# TitleMarker\n\nProseMarker paragraph.\n\n```rust\nfn codemarker() {}\n```\n".into();
 
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_page_background(PageBackground::Subtle)
         .with_color_mode(ColorMode::Dark)
         .render(&md)
@@ -557,12 +560,12 @@ fn code_panel_separates_from_page_surface_in_light_terminal() {
 /// source of truth for *both* the page surface and the nested code-block
 /// panel. Construct a dark `Terminal`, build a `DarkmatterPage` from it,
 /// render a fenced code block, and assert the resolved panel mode is
-/// `Light` (the dark terminal's inversion). The page path no longer
+/// `Dark` (the default mode matches the page). The page path no longer
 /// threads a separate env-derived `options.color_mode` through to the
 /// code renderer — only the captured terminal's `color_mode()` feeds
 /// the resolution.
 #[test]
-fn dark_terminal_inverts_to_light_panel_via_captured_terminal() {
+fn code_panel_matches_the_captured_terminal() {
     let mut term = Terminal::new_optimistic(80);
     term.color_mode = TerminalColorMode::Dark;
 
@@ -577,12 +580,12 @@ fn dark_terminal_inverts_to_light_panel_via_captured_terminal() {
     let panel_bg = active_bg_at(&out, "codemarker");
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
-        lum > 0.5,
-        "a dark terminal captured by DarkmatterPage must invert the code \
-             panel to a light theme: panel bg {panel_bg:?} (lum {lum:.3})"
+        lum < 0.5,
+        "a dark terminal captured by DarkmatterPage must give the code \
+             panel a dark theme: panel bg {panel_bg:?} (lum {lum:.3})"
     );
 
-    // Sanity: a light terminal yields a dark panel through the same
+    // Sanity: a light terminal yields a light panel through the same
     // path. The invariant is symmetric.
     let mut term_light = Terminal::new_optimistic(80);
     term_light.color_mode = TerminalColorMode::Light;
@@ -593,9 +596,9 @@ fn dark_terminal_inverts_to_light_panel_via_captured_terminal() {
     let panel_bg_light = active_bg_at(&out_light, "codemarker");
     let lum_light = rel_luminance(panel_bg_light.0, panel_bg_light.1, panel_bg_light.2);
     assert!(
-        lum_light < 0.5,
-        "a light terminal captured by DarkmatterPage must invert the code \
-             panel to a dark theme: panel bg {panel_bg_light:?} (lum {lum_light:.3})"
+        lum_light > 0.5,
+        "a light terminal captured by DarkmatterPage must give the code \
+             panel a light theme: panel bg {panel_bg_light:?} (lum {lum_light:.3})"
     );
 }
 
@@ -2511,20 +2514,20 @@ fn color_mode_unknown_page_prose_defaults_to_dark() {
     let out = page.with_margin_left(1).render(&md).unwrap();
     let panel_bg = active_bg_at(&out, "codemarker");
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
-    // A dark page => the default inverse code panel resolves to LIGHT (the
-    // unknown mode's `inverted()` resolves to `Light`).
+    // The default code panel matches the page, so a dark page shows as a dark
+    // panel.
     assert!(
-        lum > 0.5,
+        lum < 0.5,
         "an unknown-color-mode terminal must fall back to a dark page \
-             and invert the code panel to light; panel bg {panel_bg:?} (lum {lum:.3})"
+             and a dark code panel; panel bg {panel_bg:?} (lum {lum:.3})"
     );
 }
 
 /// An explicit `with_color_mode(Dark)` on a page built from an unknown
-/// terminal must keep the page dark, so the inverse code panel still
-/// resolves light. This pins the `with_color_mode` precedence.
+/// terminal must keep the page dark, so the default code panel
+/// resolves dark. This pins the `with_color_mode` precedence.
 #[test]
-fn color_mode_unknown_with_explicit_dark_inverts_to_light() {
+fn color_mode_unknown_with_explicit_dark_keeps_panel_dark() {
     let mut term = Terminal::new_optimistic(80);
     term.color_mode = biscuit_terminal::discovery::detection::ColorMode::Unknown;
     let page = DarkmatterPage::new(&term).with_color_mode(ColorMode::Dark);
@@ -2534,18 +2537,18 @@ fn color_mode_unknown_with_explicit_dark_inverts_to_light() {
     let panel_bg = active_bg_at(&out, "codemarker");
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
-        lum > 0.5,
+        lum < 0.5,
         "explicit ColorMode::Dark with an unknown terminal must keep the \
-             page dark and invert the panel to light; panel bg {panel_bg:?} (lum {lum:.3})"
+             page and its panel dark; panel bg {panel_bg:?} (lum {lum:.3})"
     );
 }
 
 /// An explicit `with_color_mode(Light)` on a page built from an unknown
-/// terminal must keep the page light, so the inverse code panel resolves
-/// to dark. The unspecified terminal mode falls back to the configured
+/// terminal must keep the page light, so the default code panel resolves
+/// to light. The unspecified terminal mode falls back to the configured
 /// `with_color_mode` rather than `Dark`.
 #[test]
-fn color_mode_unknown_with_explicit_light_inverts_to_dark() {
+fn color_mode_unknown_with_explicit_light_keeps_panel_light() {
     let mut term = Terminal::new_optimistic(80);
     term.color_mode = biscuit_terminal::discovery::detection::ColorMode::Unknown;
     let page = DarkmatterPage::new(&term).with_color_mode(ColorMode::Light);
@@ -2555,23 +2558,23 @@ fn color_mode_unknown_with_explicit_light_inverts_to_dark() {
     let panel_bg = active_bg_at(&out, "codemarker");
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
-        lum < 0.5,
+        lum > 0.5,
         "explicit ColorMode::Light with an unknown terminal must keep the \
-             page light and invert the panel to dark; panel bg {panel_bg:?} (lum {lum:.3})"
+             page and its panel light; panel bg {panel_bg:?} (lum {lum:.3})"
     );
 }
 
-/// The default code-block mode is `Inverse`: a dark page inverts to a
-/// light code panel. The contract must hold under `ColorMode::Unknown`
+/// Under `CodeBlockMode::Inverse` a dark page inverts to a light code panel.
+/// The contract must hold under `ColorMode::Unknown`
 /// as well as `Dark` / `Light` (Decision #6).
 #[test]
-fn color_mode_unknown_default_inverse_code_block_resolves_light() {
+fn color_mode_unknown_inverse_code_block_resolves_light() {
     let mut term = Terminal::new_optimistic(80);
     term.color_mode = biscuit_terminal::discovery::detection::ColorMode::Unknown;
     // No `with_color_mode` override: the captured unknown mode resolves
     // to `Dark` per the layout context's surface_mode mapping, so the
-    // default inverse code block must render in a light theme.
-    let page = DarkmatterPage::new(&term);
+    // inverse code block must render in a light theme.
+    let page = DarkmatterPage::new(&term).with_code_block_mode(CodeBlockMode::Inverse);
     let md: Markdown = "```rust\nfn codemarker() {}\n```\n".into();
 
     let out = page.with_margin_left(1).render(&md).unwrap();
@@ -2579,7 +2582,7 @@ fn color_mode_unknown_default_inverse_code_block_resolves_light() {
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
         lum > 0.5,
-        "ColorMode::Unknown with the default inverse code block must \
+        "ColorMode::Unknown with an inverse code block must \
              resolve the panel to a light theme; panel bg {panel_bg:?} (lum {lum:.3})"
     );
 }
@@ -2670,6 +2673,7 @@ fn render_browser_code_panel_separates_from_page_surface_in_dark_terminal() {
 
     let md: Markdown = "```rust\nfn main() {}\n```\n".into();
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_page_background(PageBackground::Subtle)
         .with_color_mode(ColorMode::Light)
         .render_to_browser(&md)
@@ -2708,6 +2712,7 @@ fn render_browser_code_panel_separates_from_page_surface_in_light_terminal() {
 
     let md: Markdown = "```rust\nfn main() {}\n```\n".into();
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_page_background(PageBackground::Subtle)
         .with_color_mode(ColorMode::Dark)
         .render_to_browser(&md)
@@ -2750,6 +2755,7 @@ fn render_browser_code_panel_inverts_against_terminal_not_option_in_transparent_
     // `<head>`; a bare `render_to_browser` body would not carry it, so this
     // panel-background assertion reads the full document form.
     let out = DarkmatterPage::new(&term)
+        .with_code_block_mode(CodeBlockMode::Inverse)
         .with_color_mode(ColorMode::Light)
         .render_to_browser_document(&md)
         .unwrap();
@@ -2838,7 +2844,7 @@ fn render_browser_code_markup_theme_follows_page_mode() {
 #[test]
 fn render_browser_code_markup_contrasts_with_panel_background() {
     let mut term = Terminal::new_optimistic(80);
-    term.color_mode = TerminalColorMode::Dark; // dark page -> light panel
+    term.color_mode = TerminalColorMode::Dark; // dark page -> dark panel
     let md: Markdown = "```rust\nfn main() {}\n```\n".into();
     let out = DarkmatterPage::new(&term)
         .with_page_background(PageBackground::Subtle)
@@ -2850,8 +2856,8 @@ fn render_browser_code_markup_contrasts_with_panel_background() {
     let colors = code_markup_colors(&out);
     assert!(!colors.is_empty(), "expected highlighted spans in:\n{out}");
     // At least one syntax color must clearly contrast with the panel
-    // background; a wrong-variant markup (the bug) puts dark text on a dark
-    // panel, collapsing the contrast toward zero.
+    // background; a wrong-variant markup (the bug) puts light-theme text on a
+    // dark panel, collapsing the contrast toward zero.
     let max_contrast = colors
         .iter()
         .map(|&(r, g, b)| (rel_luminance(r, g, b) - panel_lum).abs())
@@ -2866,8 +2872,8 @@ fn render_browser_code_markup_contrasts_with_panel_background() {
 
 /// review-1 finding 2 (`CodeBlockMode` was a browser no-op behind a TODO): a
 /// fenced code block in the browser must resolve through the page's
-/// `CodeBlockMode`. On a dark page, `Inverse` (default) yields a light
-/// panel while `Same` keeps a dark panel, so both the `.code-block`
+/// `CodeBlockMode`. On a dark page, `Inverse` yields a light
+/// panel while `Same` (default) keeps a dark panel, so both the `.code-block`
 /// stylesheet background and the markup must change with the mode.
 #[test]
 fn render_browser_code_block_honors_code_block_mode() {
@@ -2917,6 +2923,7 @@ fn cross_surface_contrast_guardrail_terminal_and_browser() {
         let mut term = Terminal::new_optimistic(80);
         term.color_mode = term_mode;
         let out_term = DarkmatterPage::new(&term)
+            .with_code_block_mode(CodeBlockMode::Inverse)
             .with_page_background(PageBackground::Subtle)
             .with_color_mode(option_mode)
             .render(&md)
@@ -2949,6 +2956,7 @@ fn cross_surface_contrast_guardrail_terminal_and_browser() {
         let mut term = Terminal::new_optimistic(80);
         term.color_mode = term_mode;
         let out_browser = DarkmatterPage::new(&term)
+            .with_code_block_mode(CodeBlockMode::Inverse)
             .with_page_background(PageBackground::Subtle)
             .with_color_mode(option_mode)
             .render_to_browser(&md)
@@ -3057,8 +3065,8 @@ fn terminal_theme_env_var_drives_resolved_theme() {
 }
 
 /// The browser default fallback mode must be dark: an `Unknown`
-/// terminal mode resolves to a dark page, and the default inverse
-/// code block resolves to a light panel.
+/// terminal mode resolves to a dark page, and the default
+/// code block to a dark panel.
 #[test]
 fn render_browser_default_fallback_mode_is_dark() {
     let mut term = Terminal::new_optimistic(80);
@@ -3074,14 +3082,14 @@ fn render_browser_default_fallback_mode_is_dark() {
         !html.contains("<div class=\"darkmatter-page\""),
         "default-layout page should not wrap; got: {html}"
     );
-    // The .code-block rule must still be present, in a light theme
-    // (dark page => inverse => light panel).
+    // The .code-block rule must still be present, in a dark theme,
+    // matching the page.
     let panel_bg = browser_code_block_bg(&html);
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
-        lum > 0.7,
-        "browser default mode must be dark, inverting the code \
-             panel to a light theme: panel {panel_bg:?} (lum {lum:.3})"
+        lum < 0.3,
+        "browser default mode must be dark, with a matching \
+             code panel: panel {panel_bg:?} (lum {lum:.3})"
     );
 }
 
@@ -3101,9 +3109,9 @@ fn render_browser_captured_light_terminal_wins_over_dark_default() {
     let panel_bg = browser_code_block_bg(&html);
     let lum = rel_luminance(panel_bg.0, panel_bg.1, panel_bg.2);
     assert!(
-        lum < 0.3,
+        lum > 0.7,
         "a known Light terminal must win over the dark default; \
-             the page is light, so the inverse code block is dark: \
+             the page is light, so its default code block is too: \
              panel {panel_bg:?} (lum {lum:.3})"
     );
 }
