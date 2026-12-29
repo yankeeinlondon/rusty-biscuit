@@ -371,6 +371,9 @@ impl evidence_client::hosted::RunArtifacts for RawJobs {
     async fn pull_request(&self, _: u64) -> Result<evidence_client::canonical::Json, evidence_client::EvidenceError> {
         unreachable!()
     }
+    async fn commit_pulls(&self, _: &str) -> Result<evidence_client::canonical::Json, evidence_client::EvidenceError> {
+        unreachable!()
+    }
     async fn commit(&self, _: &str) -> Result<evidence_client::canonical::Json, evidence_client::EvidenceError> {
         unreachable!()
     }

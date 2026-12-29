@@ -276,7 +276,9 @@ Nothing of the run is written (exit 1) unless GitHub reports all of this:
 - its head repository is this repository: **a fork's run is never imported**;
 - for a pull-request run: it names exactly one pull request of this
   repository, whose head is the run's head SHA and branch, and `/pulls/<n>`
-  agrees;
+  agrees. GitHub lists only open pull requests on a run, so a run that names
+  none, because its pull request already merged, is matched by its head commit
+  (`/commits/<sha>/pulls`) under the same conditions;
 - for a `main` run: `/git/ref/heads/main` names `main`'s current tip, and
   the local `--repo` objects show the run's head is that tip or one of its
   ancestors. A head that is not, or that the objects cannot place because

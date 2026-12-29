@@ -13690,7 +13690,11 @@ fn post_merge_ingestion_certifies_before_it_releases() {
     let inbox = executable_lines(&named_job(FILE, "inbox"));
     assert!(inbox.contains("group: protected-inbox-acknowledgment"));
     assert!(inbox.contains(r#"recovery=(--expected-main "$EXPECTED_MAIN")"#));
-    assert!(inbox.contains("evidence-client inbox ingest --acknowledge"));
+    assert!(inbox.contains(r#"evidence-client inbox ingest "${acknowledge[@]}""#));
+    assert!(
+        inbox.contains(r#"if [[ -z "$EVIDENCE_INBOX_ACK_TOKEN" ]]; then"#),
+        "a repository without the token still ingests, and only keeps the refs"
+    );
     let mut token_uses = Vec::new();
     for file in workflow_files() {
         for block in jobs(&workflow(&file)) {

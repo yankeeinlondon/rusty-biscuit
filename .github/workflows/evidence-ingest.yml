@@ -312,7 +312,12 @@ jobs:
             [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
             recovery=(--expected-main "$EXPECTED_MAIN")
           fi
-          evidence-client inbox ingest --acknowledge "${recovery[@]}" --repo . --output json > inbox-ingest.json
+          acknowledge=(--acknowledge)
+          if [[ -z "$EVIDENCE_INBOX_ACK_TOKEN" ]]; then
+            echo "::notice title=inbox refs kept::EVIDENCE_INBOX_ACK_TOKEN is not set, so ingested refs are not deleted"
+            acknowledge=()
+          fi
+          evidence-client inbox ingest "${acknowledge[@]}" "${recovery[@]}" --repo . --output json > inbox-ingest.json
       - name: Keep the inbox report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6

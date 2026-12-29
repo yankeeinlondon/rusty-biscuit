@@ -194,6 +194,8 @@ type RunEdit = (&'static str, Box<dyn FnOnce(&mut Value)>);
 struct Scenario {
     run: Value,
     pull: Value,
+    /// The pull requests GitHub lists for the run's head commit.
+    commit_pulls: Value,
     tree: String,
     /// `(name, members)`, listed in this order with IDs from 1.
     artifacts: Vec<(String, Members)>,
@@ -228,6 +230,7 @@ fn scenario_testing(tested: &str) -> Scenario {
             "pull_requests": [{"number": PULL, "head": {"sha": HEAD, "ref": BRANCH}, "base": {"repo": {"id": repository_id()}}}],
         }),
         pull: json!({"number": PULL, "head": {"ref": BRANCH, "sha": HEAD, "repo": {"id": repository_id()}}, "base": {"repo": {"id": repository_id()}}}),
+        commit_pulls: json!([]),
         tree: TREE.to_owned(),
         artifacts: vec![
             ("ci-resolved-plan".to_owned(), members(&[("resolved-plan.json", &plan)])),
@@ -290,6 +293,7 @@ impl GitObjects for MainHistory {
 struct FakeGitHub {
     run: Json,
     pull: Json,
+    commit_pulls: Json,
     commit: Json,
     listed: Vec<Value>,
     pages: Mutex<Vec<usize>>,
@@ -320,6 +324,7 @@ impl FakeGitHub {
         Self {
             run: lossless(&scenario.run),
             pull: lossless(&scenario.pull),
+            commit_pulls: lossless(&scenario.commit_pulls),
             commit: lossless(&json!({"tree": {"sha": scenario.tree}})),
             listed,
             pages: Mutex::new(Vec::new()),
@@ -357,6 +362,9 @@ impl RunArtifacts for FakeGitHub {
     }
     async fn pull_request(&self, _: u64) -> Result<Json, EvidenceError> {
         Ok(self.pull.clone())
+    }
+    async fn commit_pulls(&self, _: &str) -> Result<Json, EvidenceError> {
+        Ok(self.commit_pulls.clone())
     }
     async fn commit(&self, _: &str) -> Result<Json, EvidenceError> {
         Ok(self.commit.clone())
@@ -470,6 +478,34 @@ fn a_run_is_refused_unless_github_reports_this_repositorys_ci_pull_request_run()
         };
         assert!(reason.contains(wanted), "{expected}: {reason}");
     }
+}
+
+/// GitHub lists only open pull requests on a run, so one merged before its
+/// evidence was read leaves the run naming none.
+#[test]
+fn a_run_whose_pull_request_already_merged_is_matched_by_its_head_commit() {
+    let entry = |number: u64, head: &str, branch: &str, base: u64| {
+        json!({"number": number, "head": {"sha": head, "ref": branch}, "base": {"repo": {"id": base}}})
+    };
+    let mut merged = scenario();
+    merged.run["pull_requests"] = json!([]);
+    merged.commit_pulls = json!([
+        entry(PULL + 1, &"d".repeat(40), BRANCH, repository_id()),
+        entry(PULL + 2, HEAD, "elsewhere", repository_id()),
+        entry(PULL + 3, HEAD, BRANCH, 42),
+        entry(PULL, HEAD, BRANCH, repository_id()),
+    ]);
+    let collected = collect(&merged, None).expect("collected");
+    assert_eq!(collected.scope, Scope::PullRequest(PULL));
+    assert_eq!(observations(&collected), 1);
+
+    merged.pull["head"]["repo"]["id"] = json!(42);
+    assert!(refusal(collect(&merged, None)).contains("same-repository pull request"), "the pull request itself is still checked");
+
+    merged.commit_pulls = json!([]);
+    assert!(refusal(collect(&merged, None)).contains("names 0 pull requests"));
+    merged.commit_pulls = json!([entry(PULL, HEAD, BRANCH, repository_id()), entry(PULL + 1, HEAD, BRANCH, repository_id())]);
+    assert!(refusal(collect(&merged, None)).contains("names 2 pull requests"));
 }
 
 /// A run whose scope job withheld evidence writes still uploads its status
@@ -673,6 +709,9 @@ impl RunArtifacts for PagedListing {
         unreachable!()
     }
     async fn pull_request(&self, _: u64) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn commit_pulls(&self, _: &str) -> Result<Json, EvidenceError> {
         unreachable!()
     }
     async fn commit(&self, _: &str) -> Result<Json, EvidenceError> {
