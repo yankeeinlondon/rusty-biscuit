@@ -6,7 +6,7 @@ Load before changing `worktree::fork_origin`, `worktree::include`,
 ## Fork-origin records (`worktree::fork_origin`)
 
 - Stores `{ base_branch, base_sha, created_at }` per branch in
-  `<repo hash>.fork-origins.json`, beside the comparison cache
+  `<repo hash>.fork-origins.json`, in the user cache directory
   (`cache::repo_cache_file`), keyed by the main worktree's path.
 - `create_worktree(branch, base, from)` records **only newly created branches**,
   as a best-effort write that never fails a create.

@@ -25,19 +25,19 @@ use std::path::{Path, PathBuf};
 use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
 
-use super::comparison::{
-    ComparisonContext, MergePolicy, MergeSettings, SelectedPrograms, reject_external_programs,
-};
+use super::comparison::{MergeSettings, SelectedPrograms, reject_external_programs};
 use crate::performance::{self, counters};
 use crate::{Result, SniffError};
 
 /// The paths that merging `theirs` into `ours` would leave in conflict, from
-/// committed content alone.
+/// committed content alone, for tests that hold a repository handle.
+#[cfg(test)]
 pub(crate) fn merge_conflicts_between(
     repo: &gix::Repository,
     ours: ObjectId,
     theirs: ObjectId,
 ) -> Result<Vec<PathBuf>> {
+    use super::comparison::{ComparisonContext, MergePolicy};
     ComparisonContext::capture_from(repo, MergePolicy::CommittedOnly)?.conflict_paths(ours, theirs)
 }
 

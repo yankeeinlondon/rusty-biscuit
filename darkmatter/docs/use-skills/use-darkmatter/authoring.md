@@ -202,7 +202,7 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `date_delta`, …), list formatting (`as_csv`, `as_unordered_list`,
   `as_json`, …), files (`file_exists`, `find_files(glob)`, `frontmatter(file)`,
   `load_data(file, type?)`, `relative`, `absolute`, `link`, …), git
-  (`recent_commits`, …), repository (`package`, `package_area`), blast radius
+  (`recent_commits`, `predict_conflicts(branch)`, …), repository (`package`, `package_area`), blast radius
   (`blast_radius(options?)` for the change report of the document's checkout,
   `get_symbols(query)`, `find_symbol(query)`, `get_public_symbols()`), shell probes
   (`has_command`, `can_execute`), network (`ping`, which needs an
@@ -232,6 +232,25 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `PartialRuntimeCapture` warning. Bare `{{{ current }}}` lists every
   admitted member name (built-in, then the host's) with `null` values. See
   `docs/topics/state-management/context-variables.md#host-members-of-current`.
+
+### Predicting merge conflicts
+
+`predict_conflicts(branch)` lists the files that would conflict if you merged
+the named local branch into the current one:
+
+```markdown
+{{ is_truthy(predict_conflicts("feature/api")) ? "Conflicts need resolution" : "Merge is clean" }}
+```
+
+- It answers for the repository you launched in, not the document's, and
+  only from commits: uncommitted changes do not count.
+- `[]` always means the merge is clean. When that cannot be known, composition
+  fails instead: a missing branch, unrelated histories, or a merge driver or
+  filter configured for a changed file.
+- It runs the `git` on your `PATH` and nothing else. No hook, merge driver, or
+  filter of the repository is started, nothing is downloaded, and the
+  repository is not changed. Without Git 2.38 or newer it still works, but can
+  take many seconds on branches that diverged long ago.
 
 ### Blast radius and symbol queries
 

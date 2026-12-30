@@ -42,6 +42,29 @@ impl ComparisonContext {
         Ok(History { context: self, altered, ours, theirs })
     }
 
+    /// Whether `descendant` reaches `ancestor`. A commit reaches itself.
+    ///
+    /// ## Errors
+    ///
+    /// When either is not the full ID of a commit, or Git cannot walk the
+    /// history without a risk of downloading missing objects.
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        const OPERATION: &str = "ancestry check";
+        let (ancestor, descendant) = (self.snapshot.commit(ancestor)?, self.snapshot.commit(descendant)?);
+        if ancestor == descendant {
+            return Ok(true);
+        }
+        let output = self
+            .session(ancestor, descendant)?
+            .run(&["merge-base", "--is-ancestor", &ancestor.to_string(), &descendant.to_string()])
+            .map_err(|error| SniffError::git(OPERATION, error))?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failure(OPERATION, &output)),
+        }
+    }
+
     /// The number of parents of each commit on `to`'s own line (its
     /// first-parent chain) that `from` cannot reach, newest first.
     ///

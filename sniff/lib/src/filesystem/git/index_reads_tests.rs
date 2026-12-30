@@ -207,7 +207,7 @@ fn linked_indexes_contain_cache_and_status_failures_with_absence_and_empty_contr
     assert_eq!(discover(&linked).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("leaf.rs")]);
     let details = discover(dir.path()).worktrees().unwrap();
     assert_eq!(details.len(), 1);
-    assert!(details.values().next().unwrap().dirty);
+    assert!(details.values().next().unwrap().dirty.unwrap());
     for &length in PREFIXES {
         std::fs::write(&index, &original).unwrap();
         std::fs::write(&index, &original[..length]).unwrap();
@@ -220,7 +220,7 @@ fn linked_indexes_contain_cache_and_status_failures_with_absence_and_empty_contr
     std::fs::remove_file(&index).unwrap();
     assert_eq!(discover(&linked).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("leaf.rs")]);
     assert_eq!(discover(&linked).observe_changed_paths(ChangedBase::Head).unwrap().paths, vec![git::GitPath::new("leaf.rs").unwrap()]);
-    assert!(discover(dir.path()).worktrees().unwrap().values().next().unwrap().dirty);
+    assert!(discover(dir.path()).worktrees().unwrap().values().next().unwrap().dirty.unwrap());
     std::fs::remove_file(dir.path().join(".git/index")).unwrap();
     assert_eq!(discover(dir.path()).changed_paths(ChangedBase::Omitted).unwrap(), vec![PathBuf::from("leaf.rs")]);
     let unborn = tempfile::TempDir::new().unwrap();

@@ -335,6 +335,11 @@ Conflict prediction (`filesystem/git/comparison/`) operates on captured
 committed tips: one isolated `git merge-tree`, or `gix` in memory where Git is
 missing or too old. Under `MergePolicy::CommittedOnly` it must not fetch, run
 hooks, drivers or filters, consult the live index, or mutate the repository.
+What it reads besides the commits (configuration, `shallow`, `info/grafts`,
+replacement refs, alternates) is covered shape by shape, through the public API,
+in `lib/tests/l1/comparison_inputs.rs`; add a row there for a new input. gix's
+error for a malformed configuration file has no path, so `open.rs::open_error`
+finds the file and reports `<file>:<line>`.
 Actual live-index conflicts and predicted branch conflicts remain
 separate APIs.
 

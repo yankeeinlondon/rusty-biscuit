@@ -1,3 +1,4 @@
+use sniff::filesystem::WorktreePrediction;
 use sniff::filesystem::blast_radius::{
     ChangeScope, ChangedPathKind, ChangedPathQuery, collect_changed_paths,
 };
@@ -38,12 +39,18 @@ pub(super) fn handle_repo_git_status(
         Some(base) => base.to_path_buf(),
         None => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
     };
+    let worktree_prediction = match (json, args.compact) {
+        (true, _) => WorktreePrediction::AllDetailed,
+        // The text shows the outcome for the current worktree alone, and in
+        // compact form for none.
+        (false, false) => WorktreePrediction::Current,
+        (false, true) => WorktreePrediction::Disabled,
+    };
     let options = sniff::filesystem::GitStatusOptions {
         history_count: args.history,
         refresh_remotes: args.refresh_remotes,
         include_commit_links: !json && !plain && args.history > 0,
-        // The text report never shows the prediction, which can take seconds.
-        include_worktree_conflicts: json,
+        worktree_prediction,
         package: args.package,
         package_area: args.package_area,
         branch: args.branch.flatten(),
@@ -68,6 +75,7 @@ pub(super) fn handle_repo_git_status(
             args.branch,
             args.worktree,
             Some(&prepared.commit_links),
+            prepared.current_prediction_requested,
         );
         output::emit_text(&text, plain);
     }

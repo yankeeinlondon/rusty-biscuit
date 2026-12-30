@@ -14,13 +14,28 @@ use super::discovery::{
     PathHistoryOptions, get_commits_for_branch_from_snapshot, get_commits_for_path_fallible,
     get_recent_commits_with_decorations,
 };
-use super::remote_refresh::RefSnapshot;
-use super::types::{CommitInfo, FileStatus, GitInfo, GitRepo};
+use super::remote_refresh::{PredictionScope, RefSnapshot};
+use super::types::{CommitInfo, FileStatus, GitInfo, GitRepo, WorktreeInfo};
 use crate::filesystem::FilesystemObservation;
 use crate::filesystem::repo::{Package, resolve_package_and_area};
 use crate::performance::StageTimer;
 use crate::request::{FilesystemRequest, GitRequest, RepoRequest};
 use crate::{Result, SniffError};
+
+/// Which linked worktrees a status report predicts a merge with their base
+/// branch for. Only a worktree reported in detail is ever a candidate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorktreePrediction {
+    #[default]
+    Disabled,
+    /// The checkout the detection started in, unless
+    /// [`GitStatusOptions::worktree`] names another one. The main checkout has
+    /// no base to merge, so nothing is predicted from there.
+    Current,
+    /// Every detailed worktree: the current one, and with
+    /// [`GitStatusOptions::refresh_remotes`] all others.
+    AllDetailed,
+}
 
 /// What a focused status report shows.
 ///
@@ -41,13 +56,13 @@ pub struct GitStatusOptions<'a> {
     pub refresh_remotes: bool,
     /// Link the displayed commits to their containing remote's browser page.
     pub include_commit_links: bool,
-    /// Predict whether each detailed worktree would conflict with its base
-    /// branch. When `false`, `WorktreeInfo::has_conflicts` is always `false`.
-    pub include_worktree_conflicts: bool,
+    /// The worktrees whose `WorktreeInfo::has_conflicts` is wanted.
+    pub worktree_prediction: WorktreePrediction,
     pub package: Option<&'a str>,
     pub package_area: Option<&'a str>,
     pub branch: Option<&'a str>,
-    /// A linked worktree's branch name or directory basename.
+    /// A linked worktree's branch name or directory basename. A branch match
+    /// is preferred, then the first branch name in byte order.
     pub worktree: Option<&'a str>,
 }
 
@@ -61,6 +76,12 @@ pub struct PreparedGitStatus {
     /// decide containment could not be read; a displayed commit missing from
     /// a nonempty map had an invalid ID.
     pub commit_links: HashMap<String, CommitLink>,
+    /// Whether the report is about the checkout it started in, that checkout
+    /// is a linked worktree, and its merge with the base branch was to be
+    /// predicted between two known commits. Its entry in
+    /// [`GitInfo::worktrees`] then has `has_conflicts: None` only because the
+    /// prediction gave no answer.
+    pub current_prediction_requested: bool,
 }
 
 /// The filesystem request behind a focused status report.
@@ -71,7 +92,7 @@ pub(crate) fn status_request(options: &GitStatusOptions<'_>) -> FilesystemReques
         GitRequest::full()
     }
     .commit_count(options.history_count)
-    .skip_worktree_conflicts(!options.include_worktree_conflicts);
+    .skip_worktree_conflicts(options.worktree_prediction == WorktreePrediction::Disabled);
     let request = FilesystemRequest::new()
         .git(git)
         .without_docs()
@@ -89,6 +110,11 @@ pub(crate) fn status_request(options: &GitStatusOptions<'_>) -> FilesystemReques
 /// Whether the initial ref snapshot must include every remote-tracking tip.
 pub(crate) fn wants_link_tips(options: &GitStatusOptions<'_>) -> bool {
     options.include_commit_links && options.history_count > 0
+}
+
+/// The worktrees a report wants predictions for.
+pub(crate) fn prediction_scope<'a>(options: &GitStatusOptions<'a>) -> PredictionScope<'a> {
+    PredictionScope { prediction: options.worktree_prediction, selector: options.worktree }
 }
 
 /// Which handle and refs link the final history.
@@ -109,11 +135,13 @@ pub(crate) fn finish_status(
     initial: Option<(GitInfo, Option<RefSnapshot>)>,
     packages: Option<&[Package]>,
     options: &GitStatusOptions<'_>,
-) -> Result<(Option<GitInfo>, HashMap<String, CommitLink>)> {
+) -> Result<PreparedGitStatus> {
     let scope = resolve_package_and_area(packages, options.package, options.package_area)?;
     let Some((mut git, refs)) = initial else {
-        return Ok((None, HashMap::new()));
+        return Ok(PreparedGitStatus::default());
     };
+    // Selecting a worktree makes it the report's current one.
+    let current_prediction_requested = current_prediction_requested(&git, options);
 
     let links = observation.with_repository(|repo| {
         let selection = StageTimer::start("filesystem.git.selection");
@@ -135,7 +163,28 @@ pub(crate) fn finish_status(
             }
         })
     })?;
-    Ok((Some(git), links.unwrap_or_default()))
+    Ok(PreparedGitStatus {
+        git: Some(git),
+        commit_links: links.unwrap_or_default(),
+        current_prediction_requested,
+    })
+}
+
+fn current_prediction_requested(git: &GitInfo, options: &GitStatusOptions<'_>) -> bool {
+    options.worktree_prediction != WorktreePrediction::Disabled
+        && git.worktrees.values().any(|info| {
+            info.is_current
+                && info.ahead.is_some()
+                && options.worktree.is_none_or(|selector| {
+                    selected_worktree(git, selector).is_some_and(|selected| selected.is_current)
+                })
+        })
+}
+
+fn selected_worktree<'a>(git: &'a GitInfo, selector: &str) -> Option<&'a WorktreeInfo> {
+    let rows = git.worktrees.values().map(|info| (info.branch.as_str(), info.filepath.as_path()));
+    let (branch, _) = super::remote_refresh::select_worktree(rows, selector)?;
+    git.worktrees.get(branch)
 }
 
 fn select(
@@ -188,24 +237,13 @@ fn select_worktree(
     selector: &str,
     options: &GitStatusOptions<'_>,
 ) -> Result<LinkSource> {
-    let matched = git
-        .worktrees
-        .values()
-        .find(|info| {
-            info.branch == selector
-                || info
-                    .filepath
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|basename| basename == selector)
-        })
-        .cloned();
-    let Some(info) = matched else {
-        let names: Vec<String> = git
+    let Some(info) = selected_worktree(git, selector).cloned() else {
+        let mut names: Vec<String> = git
             .worktrees
             .values()
             .map(|info| info.branch.clone())
             .collect();
+        names.sort();
         let listing = if names.is_empty() {
             "no linked worktrees found".to_string()
         } else {

@@ -1510,38 +1510,12 @@ fn a_directory_appearing_where_the_checkout_was_missing_is_kept() {
 /// R14, R2-F4.5: a target without a checkout directory has nothing to
 /// compare, so even with a question's list nothing is named and nothing
 /// blocks.
-#[test]
-fn a_target_without_a_checkout_names_no_late_change() {
-    type Setup = fn(&Fixture) -> Option<Target>;
-    let cases: [(&str, Setup); 5] = [
-        ("unrelated link", |f| {
-            fs::remove_dir_all(&f.gone).unwrap();
-            let unrelated = f.gone.with_file_name("unrelated");
-            fs::create_dir(&unrelated).unwrap();
-            fs::write(unrelated.join("new.txt"), "outside the approval").unwrap();
-            link_dir(&unrelated, &f.gone);
-            None
-        }),
-        ("file", |f| {
-            fs::remove_dir_all(&f.gone).unwrap();
-            fs::write(&f.gone, "a file").unwrap();
-            None
-        }),
-        ("missing", |f| {
-            fs::remove_dir_all(&f.gone).unwrap();
-            None
-        }),
-        ("vanished", |f| {
-            fs::remove_dir_all(&f.gone).unwrap();
-            Some(Target::Vanished)
-        }),
-        ("uninspectable", |f| {
-            fs::remove_dir_all(&f.gone).unwrap();
-            fs::write(&f.gone, "a file").unwrap();
-            Some(Target::Uninspectable)
-        }),
-    ];
-    for (case, setup) in cases {
+mod a_target_without_a_checkout_names_no_late_change {
+    use super::*;
+
+    /// `setup` replaces the checkout, and may name the target that the
+    /// inspection is to have found instead of the real one.
+    fn check(setup: impl FnOnce(&Fixture) -> Option<Target>) {
         let f = fixture();
         let injected = setup(&f);
         let mut facts = f.facts();
@@ -1553,9 +1527,55 @@ fn a_target_without_a_checkout_names_no_late_change() {
 
         let finished = finished(remove(&request(&f, &entry, &facts, &[]), &Doubles::default().env()));
 
-        assert_eq!(finished.exit_class(), ExitClass::Success, "{case}: {finished:?}");
-        assert!(finished.late_changes.is_empty(), "{case}: {:?}", finished.late_changes);
+        assert_eq!(finished.exit_class(), ExitClass::Success, "{finished:?}");
+        assert!(finished.late_changes.is_empty(), "{:?}", finished.late_changes);
         f.assert_gone();
+    }
+
+    #[test]
+    fn unrelated_link() {
+        check(|f| {
+            fs::remove_dir_all(&f.gone).unwrap();
+            let unrelated = f.gone.with_file_name("unrelated");
+            fs::create_dir(&unrelated).unwrap();
+            fs::write(unrelated.join("new.txt"), "outside the approval").unwrap();
+            link_dir(&unrelated, &f.gone);
+            None
+        });
+    }
+
+    #[test]
+    fn file() {
+        check(|f| {
+            fs::remove_dir_all(&f.gone).unwrap();
+            fs::write(&f.gone, "a file").unwrap();
+            None
+        });
+    }
+
+    #[test]
+    fn missing() {
+        check(|f| {
+            fs::remove_dir_all(&f.gone).unwrap();
+            None
+        });
+    }
+
+    #[test]
+    fn vanished() {
+        check(|f| {
+            fs::remove_dir_all(&f.gone).unwrap();
+            Some(Target::Vanished)
+        });
+    }
+
+    #[test]
+    fn uninspectable() {
+        check(|f| {
+            fs::remove_dir_all(&f.gone).unwrap();
+            fs::write(&f.gone, "a file").unwrap();
+            Some(Target::Uninspectable)
+        });
     }
 }
 

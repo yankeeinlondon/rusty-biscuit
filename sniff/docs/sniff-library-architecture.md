@@ -870,8 +870,29 @@ preset's published `ahead`/`behind` values are contract — so only an explicit
 `branch_divergence(false)` skips the two reachability walks per non-current branch.
 
 `GitRequest::skip_worktree_conflicts(true)` keeps worktree detail but skips each worktree's
-merge-conflict prediction, leaving `has_conflicts` `false`. `sniff repo git-status` sets it unless
-`--json` is given, because the text report does not show the prediction.
+merge-conflict prediction, leaving `has_conflicts` `None`. The focused status report
+(`detect_repo_git_status`) chooses more finely with `GitStatusOptions::worktree_prediction`:
+
+| `WorktreePrediction` | Worktrees predicted | Used by `sniff repo git-status` for |
+| --- | --- | --- |
+| `Disabled` (default) | none | `--compact` text |
+| `Current` | the one the report starts in, unless `worktree` selects another | text |
+| `AllDetailed` | every worktree examined in detail: the current one, or all with `refresh_remotes` | `--json` |
+
+`WorktreeInfo`'s `ahead`, `behind`, `merged`, `dirty`, `changed_files`, and `has_conflicts` are
+`Option`s, serialized as `null` when they were not examined or could not be known. So
+`Some(0)` and `Some(false)` are always real answers:
+
+```rust
+match worktree.has_conflicts {
+    Some(true) => println!("merging {} would conflict", worktree.base_branch),
+    Some(false) => println!("merges cleanly"),
+    None => println!("not checked, or unknown"),
+}
+```
+
+`PreparedGitStatus::current_prediction_requested` tells the two meanings of `None` apart for the
+current worktree: when it is `true`, a missing answer means the prediction failed.
 
 One request-scoped `RefSnapshot` performs a single ref-store iteration and peels only the local,
 remote-tracking, and tag refs needed by that request. Recent-commit decorations, local branches,
@@ -1085,6 +1106,28 @@ if result.is_clean == Some(false) {
 | `Some(false)` | the merge would conflict, or the histories are unrelated |
 | `None` | not requested, or not known; the counts are still valid |
 
+This is how a requested prediction is decided:
+
+```mermaid
+flowchart TD
+    A["Count the commits on each side"] --> B{"Is either count zero?"}
+    B -->|yes| Clean["Some(true)"]
+    B -->|no| C{"Is there a common ancestor?"}
+    C -->|"no, in complete history"| Conflict["Some(false)"]
+    C -->|"hidden by a shallow clone"| Unknown["None"]
+    C -->|yes| D{"May the merge be predicted?<br/>(settings, drivers, filters, submodules)"}
+    D -->|no| Unknown
+    D -->|yes| E["git merge-tree, once"]
+    E -->|exit 0| Clean
+    E -->|exit 1| Conflict
+    E -->|"Git missing or too old"| F{"Is a rename search needed?"}
+    F -->|yes| Unknown
+    F -->|no| G["Merge in memory"]
+    G --> Clean
+    G --> Conflict
+    E -->|"any other failure, or 30 seconds passed"| Unknown
+```
+
 `None` covers every failed prediction. It also covers a merge without Git that
 would need the slow rename detection described above, because `compare` is made
 for lists of many branches. `merge_conflicts_with_branch_at` runs that detection
@@ -1149,7 +1192,17 @@ continue with incomplete inputs. The cases are:
   such a store by its absolute path
 
 An invalid merge setting does not fail the capture. It only prevents
-predictions, so commit counts stay available.
+predictions, so commit counts stay available. A configuration file that cannot
+be parsed at all fails earlier: `GitRepo::discover` returns an error that names
+the file and line.
+
+A **partial clone** (`git clone --filter`) lacks some objects and normally
+downloads them when a command needs one. A comparison never does. With
+`CommittedOnly` the temporary repository does not know where to download from.
+With `LiveDrivers`, Sniff tells Git not to, and first checks that the installed
+version obeys: 2.46 or newer, or one of the patch releases 2.39.4, 2.40.2,
+2.41.1, 2.42.2, 2.43.4, 2.44.1, and 2.45.1 or a later one of the same series.
+With another version, or when a needed object is missing, there is no answer.
 
 ### Parallel Program Detection with Shared Executable Index
 

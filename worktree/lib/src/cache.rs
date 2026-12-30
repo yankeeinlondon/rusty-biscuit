@@ -1,134 +1,17 @@
-//! SHA-pair cache for branch comparisons.
-//!
-//! Cache entries are keyed by the pair of a target tip SHA and a branch tip
-//! SHA, so one cache serves every comparison `wt list` makes: a branch against
-//! the default-branch target, a branch against its fork parent, and the local
-//! default branch against `origin/<default>` for the caption. Tip changes
-//! self-invalidate by producing a new key, while stale entries are tolerated
-//! opportunistically because they are unreachable until the same pair appears
-//! again. Working-tree dirtiness is not cached; it remains a live `git status`
-//! walk for each listing.
+//! The files `wt` keeps per repository in the user cache directory: where they
+//! live, their locks, and their atomic replacement.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use crate::error::WorktreeError;
-use crate::git::repo_info;
-
-/// Version 3 has version 2's shape; the bump drops entries that recorded a
-/// failed `merge-tree` as a conflict.
-pub const CACHE_FORMAT_VERSION: u32 = 3;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct CacheKey {
-    /// The tip the branch would merge into.
-    pub target_tip_sha: String,
-    pub branch_tip_sha: String,
-    pub version: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CacheValue {
-    /// Commits on the branch that the target lacks.
-    pub ahead: usize,
-    /// Commits on the target that the branch lacks.
-    pub behind: usize,
-    /// Whether merging the branch into the target would not conflict.
-    pub is_clean: bool,
-    /// The target's own line from the branch tip, recorded only for the
-    /// caption's comparison when it is behind (see `listing::line_steps`).
-    /// Absent from older files, which still load.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line: Option<LineSteps>,
-}
 
 /// Commits on a branch's own line (first-parent chain), and how many of them
 /// are merges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineSteps {
     pub commits: usize,
     pub merges: usize,
-}
-
-#[derive(Debug, Default)]
-pub struct Cache {
-    entries: HashMap<CacheKey, CacheValue>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CacheFile {
-    format_version: u32,
-    entries: Vec<CacheRecord>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct CacheRecord {
-    key: CacheKey,
-    value: CacheValue,
-}
-
-impl Cache {
-    pub fn load_or_default() -> Self {
-        let repo_root = main_worktree_path().or_else(|| repo_info().ok().map(|info| info.root));
-        let Some(repo_root) = repo_root else {
-            return Self::default();
-        };
-        let Ok(path) = cache_path(&repo_root) else {
-            return Self::default();
-        };
-        Self::load_or_default_from(&path)
-    }
-
-    pub fn load_or_default_from(path: &Path) -> Self {
-        let Ok(bytes) = fs::read(path) else {
-            return Self::default();
-        };
-        let Ok(file) = serde_json::from_slice::<CacheFile>(&bytes) else {
-            return Self::default();
-        };
-        if file.format_version != CACHE_FORMAT_VERSION {
-            return Self::default();
-        }
-
-        let entries = file
-            .entries
-            .into_iter()
-            .filter(|record| record.key.version == CACHE_FORMAT_VERSION)
-            .map(|record| (record.key, record.value))
-            .collect();
-        Self { entries }
-    }
-
-    pub fn get(&self, key: &CacheKey) -> Option<&CacheValue> {
-        self.entries.get(key)
-    }
-
-    pub fn put(&mut self, key: CacheKey, value: CacheValue) {
-        self.entries.insert(key, value);
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn save_atomic(&self, path: &Path) -> Result<(), WorktreeError> {
-        let file = CacheFile {
-            format_version: CACHE_FORMAT_VERSION,
-            entries: self
-                .entries
-                .iter()
-                .map(|(key, value)| CacheRecord {
-                    key: key.clone(),
-                    value: *value,
-                })
-                .collect(),
-        };
-        let bytes = serde_json::to_vec_pretty(&file)?;
-        atomic_write(path, &bytes)
-    }
 }
 
 pub(crate) fn main_worktree_path() -> Option<PathBuf> {
@@ -137,10 +20,6 @@ pub(crate) fn main_worktree_path() -> Option<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("worktree "))
         .map(PathBuf::from)
-}
-
-pub fn cache_path(repo_root: &Path) -> Result<PathBuf, WorktreeError> {
-    repo_cache_file(repo_root, "json")
 }
 
 /// A per-repository file in the user cache directory, named
@@ -244,89 +123,9 @@ mod tests {
 
     use super::*;
 
-    fn sample_key(version: u32) -> CacheKey {
-        CacheKey {
-            target_tip_sha: "1111111111111111111111111111111111111111".to_string(),
-            branch_tip_sha: "2222222222222222222222222222222222222222".to_string(),
-            version,
-        }
-    }
-
-    fn sample_value() -> CacheValue {
-        CacheValue {
-            ahead: 2,
-            behind: 1,
-            is_clean: true,
-            line: Some(LineSteps { commits: 1, merges: 1 }),
-        }
-    }
-
-    #[test]
-    fn cache_round_trip_atomic() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("cache.json");
-        let key = sample_key(CACHE_FORMAT_VERSION);
-        let value = sample_value();
-        let mut cache = Cache::default();
-        cache.put(key.clone(), value);
-
-        cache.save_atomic(&path).expect("save cache");
-        let loaded = Cache::load_or_default_from(&path);
-
-        assert_eq!(loaded.get(&key), Some(&value));
-    }
-
-    #[test]
-    fn cache_corrupt_json_returns_empty() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("cache.json");
-        fs::write(&path, b"not json").expect("write corrupt cache");
-
-        assert!(Cache::load_or_default_from(&path).is_empty());
-        assert_eq!(fs::read(&path).expect("cache file remains"), b"not json");
-    }
-
-    #[test]
-    fn cache_missing_file_returns_empty() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        assert!(Cache::load_or_default_from(&dir.path().join("missing.json")).is_empty());
-    }
-
-    #[test]
-    fn cache_wrong_version_returns_empty() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("cache.json");
-        let file = CacheFile {
-            format_version: CACHE_FORMAT_VERSION + 1,
-            entries: vec![CacheRecord {
-                key: sample_key(CACHE_FORMAT_VERSION + 1),
-                value: sample_value(),
-            }],
-        };
-        let bytes = serde_json::to_vec(&file).expect("serialize cache");
-        fs::write(&path, &bytes).expect("write wrong-version cache");
-
-        assert!(Cache::load_or_default_from(&path).is_empty());
-        assert_eq!(fs::read(&path).expect("cache file remains"), bytes);
-    }
-
-    /// A cache written before the key generalized from the default tip to any
-    /// target tip must not be read under the new key.
-    #[test]
-    fn cache_written_with_the_version_one_key_shape_loads_empty() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("cache.json");
-        let version_one = r#"{"format_version":1,"entries":[{"key":{"default_tip_sha":"1111111111111111111111111111111111111111","branch_tip_sha":"2222222222222222222222222222222222222222","version":1},"value":{"ahead":2,"behind":1,"is_clean":true}}]}"#;
-        fs::write(&path, version_one).expect("write version-1 cache");
-
-        let loaded = Cache::load_or_default_from(&path);
-        assert!(loaded.is_empty());
-        assert_eq!(loaded.get(&sample_key(CACHE_FORMAT_VERSION)), None);
-    }
-
     #[cfg(unix)]
     #[test]
-    fn cache_path_uses_canonical_repo_root() {
+    fn repo_cache_file_uses_the_canonical_repo_root() {
         use std::os::unix::fs as unix_fs;
 
         let dir = tempfile::tempdir().expect("create temp dir");
@@ -336,8 +135,8 @@ mod tests {
         unix_fs::symlink(&repo, &link).expect("create symlink");
 
         assert_eq!(
-            cache_path(&repo).expect("cache path for repo"),
-            cache_path(&link).expect("cache path for symlink")
+            repo_cache_file(&repo, "json").expect("cache path for repo"),
+            repo_cache_file(&link, "json").expect("cache path for symlink")
         );
     }
 

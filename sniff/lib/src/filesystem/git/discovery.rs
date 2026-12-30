@@ -14,6 +14,7 @@ use crate::performance::{self, counters};
 use crate::request::GitRequest;
 use crate::{Result, SniffError};
 
+use super::remote_refresh::branch_tip;
 use super::types::*;
 
 /// Resolve HEAD's commit id, distinguishing an unborn HEAD from a real failure.
@@ -279,9 +280,11 @@ pub(crate) fn get_recent_commits_fallible(
 ///
 /// When the repo is a worktree, finds the base repo's current branch. Otherwise
 /// uses the current HEAD branch. Falls back to "main" or "master" if HEAD is
-/// detached or unavailable.
+/// detached or unavailable. The tip is read from `refs` where it covers local
+/// branches.
 pub(crate) fn resolve_base_branch(
     repo: &gix::Repository,
+    refs: Option<&super::remote_refresh::RefSnapshot>,
 ) -> crate::Result<(String, Option<gix::ObjectId>)> {
     // For a linked worktree, the base branch is the MAIN worktree's HEAD, found
     // via the shared common dir; otherwise it is this repo's own HEAD.
@@ -295,15 +298,14 @@ pub(crate) fn resolve_base_branch(
     // Try the effective repo's current HEAD branch.
     if let Ok(Some(name)) = effective.head_name() {
         let branch = name.shorten().to_string();
-        let oid = effective.head_id().ok().map(|id| id.detach());
-        return Ok((branch, oid));
+        let tip = branch_tip(repo, refs, &branch);
+        return Ok((branch, tip));
     }
 
     // Fallback: try "main", then "master".
     for candidate in ["main", "master"] {
-        if let Ok(reference) = repo.find_reference(&format!("refs/heads/{candidate}")) {
-            let oid = reference.into_fully_peeled_id().ok().map(|id| id.detach());
-            return Ok((candidate.to_string(), oid));
+        if let Some(tip) = branch_tip(repo, refs, candidate) {
+            return Ok((candidate.to_string(), Some(tip)));
         }
     }
 

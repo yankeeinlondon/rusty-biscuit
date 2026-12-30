@@ -8,8 +8,8 @@
 //! which covers the worktree-owned data-gather pieces. The bound with a
 //! stalled worker (3 s plus this one) is `perf_pr_request.rs`'s.
 //!
-//! Cache-path SLA coverage lives in the sibling `cache_warm_path.rs` and
-//! `cache_cold_path.rs` integration tests. Their ratified targets are documented
+//! The `local_gather` stage's SLAs live in the sibling `cache_warm_path.rs`
+//! (repeated runs) and `cache_cold_path.rs` (first run) integration tests. Their ratified targets are documented
 //! in `worktree/docs/performance-testing.md` under "Ratified SLA Targets".
 
 mod perf_support;
@@ -20,7 +20,7 @@ use serial_test::serial;
 
 use perf_support::MixedFixture;
 
-/// Full non-image `wt list` must meet the 1-second SLA on a warm cache when
+/// Full non-image `wt list` must meet the 1-second SLA on repeated runs when
 /// its worker answers at once: a local bare `origin` in sync with the
 /// tracking ref, so every run launches the worker, waits for its check, and
 /// fetches nothing.

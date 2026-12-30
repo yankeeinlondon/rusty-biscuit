@@ -29,13 +29,13 @@ fn worktree(
         branch: branch.to_string(),
         filepath: PathBuf::from(path),
         sha: "abc1234".to_string(),
-        dirty: false,
-        ahead,
-        behind,
+        dirty: Some(false),
+        ahead: Some(ahead),
+        behind: Some(behind),
         base_branch: "main".to_string(),
-        has_conflicts: false,
-        merged: false,
-        changed_files: 0,
+        has_conflicts: Some(false),
+        merged: Some(false),
+        changed_files: Some(0),
         is_current,
     }
 }
@@ -72,5 +72,5 @@ fn main() {
 
     // `render_git_section` constructs its own `Terminal::default()` internally,
     // so capability detection happens inside the real terminal at runtime.
-    print!("{}", render_git_section(&git, 10, 0, false, None, None, None));
+    print!("{}", render_git_section(&git, 10, 0, false, None, None, None, false));
 }

@@ -28,6 +28,8 @@ packages:
     - worktree
     - darkmatter
     - biscuit-terminal
+    - sniff-detection-cli
+    - git-wt-cli
 decisions-for-review:
     - |-
         A `git` file on PATH that cannot be executed is passed over, as a shell does. If no later
@@ -130,32 +132,76 @@ decisions-for-review:
         Alternative: compare after converting line endings and accept a deleted file. That gives more
         answers but repeats rules of Git that an old Git may apply differently.
         To change it: `sniff/lib/src/filesystem/git/comparison/live_fallback.rs`.
-message-to-agent: |-
-    Phase 3 finished `ComparisonContext::compare` and the paths-only `conflict_paths` (crate-private)
-    in `sniff/lib/src/filesystem/git/comparison/prediction.rs`.
-    - `merge_conflicts_between` is now a wrapper over `conflict_paths` that captures its own context.
-      `remote_refresh.rs::get_worktrees_from_snapshot` still calls it once per worktree, beside its own
-      `ahead_behind` and `is_ancestor`, and a failed prediction still fails the whole command there.
-      Replace all three with one `compare(.., MergeDirection::IntoBranch, ..)` on a shared context:
-      `is_clean: None` is then "unknown", with valid counts.
-    - `compare` returns an error only when the counts fail. `None` covers every failed prediction and a
-      merge without Git that would need a rename search. The reason is logged at debug level only.
-    - Missing yet: `ComparisonContext::is_ancestor`, which phase 4 needs for the `wt` caption.
-    - `ComparisonContext::same_inputs` resolves Git if that has not happened yet.
-    - Counters: `git.merge_tree_attempts` (Git was asked, whatever came of it) and `git.gix_merges`.
-      Neither moves for contained, equal or disabled comparisons.
-    - Tests in the crate can replace chosen Git commands: `GitRunner::with_script` returns exact bytes
-      without a process; `None` from the script lets the real Git run. See `comparison/tests.rs`.
-      A case without Git in an integration test re-enters its own test in a child with an empty `PATH`
-      (`without_git` in `sniff/lib/tests/l1/merge_conflict_prediction.rs`).
-    - Under `LiveDrivers` without Git, attribute files on disk, in the index and in the destination
-      commit must have equal bytes. A checkout converted to CRLF therefore gives unknown.
-    - `sniff/docs/cli/repo_git-status.md` still says that conflicts are reported in JSON only and that
-      other worktrees report `false`. That is true until phase 4 changes it.
-    - Build hosts: Windows has less free space than the 50 GiB preflight limit, so run
-      `BISCUIT_BUILD_MIN_FREE_GIB=40 just cross-check ... --os windows`.
-    - The WSL2 host has about 4 GiB free, too little for a `darkmatter` cross-check there. Free space
-      first, or build in its `/tmp` as the log of phase 3 describes.
+    - |-
+        Each worktree is compared under its own Git settings, because its checkout is where the merge
+        would happen and Git lets a worktree have its own configuration file. The plan can be read as:
+        capture the settings once and share them between all worktrees.
+        Alternative: share one capture. That saves a few file reads per worktree, but the settings of
+        the worktree you run in would then decide the answer for all others.
+        To change it: `worktree_detail` in `sniff/lib/src/filesystem/git/remote_refresh.rs`, and the test
+        `each_worktree_is_compared_under_its_own_configuration`.
+    - |-
+        `sniff repo git-status` fails with an error when commits ahead and behind cannot be counted, for
+        example because the repository's `shallow` file is damaged. Only a failed conflict prediction
+        is shown as unknown while the rest of the report appears. The spec asks for unknown predictions
+        but does not say what a failed count should do.
+        Alternative: show the report without counts. It would survive a damaged repository, but the
+        user would see no reason for the missing numbers.
+        To change it: the comparison call in `worktree_detail` in the same file, and the test
+        `history_that_cannot_be_counted_fails_the_report`.
+    - |-
+        With `--worktree OTHER`, the text report shows the ahead and behind counts of the other worktree
+        only when they were gathered (with `--refresh`), and leaves them out otherwise. It never shows
+        the counts or the conflict warning of the worktree you run in under the other one's heading.
+        The plan asks only to leave out the details of the wrong worktree.
+        Alternative: gather the other worktree's counts each time, at the cost of one more comparison.
+        To change it: the worktree line in `sniff/cli/src/output/filesystem/mod.rs`.
+    - |-
+        If a Git setting that affects merges changes while `wt list` waits for its background refresh,
+        the whole list is gathered again, including the graph. The plan asks only for the comparisons to
+        be repeated.
+        Alternative: repeat only the comparisons. That is faster in this rare case but adds a second,
+        partial way to refresh the list.
+        To change it: the reread step in `worktree/lib/src/list.rs`, and the test
+        `a_merge_setting_changed_during_the_wait_compares_again`.
+    - |-
+        `wt list --perf` now calls its last step "prune records" instead of "save caches and records",
+        because no comparison is saved any more. The machine-readable name of the step is still `commit`.
+        The plan does not mention the label.
+        Alternative: keep the old label, which would describe work that no longer happens.
+        To change it: the label in `worktree/lib/src/timing.rs`.
+    - |-
+        Comparison files that earlier versions of `wt` saved stay on disk, unread. The plan asks for this;
+        it is listed here because users keep small files that nothing uses.
+        Alternative: delete them on the next `wt list`. An older `wt` on the same machine would then lose
+        its saved results.
+        To change it: add the deletion in `worktree/lib/src/cache.rs`.
+    - |-
+        Test builds now optimize four more packages that lay out diagrams (`biscuit-visualized` and three
+        font libraries). This makes the slowest `wt` graph tests roughly twice as fast on Linux, and is not
+        part of the plan; the rule about slow tests led to it.
+        Alternative: leave the build settings alone. The tests pass either way but take longer on Windows.
+        The cost is a longer first test build and slightly harder debugging of `biscuit-visualized` tests.
+        To change it: remove the last group of `[profile.test.package.*]` entries in `Cargo.toml`.
+    - |-
+        A Git configuration file with a syntax error is now reported with its path and line by every Sniff
+        command, not only by comparisons: "/projects/app/.git/config:12: invalid configuration syntax".
+        Before, the message was only "Repository configuration could not be loaded". The plan asks that bad
+        input is located. The library Sniff reads Git with knows the line but not the file, so Sniff
+        looks for the file with the same error after a failure.
+        Alternative: report the line alone, which needs less code but leaves the user to guess among
+        the repository's, the worktree's, the user's and any included file.
+        To change it: `malformed_config_file` in `sniff/lib/src/filesystem/git/open.rs`, and the test
+        `malformed_configuration_is_refused_with_its_place`.
+    - |-
+        Two kinds of bad input are named but not located to a line, although the plan asks for file and
+        line. `sniff repo git-status` in a repository with a malformed `shallow` file says "Could not
+        decode a line in shallow file", because the list of recent commits reads that file before any
+        comparison does. On Linux and macOS, an `objects/info/alternates` entry that names a file instead
+        of a directory stops the repository from opening, and the message shows the path that was tried.
+        Alternative: check both files before opening the repository. That adds file reads to every
+        Sniff command for a rare mistake.
+        To change it: `trusted_discover` in `sniff/lib/src/filesystem/git/open.rs`.
 source_files_during_phase_2:
     - sniff/lib/src/filesystem/git/comparison/attributes.rs
     - sniff/lib/src/filesystem/git/comparison/attributes_tests.rs
@@ -219,6 +265,180 @@ skills_files_updated_during_phase_3:
     - .claude/skills/sniff/remote-and-repository.md
     - .claude/skills/os/SKILL.md
     - .claude/skills/os/macos.md
+source_files_during_phase_4:
+    - Cargo.toml
+    - sniff/cli/src/bin/render_git_status_fixture.rs
+    - sniff/cli/src/commands/repo.rs
+    - sniff/cli/src/output/filesystem/mod.rs
+    - sniff/cli/src/output/filesystem/repo.rs
+    - sniff/cli/src/output/mod.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/main.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/history_tests.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/index_reads_tests.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/src/filesystem/git/status_report.rs
+    - sniff/lib/src/filesystem/git/status_report_tests.rs
+    - sniff/lib/src/filesystem/git/types.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/src/request.rs
+    - sniff/lib/tests/l1/git_parity.rs
+    - worktree/cli/src/commands/git_graph/tests.rs
+    - worktree/cli/tests/cache_cold_path.rs
+    - worktree/cli/tests/cache_warm_path.rs
+    - worktree/cli/tests/list_output.rs
+    - worktree/cli/tests/perf_command_sla.rs
+    - worktree/cli/tests/perf_graph_stages.rs
+    - worktree/cli/tests/perf_pr_request.rs
+    - worktree/cli/tests/perf_support/mod.rs
+    - worktree/lib/src/cache.rs
+    - worktree/lib/src/default_target.rs
+    - worktree/lib/src/fork_origin.rs
+    - worktree/lib/src/list.rs
+    - worktree/lib/src/list/tests/pipeline.rs
+    - worktree/lib/src/list/tests/pipeline/timings.rs
+    - worktree/lib/src/listing.rs
+    - worktree/lib/src/pull_requests.rs
+    - worktree/lib/src/remote_head.rs
+    - worktree/lib/src/remove/handoff.rs
+    - worktree/lib/src/timing.rs
+    - worktree/lib/src/worktree.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+docs_updated_during_phase_4:
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/sniff-library-architecture.md
+    - worktree/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/sniff/remote-and-repository.md
+    - .claude/skills/worktree/SKILL.md
+    - .claude/skills/worktree/create-and-include.md
+    - .claude/skills/worktree/git-graph.md
+    - .claude/skills/worktree/list.md
+source_files_during_phase_5:
+    - sniff/lib/Cargo.toml
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/open.rs
+    - sniff/lib/tests/l1/comparison_inputs.rs
+    - sniff/lib/tests/l1/main.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+    - worktree/lib/src/remove/lifecycle/tests.rs
+docs_updated_during_phase_5:
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/sniff-library-architecture.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - sniff/cli/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/sniff/SKILL.md
+    - .claude/skills/sniff/performance.md
+    - .claude/skills/worktree/testing.md
+source-code:
+    - sniff/lib/src/filesystem/git/comparison/mod.rs
+    - sniff/lib/src/filesystem/git/comparison/command.rs
+    - sniff/lib/src/filesystem/git/comparison/command_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/object_stores.rs
+    - sniff/lib/src/filesystem/git/comparison/private.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/process.rs
+    - sniff/lib/src/programs/git_program.rs
+    - worktree/lib/src/listing.rs
+    - worktree/lib/src/remove/lifecycle/tests.rs
+    - worktree/lib/src/remove/facts/tests.rs
+    - worktree/lib/src/remove/submodules/tests.rs
+    - worktree/lib/src/remove/test_support.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/history_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/private_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/session.rs
+    - sniff/lib/src/filesystem/git/comparison/settings.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/test_support.rs
+    - sniff/lib/src/filesystem/git/comparison/version.rs
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/tests/l1/merge_conflict_prediction.rs
+    - sniff/lib/src/filesystem/git/comparison/isolation_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/live_fallback.rs
+    - sniff/lib/src/filesystem/git/comparison/prediction.rs
+    - sniff/lib/src/filesystem/git/comparison/tests.rs
+    - sniff/lib/src/performance/counters.rs
+    - sniff/lib/src/request.rs
+    - darkmatter/lib/tests/l1/predict_conflicts.rs
+    - biscuit-terminal/lib/src/discovery/fonts/mod.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - sniff/cli/src/args/mod.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/snapshots.rs
+    - Cargo.toml
+    - sniff/cli/src/bin/render_git_status_fixture.rs
+    - sniff/cli/src/commands/repo.rs
+    - sniff/cli/src/output/filesystem/mod.rs
+    - sniff/cli/src/output/filesystem/repo.rs
+    - sniff/cli/src/output/mod.rs
+    - sniff/cli/tests/l1/main.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/index_reads_tests.rs
+    - sniff/lib/src/filesystem/git/status_report.rs
+    - sniff/lib/src/filesystem/git/status_report_tests.rs
+    - sniff/lib/src/filesystem/git/types.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/tests/l1/git_parity.rs
+    - worktree/cli/src/commands/git_graph/tests.rs
+    - worktree/cli/tests/cache_cold_path.rs
+    - worktree/cli/tests/cache_warm_path.rs
+    - worktree/cli/tests/list_output.rs
+    - worktree/cli/tests/perf_command_sla.rs
+    - worktree/cli/tests/perf_graph_stages.rs
+    - worktree/cli/tests/perf_pr_request.rs
+    - worktree/cli/tests/perf_support/mod.rs
+    - worktree/lib/src/cache.rs
+    - worktree/lib/src/default_target.rs
+    - worktree/lib/src/fork_origin.rs
+    - worktree/lib/src/list.rs
+    - worktree/lib/src/list/tests/pipeline.rs
+    - worktree/lib/src/list/tests/pipeline/timings.rs
+    - worktree/lib/src/pull_requests.rs
+    - worktree/lib/src/remote_head.rs
+    - worktree/lib/src/remove/handoff.rs
+    - worktree/lib/src/timing.rs
+    - worktree/lib/src/worktree.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+    - sniff/lib/Cargo.toml
+    - sniff/lib/src/filesystem/git/open.rs
+    - sniff/lib/tests/l1/comparison_inputs.rs
+    - sniff/lib/tests/l1/main.rs
+documentation:
+    - sniff/docs/sniff-library-architecture.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - worktree/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+    - sniff/cli/README.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+completed-phase: 5
+implemented: true
 ---
 
 # Implementation Log for 2026-12-30-git-merge-tree (5 phases)
@@ -552,3 +772,288 @@ Times are from the full run.
 | `darkmatter-lsp::l1` `edit_action_editor` | `claudine_malformed_operands_are_diagnosed_where_written_in_both_branches` 8.1 s, `claudine_completion_offers_edit_in_initialize_and_start_and_hover_describes_it` 7.7 s, `claudine_motivating_workflow_raises_no_schema_diagnostic` 7.6 s |
 | `darkmatter-lsp::l1` `lifecycle_host_profile` | `resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key` 10.3 s, `resume_pacing::resume_completes_delay_backoff_and_backoff_values` 10.1 s |
 | `darkmatter-lsp::l1` `registered_error_codes` | `container_events::reads::catalog_document` 11.7 s, `container_events::reads::task_file` 10.9 s, `container_events::reads::inline_group` 9.7 s, `container_events::reads::catalog_file` 9.4 s, `container_events::reads::inline_sequence` 9.1 s, `container_events::reads::group_file` 9.0 s, `cold_sessions::a_typed_failure_handler_prepares_no_event_template` 8.1 s, `recovery_codes::the_outer_detail_and_the_cause_detail_narrow_independently` 6.5 s, `lifecycle_call_form::lifecycle_call_form_refusals_are_classified_in_markdown_and_yaml_stacks` 6.5 s, `container_events::judged::inline_group` 6.1 s, `container_events::a_key_named_like_an_event_is_no_stack` 6.0 s, `lifecycle_call_form::lifecycle_call_form_codes_detail_and_verbs_complete_and_validate` 5.9 s, `container_events::judged::task_file` 5.7 s, `container_events::judged::catalog_file` 5.2 s, `constant_false_guard::constant_false_guard_handler_is_accepted_and_misspellings_are_flagged_in_both_hosts` 5.2 s, `container_events::judged::inline_sequence` 5.1 s, `container_events::judged::group_file` 5.0 s |
+
+## Phase 4
+
+Base commit `23bba61b4`. Host Linux, Git 2.55.0.
+
+### What was built
+
+- **Status facts** (`sniff/lib/src/filesystem/git/remote_refresh.rs`, `status_report.rs`, `types.rs`).
+  Every comparison and status field of `WorktreeInfo` is optional, so "not examined" and "could not
+  tell" are `null` and never look like zero or "no conflict". `WorktreePrediction` on the request
+  decides which worktrees get a conflict prediction. Counts, ancestry and prediction come from one
+  `ComparisonContext::compare`; a failed prediction no longer fails the report.
+- **Overlap.** Worktrees are gathered beside the top-level status, and each worktree's comparison beside
+  its status scan.
+- **Text and JSON** (`sniff/cli/src/output/filesystem/mod.rs`, `commands/repo.rs`). The current worktree's
+  line gets a warning for a predicted conflict and says so when Git could not tell.
+- **`wt list`** (`worktree/lib/src/listing.rs`, `worktree.rs`, `list.rs`, `cache.rs`). The saved
+  comparison file is gone. `ListingComparisons` answers each pair once per listing, in memory. Counts
+  run in process, and one `git merge-tree` runs per diverged pair.
+- **Ancestry.** `ComparisonContext::is_ancestor`, for the caption of `wt list`.
+
+### Departures from the plan
+
+- Comparison inputs are captured per detailed worktree, not once for all.
+- A merge setting that changes during the wait of `wt list` causes a full second gather.
+- A strictly behind caption starts one real `git rev-list --first-parent`. Only ordinary counts are free
+  of Git processes.
+
+### Fixed along the way
+
+- Branch names were read as markup in the worktree line and under Meta, Local branches, of
+  `sniff repo git-status`. They are now escaped.
+
+Seen and left alone: from the main checkout, `--worktree X` prints "you are in the main worktree
+located at" with the path of X. It did so before.
+
+### Requirement to test
+
+`status` is `filesystem::git::status_report::tests`, `refresh` is
+`filesystem::git::remote_refresh::tests`, `cli` is `sniff-detection-cli::l1 git_status_worktrees`,
+`listing` and `worktree` are the test modules of those files in the `worktree` library.
+
+| Behavior | Test |
+| --- | --- |
+| Which worktrees are predicted, with counters | `status::only_the_requested_worktrees_are_predicted`, `status::a_history_selector_does_not_narrow_the_prediction` |
+| Unknown prediction keeps the counts; unrelated history | `status::{a_failed_prediction_keeps_the_counts, unrelated_history_conflicts_and_is_not_merged}` |
+| Nulls, real zeros and false | `status::{facts_that_were_not_examined_are_null_and_zeros_are_answers, concrete_worktree_facts_are_read_as_present}` |
+| Failed count fails the report | `status::history_that_cannot_be_counted_fails_the_report` |
+| Settings of each worktree | `status::each_worktree_is_compared_under_its_own_configuration` |
+| Selector order, source of tips, overlap and its counters | `refresh::{a_selector_prefers_branches_and_then_the_first_name, observed_refs_are_the_only_source_of_tips, overlapped_work_runs_at_once_and_is_counted}` |
+| Wording, escaping, sibling heading | `sniff-detection-cli` renderer tests `each_prediction_outcome_has_its_own_wording`, `unavailable_counts_are_left_out`, `a_base_name_is_never_read_as_markup`, `a_selected_sibling_never_borrows_the_launch_worktrees_facts` |
+| Launch directory, output forms, selectors, filters, absent tip, other reports unchanged | `cli::*` (21 tests) |
+| Styled terminal output | `level2_git_status_headers_and_links_render_styled_in_tmux` |
+| One computation per pair, independent pairs overlap | `listing::{threads_asking_for_one_pair_share_one_computation, independent_pairs_are_compared_side_by_side}` |
+| Changed tips or settings rerun, unchanged ones survive | `listing::{recaptured_inputs_keep_or_drop_every_answer, a_later_gather_compares_only_what_moved}`, `worktree::{a_later_listing_sees_an_advanced_branch_tip, a_later_listing_sees_an_advanced_default_tip}`, `list::tests::pipeline::a_merge_setting_changed_during_the_wait_compares_again` |
+| Failure is unknown and shared by one listing only | `listing::{a_merge_git_cannot_try_is_unknown_for_that_listing_only, unreadable_inputs_make_comparisons_unavailable}` |
+| Old comparison file unread and unchanged, none created | `listing::a_comparison_file_from_an_earlier_version_is_left_alone` |
+| Configured merge driver runs | `listing::the_configured_merge_driver_decides_the_answer_of_every_listing` |
+| Git processes against logical questions | `worktree::every_listing_counts_in_process_and_merges_only_the_diverged_branch`, `listing::a_behind_caption_with_forks_starts_git_only_for_its_line_and_merges` |
+| Ancestry | `comparison::history::tests::ancestry_is_asked_in_the_captured_history`, `listing::ancestry_is_answered_or_denied` |
+
+### Verification on Linux
+
+- **Bracket 1** (tests chosen by blast radius: 1169 reached, 200 selected, the other 969 covered by
+  bracket 2): 200 passed.
+- **Bracket 2**, whole areas: `sniff` 4205 passed, 44 skipped; `worktree` 1499 passed, 13 skipped.
+  `just lint` in both, and `cargo clippy --all-targets -- -D warnings` for `sniff`,
+  `sniff-detection-cli`, `worktree` and `git-wt-cli`: clean.
+- **Bracket 3**: all 26 dependent packages compile with all targets. `darkmatter`
+  `predict_conflicts`: 15 passed. No other dependent uses the changed types.
+- L2: 1 passed.
+- `just check-tier-coverage`: 36 areas listed, no test stranded.
+- After these runs the slow tests were worked on (see "Slow tests"). Repeated since then: the changed
+  module of `sniff` (14 passed), all of `worktree` (1499 passed) and of `biscuit-visualized` (1168
+  passed), `just lint` in `worktree`, and clippy for `sniff` and `git-wt-cli`. The other packages whose
+  tests use the four crates that are now optimized were not run again.
+
+`cd worktree && just test-perf`: 13 passed, no limit changed.
+
+| Measurement | Result | Limit |
+| --- | --- | --- |
+| First gather | 19.9 ms | 300 ms |
+| Repeated gather | 19.0 ms | 120 ms |
+| Whole `wt list` | 74.7 ms | 1 s |
+
+### Other operating systems
+
+Full suites through `just cross-check`. No fix round was needed on any system.
+
+| Package | macOS | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `sniff` | 3186 passed | 3066 passed | 3163 passed |
+| `sniff-detection-cli` | 1041 passed | 1033 passed | 1042 passed |
+| `worktree` | 886 passed | 860 passed | 888 passed |
+| `git-wt-cli` | 611 passed | 566 passed | 611 passed |
+
+- `git-wt-cli` ran again in full on all three after the slow-test work; the table shows that run. The
+  shortened `sniff` test ran with its module on all three (14 passed each).
+- The first WSL2 runs of the last three packages failed before any test, because the disk was full.
+  I deleted build output only in this worktree's own clone there (`debug/incremental` and leftover
+  upload files), as the `os` skill describes. The disk is still 98 % full, mostly from other clones.
+
+### Slow tests
+
+On Linux and macOS no test took 5 s. All tests below passed.
+
+**Fixed.** `comparison::history::tests::ancestry_is_asked_in_the_captured_history`, new in this phase:
+5.8 s on Windows, now 0.9 s. It asked Git about 81 pairs of commits; seven cover every relation.
+
+**Faster, still slow.** The graph layout tests of `git-wt-cli`, which this phase had not touched. Two
+attempts, both kept:
+
+1. `assert_laid_out` measures each candidate diagram once, not once per plan.
+2. The test profile also optimizes `biscuit-visualized`, `font-types`, `harfrust` and `rustybuzz`.
+
+| Test in `commands::git_graph::tests` | Windows, full run | Windows, alone | WSL2, full run | WSL2, alone |
+| --- | --- | --- | --- | --- |
+| `gathered_graph_lays_out_sparse_lanes_at_56` | 13.9 → 7.6 s | 6.5 → 5.3 s | 11.5 → 10.4 s | 5.0 → 3.9 s |
+| `gathered_graph_lays_out_sparse_lanes_at_120` | 11.6 → 6.2 s | 5.5 → 4.5 s | 8.8 → 6.0 s | 4.0 → 3.2 s |
+| `the_observed_graph_keeps_recent_commits_on_every_lane_at_200x60` | 10.7 → 6.6 s | 4.6 → 3.9 s | 8.6 → 8.5 s | 4.0 → 3.3 s |
+
+On Linux the first went from 1.34 s to 0.60 s.
+
+**Slow only under load, not worked on.** In the last full Windows run 33 more `git-wt-cli` tests took
+5.0 to 8.2 s: `remove` (17), `list_prs` (11), `list_flags` (3) and `powershell_wrapper_exec` (2). Six of the `remove` tests run without the rest of the suite took 2.1 to 3.1 s.
+Each starts many Git and `wt` processes.
+
+## Phase 5
+
+Base commit `23bba61b4` plus the uncommitted work of phase 4. Host Linux, Git 2.55.0.
+
+### Input audit
+
+`sniff/lib/tests/l1/comparison_inputs.rs` (14 tests) asks the public API (`ComparisonContext::capture`
+and `compare`, and `merge_conflicts_with_branch_at`) about real repositories, with one edit per case and
+the unedited answer asserted first. Refused cases also assert that no process was started.
+
+| Loader or validator | Shapes covered | Test |
+| --- | --- | --- |
+| Configuration file | include before, after and absent, last value wins, quoted, continued, CRLF, no final newline | `configuration_syntax_is_read_as_git_does` |
+| Configuration file, malformed | stray token, no key, open section, open quote, included file: file and line | `malformed_configuration_is_refused_with_its_place` |
+| Per-worktree configuration | override and control | `a_worktree_has_the_last_word_on_a_setting` |
+| Boolean | no value, empty, spellings, number, `null`, junk | `a_boolean_has_gits_spellings` |
+| Nonnegative integer | no value, empty, 0, unit, `i32::MAX`, overflow, negative, `null`, two values | `a_limit_is_a_nonnegative_integer` |
+| Enum | no value, each mode, `null`, unknown | `directory_renames_have_three_modes` |
+| Remaining keys | one effect and one rejected value each | `rename_detection_is_decided_by_both_sections`, `settings_that_leave_this_merge_alone_are_still_checked`, `settings_that_decide_the_history_refuse_the_comparison` |
+| Driver and filter commands | command, empty, no value; selected and not selected | `a_configured_program_blocks_only_the_paths_that_select_it` |
+| `shallow` | empty, duplicate, CRLF, no final newline; short ID, trailing junk, blank line, long ID, `null` | `a_shallow_file_is_a_list_of_commits` |
+| `info/grafts` | empty, comments, CRLF, new parent, new root; duplicate, short ID, junk, missing parent, `null` | `a_graft_file_gives_commits_other_parents` |
+| Replacement refs | packed, loose over packed, CRLF; empty, short ID, symbolic, missing, other type, circular, bad name, bad packed record | `a_replacement_ref_holds_one_object_id` |
+| `info/alternates` | comments, quoted, duplicate, relative, empty; missing directory, open quote, junk after quote, a file | `an_alternates_file_is_a_list_of_directories` |
+
+The command line has one control and one malformed case per loader, plus an invalid merge setting that
+leaves `has_conflicts` `null` beside valid counts (6 new tests in
+`sniff/cli/tests/l1/git_status_worktrees.rs`).
+
+**Defects found and fixed** (each test failed first):
+
+- A configuration file with a syntax error was reported without its file or line. It now reads
+  `<file>:<line>: invalid configuration syntax`.
+- `merge_conflicts_with_branch_at` blamed the branch when a replacement of its commit was missing. The
+  inputs are now captured before any commit is read, so the error names the replacement.
+
+**Not located to a line**: a malformed `shallow` file in `sniff repo git-status`, and, on Linux and macOS
+only, an alternate that is a file (Windows gives file and line). Both are in `decisions-for-review`.
+
+**Search for swallowed errors** (`serde(default)`, `filter_map`, `unwrap_or_default`, `.ok()`) in the
+changed readers. No finding needed a fix:
+
+| Place | What happens to the error |
+| --- | --- |
+| `settings.rs`, boolean and limit | becomes `InvalidSetting`, which names key and value |
+| `snapshot.rs`, replacement names | becomes a malformed-record error |
+| `snapshot.rs`, stores gix resolves | a store left out makes the capture fail |
+| `history.rs`, Git's counts and IDs | becomes an error |
+| `version.rs` | an unreadable version counts as unsupported |
+| `object_stores.rs` | formatting and end of input only |
+| `worktree/lib/src/listing.rs` | the comparison becomes unavailable (`?`), as designed |
+
+No changed type uses `serde(default)`.
+
+### Documentation
+
+- New: decision flows for the command and the library, a `jq` example with `== false`, the three
+  independent `null` groups, the merge direction, partial clones, and a migration table for the removed
+  cache functions.
+- Corrected: `worktree/docs/cli/list.md` still described the comparison cache and said Git before 2.38
+  gives `?`. `sniff/docs/dependencies.md` and `sniff/lib/Cargo.toml` said that all Git access is in-process.
+- The Darkmatter caller skill describes `predict_conflicts` and was published.
+- The failure example in the Claudine lifecycle page showed the old configuration message; it now shows the
+  file and line.
+
+### Record for the final review
+
+- **Git 2.37.0**, supplied by the spec and not measured here: `git merge-tree` with the exact arguments and
+  two valid commit IDs ends with usage exit 129. That is one of the two results that allow the merge in memory.
+- **First Git that honors `GIT_NO_LAZY_FETCH` in a merge**, from the upstream sources: 2.46.0, and the
+  patch releases 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 and 2.45.1.
+- **Unsupported formats**: SHA-256 objects and reftable refs are refused by name, never guessed.
+- The spec was left as decided, apart from its status fields.
+
+Text in a linked worktree whose branch changed the same line as `main` (`sniff --plain repo git-status`):
+
+```txt
+- Current Worktree:
+  - you are in the login worktree located at /tmp/tmp.CjUxacqE6w/login
+  - this worktree is on the feat/login branch and is 1 ahead, 1 behind of main
+  - merging with main would conflict
+```
+
+The same worktree in `sniff --json repo git-status`, read with `jq .worktrees`:
+
+```json
+{
+  "feat/login": {
+    "ahead": 1,
+    "base_branch": "main",
+    "behind": 1,
+    "branch": "feat/login",
+    "changed_files": 0,
+    "dirty": false,
+    "filepath": "/tmp/tmp.CjUxacqE6w/login",
+    "has_conflicts": true,
+    "is_current": true,
+    "merged": false,
+    "sha": "54276da5e6100d29c463f1d33e2b45d588dadc22"
+  }
+}
+```
+
+### Verification
+
+Linux, on the final sources unless noted:
+
+| Command | Result |
+| --- | --- |
+| `cd sniff && just test --no-fail-fast` | 4,228 passed, none at 5 s or more |
+| `cd worktree && just test --no-fail-fast` | 1,503 passed, none at 5 s or more |
+| `just lint` in `sniff` and `worktree` | passed |
+| clippy, `--all-targets -D warnings`: `sniff`, `sniff-detection-cli`, `worktree`, `git-wt-cli` | passed |
+| `cargo check -p sniff --no-default-features`; clippy of `sniff` with `--features remote` | passed, before the last test-only edits |
+| Darkmatter `predict_conflicts` slice; tests that read the edited documents | 16 and 63 passed |
+| `level2_git_status_headers_and_links_render_styled_in_tmux` | passed |
+| `just check-tier-coverage` | passed |
+| `cd worktree && just test-perf` | 13 passed: first gather 20.0 ms (limit 300), repeated 19.2 ms (limit 120), full `wt list` 46.0 ms (limit 1 s) |
+
+**Test scope**: the blast-radius selection stops at 200 tests and left out 1,546 more, so the full suites of
+the changed packages ran instead. No exported signature changed in this phase; of the dependents, only the
+Darkmatter slices were run. The Claudine edit is one documentation example; the tests that read that page
+(`loop_gate_ambient`) passed (9).
+
+Other systems, through `just cross-check`. The runs carry uncommitted changes, so CI cannot reuse them.
+
+| Package | macOS | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `sniff` | 3,200 passed | 3,080 passed | 3,177 passed |
+| `sniff-detection-cli` | 1,050 passed | 1,042 passed | 1,048 passed |
+| `worktree` | 890 passed | 864 passed | 888 passed |
+| `git-wt-cli` | 611 passed | 566 passed | 611 passed |
+| `biscuit-terminal` | 3,696 passed | 3,650 passed | 3,690 passed |
+| `darkmatter`, `predict_conflicts` and `shipped_schema_corpus` only | 46 passed | 45 passed | 46 passed |
+
+On WSL2 the full suites ran before the last test-only edits; the edited test modules were run again and passed.
+
+**Fix rounds**: Windows needed one. Four new tests failed there: one expected the less exact alternates
+message, and three ran without Git on `PATH`. macOS and WSL2 needed none.
+
+**Disk space**: runs that stopped for lack of space before any test started were repeated. Old build outputs
+were deleted from this worktree's own clones on the WSL2 and Windows hosts. The last Windows runs used
+`BISCUIT_BUILD_MIN_FREE_GIB=30` instead of the default 50, with 38 GiB free.
+
+**Slow tests**:
+
+| Test | System | Before | After |
+| --- | --- | --- | --- |
+| `cli::files_verbose_link_destinations_match_native_absolute_paths`, split into four by root shape (one attempt) | macOS | 6.0 s alone, 5.5 s in the package | 2.7 s each |
+| `remove::lifecycle::tests::a_target_without_a_checkout_names_no_late_change`, split into five (one attempt) | macOS, Windows | 9.2 s, 6.2 s in the package | under 5 s |
+| `commands::git_graph::tests::gathered_graph_lays_out_sparse_lanes_at_56` | Windows | 7.0 s in the package | 6.1 s with 10 others; still slow |
+| `commands::git_graph::tests::gathered_graph_lays_out_sparse_lanes_at_120` | Windows | 5.8 s in the package | 5.3 s with 10 others; still slow |
+
+The two graph tests were not changed: phase 4 used both attempts on that group. `sparse_lanes_at_56` also took
+5.1 s in the WSL2 package run and 4.4 s with nine others. `the_observed_graph_keeps_recent_commits_on_every_lane_at_200x60`
+took 5.8 s in the Windows package run and 3.7 s in the small run. Other tests passed 5 s only in the first
+macOS runs, when that host was busy, or in some full Windows runs of `worktree`; the last full runs of `sniff`,
+`sniff-detection-cli` and `worktree` on macOS and Windows had none.

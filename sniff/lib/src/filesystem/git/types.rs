@@ -10,6 +10,7 @@ use tracing::{debug, instrument, warn};
 use crate::request::GitRequest;
 use crate::{Result, SniffError};
 
+use super::remote_refresh::{PredictionScope, overlapped};
 use super::recent_commits::{RecentCommits, RecentCommitsOptions};
 use super::worktree::WorktreeEntry;
 use crate::filesystem::repo::RepoInfo;
@@ -1045,7 +1046,7 @@ impl GitRepo {
     }
 
     pub fn detect_with_request(&self, request: &GitRequest) -> Result<GitInfo> {
-        Ok(self.detect_with_ref_snapshot(request, false)?.0)
+        Ok(self.detect_with_ref_snapshot(request, false, PredictionScope::of_request(request))?.0)
     }
 
     /// [`Self::detect_with_request`], also returning the ref snapshot the
@@ -1055,10 +1056,14 @@ impl GitRepo {
     /// every remote-tracking tip in that same snapshot, so the commits can be
     /// linked later without a second ref enumeration. This matters on
     /// detached `HEAD`, where no tracking branch would otherwise ask for them.
+    ///
+    /// `predictions` decides which worktrees' merges are predicted, in place
+    /// of the request's coarser `skip_worktree_conflicts`.
     pub(crate) fn detect_with_ref_snapshot(
         &self,
         request: &GitRequest,
         include_link_tips: bool,
+        predictions: PredictionScope<'_>,
     ) -> Result<(GitInfo, Option<super::remote_refresh::RefSnapshot>)> {
         // Resolve the branch fallibly: a missing or malformed HEAD must surface
         // for every detection preset, not only the metadata-producing ones.
@@ -1071,8 +1076,6 @@ impl GitRepo {
         if request.is_identity_only() {
             return Ok((self.identity_only_info(current_branch), None));
         }
-
-        let is_minimal = request.is_minimal();
 
         if request.refresh_remote_tracking {
             super::remote_refresh::refresh_remote_tracking_refs(&self.gix.borrow(), 2);
@@ -1090,7 +1093,7 @@ impl GitRepo {
             self.ensure_cache();
             Some(super::remote_refresh::RefSnapshot::observe(
                 &self.gix.borrow(),
-                request.wants_branches() || wants_tracking_refs,
+                request.wants_branches() || wants_tracking_refs || request.wants_worktrees(),
                 wants_tracking_refs
                     || wants_link_tips
                     || (request.wants_remotes() && request.include_remote_branch_details)
@@ -1123,39 +1126,29 @@ impl GitRepo {
             Vec::new()
         };
 
-        let (mut status, file_changes) = if request.include_file_changes {
-            super::status::get_repo_status_with_changes(
-                &self.gix.borrow(),
-                request.include_file_diffs,
-            )?
-        } else if is_minimal {
-            // minimal()/summary() only render the dirty flag — short-circuit on
-            // the first change instead of counting every file.
-            let is_dirty = super::status::is_repo_dirty(&self.gix.borrow())?;
-            let status = RepoStatus {
-                is_dirty,
-                staged_count: 0,
-                unstaged_count: 0,
-                untracked_count: 0,
-                dirty: Vec::new(),
-                untracked: Vec::new(),
-                is_behind: None,
-            };
-            (status, Vec::new())
+        // Linked worktrees are read beside this checkout's own status, since
+        // either can dominate the request.
+        let (worktrees, status) = if request.wants_worktrees() {
+            self.ensure_cache();
+            let shared = self.gix.borrow().clone().into_sync();
+            let current = self.repo_root.as_path();
+            overlapped(
+                || {
+                    super::remote_refresh::get_worktrees_from_snapshot(
+                        &shared.to_thread_local(),
+                        request.full_worktree_details,
+                        predictions,
+                        Some(current),
+                        ref_snapshot.as_ref(),
+                    )
+                },
+                || self.observe_status(request),
+            )
         } else {
-            let (is_dirty, staged, unstaged, untracked) =
-                super::status::get_repo_status_counts_detailed(&self.gix.borrow())?;
-            let status = RepoStatus {
-                is_dirty,
-                staged_count: staged,
-                unstaged_count: unstaged,
-                untracked_count: untracked,
-                dirty: Vec::new(),
-                untracked: Vec::new(),
-                is_behind: None,
-            };
-            (status, Vec::new())
+            (Ok(HashMap::new()), self.observe_status(request))
         };
+        let (mut status, file_changes) = status?;
+        let worktrees = worktrees?;
 
         // Remotes, config, branches, and tracking are repo metadata that a pure
         // file-change query never renders. Each is gated on its own `wants_*`
@@ -1172,19 +1165,6 @@ impl GitRepo {
             )
         } else {
             Vec::new()
-        };
-
-        let worktrees = if request.wants_worktrees() {
-            self.ensure_cache();
-            super::remote_refresh::get_worktrees_from_snapshot(
-                &self.gix.borrow(),
-                request.full_worktree_details,
-                !request.skip_worktree_conflicts,
-                Some(self.repo_root.as_path()),
-                ref_snapshot.as_ref(),
-            )?
-        } else {
-            HashMap::new()
         };
 
         let config = if request.wants_config() {
@@ -1264,6 +1244,33 @@ impl GitRepo {
             file_changes,
         };
         Ok((info, ref_snapshot))
+    }
+
+    /// This checkout's working-tree status, in the detail `request` asks for.
+    fn observe_status(&self, request: &GitRequest) -> Result<(RepoStatus, Vec<FileChange>)> {
+        if request.include_file_changes {
+            return super::status::get_repo_status_with_changes(
+                &self.gix.borrow(),
+                request.include_file_diffs,
+            );
+        }
+        let (is_dirty, staged_count, unstaged_count, untracked_count) = if request.is_minimal() {
+            // minimal()/summary() only render the dirty flag — short-circuit on
+            // the first change instead of counting every file.
+            (super::status::is_repo_dirty(&self.gix.borrow())?, 0, 0, 0)
+        } else {
+            super::status::get_repo_status_counts_detailed(&self.gix.borrow())?
+        };
+        let status = RepoStatus {
+            is_dirty,
+            staged_count,
+            unstaged_count,
+            untracked_count,
+            dirty: Vec::new(),
+            untracked: Vec::new(),
+            is_behind: None,
+        };
+        Ok((status, Vec::new()))
     }
 
     /// Observe the Git shapes used only by the repository aggregate.
@@ -1580,8 +1587,14 @@ pub struct CommitInfo {
 
 /// Git worktree information.
 ///
-/// Contains details about a linked worktree including its branch,
-/// location, HEAD commit, and dirty status.
+/// Identifies a linked worktree by its branch, location, and `HEAD` commit.
+/// What else is known depends on the request: a fact that was not examined is
+/// `None`, serialized as `null` and never left out. `0` and `false` are
+/// therefore always answers. A script that wants to know whether a merge is
+/// safe has to test `has_conflicts == false`, not falsiness.
+///
+/// `ahead`, `behind` and `merged` are known together, as are `dirty` and
+/// `changed_files`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreeInfo {
     /// Branch name checked out in this worktree.
@@ -1591,20 +1604,22 @@ pub struct WorktreeInfo {
     /// HEAD commit SHA in this worktree.
     pub sha: String,
     /// Whether the worktree has uncommitted changes.
-    pub dirty: bool,
-    /// Number of commits ahead of the base branch.
-    pub ahead: usize,
-    /// Number of commits behind the base branch.
-    pub behind: usize,
+    pub dirty: Option<bool>,
+    /// Commits in this worktree's `HEAD` that the base branch lacks. `None`
+    /// also when either has no commit.
+    pub ahead: Option<usize>,
+    /// Commits in the base branch that this worktree's `HEAD` lacks.
+    pub behind: Option<usize>,
     /// The base branch used for ahead/behind comparison (e.g., "main").
     pub base_branch: String,
-    /// Whether merging this worktree's HEAD into the base branch would produce conflicts.
-    /// Also `false` when the request did not ask for this worktree's prediction.
-    pub has_conflicts: bool,
-    /// Whether this worktree's branch is fully merged into the base branch.
-    pub merged: bool,
+    /// Whether merging the base branch into this worktree's `HEAD` would
+    /// produce conflicts. Only committed content counts. `None` when no
+    /// prediction was requested, and when one was but gave no answer.
+    pub has_conflicts: Option<bool>,
+    /// Whether the base branch already contains this worktree's `HEAD`.
+    pub merged: Option<bool>,
     /// Number of uncommitted files (staged + unstaged + untracked).
-    pub changed_files: usize,
+    pub changed_files: Option<usize>,
     /// Whether this worktree is the one the current process is running from.
     pub is_current: bool,
 }

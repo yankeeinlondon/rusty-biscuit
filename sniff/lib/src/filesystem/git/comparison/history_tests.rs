@@ -251,6 +251,30 @@ fn first_parent_rows_need_two_commits() {
 
 /// Only live Git can fetch, so only it is asked for its version, once.
 #[test]
+fn ancestry_is_asked_in_the_captured_history() {
+    let (repo, ids) = forked();
+    let id = |name: &str| ids[name].to_string();
+    let context = repo.capture(MergePolicy::LiveDrivers).unwrap();
+    for (ancestor, descendant, expected) in [
+        ("ours", "ours", true),
+        ("base", "ours1", true),
+        ("root", "theirs", true),
+        // Reached only through the second parent of a merge.
+        ("side", "ours", true),
+        ("theirs", "root", false),
+        ("ours", "theirs", false),
+        ("alone", "ours", false),
+    ] {
+        let git = repo.try_git(&["merge-base", "--is-ancestor", &id(ancestor), &id(descendant)]);
+        assert_eq!(git.status.success(), expected, "{ancestor} {descendant}");
+        assert_eq!(context.is_ancestor(&id(ancestor), &id(descendant)).unwrap(), expected, "{ancestor} {descendant}");
+    }
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    assert!(context.is_ancestor(&id("ours"), absent).is_err());
+    assert!(context.is_ancestor("ours", &id("ours")).is_err(), "a name is no commit ID");
+}
+
+#[test]
 fn live_git_in_a_partial_clone_is_checked_first() {
     let (repo, ids) = forked();
     repo.configure("[remote \"origin\"]\npromisor = true\n");

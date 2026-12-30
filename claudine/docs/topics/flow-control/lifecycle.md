@@ -1589,8 +1589,8 @@ in every Claudine route: `compose`, `inline-compose`, the provider wrappers,
 
   ```text
   lifecycle actions cannot run: repository discovery at the launch directory
-  /work/app/package failed: Git error during discover: Repository
-  configuration could not be loaded
+  /work/app/package failed: Git error during discover:
+  /work/app/.git/config:12: invalid configuration syntax
   ```
 
   Repair the repository, or launch from a directory outside it, and run the

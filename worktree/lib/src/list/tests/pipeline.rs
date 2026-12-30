@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::cache::{CACHE_FORMAT_VERSION, Cache, CacheKey, cache_path};
+use crate::cache::repo_cache_file;
 use crate::copy_record::{CopyRecord, record_path, write_atomic};
 use crate::fast_forward::{FfRefusal, FfResult};
 use crate::fork_origin::{ForkOrigin, ForkOriginStore, fork_origin_path, record};
@@ -74,7 +74,6 @@ impl Script {
 /// The persistent state as the held worker saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Persisted {
-    cache_saved: bool,
     gone_fork_record: bool,
     copy_record: bool,
 }
@@ -102,7 +101,6 @@ fn scripted_launch(main: &Path, args: &LaunchArgs) -> std::io::Result<WorkerHand
         Hold::BothFinished => overlap::await_both_finished(),
     };
     let persisted = Persisted {
-        cache_saved: cache_path(main).is_ok_and(|path| path.exists()),
         gone_fork_record: ForkOriginStore::load_from(&fork_origin_path(main).unwrap()).get("gone").is_some(),
         copy_record: script.copy_record.as_ref().is_some_and(|path| path.exists()),
     };
@@ -196,7 +194,7 @@ impl Repo {
         run_git(&feature, &["commit", "-q", "-m", "a1"]);
         run_git(&main, &["update-ref", "refs/remotes/origin/main", &c2]);
 
-        let cache = cache_path(&main).expect("cache path");
+        let cache = repo_cache_file(&main, "json").expect("cache path");
         let cache_dir = cache.parent().unwrap().to_path_buf();
         let cache_prefix = format!("{}.", cache.file_stem().unwrap().to_string_lossy());
         let repo = Self { _dir: dir, main, feature, c1, c2, cache_dir, cache_prefix };
@@ -244,11 +242,6 @@ impl Repo {
         let path = record_path(&self.main, &gone).unwrap();
         write_atomic(&path, &record).unwrap();
         path
-    }
-
-    fn cached(&self, target: &str, branch: &str) -> bool {
-        let key = CacheKey { target_tip_sha: target.into(), branch_tip_sha: branch.into(), version: CACHE_FORMAT_VERSION };
-        Cache::load_or_default_from(&cache_path(&self.main).unwrap()).get(&key).is_some()
     }
 }
 
@@ -333,8 +326,7 @@ fn details(verbose: &Option<VerboseData>) -> Details {
 /// history all describe the final tips.
 fn assert_describes_the_final_state(run: &Run, at: &Path, options: ListOptions, context: &str) {
     let fresh = parse_worktree_state_in(at).expect("parse");
-    let cache = fresh.load_comparison_cache();
-    let (dirty, facts) = fresh.gather_local(fresh.refs(), &cache);
+    let (dirty, facts) = fresh.gather_local(fresh.refs(), &fresh.comparisons_for_run());
     let list = &run.listing.list;
     assert_eq!(list.refs(), fresh.refs(), "{context}: the accepted snapshot is the final one");
     assert_eq!(list.caption, facts.caption, "{context}: caption");
@@ -405,6 +397,7 @@ fn without_an_origin_the_list_and_graph_gathers_still_overlap() {
 #[serial_test::serial]
 fn unchanged_tips_accept_the_first_gather_and_measure_everything_once() {
     let repo = Repo::new();
+    run_git(&repo.main, &["commit", "-q", "--allow-empty", "-m", "diverge"]);
 
     let run = run(&repo.main, Script::finishing(), options(true, false, BUDGET));
 
@@ -412,15 +405,14 @@ fn unchanged_tips_accept_the_first_gather_and_measure_everything_once() {
     assert_eq!(run.ref_reads(), 2, "the parse step's read and the final one: {:?}", run.calls);
     assert_eq!(run.status_walks(), 2, "one per worktree: {:?}", run.calls);
     assert_describes_the_final_state(&run, &repo.main, options(true, false, BUDGET), "unchanged");
-    // A single cold gather of the same state makes as many comparisons.
-    repo.clear_cache();
+    // A single gather of the same state makes as many comparisons.
     recorder::start_recording();
     let mut single = parse_worktree_state_in(&repo.main).expect("parse");
     fill_worktree_statuses(&mut single).expect("list");
     let single = recorder::finish_recording();
     let single_merge_trees =
         recorder::count_matching(&single, |args| args.first().map(String::as_str) == Some("merge-tree"));
-    assert!(single_merge_trees > 0);
+    assert_eq!(single_merge_trees, 1, "feature-a diverged: {single:?}");
     assert_eq!(run.merge_trees(), single_merge_trees, "{:?}", run.calls);
 }
 
@@ -481,7 +473,6 @@ fn a_failed_preference_write_starts_no_local_gather_and_launches_nothing() {
     );
     assert!(OBSERVED.lock().unwrap_or_else(|e| e.into_inner()).is_none(), "no worker was launched");
     assert_eq!(seam.started(), (false, false), "no speculative local gather started");
-    assert!(!cache_path(&repo.main).unwrap().exists(), "no comparison cache was saved");
     assert!(
         ForkOriginStore::load_from(&fork_origin_path(&repo.main).unwrap()).get("gone").is_some(),
         "nothing was pruned"
@@ -663,7 +654,6 @@ fn nothing_persists_before_the_accepted_gather_is_committed_once() {
     repo.record_gone_branch();
     let copy_record = repo.stale_copy_record();
     let _seam = overlap::Installed::with_mode(Mode::Observe);
-    let initial_origin = repo.sha("origin/main");
     let upstream = repo.upstream_commit("main");
     let mut script = Script::held(Hold::BothFinished).moving(&[&["update-ref", "refs/remotes/origin/main", &upstream]]);
     script.copy_record = Some(copy_record.clone());
@@ -674,15 +664,30 @@ fn nothing_persists_before_the_accepted_gather_is_committed_once() {
     assert!(held.released_by_event, "observed after the first gather finished");
     assert_eq!(
         held.persisted,
-        Persisted { cache_saved: false, gone_fork_record: true, copy_record: true },
-        "the speculative gather saved and pruned nothing"
+        Persisted { gone_fork_record: true, copy_record: true },
+        "the speculative gather pruned nothing"
     );
     assert!(run.regathered());
     assert!(ForkOriginStore::load_from(&fork_origin_path(&repo.main).unwrap()).get("gone").is_none(), "pruned once accepted");
     assert!(!copy_record.exists(), "pruned once accepted");
-    let feature = repo.sha("feature-a");
-    assert!(repo.cached(&initial_origin, &feature), "the discarded gather's comparison is kept");
-    assert!(repo.cached(&upstream, &feature), "and the final gather's");
+}
+
+/// A setting that changed during the wait can change what a merge does, so the
+/// first gather is not accepted although no tip moved.
+#[test]
+#[serial_test::serial]
+fn a_merge_setting_changed_during_the_wait_compares_again() {
+    let repo = Repo::new();
+    run_git(&repo.main, &["commit", "-q", "--allow-empty", "-m", "diverge"]);
+    let _seam = overlap::Installed::with_mode(Mode::Observe);
+    let script = Script::held(Hold::BothFinished).moving(&[&["config", "merge.marked.driver", "false"]]);
+
+    let run = run(&repo.main, script, options(true, false, BUDGET));
+
+    assert!(run.regathered());
+    assert_eq!(run.merge_trees(), 2, "one per gather: {:?}", run.calls);
+    assert_eq!(run.status_walks(), 2, "dirtiness is kept: {:?}", run.calls);
+    assert_describes_the_final_state(&run, &repo.main, options(true, false, BUDGET), "changed setting");
 }
 
 /// (whether a fetch lands before the final read, label)

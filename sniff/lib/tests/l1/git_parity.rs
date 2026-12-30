@@ -298,11 +298,11 @@ fn golden_worktree_metadata() {
         );
         // Each linked worktree carries exactly one divergent commit.
         assert_eq!(
-            info.ahead, 1,
+            info.ahead, Some(1),
             "worktree {branch} should be one commit ahead"
         );
-        assert_eq!(info.behind, 0, "worktree {branch} should be zero behind");
-        assert!(!info.merged, "worktree {branch} is not merged into base");
+        assert_eq!(info.behind, Some(0), "worktree {branch} should be zero behind");
+        assert_eq!(info.merged, Some(false), "worktree {branch} is not merged into base");
     }
 }
 

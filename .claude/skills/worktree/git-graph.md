@@ -222,7 +222,9 @@ Other L1 facts:
   CoreText scan, which on macOS lists the test binary's directory; the `os`
   skill's `macos.md`), then lays the diagram out with Merman once per
   measured candidate, often dozens of times. The root `Cargo.toml`
-  optimizes Merman, fontdb, and ttf-parser in the test profile, and these
+  optimizes Merman, `biscuit-visualized`, and the font and SVG crates in the
+  test profile, `assert_laid_out` measures each candidate diagram once across
+  its plans, and these
   tests run only in the library target (`lib_target_tests!`, see
   [SKILL.md](SKILL.md)). On macOS, `.config/nextest.toml`'s
   `coretext-small-bundle` setup script points those tests' `CFProcessPath`

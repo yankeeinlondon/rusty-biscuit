@@ -12,10 +12,13 @@ use std::process::Command;
 use std::time::Duration;
 use tracing::warn;
 
+use super::comparison::{Comparison, ComparisonContext, MergeDirection, MergePolicy, Prediction};
 use super::discovery::resolve_base_branch;
 use super::status::get_repo_status_counts;
+use super::status_report::WorktreePrediction;
 use super::types::*;
 use crate::SniffError;
+use crate::request::GitRequest;
 use crate::performance::{self, counters};
 use crate::process::{CapturedOutput, ProcessError, run_command_with_timeout, timeouts};
 
@@ -404,19 +407,6 @@ fn count_reachable_excluding(
         count += 1;
     }
     Ok(count)
-}
-
-/// True when `ancestor` is reachable from `descendant` (i.e. already merged):
-/// their merge base is `ancestor` itself.
-fn is_ancestor(
-    repo: &gix::Repository,
-    ancestor: gix::ObjectId,
-    descendant: gix::ObjectId,
-) -> crate::Result<bool> {
-    // No merge base (unrelated histories) means `ancestor` is unreachable.
-    repo.merge_base(ancestor, descendant)
-        .map(|base| base.is_some_and(|base| base.detach() == ancestor))
-        .map_err(|e| SniffError::git("merge_base", e))
 }
 
 /// Gets git configuration (user info, GPG, signing).
@@ -1027,8 +1017,8 @@ pub(crate) fn walk_ancestry_with_filter(
 /// When `full_details` is `false`, the expensive per-worktree probes — the
 /// commit-graph walks (ahead/behind, merge-conflict detection) and the
 /// working-tree status scan — are skipped for any worktree that is not the one
-/// identified by `current_worktree_path`; those worktrees report `ahead`,
-/// `behind`, and `changed_files` as `0` and `dirty` as `false`. This is the
+/// identified by `current_worktree_path`; those worktrees report every such
+/// fact as `None`. This is the
 /// default for [`GitRequest::full()`] and keeps enumeration fast on checkouts
 /// with many linked worktrees.
 ///
@@ -1046,23 +1036,65 @@ pub(crate) fn get_worktrees(
     full_details: bool,
     current_worktree_path: Option<&Path>,
 ) -> crate::Result<HashMap<String, WorktreeInfo>> {
-    get_worktrees_from_snapshot(repo, full_details, true, current_worktree_path, None)
+    get_worktrees_from_snapshot(
+        repo,
+        full_details,
+        PredictionScope { prediction: WorktreePrediction::AllDetailed, selector: None },
+        current_worktree_path,
+        None,
+    )
+}
+
+/// Which worktrees a request predicts merges for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PredictionScope<'a> {
+    pub(crate) prediction: WorktreePrediction,
+    /// The report's `--worktree` selector. [`WorktreePrediction::Current`]
+    /// predicts nothing when it names another checkout than the current one.
+    pub(crate) selector: Option<&'a str>,
+}
+
+impl PredictionScope<'_> {
+    pub(crate) fn of_request(request: &GitRequest) -> Self {
+        let prediction = if request.skip_worktree_conflicts {
+            WorktreePrediction::Disabled
+        } else {
+            WorktreePrediction::AllDetailed
+        };
+        Self { prediction, selector: None }
+    }
 }
 
 #[derive(Debug)]
 struct LinkedWorktreeMetadata {
-    name: String,
+    /// The branch name, or the registration's name for a detached `HEAD`.
+    branch: String,
     path: PathBuf,
-    branch: Option<String>,
     tip: Option<gix::ObjectId>,
+    is_current: bool,
+    /// Whether `path` is the checkout the request's own handle has open.
+    is_base: bool,
 }
 
-/// [`get_worktrees`] over an existing ref snapshot. `predict_conflicts` set to
-/// `false` skips the merge-conflict probe for every worktree.
+/// The worktree that `selector` names among `(branch, path)` rows: by its
+/// branch, or else by its directory's basename. Among several equally good
+/// matches the first branch name in byte order wins.
+pub(super) fn select_worktree<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a Path)>,
+    selector: &str,
+) -> Option<(&'a str, &'a Path)> {
+    rows.filter(|(branch, path)| {
+        *branch == selector || path.file_name().and_then(|name| name.to_str()) == Some(selector)
+    })
+    .min_by_key(|(branch, _)| (*branch != selector, *branch))
+}
+
+/// [`get_worktrees`] over an existing ref snapshot, predicting merges only
+/// within `scope`.
 pub(crate) fn get_worktrees_from_snapshot(
     repo: &gix::Repository,
     full_details: bool,
-    predict_conflicts: bool,
+    scope: PredictionScope<'_>,
     current_worktree_path: Option<&Path>,
     refs: Option<&RefSnapshot>,
 ) -> crate::Result<HashMap<String, WorktreeInfo>> {
@@ -1072,13 +1104,14 @@ pub(crate) fn get_worktrees_from_snapshot(
         .worktrees()
         .map_err(|e| SniffError::git("worktrees", e))?;
 
-    // Base branch name and tip for ahead/behind: the main worktree's HEAD,
-    // falling back to "main"/"master".
-    let (base_branch, base_oid) = resolve_base_branch(repo)?;
+    let (base_branch, base_tip) = resolve_base_branch(repo, refs)?;
 
     // Canonicalize the current worktree path once so every worker can do a
     // cheap path comparison without repeated disk access.
     let current_canonical = current_worktree_path.and_then(|p| std::fs::canonicalize(p).ok());
+    let base_workdir = repo
+        .workdir()
+        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
 
     // HEAD and checkout location live in each proxy's administrative directory,
     // so metadata-only projections do not need to open the checkout as a full
@@ -1104,20 +1137,41 @@ pub(crate) fn get_worktrees_from_snapshot(
             ));
         }
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let is_base = base_workdir.as_deref() == Some(path.as_path());
+        // A checkout directory that has lost its `.git` file is what
+        // `git worktree list` reports as prunable ("gitdir file points to
+        // non-existent location"), so it is stale like an absent
+        // directory, not corrupt. macOS sweeps unaccessed files out of
+        // `/tmp` while leaving populated directories behind, which makes
+        // this state routine for temporary worktrees.
+        if !path.exists() || (!is_base && !path.join(".git").is_file()) {
+            continue;
+        }
         let (branch, direct_tip) = read_worktree_head(proxy.git_dir());
         let tip = match branch.as_deref() {
-            Some(branch) => refs
-                .and_then(|snapshot| snapshot.local_tip(branch))
-                .or_else(|| peel_branch_tip(repo, branch)),
+            Some(branch) => branch_tip(repo, refs, branch),
             None => direct_tip,
         };
         worktree_metadata.push(LinkedWorktreeMetadata {
-            name,
+            branch: branch.unwrap_or(name),
+            is_current: current_canonical.as_deref() == Some(path.as_path()),
+            is_base,
             path,
-            branch,
             tip,
         });
     }
+
+    let selected = scope.selector.map(|selector| {
+        let rows = worktree_metadata.iter().map(|row| (row.branch.as_str(), row.path.as_path()));
+        select_worktree(rows, selector).map(|(_, path)| path)
+    });
+    let predicts = |row: &LinkedWorktreeMetadata| match scope.prediction {
+        WorktreePrediction::Disabled => false,
+        WorktreePrediction::AllDetailed => true,
+        WorktreePrediction::Current => {
+            row.is_current && selected.is_none_or(|selected| selected == Some(row.path.as_path()))
+        }
+    };
 
     // R4: open the base repository once and share it across Rayon workers via
     // a thread-safe handle; each worker derives a cheap thread-local view
@@ -1129,124 +1183,102 @@ pub(crate) fn get_worktrees_from_snapshot(
         .par_iter()
         .map(|metadata| {
             let _worker = performance::pooled_worker(collector.as_ref());
-            if !metadata.path.exists() {
-                return Ok(None);
-            }
-            let mut base = base_sync.to_thread_local();
-            let branch = metadata
-                .branch
-                .clone()
-                .unwrap_or_else(|| metadata.name.clone());
-            let wt_head = metadata.tip;
-            let sha = wt_head.map(|o| o.to_string()).unwrap_or_default();
-
-            // Determine whether this worktree is the current one.
-            let is_current = current_canonical
-                .as_ref()
-                .is_some_and(|current| metadata.path.as_path() == current.as_path());
-
-            // Skip expensive commit-graph walks for non-current worktrees when
-            // the caller has not requested full details.
-            let compute_full = full_details || is_current;
-            let base_workdir = base
-                .workdir()
-                .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
-            let base_is_worktree = base_workdir.as_deref() == Some(metadata.path.as_path());
-            // A checkout directory that has lost its `.git` file is what
-            // `git worktree list` reports as prunable ("gitdir file points to
-            // non-existent location"), so it is stale like an absent
-            // directory, not corrupt. macOS sweeps unaccessed files out of
-            // `/tmp` while leaving populated directories behind, which makes
-            // this state routine for temporary worktrees.
-            if !base_is_worktree && !metadata.path.join(".git").is_file() {
-                return Ok(None);
-            }
-            let mut opened_worktree = if !base_is_worktree && compute_full {
-                performance::increment_counter(counters::GIT_WORKTREE_OPENS, 1);
-                let Some(mut opened) =
-                    super::open::trusted_open_registered_worktree(&metadata.path)?
-                else {
-                    return Ok(None);
+            // Skip the commit-graph and status walks for non-current worktrees
+            // when the caller has not requested full details.
+            let detail = if full_details || metadata.is_current {
+                let mut base = base_sync.to_thread_local();
+                let mut opened_worktree = if metadata.is_base {
+                    None
+                } else {
+                    performance::increment_counter(counters::GIT_WORKTREE_OPENS, 1);
+                    let Some(mut opened) =
+                        super::open::trusted_open_registered_worktree(&metadata.path)?
+                    else {
+                        return Ok(None);
+                    };
+                    super::open::configure_cache(&mut opened);
+                    Some(opened)
                 };
-                super::open::configure_cache(&mut opened);
-                Some(opened)
+                let detail_repo = opened_worktree.as_mut().unwrap_or(&mut base);
+                let prediction =
+                    if predicts(metadata) { Prediction::Requested } else { Prediction::Disabled };
+                Some(worktree_detail(detail_repo, metadata.tip.zip(base_tip), prediction)?)
             } else {
                 None
             };
-            let detail_repo = opened_worktree.as_mut().unwrap_or(&mut base);
-
-            let (ahead, behind) = if compute_full {
-                match (wt_head, base_oid) {
-                    (Some(wt), Some(base_id)) => ahead_behind(detail_repo, wt, base_id)?,
-                    _ => (0, 0),
-                }
-            } else {
-                (0, 0)
-            };
-
-            // `merged` when the base already contains the worktree tip.
-            let merged = if compute_full {
-                match (wt_head, base_oid) {
-                    (Some(wt), Some(base_id)) => is_ancestor(detail_repo, wt, base_id)?,
-                    _ => false,
-                }
-            } else {
-                false
-            };
-
-            // R5: a merged branch cannot conflict, so skip the merge probe;
-            // only unmerged branches are merged, off to the side, to detect conflicts.
-            let has_conflicts = if compute_full && predict_conflicts {
-                if merged {
-                    false
-                } else {
-                    match (wt_head, base_oid) {
-                        (Some(wt), Some(base_id)) => {
-                            !super::merge_conflicts::merge_conflicts_between(
-                                detail_repo,
-                                wt,
-                                base_id,
-                            )?
-                            .is_empty()
-                        }
-                        _ => false,
-                    }
-                }
-            } else {
-                false
-            };
-
-            // The working-tree status walk is the single most expensive
-            // per-worktree probe after the commit-graph walks. Skip it for
-            // non-current worktrees unless full detail was requested: the
-            // default `git-status` renders only a count for other worktrees, so
-            // their dirty state is never shown and must not cost a status scan.
-            let (dirty, changed_files) = if compute_full {
-                get_repo_status_counts(detail_repo)?
-            } else {
-                (false, 0)
-            };
+            let (comparison, status) = detail.unzip();
+            let comparison = comparison.flatten();
 
             Ok(Some((
-                branch.clone(),
+                metadata.branch.clone(),
                 WorktreeInfo {
-                    branch,
+                    branch: metadata.branch.clone(),
                     filepath: metadata.path.clone(),
-                    sha,
-                    dirty,
-                    ahead,
-                    behind,
+                    sha: metadata.tip.map(|tip| tip.to_string()).unwrap_or_default(),
+                    dirty: status.map(|(dirty, _)| dirty),
+                    ahead: comparison.map(|comparison| comparison.ahead),
+                    behind: comparison.map(|comparison| comparison.behind),
                     base_branch: base_branch.clone(),
-                    has_conflicts,
-                    merged,
-                    changed_files,
-                    is_current,
+                    has_conflicts: comparison
+                        .and_then(|comparison| comparison.is_clean)
+                        .map(|is_clean| !is_clean),
+                    merged: comparison.map(|comparison| comparison.ahead == 0),
+                    changed_files: status.map(|(_, changed)| changed),
+                    is_current: metadata.is_current,
                 },
             )))
         })
         .collect();
 
     Ok(results?.into_iter().flatten().collect())
+}
+
+/// `(dirty, changed files)` of a checkout.
+type CheckoutStatus = (bool, usize);
+
+/// One checkout's divergence from its base, when both `tips` (the checkout's
+/// and the base's) are known, and its working-tree status.
+///
+/// The comparison's inputs are captured from the checkout itself, since a
+/// linked worktree may have configuration of its own.
+fn worktree_detail(
+    repo: &gix::Repository,
+    tips: Option<(gix::ObjectId, gix::ObjectId)>,
+    prediction: Prediction,
+) -> crate::Result<(Option<Comparison>, CheckoutStatus)> {
+    let compare = |repo: &gix::Repository| {
+        tips.map(|(tip, base)| {
+            ComparisonContext::capture_from(repo, MergePolicy::CommittedOnly)?.compare(
+                &tip.to_string(),
+                &base.to_string(),
+                MergeDirection::IntoBranch,
+                prediction,
+            )
+        })
+        .transpose()
+    };
+    if tips.is_none() || prediction == Prediction::Disabled {
+        return Ok((compare(repo)?, get_repo_status_counts(repo)?));
+    }
+    let shared = repo.clone().into_sync();
+    let (comparison, status) =
+        overlapped(|| compare(&shared.to_thread_local()), || get_repo_status_counts(repo));
+    Ok((comparison?, status?))
+}
+
+/// Runs `aside` on a thread of its own while `here` runs on this one. The
+/// thread reports to this one's performance collector.
+pub(super) fn overlapped<A: Send, B>(
+    aside: impl FnOnce() -> A + Send,
+    here: impl FnOnce() -> B,
+) -> (A, B) {
+    let collector = performance::current_collector();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(move || performance::with_current_collector(collector, aside));
+        let here = here();
+        let aside = worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (aside, here)
+    })
 }
 
 fn read_worktree_head(git_dir: &Path) -> (Option<String>, Option<gix::ObjectId>) {
@@ -1263,6 +1295,20 @@ fn read_worktree_head(git_dir: &Path) -> (Option<String>, Option<gix::ObjectId>)
         (Some(branch), None)
     } else {
         (None, gix::ObjectId::from_hex(head).ok())
+    }
+}
+
+/// The commit local branch `branch` points at. A snapshot that observed local
+/// branches is the only authority, so a branch it lacks is absent even if it
+/// has appeared since.
+pub(super) fn branch_tip(
+    repo: &gix::Repository,
+    refs: Option<&RefSnapshot>,
+    branch: &str,
+) -> Option<gix::ObjectId> {
+    match refs.filter(|refs| refs.local_branches_observed) {
+        Some(refs) => refs.local_tip(branch),
+        None => peel_branch_tip(repo, branch),
     }
 }
 
@@ -2030,84 +2076,6 @@ mod tests {
         );
     }
 
-    /// Unrelated histories have no merge base, so neither tip is merged into
-    /// the other, as `git merge-base --is-ancestor` reports.
-    #[test]
-    fn unrelated_histories_are_not_ancestors() {
-        let dir = TempDir::new().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        let one = commit_detached(&repo, "a.txt", "a\n", "one", &[]);
-        let other = commit_detached(&repo, "b.txt", "b\n", "other", &[]);
-
-        let gix_repo = gix::open(dir.path()).unwrap();
-
-        assert!(!is_ancestor(&gix_repo, to_gix(one), to_gix(other)).unwrap());
-    }
-
-    #[test]
-    fn corrupt_object_ancestry_propagates_error() {
-        let dir = TempDir::new().unwrap();
-        let repo = Repository::init(dir.path()).unwrap();
-        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-
-        let file_path = dir.path().join("test.txt");
-        std::fs::write(&file_path, "content\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("test.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let initial = repo
-            .commit(Some("HEAD"), &sig, &sig, "Initial", &tree, &[])
-            .unwrap();
-
-        std::fs::write(&file_path, "second\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("test.txt")).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let second = repo
-            .commit(
-                Some("HEAD"),
-                &sig,
-                &sig,
-                "Second",
-                &tree,
-                &[&repo.find_commit(initial).unwrap()],
-            )
-            .unwrap();
-
-        // Corrupt the initial commit object so merge-base cannot read it.
-        let obj_hex = initial.to_string();
-        let obj_path = dir
-            .path()
-            .join(".git")
-            .join("objects")
-            .join(&obj_hex[..2])
-            .join(&obj_hex[2..]);
-        let mut perms = std::fs::metadata(&obj_path).unwrap().permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o644);
-        }
-        #[cfg(windows)]
-        #[allow(clippy::permissions_set_readonly_false, reason = "Windows only: clears the read-only bit Git sets on objects")]
-        {
-            perms.set_readonly(false);
-        }
-        std::fs::set_permissions(&obj_path, perms).unwrap();
-        std::fs::write(&obj_path, b"garbage").unwrap();
-
-        let gix_repo = gix::open(dir.path()).unwrap();
-        let result = is_ancestor(&gix_repo, to_gix(initial), to_gix(second));
-        assert!(
-            result.is_err(),
-            "corrupt object must cause ancestry check to return an error, not false"
-        );
-    }
-
     #[test]
     fn merge_failure_propagates_error() {
         let dir = TempDir::new().unwrap();
@@ -2381,7 +2349,7 @@ mod tests {
             "feature worktree must be marked current"
         );
         assert!(
-            feature.ahead > 0,
+            feature.ahead.is_some_and(|ahead| ahead > 0),
             "current worktree must have ahead computed"
         );
 
@@ -2391,19 +2359,19 @@ mod tests {
             "other worktree must not be marked current"
         );
         assert_eq!(
-            other.ahead, 0,
+            other.ahead, None,
             "non-current worktree must skip ahead in default mode"
         );
         assert_eq!(
-            other.behind, 0,
+            other.behind, None,
             "non-current worktree must skip behind in default mode"
         );
-        assert!(
-            !other.has_conflicts,
+        assert_eq!(
+            other.has_conflicts, None,
             "non-current worktree must skip conflict probe in default mode"
         );
-        assert!(
-            !other.merged,
+        assert_eq!(
+            other.merged, None,
             "non-current worktree must skip merge check in default mode"
         );
     }
@@ -2423,13 +2391,13 @@ mod tests {
             .get("feature")
             .expect("feature worktree must exist");
         assert!(
-            feature.ahead > 0,
+            feature.ahead.is_some_and(|ahead| ahead > 0),
             "current worktree must have ahead in full-detail mode"
         );
 
         let other = worktrees.get("other").expect("other worktree must exist");
         assert!(
-            other.ahead > 0,
+            other.ahead.is_some_and(|ahead| ahead > 0),
             "non-current worktree must also have ahead in full-detail mode"
         );
         let counters = collector.snapshot(std::time::Duration::ZERO).counters;
@@ -2487,6 +2455,49 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_prefers_branches_and_then_the_first_name() {
+        let rows = [("zeta", "/w/shared"), ("alpha", "/x/shared"), ("shared/deep", "/w/zeta")]
+            .map(|(branch, path)| (branch, Path::new(path)));
+        let select = |selector| select_worktree(rows.into_iter(), selector).map(|(branch, _)| branch);
+        assert_eq!(select("zeta"), Some("zeta"), "a branch wins over a directory of that name");
+        assert_eq!(select("shared"), Some("alpha"));
+        assert_eq!(select("deep"), None);
+        assert_eq!(select(""), None);
+    }
+
+    /// A tip read a second time could belong to another moment than the counts
+    /// made from the first.
+    #[test]
+    fn observed_refs_are_the_only_source_of_tips() {
+        let (dir, repo) = setup_repo();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let gix_repo = open_gix(&dir);
+        let locals = RefSnapshot::observe(&gix_repo, true, false, false).unwrap();
+        let others = RefSnapshot::observe(&gix_repo, false, true, true).unwrap();
+        repo.branch("later", &head, false).unwrap();
+
+        assert_eq!(branch_tip(&gix_repo, Some(&locals), "later"), None);
+        assert_eq!(branch_tip(&gix_repo, Some(&others), "later"), Some(to_gix(head.id())));
+        assert_eq!(branch_tip(&gix_repo, None, "later"), Some(to_gix(head.id())));
+    }
+
+    /// Neither side can pass the barrier unless both run at once.
+    #[test]
+    fn overlapped_work_runs_at_once_and_is_counted() {
+        let barrier = std::sync::Barrier::new(2);
+        let (results, counts) = crate::performance::testing::measure(|| {
+            let side = |answer: u32| {
+                performance::increment_counter(counters::GIT_COMMIT_VISITS, 1);
+                barrier.wait();
+                answer
+            };
+            overlapped(|| side(1), || side(2))
+        });
+        assert_eq!(results, (1, 2));
+        assert_eq!(counts.get(counters::GIT_COMMIT_VISITS), 2);
+    }
+
+    #[test]
     fn get_worktrees_no_current_path_skips_all_ahead_behind() {
         let (dir, _repo) = setup_repo_with_worktrees();
         let gix_repo = gix::open(dir.path()).unwrap();
@@ -2501,13 +2512,13 @@ mod tests {
             "without a current path, no worktree is current"
         );
         assert_eq!(
-            feature.ahead, 0,
+            feature.ahead, None,
             "all worktrees skip ahead when no current path is given"
         );
 
         let other = worktrees.get("other").expect("other worktree must exist");
         assert_eq!(
-            other.ahead, 0,
+            other.ahead, None,
             "all worktrees skip ahead when no current path is given"
         );
     }
@@ -2528,13 +2539,13 @@ mod tests {
             "linked worktree must not be current when main is current"
         );
         assert_eq!(
-            feature.ahead, 0,
+            feature.ahead, None,
             "linked worktree must skip ahead when main is current"
         );
 
         let other = worktrees.get("other").expect("other worktree must exist");
         assert_eq!(
-            other.ahead, 0,
+            other.ahead, None,
             "linked worktree must skip ahead when main is current"
         );
     }

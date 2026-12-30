@@ -133,10 +133,13 @@ Worktree paths render as blue OSC8 hyperlinks (href = absolute path) with a **re
 - **`main:`** the main worktree for this repo is located at `<path>`
 - **`Current Worktree:`**
   - `you are in the <worktree-name> worktree located at <path>`
-  - `this worktree is on the <branch> branch and is <ahead/behind-main>`
+  - `this worktree is on the <branch> branch and is <ahead/behind-base>`
+  - `merging with <base> would conflict`, or `could not tell whether merging with <base> would conflict`; nothing for a clean merge (see [Merge conflicts](#merge-conflicts))
 - **`Other Worktrees:`** `there are <N> other active worktrees in this repo`
 
-The current worktree shows its ahead/behind status relative to `main` (detached HEAD is labeled `detached HEAD`). All other worktrees are summarized by count only — no per-worktree ahead/behind or merge status is computed in the default mode.
+`<base>` is the branch checked out in the main worktree (`main` in most repositories). Detached HEAD is labeled `detached HEAD`. When the counts are unknown, for example because the main worktree is on a branch without commits, the sentence ends after the branch name and there is no merge line. All other worktrees are summarized by count only — no per-worktree ahead/behind or merge status is computed in the default mode.
+
+With `--worktree <WORKTREE>` these lines describe the selected worktree. Its counts appear only when they were computed, which for a worktree other than the one you are in means `--refresh-remotes`.
 
 #### Case B — Running inside the main worktree
 
@@ -146,23 +149,91 @@ The current worktree shows its ahead/behind status relative to `main` (detached 
 
 #### Full-detail mode
 
-When `--refresh-remotes` is used (or when the library request sets `full_worktree_details: true`), every linked worktree receives full detail: ahead/behind counts, merge status, and uncommitted-file counts. In the default mode, only the current worktree is fully characterized; all others are counted but not probed, keeping latency under 500 ms on standard repositories.
+When `--refresh-remotes` is used (or when the library request sets `full_worktree_details: true`), every linked worktree receives full detail: ahead/behind counts, merge status, and uncommitted-file counts (and, in JSON, a merge prediction). In the default mode, only the current worktree is fully characterized; all others are counted but not probed, keeping latency under 500 ms on standard repositories.
 
-#### Merge conflicts are reported only in JSON
+#### Merge conflicts
 
-Predicting whether a worktree's branch would conflict with `main` means merging
-the two in temporary storage, which can take seconds without Git 2.38 or newer
-when they have diverged a long way.
-The text report does not show the result, so the prediction runs only with
-`--json`, where it is the worktree's `has_conflicts` value:
+The report can tell you whether merging the base branch into a worktree would
+conflict, before you try it. Sniff merges the two committed tips in temporary
+storage; your checkout, index, and refs are untouched, and uncommitted changes
+do not count. Without Git 2.38 or newer this can take seconds when the branches
+have diverged a long way.
 
-```sh
-sniff repo git-status           # no prediction
-sniff --json repo git-status    # predicts, and reports has_conflicts
+Which worktrees are checked depends on the output you ask for:
+
+| Command | Checked worktrees |
+|---------|-------------------|
+| `sniff repo git-status` | the one you are in |
+| `sniff repo git-status --compact` | none, since the Worktrees section is not shown |
+| `sniff --json repo git-status` | the one you are in |
+| `sniff --json repo git-status --refresh-remotes` | every linked worktree |
+
+The main worktree is never checked: it holds the base branch itself. Text shown
+for another worktree (`--worktree <other>`) has no merge line.
+
+For example, in a worktree on `feat/login` that changed the same lines as
+`main`:
+
+```
+- Current Worktree:
+  - you are in the login worktree located at .
+  - this worktree is on the feat/login branch and is 3 ahead, 1 behind of main
+  - merging with main would conflict
 ```
 
-In JSON, only the current worktree is predicted unless `--refresh-remotes` is
-given; the others report `false`.
+In JSON the answer is the worktree's `has_conflicts`:
+
+| Value | Meaning |
+|-------|---------|
+| `true` | the merge would conflict, or the branches share no history |
+| `false` | the merge would be clean, or there is nothing to merge |
+| `null` | not checked, or Sniff could not tell |
+
+A script must therefore compare with `false`. Treating "not `true`" as clean
+would also accept a worktree that was never checked:
+
+```sh
+# Lists the worktrees that are proven to merge cleanly.
+sniff --json repo git-status --refresh-remotes |
+  jq -r '.worktrees[] | select(.has_conflicts == false) | .branch'
+```
+
+Sniff cannot tell when the answer depends on something it will not run or
+interpret, such as a merge driver configured for a changed file or the
+`merge.renormalize` setting. The rest of the report is still complete.
+
+This is how one worktree gets its answer:
+
+```mermaid
+flowchart TD
+    A{"Does this command<br/>check the worktree?"} -->|no| N["null: not checked"]
+    A -->|yes| B{"Do both branches<br/>have a commit?"}
+    B -->|no| N2["null, and no counts either"]
+    B -->|yes| C{"Does one branch<br/>contain the other?"}
+    C -->|yes| F["false: nothing to merge"]
+    C -->|no| D{"Do they share history?"}
+    D -->|no| T["true: Git refuses to merge them"]
+    D -->|yes| E{"Could a setting or program<br/>that Sniff does not run<br/>change the result?"}
+    E -->|yes| U["null: could not tell"]
+    E -->|no| G["Git merges the two commits<br/>in temporary storage"]
+    G -->|no conflict| F2["false"]
+    G -->|conflict| T2["true"]
+    G -->|Git failed| U
+```
+
+The base branch is always merged *into* the worktree, as `git merge main` run
+there would do. A merge in the other direction usually conflicts in the same
+places, but it can differ: the attributes that apply are those committed on the
+branch you merge into.
+
+A damaged repository file fails the whole report instead, and the error on
+stderr names the file. The files are Git's configuration, `shallow`,
+`info/grafts`, `objects/info/alternates`, and the replacements that
+`git replace` creates. For example, a stray `]` on line 12:
+
+```txt
+Git error during discover: /projects/app/.git/config:12: invalid configuration syntax
+```
 
 ### Meta Section
 
@@ -305,7 +376,7 @@ Key notes on the JSON schema:
 - `remotes[].branches` — omitted unless `--refresh-remotes` was used
 - `remotes[].default_branch` — omitted unless `--refresh-remotes` was used
 - `recent[].remotes` — omitted unless `--refresh-remotes` was used
-- `worktrees` — keyed by branch name; empty object `{}` when no linked worktrees exist. In the default (non-`--refresh-remotes`) mode, only the **current** worktree is fully characterized: every other worktree reports `ahead`, `behind`, and `changed_files` as `0` and `dirty` as `false` because those probes are skipped for performance. Use `--refresh-remotes` (full detail) to compute them for all worktrees. `is_current` marks the worktree the process is running from (absent — and thus `false` for all entries — when run from the main worktree).
+- `worktrees` — keyed by branch name; empty object `{}` when no linked worktrees exist. In the default (non-`--refresh-remotes`) mode, only the **current** worktree is fully characterized: every other worktree reports `ahead`, `behind`, `merged`, `dirty`, `changed_files`, and `has_conflicts` as `null` because those probes are skipped for performance. The keys are always present, and a `0` or `false` is always a real answer. They become `null` in three independent groups: `ahead`/`behind`/`merged` when either branch has no commit, `dirty`/`changed_files` when the checkout was not examined, and `has_conflicts` as described under [Merge conflicts](#merge-conflicts). A worktree can thus have counts without a prediction. Use `--refresh-remotes` (full detail) to compute them for all worktrees. `is_current` marks the worktree the process is running from (absent — and thus `false` for all entries — when run from the main worktree).
 - `base_repo_root` — only present when `in_worktree` is `true`
 - `file_changes[].status` — one of `"Staged"`, `"Modified"`, `"Both"`, `"Untracked"`
 - `file_changes[].action` — one of `"Created"`, `"Modified"`, `"Deleted"`

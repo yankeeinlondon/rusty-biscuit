@@ -97,7 +97,7 @@ fn median(mut values: Vec<Duration>) -> Duration {
 }
 
 /// The stage durations of `samples` runs, after one warm-up run when there is
-/// a median to protect (git's and the comparison cache's state).
+/// a median to protect (git's own caches).
 fn stage_samples(fixture: &GraphFixture, columns: u32, rows: u32, samples: usize) -> (Vec<Duration>, Vec<Duration>) {
     if samples > 1 {
         list_perf_in_pty(fixture, columns, rows);

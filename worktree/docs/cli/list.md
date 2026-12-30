@@ -72,21 +72,22 @@ flowchart TD
   F -- yes --> M[fast-forward]
   F -- no --> R
   M --> R[read branch tips again]
-  R --> E{both reads worked<br/>and every tip is the same?}
+  R --> E{both reads worked, and every tip<br/>and merge setting is the same?}
   E -- yes --> K[keep the first pass]
   E -- no --> G[redo comparisons, caption,<br/>graph and history from the new tips]
   K --> D{--ff moved a<br/>checked-out branch?}
   G --> D
   D -- yes --> S[run git status again<br/>in that checkout only]
   D -- no --> P
-  S --> P[save the comparison cache,<br/>prune stale records, print once]
+  S --> P[prune stale records,<br/>print once]
 ```
 
 - **Unchanged tips** (the usual case): the first pass is used as is, and nothing is measured twice.
 - **A tip moved** (a fetch brought a new commit, `origin` rewound, a branch appeared or disappeared, or `--ff` moved the default branch): the comparisons, caption, default-branch target, branch tree, graph, and `-v` history are worked out once more from the second read, so everything printed describes one set of tips. The listing does not retry if tips keep moving; a change after the second read shows in the next listing.
+- **A setting changed** that comparisons depend on (a merge driver, for example): the same work is redone, although no tip moved.
 - **A read failed**: a failed read proves nothing, so the first pass is never kept on its strength. If the second read is the one that failed, the listing shows what it can (no caption, as before) and keeps every fork record, since an empty read would make every branch look deleted.
 - **Uncommitted files** do not depend on any tip, so `git status` is never repeated for a fetch. It is repeated only in the one checkout whose files `--ff` just moved; a fast-forward of a branch nobody has checked out, an up-to-date branch, or a refused fast-forward measures nothing again.
-- **Saved state** (the stored comparisons, and pruning of fork records and include-copy records of deleted branches and removed worktrees) is written once, after the choice, so a discarded first pass leaves nothing behind except its comparisons, which are kept because they describe fixed commits.
+- **Saved state** (fork records and include-copy records of deleted branches and removed worktrees) is pruned once, after the choice, so a discarded first pass leaves nothing behind. Comparisons are never saved: each listing works them out again, so it always reflects your current merge drivers. Within one listing a pair of commits is compared once.
 
 #### How the wait knows both halves are done
 
@@ -234,10 +235,12 @@ The table is never narrower than the legend beneath it; a table with short conte
     - `conflicts` (red): it would not, because contents conflict or the two branches share no history
     - from 100 terminal columns, `clean` and `conflicts` are followed by `+N` (dim green, commits the branch has that the target lacks) and `-N` (dim red, commits the target has that the branch lacks); a zero side is left out, so equal tips read `clean` alone. Below 100 columns only the state word shows. The width is the terminal's; `-w` / `--width` sizes only the graph
     - `—`: the default branch's own row, and detached worktrees
-    - `?`: git could not answer, for example because the repository is missing an object, or because git is older than 2.38 and cannot test a merge. When only the merge test failed, the commit counts still follow it (`? +2 -1`). `wt` never shows a guessed result, and asks again on the next run
+    - `?`: git could not answer, for example because the repository is missing an object. With git older than 2.38, `wt` tests the merge itself and shows `?` only where that would take a slow search for renamed files, or where a merge driver or attributes in your checkout could change the result. When only the merge test failed, the commit counts still follow it (`? +2 -1`). `wt` never shows a guessed result, and asks again on the next run
 - **`-> parent`** -- the same comparison, counts included, against the recorded fork parent's local branch (never its `origin/*` copy). `—` when there is no non-default parent; `parent deleted` when the recorded parent is gone.
 
-Comparison results are cached by the pair of commit SHAs, so a warm `wt list` runs no `rev-list` or `merge-base`; see [performance-testing.md](../performance-testing.md). Uncommitted-file status is always checked live.
+Every `wt list` works out the comparisons and the uncommitted-file status again; see [performance-testing.md](../performance-testing.md#branch-comparisons-within-one-listing) for what that costs.
+
+To test a merge, git runs in your checkout and **runs the merge drivers you configured** for the files involved, as a real merge would. Git's own results go to temporary storage, so your branches, index, files, and stored objects stay as they are. A driver is your program, though: if it writes files or uses the network, it does so here too. In a [partial clone](https://git-scm.com/docs/partial-clone) no missing file is downloaded for a comparison; with a git version that would download anyway, the cell shows `?`.
 
 The Worktree marker and the comparison cells answer different questions. The marker is about the checkout's **files** (`git status`); the comparison cells are about the branch's **commits**, read from refs. So a comparison cell saying `clean` means "merges without conflicts", never "the working files were checked", and a `✕` or `?` row still shows the ordinary comparison cells for its branch:
 

@@ -42,7 +42,7 @@ pub fn select_default_target(base: &Path, default_branch: &str) -> Option<Defaul
 /// The selection rule of [`select_default_target`] over already-resolved
 /// tips, with ancestry answered by `contains(ancestor, descendant)`.
 ///
-/// `wt list` answers ancestry from its cached caption comparison instead of
+/// `wt list` answers ancestry from its caption comparison instead of
 /// running `merge-base`.
 pub fn choose_default_target(
     default_branch: &str,

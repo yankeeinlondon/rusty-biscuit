@@ -13,6 +13,7 @@ mod cli;
 mod cli_process_fixture;
 mod filesystem_query;
 mod git_installation;
+mod git_status_worktrees;
 mod install_interview_cli;
 mod install_plan;
 mod lockfile_cli;

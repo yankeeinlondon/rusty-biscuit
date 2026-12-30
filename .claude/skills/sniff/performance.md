@@ -130,6 +130,15 @@ detached status each record one `git.repository_discoveries` and one
 `git.ref_walks`; selecting a linked worktree adds one discovery, and a second
 ref walk only when its refs cannot be shared.
 
+### Branch comparisons
+
+`git.merge_tree_attempts` counts merges asked of Git, `git.gix_merges` those
+run in memory because Git was missing or too old. Every Git child also counts in
+`process.spawns`. In ordinary history a contained or disabled comparison adds
+none of the three, and a diverged pair adds exactly one attempt. Both merge
+counters nonzero for one pair means Git answered with usage exit 129; any other
+failure must leave `git.gix_merges` alone.
+
 ## Known baseline boundaries
 
 - Early filesystem baselines undercount manifest-index file opens and bytes.

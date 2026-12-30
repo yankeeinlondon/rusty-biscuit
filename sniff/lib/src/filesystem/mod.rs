@@ -42,7 +42,7 @@ pub use git::{
     RecentCommitFileTypes, RecentCommitPackages, RecentCommits, RecentCommitsOptions,
     RecentCommitsProjection, RecentCommitsVerbosity, RemoteIdentity, RemoteInfo, RepoStatus,
     RepositoryLink,
-    GitStatusOptions, PreparedGitStatus, Selection, commit_browser_url, commit_by_sha_at, commit_files_at, commit_links_at, commit_url,
+    GitStatusOptions, PreparedGitStatus, Selection, WorktreePrediction, commit_browser_url, commit_by_sha_at, commit_files_at, commit_links_at, commit_url,
     commits_for_branch_at,
     commits_for_path_at, detect_git, detect_git_with_request, detect_merge_conflicts,
     get_commit_by_sha, get_commit_files, get_commits_for_branch, get_commits_for_path,
@@ -490,6 +490,7 @@ pub fn detect_repo_git_status(
     Ok(PreparedGitStatus {
         git: detected.filesystem.git,
         commit_links: detected.commit_links,
+        current_prediction_requested: detected.current_prediction_requested,
     })
 }
 
@@ -508,6 +509,9 @@ pub(crate) struct FilesystemDetection {
     pub(crate) aggregate_git: Option<git::types::GitAggregateEvidence>,
     /// Status-mode links for the displayed commits, by full commit ID.
     pub(crate) commit_links: std::collections::HashMap<String, CommitLink>,
+    /// [`PreparedGitStatus::current_prediction_requested`]; `false` in the
+    /// other modes.
+    pub(crate) current_prediction_requested: bool,
 }
 
 /// Run filesystem detection with the private repository-aggregate companion.
@@ -572,13 +576,19 @@ fn detect_filesystem_with_request_inner(
         let git_handle = request.git.as_ref().map(|git_request| {
             let collector = collector.clone();
             let observation = git_observation.cloned();
+            let predictions = match mode {
+                FilesystemGitMode::Status(options) => git::status_report::prediction_scope(options),
+                FilesystemGitMode::Standard | FilesystemGitMode::Aggregate => {
+                    git::remote_refresh::PredictionScope::of_request(git_request)
+                }
+            };
             scope.spawn(move || {
                 performance::with_current_collector(collector, || {
                     let git_started = Instant::now();
                     let detected = observation
                         .expect("Git request always has an observation")
                         .with_repository(|repo| {
-                            repo.detect_with_ref_snapshot(git_request, include_link_tips)
+                            repo.detect_with_ref_snapshot(git_request, include_link_tips, predictions)
                         });
                     performance::record_logged_stage(
                         git_stage,
@@ -664,6 +674,7 @@ fn detect_filesystem_with_request_inner(
             None => None,
         };
         let mut commit_links = std::collections::HashMap::new();
+        let mut current_prediction_requested = false;
         let mut aggregate_git = None;
         let git = match (mode, git_observation) {
             // Status selectors and aggregate evidence wait for repo detection
@@ -674,14 +685,15 @@ fn detect_filesystem_with_request_inner(
                     .info
                     .as_ref()
                     .and_then(|repo| repo.packages.as_deref());
-                let (git, links) = git::status_report::finish_status(
+                let prepared = git::status_report::finish_status(
                     observation,
                     detected_git,
                     packages,
                     options,
                 )?;
-                commit_links = links;
-                git
+                commit_links = prepared.commit_links;
+                current_prediction_requested = prepared.current_prediction_requested;
+                prepared.git
             }
             (FilesystemGitMode::Aggregate, Some(observation)) if detected_git.is_some() => {
                 aggregate_git = observation.with_repository(|repo| {
@@ -800,6 +812,7 @@ fn detect_filesystem_with_request_inner(
             },
             aggregate_git,
             commit_links,
+            current_prediction_requested,
         })
     })
 }

@@ -15,7 +15,7 @@ use super::discovery::{
     get_commit_files_fallible, get_commits_for_branch_fallible, get_commits_for_path_fallible,
 };
 use super::commit_links::{CommitLink, link_commits};
-use super::merge_conflicts::merge_conflicts_between;
+use super::comparison::{ComparisonContext, MergePolicy};
 use super::open;
 use super::status::detect_merge_conflicts_fallible;
 use super::types::{BranchInfo, CommitInfo};
@@ -211,6 +211,9 @@ pub fn merge_conflicts_with_branch_at(path: &Path, incoming_branch: &str) -> Res
             std::io::Error::other("HEAD is not attached to a local branch"),
         ));
     }
+    // Before any commit is read: a damaged input (a replacement whose object is
+    // gone, say) would otherwise be reported as a damaged branch.
+    let context = ComparisonContext::capture_from(&repo, MergePolicy::CommittedOnly)?;
     let ours = head
         .peel_to_commit()
         .map_err(|error| crate::SniffError::git("merge_current_branch", error))?
@@ -232,7 +235,7 @@ pub fn merge_conflicts_with_branch_at(path: &Path, incoming_branch: &str) -> Res
         .map_err(|error| crate::SniffError::git("merge_branch", error))?
         .detach();
 
-    merge_conflicts_between(&repo, ours, theirs)
+    context.conflict_paths(ours, theirs)
 }
 
 /// Local branch projection for the repository containing `path`.

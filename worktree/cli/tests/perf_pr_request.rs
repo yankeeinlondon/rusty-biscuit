@@ -2,8 +2,8 @@
 //! whose refresh fails, with a PR request held by the provider, with a
 //! live-head check or a fetch held by `origin`, and with `-r` and `--ff`
 //! against a held `origin`, against the targets in
-//! `worktree/docs/performance-testing.md` (warm `local_gather` 120 ms, cold
-//! 300 ms, full non-image `wt list` 1 s when the worker answers at once, 3 s
+//! `worktree/docs/performance-testing.md` (repeated `local_gather` 120 ms,
+//! first-run 300 ms, full non-image `wt list` 1 s when the worker answers at once, 3 s
 //! plus that when it stalls, and the worker's 10 s check and 60 s fetch
 //! deadlines for `-r` and `--ff`). Every request goes to a local stand-in, so
 //! nothing leaves the host.
@@ -87,7 +87,7 @@ fn perf_list_meets_sla_with_the_network_down() {
 
     let cold = (0..5)
         .map(|_| {
-            fixture.clear_worktree_cache();
+            fixture.clear_stores();
             stages(&fixture, &proxy).0
         })
         .min()
@@ -157,8 +157,8 @@ fn perf_list_meets_sla_with_a_stale_answer_and_a_failing_refresh() {
     let proxy = ProxyStub::closing_after(Duration::ZERO);
     let origin = origin_url(fixture.main()).expect("origin");
 
-    // Warm the comparison cache with a fresh answer. Its workers ask for
-    // open PRs as well as for the live head: one request per half.
+    // A warm-up run with a fresh answer. Its workers ask for open PRs as well
+    // as for the live head: one request per half.
     let _ = pr_reads_with_store(&fixture, &proxy, Duration::ZERO);
     let fresh_full = best_full_command_with_store(&fixture, &proxy, Duration::ZERO);
     let fresh_pr = (0..5).map(|_| pr_reads_with_store(&fixture, &proxy, Duration::ZERO).0).min().unwrap();

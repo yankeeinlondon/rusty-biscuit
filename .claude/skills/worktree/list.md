@@ -44,19 +44,18 @@ flowchart TD
   is the parity test).
 - The library gathers have **no persistent side effects**:
   `gather_dirtiness`, `WorktreeList::gather_ref_facts` (caption, target via
-  `default_target::choose_default_target` with ancestry taken from the cached
-  caption counts so a warm run has no `merge-base`, tree via the pure
+  `default_target::choose_default_target` with ancestry taken from the
+  caption counts so a listing has no `merge-base`, tree via the pure
   `listing::build_tree`, every comparison), and `gather_local` (both,
-  concurrently). New comparisons go into the in-memory
-  `load_comparison_cache()` mutex only.
-- `WorktreeList::commit(refs, dirty, facts, cache)` is the one place that
-  saves the cache, prunes fork records (reloading the file first; needs
+  concurrently). They share the listing's `comparisons_for_run()`.
+- `WorktreeList::commit(refs, dirty, facts)` is the one place that prunes
+  fork records (reloading the file first; needs
   `refs.succeeded()`; records created at or after `refs.read_at()` are
   rechecked), and prunes copy records. `fill_worktree_statuses` (and so
   `list_worktrees`) is `gather_local` + `commit` on the parse step's read.
 - **Acceptance**: `RefSnapshot::matches` is true only when both reads
   succeeded and the complete `local`, `remote`, and `remote_heads` maps are
-  equal. Without a wait or `--ff` there is no second read and the first gather
+  equal; `ListingComparisons::recapture` must also report unchanged inputs. Without a wait or `--ff` there is no second read and the first gather
   is accepted (as before, including a failed parse-step read). One regather at
   most; no stabilization loop.
 - **Every history and comparison query names object IDs from the snapshot**,
@@ -120,16 +119,25 @@ flowchart TD
   `Timings::new`/`WorkerTimings::new` are fallible (`Unrepresentable`) and a
   test of an extreme value must state an excess that fits in `u64`.
 
-## Comparison cache (`worktree::cache`)
+## Branch comparisons (`listing::ListingComparisons`)
 
-- `WorktreeList::commit` persists SHA-pair comparison results under the user
-  cache directory, including those of a discarded speculative gather (they
-  describe fixed SHA pairs). Failed comparisons are never cached.
-- Key: `(target_tip_sha, branch_tip_sha, CACHE_FORMAT_VERSION)` (version 3). One
-  cache serves the `-> {default}` column, the `-> parent` column, and the
-  caption (local default vs `origin/<default>`); any tip movement
-  self-invalidates.
-- Dirty working-tree status is **never** cached; it stays a live `git status`.
+- One per listing, from `WorktreeList::comparisons_for_run`, over a Sniff
+  `ComparisonContext` with `MergePolicy::LiveDrivers` and
+  `MergeDirection::IntoTarget`. Counts are in-process; a diverged pair starts
+  one `merge-tree`, any other pair none.
+- **Never persist a comparison.** Configured merge drivers decide the answer,
+  so commit IDs do not identify it. `worktree::cache` holds only the shared
+  file helpers (`repo_cache_file`, locks, atomic writes).
+- The map lock covers the lookup alone; each pair has its own `OnceLock`, so
+  equal pairs share one computation (failures and unknowns included) and
+  different pairs overlap.
+- After the wait, `recapture` keeps every answer when the captured inputs are
+  equal and drops all of them otherwise, which also forces the regather.
+- Capture failure makes every comparison `None`; nothing is guessed.
+- Each count records its `rev-list` question through `crate::questions`, and
+  real processes reach `calls` and `recorder` through the context's spawn
+  observer. Injected `fail_matching` failures therefore match the question
+  (`rev-list --left-right`), not `merge-tree`.
 
 ## Rendering (`cli/src/commands/list_table.rs`)
 
@@ -282,11 +290,9 @@ Pure over `TableFacts`; snapshot tests in `cli/tests/list_table.rs`.
 ### Columns, counts, colors
 
 - `MergeState` is `Clean`, `Conflicts`, or `Unknown` (`is_clean: None`,
-  rendered `?` with its counts, never cached); `ahead == 0` is `Clean`
-  whatever `is_clean` says. **Trap:** `merge-tree` exits 1 both for a conflict
-  and for a bad commit (only a conflict prints a tree), and 128 both for a
-  broken repository and for unrelated histories, which count as `Conflicts`
-  (`listing::merges_cleanly`).
+  rendered `?` with its counts); `ahead == 0` is `Clean`
+  whatever `is_clean` says. Unrelated histories count as `Conflicts`. Reading
+  `merge-tree`'s exit status is Sniff's job (`comparison/prediction.rs`).
 - From `METRICS_MIN_WIDTH` (100) columns both comparison cells append dim green
   `+ahead` and dim red `-behind` (zero side omitted) before any PR badge.
 - The width gate reads the width of the `Terminal` passed to `render`, **never
@@ -354,13 +360,10 @@ Pure over `TableFacts`; snapshot tests in `cli/tests/list_table.rs`.
 
 See [testing.md](testing.md#wt-list) and `worktree/docs/performance-testing.md`
 (measurements and the `git status` findings).
-- **Caption own-line note.** `Caption::behind_on_line` (`listing::line_steps`,
-  one `rev-list --first-parent --parents`) is read in `gather_ref_facts` only
-  when strictly behind, through `line_steps_cached`: it rides on the caption
-  comparison's cache entry (`CacheValue::line`, optional, so older files
-  load). **Trap:** an uncached call breaks
-  `one_cache_serves_the_caption_and_both_target_columns`, which pins a warm
-  listing at zero `rev-list` calls. `own_line_markup` puts an italic aside
+- **Caption own-line note.** `Caption::behind_on_line` (`ListingComparisons::line_steps`,
+  one `rev-list --first-parent --parents` process) is read in `gather_ref_facts` only
+  when strictly behind, once per listing: it is kept beside the caption's
+  comparison. `own_line_markup` puts an italic aside
   after the count (`45 commits (1 merge) behind`, or `(3 on main's line)`)
   only when it is fewer than `behind`; it reconciles the caption's count with the graph's
   first-parent default lane.

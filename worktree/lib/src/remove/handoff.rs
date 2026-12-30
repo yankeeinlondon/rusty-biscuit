@@ -11,7 +11,7 @@
 //! carries the dirty paths the question showed, only so the second run's
 //! final line can name uncommitted files the question did not (R14).
 //!
-//! Records sit beside the comparison cache as
+//! Records are kept in the user cache directory as
 //! `<repo hash>.handoff-<token>.json` and expire after
 //! [`OPERATION_HANDOFF_TTL`].
 
@@ -192,7 +192,7 @@ mod tests {
             assert_eq!(handoff_path(dir.path(), token), Err(HandoffError::Missing), "{token:?}");
         }
         let path = handoff_path(dir.path(), &"a".repeat(32)).unwrap();
-        let cache = crate::cache::cache_path(dir.path()).unwrap();
+        let cache = crate::cache::repo_cache_file(dir.path(), "json").unwrap();
         assert_eq!(path.parent(), cache.parent());
     }
 

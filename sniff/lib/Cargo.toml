@@ -16,7 +16,8 @@ ec4rs = "1"
 futures = { version = "0.3", optional = true }
 getifaddrs = "0.6.0"
 globset = "0.4"
-# Production git access is pure-Rust gix. git2 (libgit2) is retained ONLY as a
+# Production git access is pure-Rust gix, except that branch comparisons and
+# explicit fetches run the installed git. git2 (libgit2) is retained ONLY as a
 # dev-dependency, and only for the fixture operations gix has no write API for —
 # worktree-snapshot commits, checkout, and linked-worktree creation — plus the
 # libgit2 differential-parity oracle. Everything gix can do uses gix.
@@ -28,8 +29,8 @@ gix = { version = "=0.90.0", default-features = false, features = [
     "dirwalk",
     "excludes",
     "parallel",
-    # Needed for the worktree merge-conflict probe (R5): unmerged worktree
-    # branches are merged in-memory (no repository writes) to detect conflicts.
+    # Predicts merges in memory where git is missing or older than 2.38;
+    # otherwise `git merge-tree` does.
     "merge",
 ] }
 hyperpolyglot = "0.1.7"

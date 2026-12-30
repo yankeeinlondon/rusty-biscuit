@@ -1,7 +1,7 @@
 //! Open pull requests for the `wt list` badges, as a stored answer bound to
 //! `origin`.
 //!
-//! The results are persisted per repository beside the comparison cache as
+//! The results are persisted per repository in the user cache directory as
 //! `<repo hash>.prs.json` (see [`crate::cache::repo_cache_file`]) with their
 //! fetch time and a digest of the exact `origin` URL they were fetched for.
 //! [`select_cached`] serves a stored answer only while `origin` still matches;
@@ -1631,9 +1631,9 @@ mod tests {
     }
 
     #[test]
-    fn store_file_sits_beside_the_comparison_cache() {
+    fn store_file_is_a_per_repository_cache_file() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = crate::cache::cache_path(dir.path()).unwrap();
+        let cache = crate::cache::repo_cache_file(dir.path(), "json").unwrap();
         let store = pr_store_path(dir.path()).unwrap();
         assert_eq!(cache.parent(), store.parent());
         let stem = cache.file_stem().unwrap().to_string_lossy().into_owned();

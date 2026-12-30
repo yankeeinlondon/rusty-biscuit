@@ -12,8 +12,8 @@ This document defines the worktree-owned performance surfaces for `wt list` and 
 The first owned cost center is [`list_worktrees`](../../worktree/lib/src/worktree.rs), which produces the status table.
 
 - It lists the worktrees (the answer of `git worktree list --porcelain`, read in-process for a plain repository), resolves the default branch once, and reads every branch tip in one in-process ref read (the answer of `git for-each-ref refs/heads refs/remotes`; see [Git processes](#git-processes)).
-- The caption compares the local default branch with its local tracking ref `origin/<default>` (cached like any other pair) and records the tracking tip it read. Its counts also choose the default-branch target, so a warm run makes no `merge-base` call. The library listing path never touches the network; the CLI reads it after its worker's check and fetch (see [Live Remote Head](#live-remote-head)).
-- Per-worktree `git status --porcelain` and per-branch comparisons (`git rev-list --left-right --count` plus a speculative `git merge-tree --write-tree`, against the target and, for a branch whose fork parent is another branch, against the parent) are dispatched in parallel via `std::thread::scope`.
+- The caption compares the local default branch with its local tracking ref `origin/<default>` (compared like any other pair) and records the tracking tip it read. Its counts also choose the default-branch target, so no `merge-base` question is asked. The library listing path never touches the network; the CLI reads it after its worker's check and fetch (see [Live Remote Head](#live-remote-head)).
+- Per-worktree `git status --porcelain` and per-branch comparisons (counted in-process, plus one `git merge-tree --write-tree` when both sides have commits of their own, against the target and, for a branch whose fork parent is another branch, against the parent) are dispatched in parallel via `std::thread::scope`.
 - `git status` is passed `-c core.untrackedCache=true`; benchmarks assume a warm untracked-cache so the measurement reflects steady-state behavior rather than the first cold walk.
 - The Criterion bench measures this listing through the library pipeline (see [Bench Recipe](#bench-recipe)); subprocess counts are asserted separately with the `count-git` recorder.
 
@@ -145,16 +145,47 @@ flowchart LR
     wt -->|"git::command()"| G
 ```
 
-## Ahead/Behind + Merge Result Cache
+## Branch Comparisons Within One Listing
 
-`list_worktrees()` caches the expensive deterministic branch-comparison result described in the feature spec's [Approach (decided: cache + concurrency)](../features/2026-06-16-two-problems/spec.md#approach-decided-cache--concurrency): `(target_tip_sha, branch_tip_sha, CACHE_FORMAT_VERSION) -> { ahead, behind, is_clean }`. One cache serves the `-> {default}` column, the `-> parent` column, and the caption (format version 3).
+A comparison answers three things about a branch and its target: how many commits each has that the other lacks, and whether merging the branch into the target would conflict. The `-> {default}` column, the `-> parent` column, and the caption all need comparisons, sometimes the same one.
 
-- The SHA-pair key is deterministic and self-invalidating. If the target tip or the branch tip moves, the next lookup uses a different key and recomputes the result.
-- Cache files live under `dirs::cache_dir()/worktree/<repo-root-hash>.json`, where the hash is derived from the canonical repo root path with `biscuit-hash` xxHash.
-- Cache writes use write-temp-then-rename atomic replacement. Concurrent writers have last-rename-wins semantics, and readers never observe torn JSON.
-- `CACHE_FORMAT_VERSION` is part of each key and the persisted file header; bump it when the on-disk shape or semantics change.
-- Stale entries for superseded SHA pairs are tolerated opportunistically because they are unreachable until the same pair appears again.
-- Working-tree dirtiness is never cached. The `git status --porcelain` walk still runs live for every listing.
+`WorktreeList::comparisons_for_run()` returns the [`ListingComparisons`](../../worktree/lib/src/listing.rs) that one listing shares between them. Each pair of commits is worked out once, however many columns, threads, or gathers ask for it, and different pairs are worked out side by side:
+
+| Pair | Git processes |
+| --- | --- |
+| One side contains the other | none: the counts are read in-process and the merge is known to be clean |
+| Both sides have commits of their own | one `git merge-tree --write-tree` |
+| Caption, when the default branch is only behind | one `git rev-list --first-parent` for the "N merges" aside |
+
+A repository with replaced or grafted commits, or a shallow clone, is counted by Git instead, because the in-process reader does not apply those.
+
+- **Nothing outlives the listing.** The merge runs the merge drivers your repository configures, so its answer can change without any commit changing. The next `wt list` asks again. A `<repo hash>.json` left in the user cache by an earlier version of `wt` is neither read nor changed.
+- **A failure is an answer.** A pair that could not be compared stays unavailable for the rest of that listing, so two columns never disagree.
+- **A listing that reads the tips twice** (after a fetch or `--ff`) also reads the repository's settings again. If they are the same, every finished comparison is kept and only moved branches are compared; if a setting such as a merge driver changed, all of them are redone.
+- Working-tree dirtiness is measured by `git status --porcelain` in every listing.
+
+### Code that used the comparison cache
+
+The `worktree` library no longer reads or writes a file of comparisons, so the public items for it are gone. Rust code that used them asks Sniff's `ComparisonContext`, which is also what `wt list` does:
+
+| Removed | Use instead |
+| --- | --- |
+| `compare_cached` | `ComparisonContext::compare` |
+| `line_steps_cached` | `ComparisonContext::first_parent_rows` |
+| `WorktreeList::load_comparison_cache` | `WorktreeList::comparisons_for_run`, which shares answers within one listing |
+| `Cache`, `CacheKey`, `CacheValue`, `cache_path`, `CACHE_FORMAT_VERSION` | nothing: no file is written |
+
+```rust
+use sniff::filesystem::git::{ComparisonContext, GitRepo, MergeDirection, MergePolicy, Prediction};
+
+let repo = GitRepo::discover(path)?.expect("a repository");
+// `LiveDrivers` may run the configured merge drivers, as `wt list` does.
+// Choose `CommittedOnly` when no program but Git may run.
+let context = ComparisonContext::capture(&repo, MergePolicy::LiveDrivers)?;
+let result = context.compare(branch_id, target_id, MergeDirection::IntoTarget, Prediction::Requested)?;
+```
+
+`Comparison` and `MergeState` moved to Sniff too, and are still exported from `worktree::listing`. See [Comparing Two Commits](sniff/docs/sniff-library-architecture.md#comparing-two-commits).
 
 ## Verbose Commit Details
 
@@ -235,7 +266,7 @@ The listing's stages, in report order (*CLI* marks a stage only the command adds
 | `startup` | startup | *CLI.* Process start to the listing: argument parsing and terminal detection |
 | `read_worktrees` | read worktrees and refs | `git worktree list`, the default branch, the refs, and the fork-origin records |
 | `origin_lookup` | origin and API preferences | The origin URL, the `--ignore-api` record, and the API preference |
-| `prepare_local` | prepare local inputs | The comparison-cache load and the graph's inputs |
+| `prepare_local` | prepare local inputs | Reading the repository settings that comparisons depend on, and the graph's inputs |
 | `remote_and_local` | refresh worker ‖ local reads | Concurrent. The refresh worker and the local reads beside it; only when a wait ran |
 | `local_reads` | local reads | Concurrent. The same local reads when no wait ran (no `origin`, or no worker) |
 | `refresh_worker` | launch and wait for refresh | Under `remote_and_local`. Launching the worker and following it until both halves end or the budget runs out |
@@ -255,7 +286,7 @@ The listing's stages, in report order (*CLI* marks a stage only the command adds
 | `fast_forward` | fast-forward | `--ff` only |
 | `ref_reread` | ref reread | Reading the refs again after the wait |
 | `regather` | regather | Ref-dependent facts gathered again, only when the refs changed or a read failed |
-| `commit` | save caches and records | The comparison-cache save and record pruning |
+| `commit` | prune records | Pruning the records of deleted branches and removed worktrees |
 | `checkout_refresh` | checkout status refresh | Another `git status` for a checkout `--ff` moved |
 | `caption_status` | caption status | *CLI.* The caption's status, including any reflog read |
 | `display_facts` | prepare display facts | *CLI.* The conversion to table facts |
@@ -298,7 +329,7 @@ The report on this repository (debug build, 10 worktrees, no image terminal) loo
 ▌ │     ├─ worktree status  [10 git]          295.4ms     —
 ▌ │     └─ branch comparisons  [0 git]        270.0µs     —
 ▌ ├─ ref reread  [1 git]                        7.1ms    1%
-▌ ├─ save caches and records  [0 git]          13.3ms    3%
+▌ ├─ prune records  [0 git]                    13.3ms    3%
 ▌ ├─ table render                               1.4ms   <1%
 ▌ └─ …
 ▌ Refresh worker (diagnostic, measured in the worker): complete      —    —
@@ -459,7 +490,7 @@ Question-count guard for the image-terminal `wt list -v` data-gather path (graph
 
 ### `perf_full_command_non_image_meets_sla` (integration test, `tests/perf_command_sla.rs`)
 
-Spawns the built `wt` binary with image-capable env vars removed so the non-image fast path is taken, and asserts the full command (process startup, the worker's check, table rendering, and all git data gathering) meets the 1-second SLA on a warm cache. The fixture's `origin` is a local bare copy in sync with the tracking ref (`MixedFixture::with_local_origin`), so every run launches the worker, which answers from local Git at once, and each run must report "checked just now". A warm-up primes caches, then the best of five timed runs is checked against the 1-second SLA; the best-of-5 minimum (rather than the mean) tolerates parallel-test-execution contention, and a true regression past the SLA fails this gate. Rasterization never runs on the non-image path, so it is excluded by construction.
+Spawns the built `wt` binary with image-capable env vars removed so the non-image fast path is taken, and asserts the full command (process startup, the worker's check, table rendering, and all git data gathering) meets the 1-second SLA on repeated runs. The fixture's `origin` is a local bare copy in sync with the tracking ref (`MixedFixture::with_local_origin`), so every run launches the worker, which answers from local Git at once, and each run must report "checked just now". A warm-up primes caches, then the best of five timed runs is checked against the 1-second SLA; the best-of-5 minimum (rather than the mean) tolerates parallel-test-execution contention, and a true regression past the SLA fails this gate. Rasterization never runs on the non-image path, so it is excluded by construction.
 
 The wall-clock and subprocess-count output is printed to stderr via `--nocapture`, providing a reproducible result trace. For a contention-free measurement, run perf tests serially via `just test-perf`.
 
@@ -477,7 +508,7 @@ In environments where the local `just` wrapper requires explicit paths, the equi
 just --justfile worktree/justfile --working-directory worktree test-perf
 ```
 
-The warm and cold cache gates measure the **`local_gather` stage**, read from `wt list --perf=json` (see [Reading a stage in a test](#reading-a-stage-in-a-test)), not full-command wall-clock. `local_gather` is the stage the cache targets (it dominates a cold `wt list`); a full-command bound could pass while `local_gather` itself regresses. The dated tables below call it `list gather`, its name before 2026-10-04. Both gates run on a shared *mixed* fixture (`tests/perf_support/mod.rs`): one `main` checkout plus several divergent branches and several fast-forward and behind-only branches. The mix is deliberate — the divergent branches show the warm-cache collapse, while the fast-forward and behind-only branches bound the cold-path tradeoff of the speculative `merge-tree` now issued for every non-main branch (the cache cannot help a cache miss).
+The first-run and repeated-run gates measure the **`local_gather` stage**, read from `wt list --perf=json` (see [Reading a stage in a test](#reading-a-stage-in-a-test)), not full-command wall-clock. `local_gather` holds nearly all of the listing's own Git work; a full-command bound could pass while `local_gather` itself regresses. The dated tables below call it `list gather`, its name before 2026-10-04. Both gates run on a shared *mixed* fixture (`tests/perf_support/mod.rs`): one `main` checkout plus several divergent branches and several fast-forward and behind-only branches. The mix is deliberate: every listing must start exactly one `merge-tree` per divergent branch and none for the others, and each measured run asserts that count.
 
 The dated tables below are **historical records**: each shows what was measured on its date, against the gates that existed then, and is never rewritten. Several name gates that have since been removed (`perf_list_meets_sla_when_the_pr_request_hits_its_deadline`, which timed a foreground PR request that no longer exists, and `perf_list_meets_sla_with_a_stale_answer_and_a_blocked_refresh`), and their notes describe the listing's behavior on that date. The last table is the current one.
 
@@ -554,6 +585,15 @@ Re-measured on 2026-10-02 after the worker began asking for PRs on every run and
 
 - **The stale gate's failing refresh now reaches the listing.** Each worker makes two connections (one per half), and the listing waits for both: every stale sample shows the stored badge and `PRs as of 12 min ago (couldn't refresh)`, with no refresh hint. `pr gather` is now the origin lookup, plus the origin recheck and store read after the wait (about 10 ms); its 300 ms bound (`STAGE_SLACK`) guards against a reintroduced foreground request, which a 1 s full-command bound alone would hide.
 - **A held PR request costs only the wait.** `FakeGitea::hold` keeps the PR request unanswered while the head answers at once. Both listings return at the 3 s budget with the pending item and the refresh hint, and the provider stand-in has seen exactly one PR request, still held, after both return: the second listing's worker found the lock taken and asked nothing.
+
+Re-measured on 2026-12-30 after `wt list` stopped keeping comparisons between runs, same fixture, on a Linux development host, with `just -d worktree test-perf` run on its own (13 passed). The bounds are unchanged. Every run now starts one `merge-tree` per divergent branch, so the first-run and repeated figures are the same work.
+
+| Surface | Test | Achieved | Asserted bound |
+| --- | --- | ---: | ---: |
+| First-run `local_gather` | `perf_first_list_gather_meets_sla` | 19.9 ms | 300 ms |
+| Repeated `local_gather` | `perf_repeated_list_gather_meets_sla` | 19.0 ms | 120 ms |
+| Mixed fixture with a local `origin`, non-image full `wt list`, worker answering at once | `perf_full_command_non_image_meets_sla` | 74.7 ms | 1 s |
+| Network down (connection refused): first-run / repeated `local_gather`, full `wt list` | `perf_list_meets_sla_with_the_network_down` | 19.0 ms / 19.3 ms / 100.7 ms | 300 ms / 120 ms / 1 s |
 
 ## Graph Stages
 
@@ -633,7 +673,7 @@ A later change (2026-10-12) answers the gather's history questions in-process ([
 - Only a file-system watcher avoids checking every file. Git's own (`core.fsmonitor`) runs a daemon per worktree and exists only on macOS and Windows; on Linux it needs Watchman plus a hook.
 - Ruled 2026-09-25: no watcher and no daemon. The wall time is already small, and the status flags are unchanged.
 
-The warm gate also asserts that warm `local_gather` is below a cold reference measured in the same run, proving the cache collapses the divergent-branch recompute rather than the host merely being fast. Bounds are looser than the ratified measurements so ordinary host variance does not fail CI, yet tight enough to catch regressions that reintroduce serial branch comparison, skip the cache, or let the cold-path speculative `merge-tree` blow the budget. Deterministic subprocess-count assertions for cache hit/miss behavior live in the recorder-backed unit tests.
+No comparison is kept between listings, so a repeated run does the same comparison work as the first one; the first-run gate differs only in starting with empty stores. Bounds are looser than the ratified measurements so ordinary host variance does not fail CI, yet tight enough to catch regressions that reintroduce serial branch comparison or start a process per count. Deterministic assertions of how many comparisons and processes a listing needs live in the recorder-backed unit tests.
 
 ## Track 2 — Aspect Ratio (Parked)
 

@@ -11,9 +11,9 @@
 //!
 //! Contracts:
 //!
-//! - The file is `<repo hash>.remote-head.json` beside the comparison cache
-//!   (see [`crate::cache::repo_cache_file`]). Format 3 holds two independent
-//!   halves, `answer` and `attempt`, each bound to the [`origin_digest`] of
+//! - The file is `<repo hash>.remote-head.json` in the user cache
+//!   directory (see [`crate::cache::repo_cache_file`]). Format 3 holds two
+//!   independent halves, `answer` and `attempt`, each bound to the [`origin_digest`] of
 //!   `origin`'s exact URL and to the default branch. The URL itself is never
 //!   stored or logged. A format-1 file (a bare answer) reads as an `answer`
 //!   from [`AnswerSource::Git`] with no attempt. A format-2 file keeps its
@@ -980,9 +980,9 @@ mod tests {
     }
 
     #[test]
-    fn store_and_lock_sit_beside_the_comparison_cache() {
+    fn store_and_lock_are_per_repository_cache_files() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = crate::cache::cache_path(dir.path()).unwrap();
+        let cache = crate::cache::repo_cache_file(dir.path(), "json").unwrap();
         let store = remote_head_store_path(dir.path()).unwrap();
         assert_eq!(cache.parent(), store.parent());
         let stem = cache.file_stem().unwrap().to_string_lossy().into_owned();

@@ -220,6 +220,7 @@ fn format_diff_stats(added: usize, removed: usize) -> String {
 /// Includes the base branch name in the output. Returns phrases like
 /// `"3 ahead of main"`, `"2 behind main"`, or `"up to date with main"`.
 fn format_ahead_behind_of(ahead: usize, behind: usize, base: &str) -> String {
+    let base = Prose::escape_text(base);
     match (ahead, behind) {
         (0, 0) => format!("up to date with <b>{base}</b>"),
         (a, 0) => format!("<green-500>{a} ahead</green-500> of <b>{base}</b>"),
@@ -547,6 +548,8 @@ fn build_git_status_items(
 ///   to indicate the commits and working-tree state are scoped to the named
 ///   linked worktree (used by `--worktree <name>`). Takes precedence over
 ///   `target_branch` when both are provided.
+/// * `prediction_requested` - Whether the current worktree's entry was to have
+///   a merge prediction, so that a missing one means "could not tell".
 ///
 /// Renders a section header with double-underline styling.
 ///
@@ -783,6 +786,7 @@ fn relative_path_between(base: &std::path::Path, target: &std::path::Path) -> St
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_git_section(
     git: &sniff::filesystem::git::GitInfo,
     history_count: usize,
@@ -791,6 +795,7 @@ pub fn render_git_section(
     target_branch: Option<&str>,
     target_worktree: Option<(&str, &str)>,
     commit_links: Option<&HashMap<String, CommitLink>>,
+    prediction_requested: bool,
 ) -> String {
     let mut out = String::new();
     let terminal = Terminal::default();
@@ -883,20 +888,38 @@ pub fn render_git_section(
                 "you are in the <b>{current_name}</b> worktree located at {current_path}"
             )));
 
-            // ahead/behind comes from the current worktree's own map entry,
-            // which detection always computes in full because it is `is_current`.
-            let current_entry = git.worktrees.values().find(|wt| wt.is_current);
+            // The entry of the worktree these lines describe. Selecting one
+            // moves `repo_root` to it, but `is_current` stays with the
+            // checkout detection started in.
+            let entry = git.worktrees.values().find(|wt| match target_worktree {
+                Some(_) => wt.filepath == git.repo_root,
+                None => wt.is_current,
+            });
             let branch_label = git
                 .current_branch
-                .clone()
-                .unwrap_or_else(|| "detached HEAD".to_string());
-            let ab = match current_entry {
-                Some(wt) => format_ahead_behind_of(wt.ahead, wt.behind, &wt.base_branch),
-                None => format_ahead_behind_of(0, 0, "main"),
-            };
+                .as_deref()
+                .map_or_else(|| "detached HEAD".to_string(), Prose::escape_text);
+            let divergence = entry
+                .and_then(|wt| Some((wt.ahead?, wt.behind?, &wt.base_branch)))
+                .map(|(ahead, behind, base)| {
+                    format!(" and is {}", format_ahead_behind_of(ahead, behind, base))
+                })
+                .unwrap_or_default();
             current_list.add(Prose::new(format!(
-                "this worktree is on the <b>{branch_label}</b> branch and is {ab}"
+                "this worktree is on the <b>{branch_label}</b> branch{divergence}"
             )));
+            if prediction_requested && let Some(wt) = entry {
+                let merge = format!("merging with <b>{}</b> would conflict", Prose::escape_text(&wt.base_branch));
+                match wt.has_conflicts {
+                    Some(true) => {
+                        current_list.add(Prose::new(merge));
+                    }
+                    None => {
+                        current_list.add(Prose::new(format!("could not tell whether {merge}")));
+                    }
+                    Some(false) => {}
+                }
+            }
             wt_list.add(current_list);
 
             let other_count = git.worktrees.values().filter(|wt| !wt.is_current).count();
@@ -962,14 +985,14 @@ pub fn render_git_section(
 
             local_list.add(Prose::new(format!(
                 "<b><blue>{}{}</blue></b> [<dim>{}</dim>] (<dim><i>current</i></dim>)",
-                current, dirty, current_hash
+                Prose::escape_text(current), dirty, current_hash
             )));
 
             for branch in git.branches.iter().filter(|b| b.name != *current) {
                 let ab = format_ahead_behind(branch.ahead, branch.behind, terminal.is_nerd_font);
                 local_list.add(Prose::new(format!(
                     "{} [<dim>{}</dim>] - {}",
-                    branch.name, branch.short_hash, ab
+                    Prose::escape_text(&branch.name), branch.short_hash, ab
                 )));
             }
 
@@ -987,8 +1010,9 @@ pub fn render_git_section(
                 .iter()
                 .filter(|b| b.name != *current)
                 .take(3)
-                .map(|b| b.name.clone())
+                .map(|b| Prose::escape_text(&b.name))
                 .collect();
+            let current = Prose::escape_text(current);
 
             let branch_line = if other_branches.is_empty() {
                 format!("<b>Branches:</b> <blue>{}</blue>", current)
@@ -1432,6 +1456,8 @@ mod tests {
     }
 
     mod git_status_rendering {
+        use sniff::filesystem::git::WorktreeInfo;
+
         use super::*;
 
         #[test]
@@ -1518,7 +1544,7 @@ mod tests {
                 sniff::performance::with_current_collector(Some(collector.clone()), || {
                     (
                         build_git_status_items(&git, 10, 0, Some(&links)),
-                        render_git_section(&git, 10, 0, false, None, None, Some(&links)),
+                        render_git_section(&git, 10, 0, false, None, None, Some(&links), false),
                     )
                 });
 
@@ -1546,6 +1572,86 @@ mod tests {
             assert_eq!(build_git_status_items(&git, 0, 0, Some(&links)), Vec::<String>::new());
         }
 
+        /// The report of a linked worktree `feature`, whose entry is `entry`,
+        /// unstyled and on one line.
+        fn worktree_text(entry: WorktreeInfo, selected: Option<(&str, &str)>, requested: bool) -> String {
+            let mut git = make_git_info(vec![]);
+            git.in_worktree = true;
+            git.current_branch = Some(selected.map_or("feature", |(_, branch)| branch).to_string());
+            git.repo_root = PathBuf::from(selected.map_or("/repo/feature", |_| "/repo/sibling"));
+            git.worktrees.insert(
+                "sibling".to_string(),
+                WorktreeInfo { branch: "sibling".to_string(), filepath: PathBuf::from("/repo/sibling"), is_current: false, ..unexamined() },
+            );
+            git.worktrees.insert("feature".to_string(), entry);
+            let output = render_git_section(&git, 10, 0, false, None, selected, None, requested);
+            biscuit_terminal::prelude::strip_escape_codes(&output).split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn unexamined() -> WorktreeInfo {
+            WorktreeInfo {
+                branch: "feature".to_string(),
+                filepath: PathBuf::from("/repo/feature"),
+                sha: "abc123".to_string(),
+                dirty: None,
+                ahead: None,
+                behind: None,
+                base_branch: "main".to_string(),
+                has_conflicts: None,
+                merged: None,
+                changed_files: None,
+                is_current: true,
+            }
+        }
+
+        fn diverged(has_conflicts: Option<bool>) -> WorktreeInfo {
+            WorktreeInfo { ahead: Some(2), behind: Some(1), has_conflicts, ..unexamined() }
+        }
+
+        #[test]
+        fn each_prediction_outcome_has_its_own_wording() {
+            let counts = "this worktree is on the feature branch and is 2 ahead, 1 behind of main";
+            for (has_conflicts, requested, line) in [
+                (Some(true), true, Some("merging with main would conflict")),
+                (None, true, Some("could not tell whether merging with main would conflict")),
+                (Some(false), true, None),
+                (None, false, None),
+            ] {
+                let text = worktree_text(diverged(has_conflicts), None, requested);
+                assert!(text.contains(counts), "{text}");
+                match line {
+                    Some(line) => assert!(text.contains(line), "{text}"),
+                    None => assert!(!text.contains("conflict"), "{text}"),
+                }
+                assert_eq!(text.contains("could not tell"), requested && has_conflicts.is_none(), "{text}");
+            }
+        }
+
+        #[test]
+        fn unavailable_counts_are_left_out() {
+            let text = worktree_text(unexamined(), None, false);
+            assert!(text.contains("this worktree is on the feature branch"), "{text}");
+            for invented in ["ahead", "behind", "up to date", "conflict"] {
+                assert!(!text.contains(invented), "{invented}: {text}");
+            }
+        }
+
+        #[test]
+        fn a_base_name_is_never_read_as_markup() {
+            let base = "<b>re_l_ease</b>`1`";
+            let entry = WorktreeInfo { base_branch: base.to_string(), ..diverged(Some(true)) };
+            let text = worktree_text(entry, None, true);
+            assert!(text.contains(&format!("1 behind of {base}")), "{text}");
+            assert!(text.contains(&format!("merging with {base} would conflict")), "{text}");
+        }
+
+        #[test]
+        fn a_selected_sibling_never_borrows_the_launch_worktrees_facts() {
+            let text = worktree_text(diverged(Some(true)), Some(("sibling", "sibling")), false);
+            assert!(text.contains("this worktree is on the sibling branch"), "{text}");
+            assert!(!text.contains("ahead") && !text.contains("conflict"), "{text}");
+        }
+
         #[test]
         fn compact_git_status_omits_meta_section() {
             let git = make_git_info(vec![FileChange {
@@ -1556,7 +1662,7 @@ mod tests {
                 lines_removed: 0,
             }]);
 
-            let output = render_git_section(&git, 10, 0, true, None, None, None);
+            let output = render_git_section(&git, 10, 0, true, None, None, None, false);
 
             assert!(output.contains("Status"));
             assert!(!output.contains("\x1b[1m\x1b[4mMeta"));
@@ -1566,7 +1672,7 @@ mod tests {
         #[test]
         fn git_status_headers_use_double_underline_markup() {
             let git = make_git_info(vec![]);
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
             // The header is produced via Prose with <b><uu>Status</uu></b>.
             // In a TTY with double-underline support this renders as \x1b[4:2m;
             // otherwise it degrades to regular underline or plain text.  We
@@ -1584,13 +1690,13 @@ mod tests {
                     branch: "feature".to_string(),
                     filepath: PathBuf::from("/repo/feature"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 1,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(1),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: true,
                 },
             );
@@ -1598,7 +1704,7 @@ mod tests {
             git.in_worktree = true;
             git.current_branch = Some("feature".to_string());
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
             let lines: Vec<&str> = output.lines().collect();
 
             // Find section headers (they contain the rendered header text)
@@ -1688,13 +1794,13 @@ mod tests {
                     branch: "feature".to_string(),
                     filepath: PathBuf::from("/repo/feature"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 2,
-                    behind: 1,
+                    dirty: Some(false),
+                    ahead: Some(2),
+                    behind: Some(1),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: true,
                 },
             );
@@ -1704,18 +1810,18 @@ mod tests {
                     branch: "hotfix".to_string(),
                     filepath: PathBuf::from("/repo/hotfix"),
                     sha: "def456".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: false,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("main:"),
@@ -1756,18 +1862,18 @@ mod tests {
                     branch: "feature".to_string(),
                     filepath: PathBuf::from("/repo/feature"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: false,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("Current Worktree:"),
@@ -1798,7 +1904,7 @@ mod tests {
             git.current_branch = Some("main".to_string());
             git.in_worktree = false;
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 !output.contains("Worktrees"),
@@ -1850,18 +1956,18 @@ mod tests {
                     branch: "feature/login".to_string(),
                     filepath: wt_dir.clone(),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 3,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(3),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: true,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("login-fix"),
@@ -2098,18 +2204,18 @@ mod tests {
                     branch: "linked".to_string(),
                     filepath: PathBuf::from("/repo-linked"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: false,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("Current Worktree:"),
@@ -2140,18 +2246,18 @@ mod tests {
                     branch: "linked".to_string(),
                     filepath: PathBuf::from("/repo-linked"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "master".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: false,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("Current Worktree:") && !output.contains("main:"),
@@ -2174,18 +2280,18 @@ mod tests {
                     branch: "wt".to_string(),
                     filepath: PathBuf::from("/repo/wt"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: true,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("main:"),
@@ -2210,18 +2316,18 @@ mod tests {
                     branch: "feature".to_string(),
                     filepath: PathBuf::from("/repo/feature"),
                     sha: "abc123".to_string(),
-                    dirty: false,
-                    ahead: 0,
-                    behind: 0,
+                    dirty: Some(false),
+                    ahead: Some(0),
+                    behind: Some(0),
                     base_branch: "main".to_string(),
-                    has_conflicts: false,
-                    merged: false,
-                    changed_files: 0,
+                    has_conflicts: Some(false),
+                    merged: Some(false),
+                    changed_files: Some(0),
                     is_current: false,
                 },
             );
 
-            let output = render_git_section(&git, 10, 0, false, None, None, None);
+            let output = render_git_section(&git, 10, 0, false, None, None, None, false);
 
             assert!(
                 output.contains("Current Worktree:"),
@@ -2805,7 +2911,7 @@ mod tests {
             assert!(super::packages::dirty_package_names(&result).is_empty());
 
             // Status-oriented renderers must produce output without panicking.
-            let _ = render_git_section(git, 10, 1, false, None, None, None);
+            let _ = render_git_section(git, 10, 1, false, None, None, None, false);
             let _ = super::repo::render_filesystem_section(fs, 1, Some(&git.repo_root), false);
         }
 

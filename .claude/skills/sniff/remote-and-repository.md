@@ -84,6 +84,17 @@ repositories. Focused inspection may open a registered target to validate it:
   corrupt and is an error.
 - Ahead/behind work follows the focused detail request and does not widen the
   aggregate path.
+- `WorktreeInfo`'s counts, dirtiness and `has_conflicts` are `Option`s: `None`
+  is "not examined or unknown", and every key serializes. Never render `None`
+  as `0`, `false` or "up to date".
+- `GitStatusOptions::worktree_prediction` picks the worktrees whose merge with
+  the base is predicted (`git-status`: JSON `AllDetailed`, text `Current`,
+  compact text `Disabled`). `Current` is dropped before any work when
+  `--worktree` selects another checkout. `PreparedGitStatus::current_prediction_requested`
+  is what separates "could not tell" from "not asked".
+- Each detailed worktree captures its own `ComparisonContext` from its own
+  checkout, because it is the merge's destination and may have per-worktree
+  configuration. Tips come from the request's one `RefSnapshot`.
 
 Discovery (`git::open::trusted_discover`, behind `repo_root`, `GitRepo::discover`
 and every focused helper) matches git for a broken gitfile: gix's upward search

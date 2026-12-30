@@ -265,7 +265,8 @@ pub fn emit_stderr(text: &str, plain: bool) {
 /// `worktree` the `--worktree` selector. The worktree heading names
 /// `git.current_branch`, which worktree selection has already replaced with
 /// that worktree's branch. `commit_links` holds captured links by full SHA;
-/// `None` renders every hash unlinked.
+/// `None` renders every hash unlinked. `prediction_requested` is
+/// [`PreparedGitStatus::current_prediction_requested`](sniff::filesystem::PreparedGitStatus).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_repo_git_status(
     git: &sniff::filesystem::git::GitInfo,
@@ -275,6 +276,7 @@ pub(crate) fn render_repo_git_status(
     branch: Option<Option<&str>>,
     worktree: Option<&str>,
     commit_links: Option<&std::collections::HashMap<String, sniff::filesystem::git::CommitLink>>,
+    prediction_requested: bool,
 ) -> String {
     let target_worktree = worktree.zip(git.current_branch.as_deref());
     // Annotate the heading only for an explicit branch different from the
@@ -293,6 +295,7 @@ pub(crate) fn render_repo_git_status(
         target_branch,
         target_worktree,
         commit_links,
+        prediction_requested,
     )
 }
 
@@ -602,6 +605,7 @@ pub fn render_text(
                             branch.as_ref().map(Option::as_deref),
                             worktree.as_deref(),
                             None,
+                            false,
                         ));
                     }
                 }

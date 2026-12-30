@@ -1,7 +1,7 @@
 //! Fork-origin records: the local branch each `wt create` branch was forked
 //! from, keyed by the new branch's name.
 //!
-//! Persisted per repository beside the comparison cache as
+//! Persisted per repository in the user cache directory as
 //! `<repo hash>.fork-origins.json` (see [`crate::cache::repo_cache_file`]).
 //! `wt create` writes a record only when it creates a new branch; reusing an
 //! existing branch records nothing. Records for deleted branches are removed
@@ -191,9 +191,9 @@ mod tests {
     }
 
     #[test]
-    fn store_file_sits_beside_the_comparison_cache() {
+    fn store_file_is_a_per_repository_cache_file() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let cache = crate::cache::cache_path(dir.path()).unwrap();
+        let cache = crate::cache::repo_cache_file(dir.path(), "json").unwrap();
         let store = fork_origin_path(dir.path()).unwrap();
 
         assert_eq!(cache.parent(), store.parent());

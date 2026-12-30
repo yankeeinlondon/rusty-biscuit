@@ -87,7 +87,7 @@ stages! {
     ReadWorktrees => "read_worktrees", "read worktrees and refs";
     /// The origin URL, the `--ignore-api` record, and the API preference.
     OriginLookup => "origin_lookup", "origin and API preferences";
-    /// Comparison-cache load and graph input assembly.
+    /// Reading the comparison inputs and graph input assembly.
     PrepareLocal => "prepare_local", "prepare local inputs";
     /// The refresh worker and the local reads it overlaps; used only when a
     /// wait ran.
@@ -130,8 +130,8 @@ stages! {
     RefReread => "ref_reread", "ref reread";
     /// Regathering ref-dependent facts after refs changed or a read failed.
     Regather => "regather", "regather";
-    /// Comparison-cache save and record pruning.
-    Commit => "commit", "save caches and records";
+    /// Record pruning.
+    Commit => "commit", "prune records";
     /// Another status read for a checkout `--ff` moved.
     CheckoutRefresh => "checkout_refresh", "checkout status refresh";
     /// The caption's status, including any reflog read.

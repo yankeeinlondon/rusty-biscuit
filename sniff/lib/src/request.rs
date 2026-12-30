@@ -448,7 +448,7 @@ pub struct GitRequest {
     /// commit graph walks.
     pub full_worktree_details: bool,
     /// Skip predicting whether each detailed worktree would conflict with its
-    /// base branch, leaving `WorktreeInfo::has_conflicts` `false`.
+    /// base branch, leaving `WorktreeInfo::has_conflicts` `None`.
     ///
     /// The prediction is a merge in temporary storage that can take seconds on
     /// long-diverged branches, so a caller that does not show it should skip

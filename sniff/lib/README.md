@@ -424,7 +424,8 @@ remote-tracking refresh.
 - `RemoteInfo` - Remote name, URL, provider, branches (deep mode)
 - `HostingProvider` - GitHub, GitLab, Bitbucket, etc.
 - `BehindStatus` - Whether local branch is behind remote
-- `WorktreeInfo` - Linked worktree information
+- `WorktreeInfo` - Linked worktree information; facts that were not examined are `None`, so test `has_conflicts == Some(false)` for a clean merge
+- `ComparisonContext::compare` - How far two commits have diverged and whether they would merge; see [Comparing Two Commits](../docs/sniff-library-architecture.md#comparing-two-commits)
 - `WorktreeEntry` - Worktree name, branch, path, current flag, and detached-HEAD state
 - `list_worktrees` - List all worktrees including the main worktree (sorted alphabetically)
 - `get_current_worktree_name` / `current_worktree_name_with_repo` - Linked-worktree name only, without enumerating every worktree; `None` in the main checkout
@@ -504,9 +505,9 @@ let predicted = sniff::filesystem::git::merge_conflicts_with_branch_at(
 
 Conflict prediction captures both local commit tips before the merge, derives
 attributes from the current (`ours`) commit tree, and has Git merge them in a
-temporary repository (in memory when Git 2.38 or newer is missing). It rejects applicable external merge drivers,
-filters, and renormalization rather than executing or silently approximating
-them. Empty output means the requested observation or prediction completed and
+temporary repository (in memory when Git 2.38 or newer is missing). It rejects
+applicable external merge drivers, filters, and renormalization rather than
+executing or silently approximating them. Empty output means the requested observation or prediction completed and
 found no conflict; missing prediction prerequisites remain errors.
 
 #### Live Remote Observation and Focused Provider Queries

@@ -733,96 +733,113 @@ fn files_unfiltered_nonverbose_and_filesystem_reports_gain_no_list() {
 /// PTY run also decodes each OSC8 destination and compares it with the full
 /// native absolute file (canonical fixture root joined with the stored
 /// relative path).
-#[test]
-fn files_verbose_link_destinations_match_native_absolute_paths() {
-    let fx = FilesListFixture::new("sniff_files_verbose_roots");
-    let package_args = ["files", "--association", "image", "-v"];
-    let relative_base_args = [
-        "--base",
-        "../repo/area/lib",
-        "files",
-        "--association",
-        "image",
-        "-v",
-    ];
+mod files_verbose_link_destinations_match_native_absolute_paths {
+    use super::*;
 
-    // (a) Invocation from a package subdirectory, no `--base`: the owning
-    // package root is the link root even though the process runs deeper.
-    let output = fx
-        .fixture
-        .command_builder()
-        .ambient_context(&fx.package_root.join("src"))
-        .build()
-        .args(package_args)
-        .arg("--plain")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let text = String::from_utf8(output).expect("utf8");
-    let paths = fx.json_paths("image", &fx.package_root);
-    let labels: Vec<String> = paths.iter().map(|path| plain_files_label(path)).collect();
-    assert_files_list_entries(&text, &labels);
-    #[cfg(unix)]
-    {
-        let mut command = fx
+    const REPORT: [&str; 4] = ["files", "--association", "image", "-v"];
+
+    fn labels_of(paths: &[PathBuf]) -> Vec<String> {
+        paths.iter().map(|path| plain_files_label(path)).collect()
+    }
+
+    /// The owning package root is the link root even though the process runs
+    /// deeper.
+    #[test]
+    fn from_a_package_subdirectory() {
+        let fx = FilesListFixture::new("sniff_files_verbose_roots");
+        let output = fx
             .fixture
             .command_builder()
             .ambient_context(&fx.package_root.join("src"))
-            .build_std();
-        command.args(package_args);
-        assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+            .build()
+            .args(REPORT)
+            .arg("--plain")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(output).expect("utf8");
+        let paths = fx.json_paths("image", &fx.package_root);
+        let labels = labels_of(&paths);
+        assert_files_list_entries(&text, &labels);
+        #[cfg(unix)]
+        {
+            let mut command = fx
+                .fixture
+                .command_builder()
+                .ambient_context(&fx.package_root.join("src"))
+                .build_std();
+            command.args(REPORT);
+            assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+        }
     }
 
-    // (b) Absolute `--base` from outside the repository (fixture cwd is
-    // outside the git repo): same labels, same targets.
-    let text = fx.verbose_text(&fx.package_root, "image");
-    assert_files_list_entries(&text, &labels);
-    #[cfg(unix)]
-    {
-        let mut command = fx.fixture.command_std();
-        command.args(["--base", fx.package_root.to_str().unwrap()]).args(package_args);
-        assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+    /// The fixture's working directory is outside the Git repository.
+    #[test]
+    fn from_outside_the_repository_with_an_absolute_base() {
+        let fx = FilesListFixture::new("sniff_files_verbose_roots");
+        let paths = fx.json_paths("image", &fx.package_root);
+        let labels = labels_of(&paths);
+        let text = fx.verbose_text(&fx.package_root, "image");
+        assert_files_list_entries(&text, &labels);
+        #[cfg(unix)]
+        {
+            let mut command = fx.fixture.command_std();
+            command.args(["--base", fx.package_root.to_str().unwrap()]).args(REPORT);
+            assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+        }
     }
 
-    // (c) Relative `--base` from outside the repository resolves against the
-    // invocation directory, not the git root.
-    let output = fx
-        .fixture
-        .command()
-        .args(relative_base_args)
-        .arg("--plain")
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let text = String::from_utf8(output).expect("utf8");
-    assert_files_list_entries(&text, &labels);
-    #[cfg(unix)]
-    {
-        let mut command = fx.fixture.command_std();
-        command.args(relative_base_args);
-        assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+    /// A relative base resolves against the invocation directory, not the Git
+    /// root.
+    #[test]
+    fn from_outside_the_repository_with_a_relative_base() {
+        let fx = FilesListFixture::new("sniff_files_verbose_roots");
+        let base = ["--base", "../repo/area/lib"];
+        let output = fx
+            .fixture
+            .command()
+            .args(base)
+            .args(REPORT)
+            .arg("--plain")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let text = String::from_utf8(output).expect("utf8");
+        let paths = fx.json_paths("image", &fx.package_root);
+        let labels = labels_of(&paths);
+        assert_files_list_entries(&text, &labels);
+        #[cfg(unix)]
+        {
+            let mut command = fx.fixture.command_std();
+            command.args(base).args(REPORT);
+            assert_osc8_destination_identity(command, &fx.canonical_package_root, &paths, &labels);
+        }
     }
 
-    // (d) A base outside any package is itself the link root: labels and
-    // targets are area-relative.
-    let paths = fx.json_paths("image", &fx.area_root);
-    let labels: Vec<String> = paths.iter().map(|path| plain_files_label(path)).collect();
-    let text = fx.verbose_text(&fx.area_root, "image");
-    assert_files_list_entries(&text, &labels);
-    #[cfg(unix)]
-    {
-        let mut command = fx.fixture.command_std();
-        command.args(["--base", fx.area_root.to_str().unwrap()]).args(package_args);
-        assert_osc8_destination_identity(
-            command,
-            &canonical_fixture_path(&fx.area_root),
-            &paths,
-            &labels,
-        );
+    /// A base outside any package is itself the link root: labels and targets
+    /// are area-relative.
+    #[test]
+    fn from_a_base_outside_any_package() {
+        let fx = FilesListFixture::new("sniff_files_verbose_roots");
+        let paths = fx.json_paths("image", &fx.area_root);
+        let labels = labels_of(&paths);
+        let text = fx.verbose_text(&fx.area_root, "image");
+        assert_files_list_entries(&text, &labels);
+        #[cfg(unix)]
+        {
+            let mut command = fx.fixture.command_std();
+            command.args(["--base", fx.area_root.to_str().unwrap()]).args(REPORT);
+            assert_osc8_destination_identity(
+                command,
+                &canonical_fixture_path(&fx.area_root),
+                &paths,
+                &labels,
+            );
+        }
     }
 }
 
@@ -3325,50 +3342,6 @@ fn test_git_status_subcommand_compact_output() {
         .success()
         .stdout(predicate::str::contains("Status"))
         .stdout(predicate::str::contains("\x1b[1m\x1b[4mMeta").not());
-}
-
-/// `merge.renormalize` makes the prediction an error, so the text report
-/// succeeding under it shows that no prediction ran.
-#[test]
-fn git_status_predicts_worktree_conflicts_only_for_json() {
-    let (_dir, path) = create_test_repo();
-    let repo = git2::Repository::open(&path).unwrap();
-    let commit = |repo: &git2::Repository, content: &str| {
-        let root = repo.workdir().unwrap();
-        std::fs::write(root.join("shared.txt"), content).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("shared.txt")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, content, &tree, &[&parent])
-            .unwrap();
-    };
-    commit(&repo, "base\n");
-    let worktrees = tempfile::tempdir().unwrap();
-    let feature = worktrees.path().join("feature");
-    repo.worktree("feature", &feature, None).unwrap();
-    commit(&repo, "main\n");
-    commit(&git2::Repository::open(&feature).unwrap(), "feature\n");
-
-    let status = |args: &[&str]| {
-        common::owned_sniff_command()
-            .ambient_context(&feature)
-            .args(["repo", "git-status"])
-            .args(args)
-            .assert()
-    };
-    let output = status(&["--json"]).success().get_output().stdout.clone();
-    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(json["worktrees"]["feature"]["has_conflicts"], true, "{json}");
-
-    repo.config()
-        .unwrap()
-        .set_bool("merge.renormalize", true)
-        .unwrap();
-    status(&["--json"]).failure();
-    status(&[]).success().stdout(predicate::str::contains("feature"));
 }
 
 #[test]
@@ -9845,24 +9818,25 @@ fn test_git_status_from_main_worktree_renders_case_b() {
 }
 
 /// Default JSON computes ahead/behind only for the current worktree; a
-/// divergent *non-current* worktree reports `ahead == 0` (not computed).
+/// divergent *non-current* worktree reports `ahead: null` (not computed).
 /// `--refresh-remotes` (full detail) restores its real ahead-count.
 #[test]
 fn test_git_status_json_worktree_ahead_is_lazy_by_default() {
     let (_dir, repo, _even, _ahead) = create_test_repo_with_two_worktrees();
 
-    let read_ahead = |args: &[&str]| -> u64 {
+    let read_ahead = |args: &[&str]| -> Value {
         let assert = common::owned_sniff_command().args(args).assert().success();
         let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
         let json: Value = serde_json::from_str(stdout.trim())
             .unwrap_or_else(|e| panic!("not JSON: {e}\n{stdout}"));
-        json["worktrees"]["ahead-wt"]["ahead"]
-            .as_u64()
+        json["worktrees"]["ahead-wt"]
+            .get("ahead")
+            .cloned()
             .unwrap_or_else(|| panic!("missing worktrees.ahead-wt.ahead: {json}"))
     };
 
     // Default: ahead-wt is not the current worktree, so its ahead-count is
-    // skipped and reported as 0 even though it is genuinely one ahead.
+    // skipped and reported as unknown although it is genuinely one ahead.
     let lazy = read_ahead(&[
         "--base",
         repo.to_str().unwrap(),
@@ -9871,8 +9845,9 @@ fn test_git_status_json_worktree_ahead_is_lazy_by_default() {
         "--json",
     ]);
     assert_eq!(
-        lazy, 0,
-        "non-current worktree ahead must be lazy (0) by default"
+        lazy,
+        Value::Null,
+        "non-current worktree ahead must be lazy by default"
     );
 
     // Full detail (deep) computes it: ahead-wt is one ahead of main.

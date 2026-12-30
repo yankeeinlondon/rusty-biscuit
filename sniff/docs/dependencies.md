@@ -90,8 +90,12 @@ Darkmatter's `ctx.tailnet`/`ctx.gateway*` values and `ping()` functions (see
 
 ## Git Access
 
-- **`gix` (pinned `=0.90.0`).** All production git access is pure-Rust gix. The
-  exact-version pin is deliberate — gix's API moves between minor releases.
+- **`gix` (pinned `=0.90.0`).** Production git access is pure-Rust gix, with two
+  exceptions that run the installed `git`: fetching for `--refresh-remotes`, and
+  predicting merges and reading altered history for branch comparisons
+  ([Comparing Two Commits](./sniff-library-architecture.md#comparing-two-commits)).
+  The `git` program is optional: without it, ordinary comparisons still work.
+  The exact-version pin is deliberate — gix's API moves between minor releases.
   Feature selection is explicit (`default-features = false`) and each entry backs
   a specific probe; `merge` in particular exists only for conflict
   prediction on hosts without Git 2.38 or newer, which merges in memory and never
@@ -117,7 +121,8 @@ whether a recreated file should be analyzed.
   gives each PowerShell probe a private, self-deleting temporary folder as
   its profile, so PowerShell's startup cache never lands in the user's
   profile. It was already in the graph through `gix-odb`, and was a
-  dev-dependency before.
+  dev-dependency before. Branch comparisons use it for the temporary
+  repository and object storage that Git works in.
 
 ## Lockfile and Configuration Parsing (`filesystem::repo::{jsonc, lockfile}`)
 

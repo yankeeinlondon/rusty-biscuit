@@ -1,5 +1,5 @@
-//! `wt list` output through the real binary, with the user cache (comparison
-//! cache, fork-origin records, PR store) isolated in a temporary home.
+//! `wt list` output through the real binary, with the user cache (fork-origin
+//! records, PR store) isolated in a temporary home.
 
 use std::fs;
 use std::path::{Path, PathBuf};

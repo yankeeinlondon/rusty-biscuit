@@ -250,7 +250,7 @@ fn shape(spans: &[Span]) -> Vec<Shape> {
         .collect()
 }
 
-/// A timed listing of `at` and its document's shape, from a cold cache.
+/// A timed listing of `at` and its document's shape, from empty stores.
 fn timed_shape(repo: &Repo, at: &Path, options: ListOptions) -> (Vec<Shape>, Vec<PathBuf>) {
     repo.clear_cache();
     let listing = gather(at, &timed(options), &mut |_| {}).expect("gather");

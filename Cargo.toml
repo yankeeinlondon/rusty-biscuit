@@ -193,6 +193,20 @@ opt-level = 3
 [profile.test.package.skrifa]
 opt-level = 3
 
+# The rest of a measurement: shaping each label, and the crate that reads the
+# laid-out diagram back. Unoptimized, these took 40% of a graph-layout test.
+[profile.test.package.biscuit-visualized]
+opt-level = 3
+
+[profile.test.package.font-types]
+opt-level = 3
+
+[profile.test.package.harfrust]
+opt-level = 3
+
+[profile.test.package.rustybuzz]
+opt-level = 3
+
 # Binary distribution (`dist build`) compiles release archives with this
 # profile; ordinary developer and release builds are unaffected.
 [profile.dist]

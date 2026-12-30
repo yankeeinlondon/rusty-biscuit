@@ -165,9 +165,11 @@ The variable turns a missing-backend skip into a failure.
 - Assert through the returned `Listing` and counters: `git status` walks and
   `merge-tree` calls (via `recorder`), ref reads and history questions (via
   `crate::questions`, since both are answered in-process), and
-  `Listing::regathered`; never a timing. The timing shape per path, the
-  `git_calls` coverage, and timings on/off doing the same work live in
-  `pipeline/timings.rs` (stage paths, decoded through `Timings::from_json`).
+  `Listing::regathered`; never a timing. No comparison outlives a listing, so a
+  repeated run does the same work: expect one `merge-tree` per diverged pair on
+  every run and none for contained branches, never a cache hit. The
+  timing shape per path, the `git_calls` coverage, and timings on/off doing
+  the same work live in `pipeline/timings.rs` (stage paths, decoded through `Timings::from_json`).
   `assert_describes_the_final_state` compares caption, target, tree, counts,
   dirtiness, graph, and verbose labels with a from-scratch gather after the
   run.

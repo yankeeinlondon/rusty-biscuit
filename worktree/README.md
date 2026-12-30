@@ -77,7 +77,7 @@ Outside a repository, `wt` explains where to run it and exits with code 1.
         - `--from` with a branch that already exists is an error, since the flag would be ignored; without `--from`, an existing branch is reused as-is with a notice
         - a `--from` value that is not a local branch (missing, remote-only, or a tag) is an error naming it
         - on a detached HEAD there is no current branch to fork from, so a new branch needs `--from`
-        - the fork base is recorded per repository in the user cache (`<repo hash>.fork-origins.json`, beside the comparison cache); reusing an existing branch records nothing
+        - the fork base is recorded per repository in the user cache (`<repo hash>.fork-origins.json`); reusing an existing branch records nothing
     - Ignored files selected by a root `.worktreeinclude` are copied from the checkout holding the fork source branch, or from the base checkout if that branch has no checkout. Reusing a branch always copies from the base checkout. See [Included ignored files](#included-ignored-files).
 
 - `wt go <worktree|base>`
@@ -188,10 +188,8 @@ Run `wt list --perf` to emit a per-stage timing report to stderr after the listi
 
 Use `just bench-save` to capture a host-derived baseline before a change, then `just bench-compare` after the change to see the delta. The shared bench helpers run a preflight check (battery, memory, load) and use a host-derived baseline ID so comparisons stay on the same machine.
 
-### Comparison Cache
+### Branch Comparisons
 
-`wt list` caches each `(ahead, behind, is_clean)` comparison by the pair of commit SHAs it compared (target tip and branch tip), so one cache serves the caption, the `-> {default}` column, and the `-> parent` column. Cache files live under the user cache directory in a `worktree` subdirectory, beside the fork-origin records and the PR store; the full path and invalidation rules are documented in [`docs/performance-testing.md`](./docs/performance-testing.md).
-
-The cache self-invalidates when either tip changes. `CACHE_FORMAT_VERSION` forces invalidation when the on-disk shape or semantics change, and working-tree dirtiness is still measured live on every run.
+`wt list` works out each comparison (ahead, behind, and whether a merge would conflict) afresh on every run, because the merge uses the merge drivers your repository configures and those can change. Within one run a pair of commits is compared once, however many columns show it, and only branches that have diverged start a Git process.
 
 See [`docs/performance-testing.md`](./docs/performance-testing.md) for the full performance contract.

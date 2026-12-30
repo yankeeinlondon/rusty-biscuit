@@ -1879,13 +1879,21 @@ fn assert_laid_out(name: &str, facts: &GraphFacts, prs: &PrListing, expected: &E
     // Rows come from the renderer's own measurement: the height cap is half
     // the viewport's rows, so twice the whole graph's rows hides no lane, and
     // one row fewer than that budget hides the least active lanes.
-    let whole = graph.plan(viewport(10_000, 10_000)).expect("a plan");
+    // A plan tries the same candidates in every narrower viewport, and each
+    // measurement lays the diagram out again.
+    let measured = std::cell::RefCell::new(std::collections::HashMap::new());
+    let measure = |text: &str| {
+        *measured.borrow_mut().entry(text.to_string()).or_insert_with(|| {
+            MermaidDiagram::new(text).with_theme(MermaidTheme::Default).natural_size().ok()
+        })
+    };
+    let whole = graph.plan_with(viewport(10_000, 10_000), &measure).expect("a plan");
     let whole_rows = whole.rows;
     let rows_for = |hidden_lanes: usize| if hidden_lanes == 0 { 2 * whole_rows } else { 2 * (whole_rows - 1) };
     for width in widths {
         let hidden_lanes = width.hidden_lanes(expected);
         let vp = viewport(width.columns(), rows_for(hidden_lanes));
-        let planned = graph.plan(vp).expect("a plan");
+        let planned = graph.plan_with(vp, &measure).expect("a plan");
         let context = format!("{name} {}x{}:\n{}", vp.columns, vp.rows, planned.mermaid);
         assert_eq!(planned.incomplete, expected.incomplete, "{context}");
         assert_eq!(planned.hidden_lanes, hidden_lanes, "{context}");
@@ -1941,7 +1949,7 @@ fn assert_laid_out(name: &str, facts: &GraphFacts, prs: &PrListing, expected: &E
             );
         }
         if planned.columns > vp.columns {
-            let floor = graph.plan(viewport(1, vp.rows)).expect("a plan");
+            let floor = graph.plan_with(viewport(1, vp.rows), &measure).expect("a plan");
             assert_eq!(planned.mermaid, floor.mermaid, "wider than the viewport only once fully trimmed: {context}");
         }
         report.push(format!(
@@ -1952,7 +1960,7 @@ fn assert_laid_out(name: &str, facts: &GraphFacts, prs: &PrListing, expected: &E
 
     let explicit = to_git_graph(facts, prs, Some(ImageWidth::Characters(40)))
         .with_theme(MermaidTheme::Default)
-        .plan(viewport(120, rows_for(0)))
+        .plan_with(viewport(120, rows_for(0)), &measure)
         .expect("a plan");
     assert_eq!(explicit.hidden_lanes, 0, "{name}");
     assert_eq!(explicit.columns, 40, "{name}");

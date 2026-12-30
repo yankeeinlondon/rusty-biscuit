@@ -2067,7 +2067,8 @@ repository that is deleted afterwards. No other program runs: a `git` inside the
 repository is refused, and hooks, merge drivers, and filters that the repository
 configures are never started. It performs no fetch or network request, and it
 does not change HEAD, refs, the index, the worktree, or stored objects (Git may
-refresh the modification time of an object it would have written again). Without
+refresh the modification time of an object it would have written again). In a
+partial clone, a missing object is an error rather than a download. Without
 Git 2.38 or newer the merge is done in memory, which can take many seconds on
 branches that diverged long ago.
 

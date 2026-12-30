@@ -63,7 +63,7 @@ pub use comparison::{
 pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;
 pub use status::detect_merge_conflicts;
-pub use status_report::{GitStatusOptions, PreparedGitStatus};
+pub use status_report::{GitStatusOptions, PreparedGitStatus, WorktreePrediction};
 pub use types::{
     BehindStatus, BranchInfo, ChangedBase, CommitInfo, ConventionalCommit, FileAction, FileChange,
     FileStatus, GitConfig, GitHostingProvider, GitHostingProviderMetadata, GitInfo, GitRepo,

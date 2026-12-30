@@ -6,13 +6,13 @@
 //! branch merges into the column's target?
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::cache::{CACHE_FORMAT_VERSION, Cache, CacheKey, CacheValue};
+use sniff::filesystem::git::{ComparisonContext, GitRepo, MergeDirection, MergePolicy, Prediction};
+
 use crate::fork_origin::ForkOriginStore;
-use crate::git::{calls, git_command_in, git_command_in_allow_no_match, git_from_output};
+use crate::git::git_command_in;
 use crate::pull_requests::unix_now;
 use crate::worktree::WorktreeEntry;
 
@@ -165,105 +165,95 @@ impl RefSnapshot {
 
 pub use sniff::filesystem::git::{Comparison, MergeState};
 
-/// Compares `branch_sha` against `target_sha` through the SHA-pair cache,
-/// running Git in `repo`.
-///
-/// On a miss, `rev-list --left-right --count` and a speculative
-/// `merge-tree --write-tree` run in parallel; the merge result is discarded
-/// when one side contains the other, since such a merge cannot conflict.
-/// `None` when `rev-list` fails. A failure of either command is never cached.
-pub fn compare_cached(repo: &Path, cache: &Mutex<Cache>, target_sha: &str, branch_sha: &str) -> Option<Comparison> {
-    let key = cache_key(target_sha, branch_sha);
-    if let Some(value) = cache.lock().expect("cache mutex poisoned").get(&key).copied() {
-        return Some(Comparison {
-            ahead: value.ahead,
-            behind: value.behind,
-            is_clean: Some(value.is_clean),
-        });
-    }
-
-    let comparison = compare_live(repo, target_sha, branch_sha)?;
-    if let Some(is_clean) = comparison.is_clean {
-        cache.lock().expect("cache mutex poisoned").put(
-            key,
-            CacheValue {
-                ahead: comparison.ahead,
-                behind: comparison.behind,
-                is_clean,
-                line: None,
-            },
-        );
-    }
-    Some(comparison)
+/// The branch comparisons of one listing, each worked out at most once however
+/// many columns, gathers, and threads ask for it. Nothing outlives the listing:
+/// a merge driver or repository setting that changed is seen by the next one.
+#[derive(Debug)]
+pub struct ListingComparisons {
+    /// `None` when the repository's comparison inputs could not be read, which
+    /// makes every comparison unavailable.
+    context: Option<ComparisonContext>,
+    pairs: Mutex<HashMap<(String, String), Arc<Pair>>>,
 }
 
-fn cache_key(target_sha: &str, branch_sha: &str) -> CacheKey {
-    CacheKey {
-        target_tip_sha: target_sha.to_string(),
-        branch_tip_sha: branch_sha.to_string(),
-        version: CACHE_FORMAT_VERSION,
-    }
+/// What is known of one `(target, branch)` pair. A failure is an answer too,
+/// so one listing never shows two different ones.
+#[derive(Debug, Default)]
+struct Pair {
+    comparison: OnceLock<Option<Comparison>>,
+    line: OnceLock<Option<LineSteps>>,
 }
 
-/// [`line_steps`] from `branch_sha` to `target_sha`, kept in `cache` with the
-/// [`compare_cached`] entry for the same pair (which must exist), so a warm
-/// listing asks Git nothing for it either.
-pub fn line_steps_cached(repo: &Path, cache: &Mutex<Cache>, target_sha: &str, branch_sha: &str) -> Option<LineSteps> {
-    let key = cache_key(target_sha, branch_sha);
-    let cached = cache.lock().expect("cache mutex poisoned").get(&key).copied();
-    if let Some(steps) = cached.and_then(|value| value.line) {
-        return Some(steps);
+impl ListingComparisons {
+    /// Captures the comparison inputs of the repository containing `repo`.
+    pub(crate) fn capture(repo: &Path) -> Self {
+        Self { context: capture_context(repo), pairs: Mutex::default() }
     }
-    let steps = line_steps(repo, branch_sha, target_sha)?;
-    if let Some(value) = cached {
-        cache.lock().expect("cache mutex poisoned").put(key, CacheValue { line: Some(steps), ..value });
-    }
-    Some(steps)
-}
 
-fn compare_live(repo: &Path, target_sha: &str, branch_sha: &str) -> Option<Comparison> {
-    let handle = calls::TaskHandle::current();
-    std::thread::scope(|scope| {
-        let counts = scope.spawn(move || handle.run(|| ahead_behind(repo, target_sha, branch_sha)));
-        let merge = scope.spawn(move || handle.run(|| merges_cleanly(repo, target_sha, branch_sha)));
-        let speculative_is_clean = calls::joined(merge.join().expect("merge-tree thread panicked"));
-        let (ahead, behind) = calls::joined(counts.join().expect("rev-list thread panicked"))?;
-        Some(Comparison {
-            ahead,
-            behind,
-            is_clean: if ahead == 0 || behind == 0 { Some(true) } else { speculative_is_clean },
+    /// Captures the inputs again and reports whether they changed. The answers
+    /// so far are kept only when they did not.
+    pub(crate) fn recapture(&mut self, repo: &Path) -> bool {
+        let context = capture_context(repo);
+        let unchanged = match (&self.context, &context) {
+            (Some(before), Some(now)) => before.same_inputs(now),
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            *self = Self { context, pairs: Mutex::default() };
+        }
+        !unchanged
+    }
+
+    /// `branch_sha` measured against `target_sha`, and whether merging it into
+    /// the target would conflict. `None` when the history could not be counted.
+    pub fn compare(&self, target_sha: &str, branch_sha: &str) -> Option<Comparison> {
+        *self.pair(target_sha, branch_sha).comparison.get_or_init(|| {
+            let context = self.context.as_ref()?;
+            let range = format!("{target_sha}...{branch_sha}");
+            crate::questions::ask(&["rev-list", "--left-right", "--count", &range]).ok()?;
+            context.compare(branch_sha, target_sha, MergeDirection::IntoTarget, Prediction::Requested).ok()
         })
-    })
-}
+    }
 
-/// Whether Git could merge `branch` into `target`; `None` when it could not
-/// try, for example because an object is missing or Git predates
-/// `merge-tree --write-tree` (2.38).
-fn merges_cleanly(repo: &Path, target: &str, branch: &str) -> Option<bool> {
-    let args = ["merge-tree", "--write-tree", target, branch].map(OsStr::new);
-    let output = git_from_output(repo, repo, &args).ok()?;
-    match output.status.code() {
-        Some(0) => Some(true),
-        // Status 1 also means "not a commit"; only a real conflict prints
-        // the tree it wrote.
-        Some(1) if !output.stdout.is_empty() => Some(false),
-        // `git merge` refuses unrelated histories, which `merge-tree` reports
-        // with the same status as a broken repository.
-        _ => match git_command_in_allow_no_match(repo, &["merge-base", target, branch]) {
-            Ok(None) => Some(false),
-            Ok(Some(_)) | Err(_) => None,
-        },
+    /// The first-parent steps from `branch_sha` to `target_sha`, which must
+    /// descend from it.
+    pub fn line_steps(&self, target_sha: &str, branch_sha: &str) -> Option<LineSteps> {
+        *self.pair(target_sha, branch_sha).line.get_or_init(|| {
+            let context = self.context.as_ref()?;
+            let range = format!("{branch_sha}..{target_sha}");
+            crate::questions::ask(&["rev-list", "--first-parent", "--parents", &range]).ok()?;
+            let parents = context.first_parent_rows(branch_sha, target_sha).ok()?;
+            Some(LineSteps {
+                commits: parents.len(),
+                merges: parents.iter().filter(|parents| **parents > 1).count(),
+            })
+        })
+    }
+
+    /// Whether `descendant` contains `ancestor`; `false` when that is unknown.
+    pub(crate) fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        self.context.as_ref().is_some_and(|context| context.is_ancestor(ancestor, descendant).unwrap_or(false))
+    }
+
+    /// The lock covers the lookup alone, so different pairs are worked out
+    /// side by side.
+    fn pair(&self, target_sha: &str, branch_sha: &str) -> Arc<Pair> {
+        let mut pairs = self.pairs.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(pairs.entry((target_sha.to_string(), branch_sha.to_string())).or_default())
     }
 }
 
-/// `(ahead, behind)` of `branch` relative to `target`.
-fn ahead_behind(repo: &Path, target: &str, branch: &str) -> Option<(usize, usize)> {
-    let range = format!("{target}...{branch}");
-    let output = git_command_in(repo, &["rev-list", "--left-right", "--count", &range]).ok()?;
-    let mut parts = output.split_whitespace();
-    let behind = parts.next()?.parse().ok()?;
-    let ahead = parts.next()?.parse().ok()?;
-    Some((ahead, behind))
+fn capture_context(repo: &Path) -> Option<ComparisonContext> {
+    let repo = GitRepo::discover(repo).ok()??;
+    let context = ComparisonContext::capture(&repo, MergePolicy::LiveDrivers).ok()?;
+    Some(context.with_spawn_observer(count_git_process))
+}
+
+fn count_git_process(_args: &[&str]) {
+    crate::git::calls::started();
+    #[cfg(any(test, feature = "count-git"))]
+    crate::git::recorder::record(_args);
 }
 
 /// The local default branch measured against its **local tracking ref**
@@ -289,21 +279,6 @@ pub struct Caption {
 }
 
 pub use crate::cache::LineSteps;
-
-/// The first-parent steps from `from` to `to` (`to` must descend from
-/// `from`): one `rev-list --first-parent --parents`, counting each line and
-/// each line with more than one parent.
-pub(crate) fn line_steps(repo: &Path, from: &str, to: &str) -> Option<LineSteps> {
-    let output = git_command_in(repo, &["rev-list", "--first-parent", "--parents", &format!("{from}..{to}"), "--"]).ok()?;
-    let mut steps = LineSteps { commits: 0, merges: 0 };
-    for line in output.lines().filter(|line| !line.trim().is_empty()) {
-        steps.commits += 1;
-        if line.split_whitespace().count() > 2 {
-            steps.merges += 1;
-        }
-    }
-    Some(steps)
-}
 
 /// How [`Caption`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -928,7 +903,7 @@ mod repo_tests {
         }
     }
 
-    /// Removes the repository's cache and fork store when dropped.
+    /// Removes the repository's fork store when dropped.
     struct StoreCleanup(Vec<PathBuf>);
 
     impl Drop for StoreCleanup {
@@ -940,10 +915,7 @@ mod repo_tests {
     }
 
     fn stores(repo: &TestRepo) -> StoreCleanup {
-        let paths = vec![
-            crate::cache::cache_path(&repo.path()).unwrap(),
-            fork_origin_path(&repo.path()).unwrap(),
-        ];
+        let paths = vec![fork_origin_path(&repo.path()).unwrap()];
         for path in &paths {
             let _ = fs::remove_file(path);
         }
@@ -1024,10 +996,11 @@ mod repo_tests {
         repo.git(&["checkout", "-q", "main"]);
         repo.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
         let merged = repo.sha("HEAD");
-        assert_eq!(line_steps(Path::new("."), &base, &merged), Some(LineSteps { commits: 1, merges: 1 }));
+        let run = ListingComparisons::capture(&repo.path());
+        assert_eq!(run.line_steps(&merged, &base), Some(LineSteps { commits: 1, merges: 1 }));
         let after = repo.commit("d1.txt");
-        assert_eq!(line_steps(Path::new("."), &base, &after), Some(LineSteps { commits: 2, merges: 1 }));
-        assert_eq!(line_steps(Path::new("."), &after, &after), Some(LineSteps { commits: 0, merges: 0 }));
+        assert_eq!(run.line_steps(&after, &base), Some(LineSteps { commits: 2, merges: 1 }));
+        assert_eq!(run.line_steps(&after, &after), Some(LineSteps { commits: 0, merges: 0 }));
     }
 
     #[test]
@@ -1112,14 +1085,19 @@ mod repo_tests {
         }
     }
 
-    /// A merge Git could not try keeps its commit counts, is not reported as
-    /// a conflict, and is tried again once the repository is repaired.
-    #[test]
-    #[serial_test::serial]
-    fn a_merge_git_cannot_try_is_unknown_and_never_cached() {
-        let repo = TestRepo::new();
-        let _stores = stores(&repo);
-        let _guard = DirGuard::enter(&repo.path());
+    /// Moves `rev`'s blob out of the object store and returns
+    /// `(where it is now, where it belongs)`.
+    fn hide_blob(repo: &TestRepo, rev: &str) -> (PathBuf, PathBuf) {
+        let blob = repo.sha(rev);
+        let object = repo.path().join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        let aside = repo.path().join(".git/aside");
+        fs::rename(&object, &aside).unwrap();
+        (aside, object)
+    }
+
+    /// `main` and `feat/x` change different lines of `shared.txt`, so
+    /// predicting their clean merge reads both blobs.
+    fn diverged_in_one_file(repo: &TestRepo) {
         fs::write(repo.path().join("shared.txt"), "1\n2\n3\n4\n5\n6\n7\n").unwrap();
         repo.git(&["add", "shared.txt"]);
         repo.git(&["commit", "-q", "-m", "shared"]);
@@ -1128,20 +1106,43 @@ mod repo_tests {
         repo.git_in(&feature, &["commit", "-q", "-am", "theirs"]);
         fs::write(repo.path().join("shared.txt"), "1\n2\n3\n4\n5\n6\nseven\n").unwrap();
         repo.git(&["commit", "-q", "-am", "ours"]);
+    }
 
-        let blob = repo.sha("feat/x:shared.txt");
-        let object = repo.path().join(".git/objects").join(&blob[..2]).join(&blob[2..]);
-        let aside = repo.path().join(".git/aside");
-        fs::rename(&object, &aside).unwrap();
-        let list = list_worktrees().unwrap();
-        let comparison = comparisons(&list, "feat/x").target.expect("the counts are known");
-        assert_eq!((comparison.ahead, comparison.behind), (1, 1));
-        assert_eq!(comparison.merge_state(), MergeState::Unknown);
-        assert!(!cached(&repo, &repo.sha("main"), &repo.sha("feat/x")));
+    /// `(comparisons asked, merges Git tried)` while `work` ran, and its result.
+    fn comparison_work<T>(work: impl FnOnce() -> T) -> ((usize, usize), T) {
+        crate::questions::start_recording();
+        recorder::start_recording();
+        let result = work();
+        let calls = recorder::finish_recording();
+        let asked = crate::questions::finish_recording();
+        let counts = recorder::count_matching(&asked, |args| args.starts_with(&["rev-list".into(), "--left-right".into()]));
+        let merges = recorder::count_matching(&calls, |args| args[0] == "merge-tree");
+        assert_eq!(recorder::count_matching(&calls, |args| args[0] == "rev-list"), 0, "counted in-process: {calls:?}");
+        ((counts, merges), result)
+    }
+
+    /// A merge Git could not try keeps its commit counts and is not reported
+    /// as a conflict. The listing that found it keeps that answer; the next one
+    /// tries again.
+    #[test]
+    #[serial_test::serial]
+    fn a_merge_git_cannot_try_is_unknown_for_that_listing_only() {
+        let repo = TestRepo::new();
+        diverged_in_one_file(&repo);
+        let (main, feature) = (repo.sha("main"), repo.sha("feat/x"));
+        let (aside, object) = hide_blob(&repo, "feat/x:shared.txt");
+
+        let run = ListingComparisons::capture(&repo.path());
+        let (work, unknown) = comparison_work(|| run.compare(&main, &feature).expect("the counts are known"));
+        assert_eq!((unknown.ahead, unknown.behind), (1, 1));
+        assert_eq!(unknown.merge_state(), MergeState::Unknown);
+        assert_eq!(work, (1, 1));
 
         fs::rename(&aside, &object).unwrap();
-        assert_eq!(target_state(&list_worktrees().unwrap(), "feat/x"), MergeState::Clean);
-        assert!(cached(&repo, &repo.sha("main"), &repo.sha("feat/x")));
+        let (work, again) = comparison_work(|| run.compare(&main, &feature));
+        assert_eq!((work, again), ((0, 0), Some(unknown)), "one listing gives one answer");
+        let next = ListingComparisons::capture(&repo.path()).compare(&main, &feature).unwrap();
+        assert_eq!(next.merge_state(), MergeState::Clean);
     }
 
     #[test]
@@ -1157,7 +1158,175 @@ mod repo_tests {
         let list = list_worktrees().unwrap();
 
         assert_eq!(target_state(&list, "unrelated"), MergeState::Conflicts);
-        assert!(cached(&repo, &repo.sha("main"), &repo.sha("unrelated")));
+    }
+
+    /// The caption, the target column, and the parent column may ask for one
+    /// pair at once, from different threads.
+    #[test]
+    #[serial_test::serial]
+    fn threads_asking_for_one_pair_share_one_computation() {
+        let repo = TestRepo::new();
+        diverged_in_one_file(&repo);
+        let (main, feature, missing) = (repo.sha("main"), repo.sha("feat/x"), "0".repeat(40));
+        let run = ListingComparisons::capture(&repo.path());
+        let ask_together = |branch: &str| {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            run.compare(&main, branch)
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Vec<_>>()
+            })
+        };
+
+        let (work, answers) = comparison_work(|| ask_together(&feature));
+        assert_eq!(work, (1, 1));
+        assert_eq!(answers, [Some(Comparison { ahead: 1, behind: 1, is_clean: Some(true) }); 8]);
+
+        let (work, failures) = comparison_work(|| ask_together(&missing));
+        assert_eq!(work, (1, 0), "a failure is shared too");
+        assert_eq!(failures, [None; 8]);
+    }
+
+    /// `main` and `branch` both change `<branch>.txt`, which `driver` merges.
+    fn diverged_under_a_driver(repo: &TestRepo, branches: &[&str], driver: &str) {
+        crate::test_support::configure(&repo.path(), &[("merge.marked.driver", driver)]);
+        let change = |dir: &Path, branch: &str, text: &str| {
+            fs::write(dir.join(format!("{branch}.txt")), text).unwrap();
+            repo.git_in(dir, &["add", "."]);
+            repo.git_in(dir, &["commit", "-q", "-m", text.trim()]);
+        };
+        fs::write(repo.path().join(".gitattributes"), "*.txt merge=marked\n").unwrap();
+        for branch in branches {
+            change(&repo.path(), branch, "base\n");
+        }
+        for branch in branches {
+            let worktree = repo.add_worktree(branch, branch, "main");
+            change(&worktree, branch, "theirs\n");
+        }
+        for branch in branches {
+            change(&repo.path(), branch, "ours\n");
+        }
+    }
+
+    /// `dir` as a merge driver's shell command names it.
+    fn shell_path(dir: &Path) -> String {
+        dir.to_string_lossy().replace('\\', "/")
+    }
+
+    /// `wt list` promises what `git merge` would do, so it runs the
+    /// repository's own drivers, on every listing.
+    #[test]
+    #[serial_test::serial]
+    fn the_configured_merge_driver_decides_the_answer_of_every_listing() {
+        let repo = TestRepo::new();
+        let _stores = stores(&repo);
+        let _guard = DirGuard::enter(&repo.path());
+        let marker = repo.path().join(".git/driver-ran");
+        diverged_under_a_driver(&repo, &["driven"], &format!("echo ran >> '{}'", shell_path(&marker)));
+
+        for runs in 1..=2 {
+            let list = list_worktrees().unwrap();
+            assert_eq!(target_state(&list, "driven"), MergeState::Clean, "the driver accepts both sides' edit");
+            assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), runs);
+        }
+    }
+
+    /// Each merge's driver waits for the other's, so both succeed only when
+    /// the two comparisons run at once.
+    #[test]
+    #[serial_test::serial]
+    fn independent_pairs_are_compared_side_by_side() {
+        let repo = TestRepo::new();
+        let _stores = stores(&repo);
+        let _guard = DirGuard::enter(&repo.path());
+        let arrived = repo.path().join(".git/arrived");
+        fs::create_dir(&arrived).unwrap();
+        let dir = shell_path(&arrived);
+        let driver = format!(
+            "touch '{dir}/'%P; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do \
+             test -e '{dir}/one.txt' && test -e '{dir}/two.txt' && exit 0; sleep 0.2; done; exit 1"
+        );
+        diverged_under_a_driver(&repo, &["one", "two"], &driver);
+
+        let list = list_worktrees().unwrap();
+
+        assert_eq!([target_state(&list, "one"), target_state(&list, "two")], [MergeState::Clean; 2]);
+    }
+
+    /// Answers survive a second look at the repository only when nothing that
+    /// could change them did.
+    #[test]
+    #[serial_test::serial]
+    fn recaptured_inputs_keep_or_drop_every_answer() {
+        let repo = TestRepo::new();
+        diverged_in_one_file(&repo);
+        let (main, feature) = (repo.sha("main"), repo.sha("feat/x"));
+        let mut run = ListingComparisons::capture(&repo.path());
+        let first = run.compare(&main, &feature);
+
+        assert!(!run.recapture(&repo.path()));
+        assert_eq!(comparison_work(|| run.compare(&main, &feature)), ((0, 0), first), "same inputs");
+
+        crate::test_support::configure(&repo.path(), &[("merge.marked.driver", "false")]);
+        assert!(run.recapture(&repo.path()));
+        assert_eq!(comparison_work(|| run.compare(&main, &feature)), ((1, 1), first), "a new merge driver");
+    }
+
+    /// Without the repository's inputs nothing is guessed, and a repository
+    /// that becomes readable is noticed.
+    #[test]
+    #[serial_test::serial]
+    fn unreadable_inputs_make_comparisons_unavailable() {
+        let repo = TestRepo::new();
+        let _stores = stores(&repo);
+        let _guard = DirGuard::enter(&repo.path());
+        diverged_in_one_file(&repo);
+        let (main, feature) = (repo.sha("main"), repo.sha("feat/x"));
+        let shallow = repo.path().join(".git/shallow");
+        fs::write(&shallow, "not a commit\n").unwrap();
+
+        let mut run = ListingComparisons::capture(&repo.path());
+        assert_eq!(run.compare(&main, &feature), None);
+        assert_eq!(run.line_steps(&main, &main), None);
+        assert!(!run.is_ancestor(&main, &main));
+        assert!(!run.recapture(&repo.path()), "still unreadable");
+
+        fs::remove_file(&shallow).unwrap();
+        assert!(run.recapture(&repo.path()));
+        assert!(run.compare(&main, &feature).is_some());
+    }
+
+    /// Earlier versions of `wt` kept comparisons in `<repo hash>.json`. Such a
+    /// file is not believed, rewritten, or created.
+    #[test]
+    #[serial_test::serial]
+    fn a_comparison_file_from_an_earlier_version_is_left_alone() {
+        let repo = TestRepo::new();
+        let old = crate::cache::repo_cache_file(&repo.path(), "json").unwrap();
+        let _stores = stores(&repo);
+        let _old = StoreCleanup(vec![old.clone()]);
+        let _guard = DirGuard::enter(&repo.path());
+        diverged_in_one_file(&repo);
+        let live = Comparison { ahead: 1, behind: 1, is_clean: Some(true) };
+
+        assert_eq!(comparisons(&list_worktrees().unwrap(), "feat/x").target, Some(live));
+        assert!(!old.exists(), "no comparison is stored");
+
+        let contradiction = format!(
+            r#"{{"format_version":3,"entries":[{{"key":{{"target_tip_sha":"{}","branch_tip_sha":"{}","version":3}},"value":{{"ahead":7,"behind":9,"is_clean":false}}}}]}}"#,
+            repo.sha("main"),
+            repo.sha("feat/x"),
+        );
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, &contradiction).unwrap();
+        assert_eq!(comparisons(&list_worktrees().unwrap(), "feat/x").target, Some(live));
+        assert_eq!(fs::read_to_string(&old).unwrap(), contradiction);
     }
 
     #[test]
@@ -1258,19 +1427,11 @@ mod repo_tests {
         path
     }
 
-    fn cached(repo: &TestRepo, target: &str, branch: &str) -> bool {
-        let cache = crate::cache::Cache::load_or_default_from(&crate::cache::cache_path(&repo.path()).unwrap());
-        cache
-            .get(&CacheKey { target_tip_sha: target.into(), branch_tip_sha: branch.into(), version: CACHE_FORMAT_VERSION })
-            .is_some()
-    }
-
     /// `wt list` gathers while the worker may still fetch, and may discard
-    /// that gather. Nothing is persisted until the accepted one is committed,
-    /// and the cache then keeps the discarded gather's comparisons too.
+    /// that gather. Nothing is pruned until the accepted one is committed.
     #[test]
     #[serial_test::serial]
-    fn gathers_persist_nothing_until_one_commit_that_keeps_every_comparison() {
+    fn gathers_prune_nothing_until_one_commit() {
         let repo = TestRepo::with_origin();
         let _stores = stores(&repo);
         let copy_record = stale_copy_record(&repo);
@@ -1278,14 +1439,12 @@ mod repo_tests {
         let feature = repo.add_worktree("fix/x", "fix-x", "main");
         repo.commit_in(&feature, "fix.txt");
         fork(&repo, "gone", "main", 4);
-        let cache_file = crate::cache::cache_path(&repo.path()).unwrap();
         let forks = || crate::fork_origin::ForkOriginStore::load_from(&fork_origin_path(&repo.path()).unwrap());
 
         let mut list = crate::worktree::parse_worktree_state().unwrap();
         let initial = list.ref_snapshot().clone();
-        let cache = list.load_comparison_cache();
-        let (dirty, first) = list.gather_local(initial.tips(), &cache);
-        let initial_origin = repo.sha("origin/main");
+        let run = list.comparisons_for_run();
+        let (dirty, first) = list.gather_local(initial.tips(), &run);
         assert_eq!(first.caption.as_ref().map(Caption::state), Some(CaptionState::InSync));
 
         // The fetch lands after the first gather.
@@ -1293,61 +1452,64 @@ mod repo_tests {
         repo.git(&["fetch", "-q", "origin"]);
         let after = RefSnapshot::read();
         assert!(!initial.matches(&after));
-        let last = list.gather_ref_facts(after.tips(), &cache);
-        assert!(!cache_file.exists(), "no gather saves the cache");
+        let last = list.gather_ref_facts(after.tips(), &run);
         assert!(forks().get("gone").is_some(), "no gather prunes fork records");
         assert!(copy_record.exists(), "no gather prunes copy records");
 
-        list.commit(after, dirty, last, cache);
+        list.commit(after, dirty, last);
 
         assert_eq!(caption_state(&list), Some(CaptionState::Behind(1)), "the committed gather is the final one");
         assert!(forks().get("gone").is_none(), "pruned by the commit");
         assert!(!copy_record.exists(), "pruned by the commit");
-        let feature_tip = repo.sha("fix/x");
-        assert!(cached(&repo, &initial_origin, &feature_tip), "the discarded gather's comparison is kept");
-        assert!(cached(&repo, &repo.sha("origin/main"), &feature_tip), "and the final one's");
     }
 
-    /// The cache one listing shares between its gathers seeds the final one:
-    /// unchanged tips are not compared again. A comparison that fails is
-    /// left out of that cache and out of the file the commit saves.
+    /// The gathers of one listing share its comparisons: only a moved tip is
+    /// compared again.
     #[test]
     #[serial_test::serial]
-    fn the_shared_cache_seeds_the_final_gather_and_never_holds_a_failure() {
+    fn a_later_gather_compares_only_what_moved() {
         let repo = TestRepo::with_origin();
         let _stores = stores(&repo);
         let _guard = DirGuard::enter(&repo.path());
-        let feature = repo.add_worktree("fix/x", "fix-x", "main");
-        repo.commit_in(&feature, "fix.txt");
-        let missing = "0".repeat(40);
-        let compares = |calls: &[Vec<String>]| {
-            recorder::count_matching(calls, |args| {
-                matches!(args.first().map(String::as_str), Some("rev-list" | "merge-tree"))
-            })
-        };
-
-        let mut list = crate::worktree::parse_worktree_state().unwrap();
+        let [one, _two] = ["one", "two"].map(|name| {
+            let worktree = repo.add_worktree(name, name, "main");
+            repo.commit_in(&worktree, &format!("{name}.txt"));
+            worktree
+        });
+        repo.commit("main.txt");
+        let list = crate::worktree::parse_worktree_state().unwrap();
         let initial = list.ref_snapshot().clone();
-        let mut broken = initial.tips().clone();
-        broken.local.insert("fix/x".into(), missing.clone());
-        let cache = list.load_comparison_cache();
-        let (dirty, first) = list.gather_local(initial.tips(), &cache);
-        assert!(comparisons_of(&first, "fix/x").target.is_some());
+        let run = list.comparisons_for_run();
 
-        let failed = list.gather_ref_facts(&broken, &cache);
-        assert_eq!(comparisons_of(&failed, "fix/x").target, None, "an object the repository lacks");
-        let failed_key = CacheKey { target_tip_sha: repo.sha("main"), branch_tip_sha: missing.clone(), version: CACHE_FORMAT_VERSION };
-        assert!(cache.lock().unwrap().get(&failed_key).is_none(), "a failed comparison is not cached in memory");
+        // The caption and the two target comparisons.
+        let (work, (_, first)) = comparison_work(|| list.gather_local(initial.tips(), &run));
+        assert_eq!(work, (3, 2));
 
-        recorder::start_recording();
-        let last = list.gather_ref_facts(initial.tips(), &cache);
-        let calls = recorder::finish_recording();
-        assert_eq!(compares(&calls), 0, "the final gather reuses the first one's comparisons: {calls:?}");
-        assert_eq!(comparisons_of(&last, "fix/x").target, comparisons_of(&first, "fix/x").target);
+        let (work, again) = comparison_work(|| list.gather_ref_facts(initial.tips(), &run));
+        assert_eq!(work, (0, 0));
+        assert_eq!(again.comparisons, first.comparisons);
 
-        list.commit(initial, dirty, last, cache);
-        assert!(cached(&repo, &repo.sha("main"), &repo.sha("fix/x")), "the comparison is saved");
-        assert!(!cached(&repo, &repo.sha("main"), &missing), "and the failure is not");
+        repo.commit_in(&one, "more.txt");
+        let moved = RefSnapshot::read();
+        let (work, last) = comparison_work(|| list.gather_ref_facts(moved.tips(), &run));
+        assert_eq!(work, (1, 1));
+        assert_eq!(comparisons_of(&last, "one").target.unwrap().ahead, 2);
+        assert_eq!(comparisons_of(&last, "two").target, comparisons_of(&first, "two").target);
+    }
+
+    /// Without a caption, containment decides between the local and the
+    /// remote default tip, and an unknown answer counts as "no".
+    #[test]
+    #[serial_test::serial]
+    fn ancestry_is_answered_or_denied() {
+        let repo = TestRepo::new();
+        let base = repo.sha("HEAD");
+        let tip = repo.commit("tip.txt");
+        let run = ListingComparisons::capture(&repo.path());
+
+        assert!(run.is_ancestor(&base, &tip));
+        assert!(!run.is_ancestor(&tip, &base));
+        assert!(!run.is_ancestor(&base, &"0".repeat(40)));
     }
 
     fn comparisons_of<'a>(facts: &'a crate::worktree::RefFacts, branch: &str) -> &'a crate::listing::BranchComparisons {
@@ -1363,10 +1525,10 @@ mod repo_tests {
         fork(&repo, "gone", "main", 4);
 
         let mut list = crate::worktree::parse_worktree_state().unwrap();
-        let cache = list.load_comparison_cache();
+        let run = list.comparisons_for_run();
         let failed = RefSnapshot::new(None, crate::pull_requests::unix_now());
-        let (dirty, facts) = list.gather_local(failed.tips(), &cache);
-        list.commit(failed, dirty, facts, cache);
+        let (dirty, facts) = list.gather_local(failed.tips(), &run);
+        list.commit(failed, dirty, facts);
 
         let store = crate::fork_origin::ForkOriginStore::load_from(&fork_origin_path(&repo.path()).unwrap());
         assert!(store.get("gone").is_some(), "an empty failed read would make every record look deleted");
@@ -1474,7 +1636,7 @@ mod repo_tests {
 
     #[test]
     #[serial_test::serial]
-    fn one_cache_serves_the_caption_and_both_target_columns() {
+    fn a_behind_caption_with_forks_starts_git_only_for_its_line_and_merges() {
         let repo = TestRepo::with_origin();
         let _stores = stores(&repo);
         let _guard = DirGuard::enter(&repo.path());
@@ -1487,33 +1649,26 @@ mod repo_tests {
         repo.push_commit_to_origin("main", "upstream.txt");
         repo.git(&["fetch", "-q", "origin"]);
 
+        crate::questions::start_recording();
         recorder::start_recording();
-        let cold = list_worktrees().unwrap();
-        let cold_calls = recorder::finish_recording();
-        let rev_lists = |calls: &[Vec<String>]| {
-            recorder::count_matching(calls, |args| args.first().map(String::as_str) == Some("rev-list"))
-        };
-        // Caption, its own-line steps (main is behind), two target
-        // comparisons, and one parent comparison.
-        assert_eq!(rev_lists(&cold_calls), 5, "got {cold_calls:?}");
+        let list = list_worktrees().unwrap();
+        let calls = recorder::finish_recording();
+        let asked = crate::questions::finish_recording();
 
-        recorder::start_recording();
-        let warm = list_worktrees().unwrap();
-        let warm_calls = recorder::finish_recording();
-        assert_eq!(rev_lists(&warm_calls), 0, "got {warm_calls:?}");
-        assert_eq!(
-            recorder::count_matching(&warm_calls, |args| args.first().map(String::as_str) == Some("merge-base")),
-            0,
-            "the target is chosen from the cached caption, got {warm_calls:?}"
-        );
-        assert_eq!(warm.caption, cold.caption);
-        assert_eq!(warm.comparisons, cold.comparisons);
-        assert_eq!(warm.target, cold.target);
+        assert_eq!(caption_state(&list), Some(CaptionState::Behind(1)));
+        let asks = |command: &str, flag: &str| {
+            recorder::count_matching(&asked, |args| args[0] == command && args[1] == flag)
+        };
+        assert_eq!(asks("rev-list", "--left-right"), 4, "the caption, two targets, and one parent: {asked:?}");
+        assert_eq!(asks("rev-list", "--first-parent"), 1, "the caption is behind: {asked:?}");
+        let started = |command: &str| recorder::count_matching(&calls, |args| args[0] == command);
+        assert_eq!(started("rev-list"), 1, "only the first-parent walk: {calls:?}");
+        assert_eq!(started("merge-base"), 0, "the target is chosen from the caption: {calls:?}");
+        assert_eq!(started("merge-tree"), 2, "both forks diverged from origin/main, not from each other: {calls:?}");
     }
 
-    /// Every thread a local gather spawns (dirtiness per entry, one per
-    /// branch comparison, and the two halves of a live comparison) hands its
-    /// count back, so a scope around the gather counts exactly the calls the
+    /// Every thread a local gather spawns (dirtiness per entry and one per
+    /// branch comparison) hands its count back, so a scope around the gather counts exactly the calls the
     /// recorder logs; none of them fails to start.
     #[test]
     #[serial_test::serial]
@@ -1530,16 +1685,16 @@ mod repo_tests {
 
         let list = crate::worktree::parse_worktree_state().unwrap();
         let refs = list.ref_snapshot().clone();
-        let cache = list.load_comparison_cache();
+        let run = list.comparisons_for_run();
         recorder::start_recording();
         let scope = crate::git::calls::CallScope::enter();
-        let (dirty, facts) = list.gather_local(refs.tips(), &cache);
+        let (dirty, facts) = list.gather_local(refs.tips(), &run);
         let counted = scope.finish();
         let calls = recorder::finish_recording();
 
         assert_eq!(dirty.len(), 3);
         assert!(facts.comparisons.contains_key("fix/x") && facts.comparisons.contains_key("fix/y"));
-        for command in ["status", "rev-list", "merge-tree"] {
+        for command in ["status", "merge-tree"] {
             assert!(
                 recorder::has_any_matching(&calls, |args| args.iter().any(|arg| arg == command)),
                 "the gather ran `{command}` on a spawned thread: {calls:?}"

@@ -870,7 +870,7 @@ pub fn render_filesystem_section(
         if verbose > 0 && !git.worktrees.is_empty() {
             writeln!(out, "  Worktrees:").unwrap();
             for (branch, info) in &git.worktrees {
-                let dirty_indicator = if info.dirty { " (dirty)" } else { "" };
+                let dirty_indicator = if info.dirty == Some(true) { " (dirty)" } else { "" };
                 writeln!(
                     out,
                     "    {} @ {}{}",

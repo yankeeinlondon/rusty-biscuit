@@ -1,4 +1,4 @@
-//! Shared fixtures and the `--perf=json` reader for the cache SLA and PR integration
+//! Shared fixtures and the `--perf=json` reader for the gather SLA and PR integration
 //! tests, plus the local network stand-ins ([`ProxyStub`], [`FakeGitea`],
 //! [`HoldingOrigin`]) and refresh-worker helpers the PR tests use.
 //!
@@ -19,12 +19,9 @@
 //! `wt list`). Asserting full-command wall-clock alone could pass while
 //! `local_gather` regresses, so these helpers measure the stage directly.
 //!
-//! The fixture is *mixed* on purpose: several divergent branches (the warm
-//! cache collapses their `rev-list` + `merge-tree` cost) plus fast-forward and
-//! behind-only branches (which exercise the cold-path speculative `merge-tree`
-//! the cache cannot help). A representative mix is what proves the cache win on
-//! the divergent shape and bounds the speculative-`merge-tree` tradeoff on the
-//! non-divergent shapes.
+//! The fixture is *mixed* on purpose: every listing tries the merge of each
+//! divergent branch with one Git process, while fast-forward and behind-only
+//! branches are answered in-process.
 
 #![allow(dead_code)]
 
@@ -463,14 +460,16 @@ impl MixedFixture {
         }
     }
 
-    /// Delete the worktree SHA-pair cache so the next run is a guaranteed miss.
-    pub fn clear_worktree_cache(&self) {
+    /// Delete every store `wt` keeps for this fixture, as before its first run.
+    pub fn clear_stores(&self) {
         let _ = fs::remove_dir_all(self.home.path().join("Library").join("Caches").join("worktree"));
         let _ = fs::remove_dir_all(self.home.path().join(".cache").join("worktree"));
         let _ = fs::remove_dir_all(self.xdg_cache.path().join("worktree"));
     }
 
-    /// Run `wt list --perf=json` and return its `local_gather` stage.
+    /// Run `wt list --perf=json` and return its `local_gather` stage. The run
+    /// must have started one Git process per divergent branch to compare
+    /// branches, so a fast one that skipped or added work cannot pass.
     pub fn list_gather_duration(&self) -> Duration {
         let output = self
             .wt_command()
@@ -485,7 +484,12 @@ impl MixedFixture {
             output.status
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        local_gather(&perf_timings(&stderr))
+        let timings = perf_timings(&stderr);
+        let comparisons = timings
+            .span(&[Stage::LocalReads, Stage::LocalGather, Stage::BranchComparisons])
+            .unwrap_or_else(|| panic!("no `branch_comparisons` stage in --perf=json output:\n{stderr}"));
+        assert_eq!(comparisons.git_calls(), Some(DIVERGENT_BRANCHES as u64), "{stderr}");
+        local_gather(&timings)
             .unwrap_or_else(|| panic!("no `local_gather` stage in --perf=json output:\n{stderr}"))
     }
 }

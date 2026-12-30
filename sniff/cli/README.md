@@ -153,7 +153,8 @@ sniff repo indent yaml     # Indentation for a file type, its source, and whethe
 **Repository Queries:**
 
 ```bash
-sniff repo git-status                # Git status with commit history
+sniff repo git-status                # Git status with commit history; in a linked
+                                     # worktree, warns if merging the base would conflict
 sniff repo git-status --history 20   # Show more commits
 sniff repo git-status --compact      # Show only the Status section
 sniff repo hash HEAD                 # Show latest commit details
@@ -182,7 +183,7 @@ sniff repo worktrees --list          # Newline-delimited list (one name per line
 sniff repo worktrees --csv           # Comma-separated names on a single line
 sniff repo worktrees --verbose       # Name, branch, and path for each worktree
 sniff repo worktrees --json          # JSON output with full worktree metadata
-sniff repo has-merge-conflict        # Check for merge conflicts
+sniff repo has-merge-conflict        # Check for merge conflicts in progress
 ```
 
 **Recent Commits and Changes:**
@@ -504,7 +505,7 @@ table summarises the contract; see the per-subcommand docs under
 | `repo is-monorepo` | `{ "is_monorepo": true, "authority": "...", "orchestrators": [...] }` / `{ "is_monorepo": false }` |
 | `repo package-count` | `{ "package-count": N }` |
 | `repo version` | `{ "versions": [ { version, packages, sources: [ { manifest, path, href, inherited, packages } ] } ] }` |
-| `repo git-status` | `GitInfo` object directly (`repo_root`, `status`, `recent`, `branches`, ...) |
+| `repo git-status` | `GitInfo` object directly (`repo_root`, `status`, `recent`, `branches`, ...); a worktree fact that was not checked is `null` ([guide](../docs/cli/repo_git-status.md#merge-conflicts)) |
 | `repo package-dependencies` | `{ packages: [{ name, depends_on, used_by, dependencies, dev_dependencies, ... }] }` |
 | `repo dependencies` | `{ dependencies: [{ package, family, name, targeted_version, actual_version }] }` |
 | `repo branches` | `[{ name, current, sha, remote_represented, upstream, ahead, behind }]` |

@@ -1,14 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
-use crate::cache::{Cache, cache_path};
 use crate::copy_record::{self, CopyRecord, RecordFile};
 use crate::default_target::{DefaultTarget, choose_default_target};
 use crate::error::WorktreeError;
 use crate::fork_origin::ForkOriginStore;
 use crate::listing::{
-    BranchComparisons, Caption, ParentComparison, RefSnapshot, RefTips, TreeRow, build_tree, compare_cached, line_steps_cached,
+    BranchComparisons, Caption, ListingComparisons, ParentComparison, RefSnapshot, RefTips, TreeRow, build_tree,
 };
 use crate::availability::{self, Availability};
 use crate::git::{calls, git_command, git_command_in, git_from, repo_info};
@@ -255,7 +253,6 @@ pub struct WorktreeList {
     refs: RefSnapshot,
     forks: ForkOriginStore,
     fork_file: Option<PathBuf>,
-    cache_file: Option<PathBuf>,
     /// One per entry, in entry order.
     pub statuses: Vec<WorktreeStatus>,
     /// The tip the `-> {default}` column compares against.
@@ -280,8 +277,7 @@ pub struct RefFacts {
 
 /// Get status for all worktrees.
 ///
-/// Dirty status is always measured live. Branch comparisons go through the
-/// SHA-pair cache (see [`crate::cache`]).
+/// Everything is measured live; nothing is kept for the next listing.
 pub fn list_worktrees() -> Result<WorktreeList, WorktreeError> {
     let mut list = parse_worktree_state()?;
     fill_worktree_statuses(&mut list)?;
@@ -307,10 +303,6 @@ pub fn parse_worktree_state_in(repo: &Path) -> Result<WorktreeList, WorktreeErro
     let default_branch = default_branch_in(repo)?;
     let refs = RefSnapshot::read_in(repo);
     let main_path = entries.first().map(|entry| entry.path.clone());
-    let cache_file = main_path.as_deref().and_then(|path| cache_path(path).ok());
-    if let Some(parent) = cache_file.as_ref().and_then(|path| path.parent()) {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let fork_file = main_path
         .as_deref()
         .and_then(|path| crate::fork_origin::fork_origin_path(path).ok());
@@ -327,7 +319,6 @@ pub fn parse_worktree_state_in(repo: &Path) -> Result<WorktreeList, WorktreeErro
         refs,
         forks,
         fork_file,
-        cache_file,
         statuses: Vec::new(),
         target: None,
         caption: None,
@@ -340,10 +331,10 @@ pub fn parse_worktree_state_in(repo: &Path) -> Result<WorktreeList, WorktreeErro
 /// tree, and every branch comparison from the parse step's ref read, then
 /// [`WorktreeList::commit`] them.
 pub fn fill_worktree_statuses(list: &mut WorktreeList) -> Result<(), WorktreeError> {
-    let cache = list.load_comparison_cache();
+    let comparisons = list.comparisons_for_run();
     let refs = list.refs.clone();
-    let (dirty, facts) = list.gather_local(refs.tips(), &cache);
-    list.commit(refs, dirty, facts, cache);
+    let (dirty, facts) = list.gather_local(refs.tips(), &comparisons);
+    list.commit(refs, dirty, facts);
     Ok(())
 }
 
@@ -368,12 +359,11 @@ pub fn gather_dirtiness(entries: &[WorktreeEntry], removals: &PendingRemovals) -
 /// when its tree parent is another existing branch, with that parent. Each
 /// branch runs on its own thread.
 fn compare_tree<'scope>(
-    repo: &'scope Path,
     tree: &[TreeRow],
     refs: &'scope RefTips,
     default_branch: &str,
     target: Option<&DefaultTarget>,
-    cache: &'scope Mutex<Cache>,
+    comparisons: &'scope ListingComparisons,
     scope: &'scope std::thread::Scope<'scope, '_>,
 ) -> HashMap<String, BranchComparisons> {
     let counted = calls::TaskHandle::current();
@@ -396,9 +386,9 @@ fn compare_tree<'scope>(
         };
         let branch = branch.to_string();
         handles.push(scope.spawn(move || counted.run(|| {
-            let target = target_sha.and_then(|sha| compare_cached(repo, cache, &sha, tip));
+            let target = target_sha.and_then(|sha| comparisons.compare(&sha, tip));
             let parent = match parent {
-                Ok(parent_sha) => ParentComparison::Compared(compare_cached(repo, cache, &parent_sha, tip)),
+                Ok(parent_sha) => ParentComparison::Compared(comparisons.compare(&parent_sha, tip)),
                 Err(fixed) => fixed,
             };
             (branch, BranchComparisons { target, parent })
@@ -443,20 +433,20 @@ impl WorktreeList {
         &self.forks
     }
 
-    /// The stored SHA-pair comparisons, held in memory so every gather of
-    /// this listing adds to them; [`WorktreeList::commit`] saves them once.
-    pub fn load_comparison_cache(&self) -> Mutex<Cache> {
-        Mutex::new(self.cache_file.as_deref().map(Cache::load_or_default_from).unwrap_or_default())
+    /// The comparisons every gather of this listing shares, with the
+    /// repository's comparison inputs as they are now.
+    pub fn comparisons_for_run(&self) -> ListingComparisons {
+        ListingComparisons::capture(&self.repo)
     }
 
     /// Dirtiness ([`gather_dirtiness`]) and the ref-dependent facts
     /// ([`WorktreeList::gather_ref_facts`]) for `refs`, measured concurrently.
     /// Writes nothing persistent.
-    pub fn gather_local(&self, refs: &RefTips, cache: &Mutex<Cache>) -> (Vec<DirtyStatus>, RefFacts) {
+    pub fn gather_local(&self, refs: &RefTips, comparisons: &ListingComparisons) -> (Vec<DirtyStatus>, RefFacts) {
         let counted = calls::TaskHandle::current();
         std::thread::scope(|scope| {
             let dirty = scope.spawn(|| counted.run(|| gather_dirtiness(&self.entries, &self.removals)));
-            let facts = self.gather_ref_facts(refs, cache);
+            let facts = self.gather_ref_facts(refs, comparisons);
             (calls::joined(dirty.join().expect("dirtiness thread panicked")), facts)
         })
     }
@@ -464,9 +454,8 @@ impl WorktreeList {
     /// The caption, the default-branch target, the fork tree, and every
     /// branch comparison, from `refs` alone: every comparison names the
     /// object IDs `refs` captured, never a branch, so a ref moving meanwhile
-    /// cannot leak into the result. New comparisons are added to `cache` in
-    /// memory only; failed ones are not added.
-    pub fn gather_ref_facts(&self, refs: &RefTips, cache: &Mutex<Cache>) -> RefFacts {
+    /// cannot leak into the result.
+    pub fn gather_ref_facts(&self, refs: &RefTips, comparisons: &ListingComparisons) -> RefFacts {
         let default_branch = self.default_branch.as_str();
         let tree = build_tree(&self.entries, default_branch, &refs.local, &self.forks);
 
@@ -474,7 +463,7 @@ impl WorktreeList {
         let remote_name = format!("origin/{default_branch}");
         let remote_tip = refs.remote(&remote_name).map(str::to_string);
         let caption = local_tip.as_deref().zip(remote_tip.as_deref()).and_then(|(local, remote)| {
-            compare_cached(&self.repo, cache, remote, local).map(|comparison| Caption {
+            comparisons.compare(remote, local).map(|comparison| Caption {
                 local: default_branch.to_string(),
                 remote: remote_name.clone(),
                 tracking_sha: remote.to_string(),
@@ -483,7 +472,7 @@ impl WorktreeList {
                 // Only a strictly-behind caption explains its count: then the
                 // remote tip descends from the local one.
                 behind_on_line: (comparison.behind > 0 && comparison.ahead == 0)
-                    .then(|| line_steps_cached(&self.repo, cache, remote, local))
+                    .then(|| comparisons.line_steps(remote, local))
                     .flatten(),
             })
         });
@@ -494,29 +483,24 @@ impl WorktreeList {
                 // local side is 0 ahead, and vice versa.
                 Some(caption) if refs.remote(&remote_name) == Some(ancestor) => caption.behind == 0,
                 Some(caption) if refs.remote(&remote_name) == Some(descendant) => caption.ahead == 0,
-                _ => git_command_in(&self.repo, &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok(),
+                _ => comparisons.is_ancestor(ancestor, descendant),
             }
         });
 
         let comparisons = std::thread::scope(|scope| {
-            compare_tree(&self.repo, &tree, refs, default_branch, target.as_ref(), cache, scope)
+            compare_tree(&tree, refs, default_branch, target.as_ref(), comparisons, scope)
         });
         RefFacts { caption, target, tree, comparisons }
     }
 
     /// Adopts one accepted gather and makes its persistent effects, once:
-    /// saves `cache` (every successful comparison of this listing, a
-    /// discarded gather's included), prunes fork-origin records of branches
-    /// `refs` shows deleted, and prunes include-copy records of removed
-    /// worktrees.
+    /// prunes fork-origin records of branches `refs` shows deleted, and prunes
+    /// include-copy records of removed worktrees.
     ///
     /// `dirty` is in entry order. Fork records are pruned only when `refs`
     /// succeeded: without a successful `for-each-ref` every branch would look
     /// deleted.
-    pub fn commit(&mut self, refs: RefSnapshot, dirty: Vec<DirtyStatus>, facts: RefFacts, cache: Mutex<Cache>) {
-        if let Some(path) = self.cache_file.as_ref() {
-            let _ = cache.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).save_atomic(path);
-        }
+    pub fn commit(&mut self, refs: RefSnapshot, dirty: Vec<DirtyStatus>, facts: RefFacts) {
         if let (true, Some(path)) = (refs.succeeded(), self.fork_file.as_ref()) {
             // The file is pruned as it is now, not as loaded before the remote
             // wait: a `wt create` may have added a record since. A record no
@@ -1092,12 +1076,6 @@ branch refs/heads/fix/bug-42
         (dir, diverged, fast_forward)
     }
 
-    fn remove_cache_for(repo: &Path) {
-        if let Ok(path) = cache_path(repo) {
-            let _ = fs::remove_file(path);
-        }
-    }
-
     /// The `-> {default}` comparison for `branch`.
     fn target_of(list: &WorktreeList, branch: &str) -> crate::listing::Comparison {
         list.comparisons
@@ -1112,10 +1090,13 @@ branch refs/heads/fix/bug-42
         })
     }
 
-    fn merge_tree_count(calls: &[Vec<String>]) -> usize {
-        recorder::count_matching(calls, |args| {
-            args.len() >= 2 && args[0] == "merge-tree" && args[1] == "--write-tree"
-        })
+    /// The `[target, branch]` of every merge Git tried.
+    fn merge_trees(calls: &[Vec<String>]) -> Vec<[&str; 2]> {
+        calls
+            .iter()
+            .filter(|args| args[0] == "merge-tree")
+            .map(|args| [args[args.len() - 2].as_str(), args[args.len() - 1].as_str()])
+            .collect()
     }
 
     /// `rev-list` calls whose symmetric range ends at `branch_sha`.
@@ -1125,15 +1106,6 @@ branch refs/heads/fix/bug-42
                 && args
                     .last()
                     .is_some_and(|range| range.ends_with(&format!("...{branch_sha}")))
-        })
-    }
-
-    fn merge_tree_branch_count(calls: &[Vec<String>], branch_sha: &str) -> usize {
-        recorder::count_matching(calls, |args| {
-            args.len() >= 4
-                && args[0] == "merge-tree"
-                && args[1] == "--write-tree"
-                && args[3] == branch_sha
         })
     }
 
@@ -1310,119 +1282,34 @@ branch refs/heads/fix/bug-42
         assert_eq!(default_branch().unwrap(), "main");
     }
 
+    /// The cost of every listing, the second one's as much as the first's: each
+    /// branch is counted once, in-process, and only a diverged one starts Git,
+    /// once, to try the merge.
     #[test]
     #[serial_test::serial]
-    fn list_worktrees_warm_run_skips_rev_list_and_merge_tree() {
-        let (repo, _feature_a, _feature_b) = temp_repo_with_diverged_worktrees();
+    fn every_listing_counts_in_process_and_merges_only_the_diverged_branch() {
+        let (repo, _diverged, _fast_forward) = temp_repo_with_diverged_and_fast_forward_worktrees();
         let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
+        let [main, diverged, fast_forward] = ["main", "diverged", "fast-forward"].map(|name| rev_parse(repo.path(), name));
 
-        let cold = list_worktrees().expect("cold list should succeed");
+        for listing in ["first", "second"] {
+            recorder::start_recording();
+            crate::questions::start_recording();
+            let list = list_worktrees().expect("list should succeed");
+            let asked = crate::questions::finish_recording();
+            let calls = recorder::finish_recording();
 
-        recorder::start_recording();
-        let warm = list_worktrees().expect("warm list should succeed");
-        let calls = recorder::finish_recording();
+            let compared = target_of(&list, "diverged");
+            assert_eq!((compared.ahead, compared.behind, compared.is_clean), (1, 1, Some(true)), "{listing}");
+            let compared = target_of(&list, "fast-forward");
+            assert_eq!((compared.ahead, compared.behind, compared.is_clean), (1, 0, Some(true)), "{listing}");
 
-        assert_eq!(rev_list_count(&calls), 0, "warm cache should skip rev-list, got {calls:?}");
-        assert_eq!(merge_tree_count(&calls), 0, "warm cache should skip merge-tree, got {calls:?}");
-        for branch in ["feature-a", "feature-b"] {
-            assert_eq!(target_of(&warm, branch), target_of(&cold, branch));
+            assert_eq!(rev_list_branch_count(&asked, &diverged), 1, "{listing}: {asked:?}");
+            assert_eq!(rev_list_branch_count(&asked, &fast_forward), 1, "{listing}: {asked:?}");
+            assert_eq!(rev_list_branch_count(&asked, &main), 0, "{listing}: main compares with nothing, got {asked:?}");
+            assert_eq!(rev_list_count(&calls), 0, "{listing}: no process counts commits, got {calls:?}");
+            assert_eq!(merge_trees(&calls), [[main.as_str(), diverged.as_str()]], "{listing}: {calls:?}");
         }
-
-        remove_cache_for(repo.path());
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn list_worktrees_cold_run_invokes_rev_list_and_merge_tree_per_branch() {
-        let (repo, _diverged, _fast_forward) = temp_repo_with_diverged_and_fast_forward_worktrees();
-        let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
-
-        recorder::start_recording();
-        let list = list_worktrees().expect("cold list should succeed");
-        let calls = recorder::finish_recording();
-
-        let diverged = target_of(&list, "diverged");
-        assert_eq!((diverged.ahead, diverged.behind), (1, 1));
-        let fast_forward = target_of(&list, "fast-forward");
-        assert_eq!((fast_forward.ahead, fast_forward.behind), (1, 0));
-
-        let main_sha = rev_parse(repo.path(), "main");
-        for branch in ["diverged", "fast-forward"] {
-            let sha = rev_parse(repo.path(), branch);
-            assert_eq!(rev_list_branch_count(&calls, &sha), 1, "{branch}: one rev-list, got {calls:?}");
-            assert_eq!(merge_tree_branch_count(&calls, &sha), 1, "{branch}: one merge-tree, got {calls:?}");
-        }
-        assert_eq!(rev_list_branch_count(&calls, &main_sha), 0, "main compares with nothing, got {calls:?}");
-        assert_eq!(merge_tree_branch_count(&calls, &main_sha), 0, "main compares with nothing, got {calls:?}");
-
-        remove_cache_for(repo.path());
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn list_worktrees_fast_forward_branch_discards_merge_tree_result() {
-        let (repo, _diverged, _fast_forward) = temp_repo_with_diverged_and_fast_forward_worktrees();
-        let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
-
-        recorder::start_recording();
-        let list = list_worktrees().expect("cold list should succeed");
-        let calls = recorder::finish_recording();
-        let fast_forward = target_of(&list, "fast-forward");
-
-        assert_eq!((fast_forward.ahead, fast_forward.behind), (1, 0));
-        assert_eq!(fast_forward.is_clean, Some(true));
-        assert_eq!(
-            merge_tree_branch_count(&calls, &rev_parse(repo.path(), "fast-forward")),
-            1,
-            "fast-forward branch should still launch speculative merge-tree, got {calls:?}"
-        );
-
-        remove_cache_for(repo.path());
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn list_worktrees_warm_run_subprocess_count_unchanged() {
-        let (repo, _diverged, _fast_forward) = temp_repo_with_diverged_and_fast_forward_worktrees();
-        let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
-
-        recorder::start_recording();
-        let _ = list_worktrees().expect("cold list should succeed");
-        let cold_calls = recorder::finish_recording();
-
-        recorder::start_recording();
-        let _ = list_worktrees().expect("warm list should succeed");
-        let warm_calls = recorder::finish_recording();
-
-        assert_eq!(rev_list_count(&warm_calls), 0, "warm cache should skip rev-list, got {warm_calls:?}");
-        assert_eq!(merge_tree_count(&warm_calls), 0, "warm cache should skip merge-tree, got {warm_calls:?}");
-        assert!(
-            warm_calls.len() < cold_calls.len(),
-            "warm path should issue fewer git calls than cold path: cold={cold_calls:?}, warm={warm_calls:?}"
-        );
-
-        remove_cache_for(repo.path());
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn list_worktrees_cold_path_subprocess_counts_match_existing_sla() {
-        let (repo, _diverged, _fast_forward) = temp_repo_with_diverged_and_fast_forward_worktrees();
-        let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
-
-        recorder::start_recording();
-        let _ = list_worktrees().expect("cold list should succeed");
-        let calls = recorder::finish_recording();
-
-        assert_eq!(rev_list_count(&calls), 2, "one rev-list per non-main branch, got {calls:?}");
-        assert_eq!(merge_tree_count(&calls), 2, "one merge-tree per non-main branch, got {calls:?}");
-
-        remove_cache_for(repo.path());
     }
 
     #[test]
@@ -1451,58 +1338,42 @@ branch refs/heads/fix/bug-42
         assert_eq!(list.refs().local("feature-a"), Some(rev_parse(repo.path(), "feature-a").as_str()));
         assert_eq!(list.target.as_ref().map(|t| t.reference.as_str()), Some("main"));
         assert_eq!(list.caption, None, "no origin, no caption");
-
-        remove_cache_for(repo.path());
     }
 
     #[test]
     #[serial_test::serial]
-    fn list_worktrees_branch_tip_advance_invalidates_cache_entry() {
+    fn a_later_listing_sees_an_advanced_branch_tip() {
         let (repo, feature_a, _feature_b) = temp_repo_with_diverged_worktrees();
         let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
 
-        let cold = list_worktrees().expect("cold list should succeed");
-        assert_eq!(target_of(&cold, "feature-a").ahead, 1);
+        let first = list_worktrees().expect("first list should succeed");
+        assert_eq!(target_of(&first, "feature-a").ahead, 1);
 
         fs::write(feature_a.join("feature-a-2.txt"), "feature a 2\n").expect("write feature a");
         run_git(&feature_a, &["add", "."]);
         run_git(&feature_a, &["commit", "-m", "feature a 2"]);
 
-        recorder::start_recording();
         let updated = list_worktrees().expect("updated list should succeed");
-        let calls = recorder::finish_recording();
 
-        assert!(rev_list_count(&calls) >= 1, "branch tip move should recompute rev-list, got {calls:?}");
-        assert!(merge_tree_count(&calls) >= 1, "branch tip move should recompute merge-tree, got {calls:?}");
         assert_eq!(target_of(&updated, "feature-a").ahead, 2);
-
-        remove_cache_for(repo.path());
     }
 
     #[test]
     #[serial_test::serial]
-    fn list_worktrees_default_tip_advance_invalidates_cache_entry() {
+    fn a_later_listing_sees_an_advanced_default_tip() {
         let (repo, _feature_a, _feature_b) = temp_repo_with_diverged_worktrees();
         let _guard = DirGuard::enter(repo.path());
-        remove_cache_for(repo.path());
 
-        let cold = list_worktrees().expect("cold list should succeed");
-        assert_eq!(target_of(&cold, "feature-a").behind, 1);
+        let first = list_worktrees().expect("first list should succeed");
+        assert_eq!(target_of(&first, "feature-a").behind, 1);
 
         fs::write(repo.path().join("main-2.txt"), "main 2\n").expect("write main");
         run_git(repo.path(), &["add", "."]);
         run_git(repo.path(), &["commit", "-m", "main 2"]);
 
-        recorder::start_recording();
         let updated = list_worktrees().expect("updated list should succeed");
-        let calls = recorder::finish_recording();
 
-        assert!(rev_list_count(&calls) >= 1, "default tip move should recompute rev-list, got {calls:?}");
-        assert!(merge_tree_count(&calls) >= 1, "default tip move should recompute merge-tree, got {calls:?}");
         assert_eq!(target_of(&updated, "feature-a").behind, 2);
-
-        remove_cache_for(repo.path());
     }
 
     #[test]
@@ -1852,6 +1723,7 @@ branch refs/heads/fix/bug-42
         fs::write(repo.path().join(".worktreeinclude"), "*.env\n").unwrap();
         fs::write(repo.path().join("secret.env"), b"first").unwrap();
         let _guard = DirGuard::enter(repo.path());
+
         let first = create_worktree("fix/reuse", base.path(), None).unwrap();
         let path = crate::copy_record::record_path(repo.path(), &first.worktree_path).unwrap();
         let old: CopyRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

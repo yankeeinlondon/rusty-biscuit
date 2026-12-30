@@ -7,7 +7,7 @@
 //! and corruption failures (including a broken `.git` file the upward search
 //! skipped) surface as operation-tagged [`SniffError::Git`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{
     Result, SniffError,
@@ -60,8 +60,71 @@ pub(crate) fn trusted_discover(path: &Path) -> Result<Option<gix::Repository>> {
             reject_skipped_gitfile(path, None)?;
             Ok(None)
         }
-        Err(e) => Err(SniffError::git("discover", e)),
+        Err(e) => Err(open_error("discover", path, e)),
     }
+}
+
+/// A Git configuration file that cannot be parsed. gix knows the line but
+/// not the file.
+#[derive(Debug, thiserror::Error)]
+#[error("{}:{line}: invalid configuration syntax", file.as_deref().unwrap_or(Path::new("Git configuration")).display())]
+struct ConfigSyntax {
+    file: Option<PathBuf>,
+    line: usize,
+    source: gix::Error,
+}
+
+/// The failure to open the repository at or above `path`.
+fn open_error(operation: &'static str, path: &Path, error: gix::Error) -> SniffError {
+    let Some(syntax) = error.downcast_any_ref::<gix::config::parse::Error>() else {
+        return SniffError::git(operation, error);
+    };
+    let (file, line) = (malformed_config_file(path, &syntax.to_string()), syntax.line_number());
+    SniffError::git(operation, ConfigSyntax { file, line, source: error })
+}
+
+/// The configuration file, among those the repository at or above `path`
+/// reads, whose parsing fails with exactly the message `syntax`.
+fn malformed_config_file(path: &Path, syntax: &str) -> Option<PathBuf> {
+    use gix::config::{File, Source};
+
+    let (repository, _) = gix::discover::upwards(path).ok()?;
+    let git_dir = repository.into_repository_and_work_tree_directories().0;
+    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(relative) => git_dir.join(relative.trim_end()),
+        Err(_) => git_dir.clone(),
+    };
+    let mut files = vec![common_dir.join("config"), git_dir.join("config.worktree")];
+    let sources = [Source::User, Source::Git, Source::System, Source::GitInstallation];
+    files.extend(sources.iter().filter_map(|source| source.storage_location(&mut |name| std::env::var_os(name))));
+    let mut next = 0;
+    while let Some(file) = files.get(next).cloned() {
+        next += 1;
+        let config = match File::from_path_no_includes(file.clone(), Source::Local) {
+            Ok(config) => config,
+            Err(error) => {
+                let found = error.downcast_any_ref::<gix::config::parse::Error>();
+                if found.is_some_and(|found| found.to_string() == syntax) {
+                    return Some(biscuit_file::canonicalize_simplified(&file).unwrap_or(file));
+                }
+                continue;
+            }
+        };
+        let includes = ["include", "includeIf"].into_iter().filter_map(|name| config.sections_by_name(name)).flatten();
+        for included in includes.flat_map(|section| section.values("path")) {
+            let Ok(included) = gix::path::from_bstring(included) else {
+                continue;
+            };
+            let included = match (included.strip_prefix("~"), gix::path::env::home_dir()) {
+                (Ok(rest), Some(home)) => home.join(rest),
+                _ => file.parent()?.join(&included),
+            };
+            if !files.contains(&included) {
+                files.push(included);
+            }
+        }
+    }
+    None
 }
 
 /// Refuse a discovery that walked past a `.git` *file* below the repository
@@ -156,7 +219,7 @@ pub(crate) fn tree_diff_cache(repo: &gix::Repository) -> Result<gix::diff::blob:
 pub(crate) fn trusted_open(path: &Path) -> Result<gix::Repository> {
     performance::increment_counter(counters::GIT_OPENS, 1);
     let opts = gix::open::Options::default().bail_if_untrusted(true);
-    gix::open_opts(path, opts).map_err(|e| SniffError::git("open", e))
+    gix::open_opts(path, opts).map_err(|e| open_error("open", path, e))
 }
 
 /// Open a registered worktree target, omitting a stale checkout.

@@ -2,7 +2,7 @@
 total-phases: 5
 created: 2026-12-30
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.3-astra
 yolo: true
 source_files_during_phase_1:
@@ -30,6 +30,8 @@ packages:
     - worktree
     - darkmatter
     - biscuit-terminal
+    - sniff-detection-cli
+    - git-wt-cli
 source_files_during_phase_2:
     - sniff/lib/src/filesystem/git/comparison/attributes.rs
     - sniff/lib/src/filesystem/git/comparison/attributes_tests.rs
@@ -93,6 +95,180 @@ skills_files_updated_during_phase_3:
     - .claude/skills/sniff/remote-and-repository.md
     - .claude/skills/os/SKILL.md
     - .claude/skills/os/macos.md
+source_files_during_phase_4:
+    - Cargo.toml
+    - sniff/cli/src/bin/render_git_status_fixture.rs
+    - sniff/cli/src/commands/repo.rs
+    - sniff/cli/src/output/filesystem/mod.rs
+    - sniff/cli/src/output/filesystem/repo.rs
+    - sniff/cli/src/output/mod.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/main.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/history_tests.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/index_reads_tests.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/src/filesystem/git/status_report.rs
+    - sniff/lib/src/filesystem/git/status_report_tests.rs
+    - sniff/lib/src/filesystem/git/types.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/src/request.rs
+    - sniff/lib/tests/l1/git_parity.rs
+    - worktree/cli/src/commands/git_graph/tests.rs
+    - worktree/cli/tests/cache_cold_path.rs
+    - worktree/cli/tests/cache_warm_path.rs
+    - worktree/cli/tests/list_output.rs
+    - worktree/cli/tests/perf_command_sla.rs
+    - worktree/cli/tests/perf_graph_stages.rs
+    - worktree/cli/tests/perf_pr_request.rs
+    - worktree/cli/tests/perf_support/mod.rs
+    - worktree/lib/src/cache.rs
+    - worktree/lib/src/default_target.rs
+    - worktree/lib/src/fork_origin.rs
+    - worktree/lib/src/list.rs
+    - worktree/lib/src/list/tests/pipeline.rs
+    - worktree/lib/src/list/tests/pipeline/timings.rs
+    - worktree/lib/src/listing.rs
+    - worktree/lib/src/pull_requests.rs
+    - worktree/lib/src/remote_head.rs
+    - worktree/lib/src/remove/handoff.rs
+    - worktree/lib/src/timing.rs
+    - worktree/lib/src/worktree.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+docs_updated_during_phase_4:
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/sniff-library-architecture.md
+    - worktree/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/sniff/remote-and-repository.md
+    - .claude/skills/worktree/SKILL.md
+    - .claude/skills/worktree/create-and-include.md
+    - .claude/skills/worktree/git-graph.md
+    - .claude/skills/worktree/list.md
+source_files_during_phase_5:
+    - sniff/lib/Cargo.toml
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/open.rs
+    - sniff/lib/tests/l1/comparison_inputs.rs
+    - sniff/lib/tests/l1/main.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+    - worktree/lib/src/remove/lifecycle/tests.rs
+docs_updated_during_phase_5:
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/sniff-library-architecture.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - sniff/cli/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/sniff/SKILL.md
+    - .claude/skills/sniff/performance.md
+    - .claude/skills/worktree/testing.md
+source-code:
+    - sniff/lib/src/filesystem/git/comparison/mod.rs
+    - sniff/lib/src/filesystem/git/comparison/command.rs
+    - sniff/lib/src/filesystem/git/comparison/command_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/object_stores.rs
+    - sniff/lib/src/filesystem/git/comparison/private.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/process.rs
+    - sniff/lib/src/programs/git_program.rs
+    - worktree/lib/src/listing.rs
+    - worktree/lib/src/remove/lifecycle/tests.rs
+    - worktree/lib/src/remove/facts/tests.rs
+    - worktree/lib/src/remove/submodules/tests.rs
+    - worktree/lib/src/remove/test_support.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/history_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/private_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/session.rs
+    - sniff/lib/src/filesystem/git/comparison/settings.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/test_support.rs
+    - sniff/lib/src/filesystem/git/comparison/version.rs
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/tests/l1/merge_conflict_prediction.rs
+    - sniff/lib/src/filesystem/git/comparison/isolation_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/live_fallback.rs
+    - sniff/lib/src/filesystem/git/comparison/prediction.rs
+    - sniff/lib/src/filesystem/git/comparison/tests.rs
+    - sniff/lib/src/performance/counters.rs
+    - sniff/lib/src/request.rs
+    - darkmatter/lib/tests/l1/predict_conflicts.rs
+    - biscuit-terminal/lib/src/discovery/fonts/mod.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - sniff/cli/src/args/mod.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/snapshots.rs
+    - Cargo.toml
+    - sniff/cli/src/bin/render_git_status_fixture.rs
+    - sniff/cli/src/commands/repo.rs
+    - sniff/cli/src/output/filesystem/mod.rs
+    - sniff/cli/src/output/filesystem/repo.rs
+    - sniff/cli/src/output/mod.rs
+    - sniff/cli/tests/l1/main.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/index_reads_tests.rs
+    - sniff/lib/src/filesystem/git/status_report.rs
+    - sniff/lib/src/filesystem/git/status_report_tests.rs
+    - sniff/lib/src/filesystem/git/types.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/tests/l1/git_parity.rs
+    - worktree/cli/src/commands/git_graph/tests.rs
+    - worktree/cli/tests/cache_cold_path.rs
+    - worktree/cli/tests/cache_warm_path.rs
+    - worktree/cli/tests/list_output.rs
+    - worktree/cli/tests/perf_command_sla.rs
+    - worktree/cli/tests/perf_graph_stages.rs
+    - worktree/cli/tests/perf_pr_request.rs
+    - worktree/cli/tests/perf_support/mod.rs
+    - worktree/lib/src/cache.rs
+    - worktree/lib/src/default_target.rs
+    - worktree/lib/src/fork_origin.rs
+    - worktree/lib/src/list.rs
+    - worktree/lib/src/list/tests/pipeline.rs
+    - worktree/lib/src/list/tests/pipeline/timings.rs
+    - worktree/lib/src/pull_requests.rs
+    - worktree/lib/src/remote_head.rs
+    - worktree/lib/src/remove/handoff.rs
+    - worktree/lib/src/timing.rs
+    - worktree/lib/src/worktree.rs
+    - sniff/cli/tests/l1/git_status_worktrees.rs
+    - sniff/lib/Cargo.toml
+    - sniff/lib/src/filesystem/git/open.rs
+    - sniff/lib/tests/l1/comparison_inputs.rs
+    - sniff/lib/tests/l1/main.rs
+documentation:
+    - sniff/docs/sniff-library-architecture.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - worktree/README.md
+    - worktree/docs/cli/list.md
+    - worktree/docs/performance-testing.md
+    - sniff/cli/README.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+completed-phase: 5
+implemented: true
 ---
 
 # Shared committed-branch comparisons
@@ -406,7 +582,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 6
 
-- [ ] **Prepare status facts**
+- [x] **Prepare status facts**
   - Implement rules 2, 14 and 15 across request.rs, filesystem/mod.rs::FilesystemGitMode::Status,
     status_report.rs, types.rs, discovery.rs and remote_refresh.rs. Thread focused policy and selector
     through `GitRepo::detect_with_ref_snapshot` into `get_worktrees_from_snapshot`. Use a single
@@ -428,7 +604,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
     Verify six explicit nulls for identity-only, independent status on unresolved tips, real zeros/false,
     disabled, mixed success and unknown. Assert collector counters for suppressed and active rows and use
     a barrier to prove overlap.
-- [ ] **Replace listing cache**
+- [x] **Replace listing cache**
   - Implement rule 16 in listing.rs, worktree.rs and list.rs. Replace load_comparison_cache with
     `WorktreeList::comparisons_for_run(&self) -> ListingComparisons`. Capture via GitRepo::discover on
     self.repo. Pass &ListingComparisons through fill_worktree_statuses, gather_local, gather_ref_facts,
@@ -457,7 +633,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 7
 
-- [ ] **Render status results**
+- [x] **Render status results**
   - In sniff/cli/src/commands/repo.rs::handle_repo_git_status map flags by rule 14. Pass prepared
     eligibility through output/mod.rs::render_repo_git_status to
     output/filesystem/mod.rs::render_git_section. Use false for generic render_text and fixture callers.
@@ -474,7 +650,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
     self and sibling by both selectors, branch and package filters, markup-sensitive non-main base,
     absent tips and all outcomes. Parse stdout as one JSON value. Check aggregate and repo worktrees
     projections unchanged. Build the test-fixtures binary and check its output.
-- [ ] **Protect performance limits**
+- [x] **Protect performance limits**
   - In
     worktree/cli/tests/{cache_cold_path,cache_warm_path,perf_pr_request,perf_command_sla,perf_graph_stages}.rs
     and perf_support/mod.rs remove comparison-cache setup, warm-faster assertions and comparison-file
@@ -490,7 +666,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 8
 
-- [ ] **Audit input handling**
+- [x] **Audit input handling**
   - Exercise metadata readers in-process via ComparisonContext::capture, compare and the public branch
     path result. Use a real Git fixture control per loader with one edit per case. Invalid inputs default
     to a located Git error identifying file and line, key or ref, no dependent command and no published
@@ -516,7 +692,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
   - Search changed readers for serde(default), Option masking distinctions, filter_map with as_str,
     unwrap_or_default and .ok() swallowing errors. Record row and column coverage for every finding. Keep
     binary merge output validation in the runner suite.
-- [ ] **Publish behavior changes**
+- [x] **Publish behavior changes**
   - Update sniff/docs/{sniff-library-architecture,cli/repo_git-status,dependencies}.md,
     sniff/lib/README.md, sniff/cli/README.md, manifest comments and Rust docs on api, requests, status,
     WorktreeInfo and merge helpers. Show explicit `has_conflicts == false`, independent null groups,
@@ -534,7 +710,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 9
 
-- [ ] **Verify release evidence**
+- [x] **Verify release evidence**
   - Run `just test` and `just lint` in sniff and worktree,
     `cd darkmatter && just test-slice 'test(predict_conflicts)'`,
     `cargo check -p sniff --no-default-features` and

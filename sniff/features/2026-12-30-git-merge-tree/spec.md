@@ -9,7 +9,8 @@ reviewed-by: codex/gpt-6.3-astra
 reviewed-on: "2026-12-30"
 needs-rulings: false
 clarified: false
-implemented: false
+implemented: true
+implemented-by: "claude/opus"
 ready: false
 review-iterations: 0
 packages:

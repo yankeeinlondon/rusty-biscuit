@@ -607,10 +607,10 @@ fn a_missing_snapshot_produces_an_unlinked_report() {
         .detect_git(&GitRequest::full())
         .unwrap()
         .unwrap();
-    let (git, links) =
+    let prepared =
         finish_status(&observation, Some((initial, None)), None, &options(10)).unwrap();
-    assert_eq!(git.unwrap().recent.len(), 2);
-    assert!(links.is_empty());
+    assert_eq!(prepared.git.unwrap().recent.len(), 2);
+    assert!(prepared.commit_links.is_empty());
 }
 
 /// Publish the local branch's tip as `main` on the bare repository at `bare`.
@@ -773,25 +773,232 @@ fn a_root_package_selection_keeps_the_repository_history_and_changes() {
     assert_eq!(selection_error(inside_area), "Package 'root-app' is in area '', not 'area'");
 }
 
-#[test]
-fn worktree_conflicts_are_predicted_only_on_request() {
+/// `main` and three linked worktrees that have diverged from it: `clash`
+/// conflicts, `calm` does not, and `driven` edits a file that belongs to a
+/// configured merge driver, so that its merge cannot be predicted. A fourth,
+/// `behind`, has nothing of its own. No remote, so that refreshing is local.
+fn diverged_worktrees() -> Fixture {
     let mut fixture = Fixture::new();
-    fixture.commit(&[("shared.txt", "base\n")], "base");
-    let worktree = fixture.worktree("feature");
-    fixture.commit(&[("shared.txt", "main\n")], "main edit");
-    fixture.commit_in(&worktree, &[("shared.txt", "feature\n")], "feature edit");
-
-    for include_worktree_conflicts in [true, false] {
-        let (result, _) = prepare(
-            &worktree,
-            &GitStatusOptions {
-                include_worktree_conflicts,
-                ..options(1)
-            },
-        );
-        let git = result.unwrap().git.unwrap();
-        let entry = &git.worktrees["feature"];
-        assert_eq!(entry.has_conflicts, include_worktree_conflicts);
-        assert_eq!((entry.ahead, entry.behind), (1, 1), "other detail is unaffected");
+    fixture.repo.remote_delete("origin").unwrap();
+    fixture.repo.config().unwrap().set_str("merge.custom.driver", "false").unwrap();
+    fixture.commit(
+        &[(".gitattributes", "driven.txt merge=custom\n"), ("shared.txt", "base\n"), ("driven.txt", "base\n")],
+        "base",
+    );
+    for (name, file) in [("clash", "shared.txt"), ("calm", "calm.txt"), ("driven", "driven.txt")] {
+        let path = fixture.worktree(name);
+        fixture.commit_in(&path, &[(file, name)], name);
     }
+    fixture.worktree("behind");
+    fixture.commit(&[("shared.txt", "main\n")], "main edit");
+    fixture
+}
+
+fn conflicts(git: &GitInfo) -> Vec<(&str, Option<bool>)> {
+    let mut rows: Vec<_> =
+        git.worktrees.values().map(|info| (info.branch.as_str(), info.has_conflicts)).collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn only_the_requested_worktrees_are_predicted() {
+    use WorktreePrediction::{AllDetailed, Current, Disabled};
+    let fixture = diverged_worktrees();
+    let clash = fixture.temp_path("clash-dir");
+    let main = fixture.root.clone();
+    let none = [("behind", None), ("calm", None), ("clash", None), ("driven", None)];
+    let current = [("behind", None), ("calm", None), ("clash", Some(true)), ("driven", None)];
+    let all = [("behind", Some(false)), ("calm", Some(false)), ("clash", Some(true)), ("driven", None)];
+
+    // (launched in, prediction, refreshed, selector) -> (answers, Git merges,
+    // whether the current worktree's answer was due)
+    type Case<'a> = (&'a Path, WorktreePrediction, bool, Option<&'a str>, [(&'a str, Option<bool>); 4], u64, bool);
+    let cases: [Case<'_>; 13] = [
+        (&clash, Disabled, false, None, none, 0, false),
+        (&clash, Disabled, true, None, none, 0, false),
+        (&clash, Current, false, None, current, 1, true),
+        (&clash, Current, true, None, current, 1, true),
+        (&clash, Current, false, Some("clash"), current, 1, true),
+        (&clash, Current, false, Some("clash-dir"), current, 1, true),
+        (&clash, Current, false, Some("calm"), none, 0, false),
+        (&clash, Current, true, Some("calm-dir"), none, 0, false),
+        (&clash, AllDetailed, false, None, current, 1, true),
+        (&clash, AllDetailed, false, Some("calm"), current, 1, false),
+        (&main, Current, true, None, none, 0, false),
+        (&main, AllDetailed, false, None, none, 0, false),
+        // `driven` is refused before Git is asked, and `behind` needs no merge.
+        (&main, AllDetailed, true, None, all, 2, false),
+    ];
+    for (root, worktree_prediction, refresh_remotes, worktree, expected, merges, requested) in cases {
+        let case = format!("{} {worktree_prediction:?} {refresh_remotes} {worktree:?}", root.display());
+        let (prepared, report) = prepare(
+            root,
+            &GitStatusOptions { worktree_prediction, refresh_remotes, worktree, ..options(1) },
+        );
+        let prepared = prepared.unwrap();
+        assert_eq!(conflicts(prepared.git.as_ref().unwrap()), expected, "{case}");
+        assert_eq!(counter(&report, counters::GIT_MERGE_TREE_ATTEMPTS), merges, "{case}");
+        assert_eq!(counter(&report, counters::GIT_GIX_MERGES), 0, "{case}");
+        assert_eq!(prepared.current_prediction_requested, requested, "{case}");
+    }
+}
+
+/// Neither selector changes what the current worktree would merge.
+#[test]
+fn a_history_selector_does_not_narrow_the_prediction() {
+    let fixture = diverged_worktrees();
+    let (prepared, _) = prepare(
+        &fixture.temp_path("clash-dir"),
+        &GitStatusOptions {
+            worktree_prediction: WorktreePrediction::Current,
+            branch: Some("calm"),
+            ..options(1)
+        },
+    );
+    let prepared = prepared.unwrap();
+    assert!(prepared.current_prediction_requested);
+    let git = prepared.git.unwrap();
+    assert_eq!(git.recent[0].message.trim(), "calm");
+    assert_eq!(git.worktrees["clash"].has_conflicts, Some(true));
+}
+
+#[test]
+fn a_failed_prediction_keeps_the_counts() {
+    let fixture = diverged_worktrees();
+    let (prepared, _) = prepare(
+        &fixture.temp_path("driven-dir"),
+        &GitStatusOptions { worktree_prediction: WorktreePrediction::Current, ..options(1) },
+    );
+    let prepared = prepared.unwrap();
+    assert!(prepared.current_prediction_requested);
+    let entry = &prepared.git.as_ref().unwrap().worktrees["driven"];
+    assert_eq!((entry.ahead, entry.behind, entry.merged), (Some(1), Some(1), Some(false)));
+    assert_eq!(entry.has_conflicts, None);
+}
+
+fn entry_json(git: &GitInfo, branch: &str) -> serde_json::Value {
+    let mut entry = serde_json::to_value(&git.worktrees[branch]).unwrap();
+    for identity in ["filepath", "sha"] {
+        assert!(entry.as_object_mut().unwrap().remove(identity).unwrap().is_string());
+    }
+    entry
+}
+
+#[test]
+fn facts_that_were_not_examined_are_null_and_zeros_are_answers() {
+    let mut fixture = diverged_worktrees();
+    // `even` equals main, and `unborn` has a checkout but no commit.
+    fixture.worktree("even");
+    let unborn = fixture.worktree("unborn");
+    Repository::open(&unborn).unwrap().set_head("refs/heads/nothing-yet").unwrap();
+    fixture.commit_in(&fixture.temp_path("behind-dir"), &[], "own");
+    std::fs::write(fixture.temp_path("behind-dir").join("new.txt"), "new").unwrap();
+
+    let (prepared, _) = prepare(
+        &fixture.temp_path("even-dir"),
+        &GitStatusOptions { worktree_prediction: WorktreePrediction::AllDetailed, ..options(1) },
+    );
+    let git = prepared.unwrap().git.unwrap();
+    assert_eq!(
+        entry_json(&git, "even"),
+        serde_json::json!({
+            "branch": "even", "base_branch": git.worktrees["even"].base_branch, "is_current": true,
+            "ahead": 0, "behind": 0, "merged": true, "has_conflicts": false,
+            "dirty": false, "changed_files": 0,
+        })
+    );
+    assert_eq!(
+        entry_json(&git, "behind"),
+        serde_json::json!({
+            "branch": "behind", "base_branch": git.worktrees["even"].base_branch, "is_current": false,
+            "ahead": null, "behind": null, "merged": null, "has_conflicts": null,
+            "dirty": null, "changed_files": null,
+        })
+    );
+
+    // Without a commit there is nothing to compare, but there is a status.
+    let (prepared, _) = prepare(
+        &unborn,
+        &GitStatusOptions {
+            worktree_prediction: WorktreePrediction::Current,
+            history_count: 0,
+            ..GitStatusOptions::default()
+        },
+    );
+    let prepared = prepared.unwrap();
+    assert!(!prepared.current_prediction_requested);
+    let entry = &prepared.git.as_ref().unwrap().worktrees["nothing-yet"];
+    assert_eq!((entry.ahead, entry.behind, entry.merged, entry.has_conflicts), (None, None, None, None));
+    assert_eq!(entry.dirty, Some(true));
+    assert!(entry.changed_files.is_some_and(|files| files > 0));
+
+    // Both forms survive being written and read.
+    let text = serde_json::to_string(&git.worktrees).unwrap();
+    let read: HashMap<String, WorktreeInfo> = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&git.worktrees).unwrap());
+}
+
+/// Values from before the fields became optional.
+#[test]
+fn concrete_worktree_facts_are_read_as_present() {
+    let entry: WorktreeInfo = serde_json::from_str(
+        r#"{"branch":"b","filepath":"/w","sha":"","dirty":false,"ahead":0,"behind":2,
+            "base_branch":"main","has_conflicts":false,"merged":true,"changed_files":0,"is_current":true}"#,
+    )
+    .unwrap();
+    assert_eq!((entry.ahead, entry.behind, entry.merged), (Some(0), Some(2), Some(true)));
+    assert_eq!((entry.has_conflicts, entry.dirty, entry.changed_files), (Some(false), Some(false), Some(0)));
+}
+
+#[test]
+fn unrelated_history_conflicts_and_is_not_merged() {
+    let mut fixture = Fixture::new();
+    fixture.commit(&[("a.txt", "a")], "base");
+    let path = fixture.worktree("alone");
+    let repo = Repository::open(&path).unwrap();
+    repo.set_head("refs/heads/orphan").unwrap();
+    fixture.commit_in(&path, &[("b.txt", "b")], "orphan");
+    let (prepared, _) = prepare(
+        &path,
+        &GitStatusOptions { worktree_prediction: WorktreePrediction::Current, ..options(1) },
+    );
+    let git = prepared.unwrap().git.unwrap();
+    let entry = &git.worktrees["orphan"];
+    assert_eq!((entry.ahead, entry.behind), (Some(1), Some(1)));
+    assert_eq!((entry.merged, entry.has_conflicts), (Some(false), Some(true)));
+}
+
+/// History that cannot be counted is an error, unlike a failed prediction.
+#[test]
+fn history_that_cannot_be_counted_fails_the_report() {
+    let fixture = diverged_worktrees();
+    std::fs::write(fixture.root.join(".git").join("shallow"), "no commit\n").unwrap();
+    let request = |root: &Path| {
+        prepare(root, &GitStatusOptions { worktree_prediction: WorktreePrediction::Current, ..options(0) }).0
+    };
+    let error = request(&fixture.temp_path("clash-dir")).unwrap_err().to_string();
+    assert!(error.contains("shallow"), "{error}");
+}
+
+/// A linked checkout may have settings of its own, and it is the destination.
+#[test]
+fn each_worktree_is_compared_under_its_own_configuration() {
+    let fixture = diverged_worktrees();
+    fixture.repo.config().unwrap().set_bool("extensions.worktreeConfig", true).unwrap();
+    let private = fixture.root.join(".git/worktrees/clash/config.worktree");
+    std::fs::write(private, "[merge]\n\trenormalize = true\n").unwrap();
+    let (prepared, _) = prepare(
+        &fixture.root,
+        &GitStatusOptions {
+            worktree_prediction: WorktreePrediction::AllDetailed,
+            refresh_remotes: true,
+            ..options(1)
+        },
+    );
+    let git = prepared.unwrap().git.unwrap();
+    assert_eq!(
+        conflicts(&git),
+        [("behind", Some(false)), ("calm", Some(false)), ("clash", None), ("driven", None)]
+    );
 }

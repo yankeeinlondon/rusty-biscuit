@@ -17,16 +17,14 @@
 //! for timings, so a listing does the same work either way.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::WorktreeError;
 use crate::api_preference::{self, RepoIdentity};
-use crate::cache::Cache;
 use crate::fast_forward::{FfResult, fast_forward_default};
 use crate::git::calls;
 use crate::graph::{self, GatherInput, GraphFacts, VerboseData};
-use crate::listing::{RefSnapshot, RefTips};
+use crate::listing::{ListingComparisons, RefSnapshot, RefTips};
 use crate::pull_requests::{CachedPrs, PrListing, origin_digest, origin_url, pr_store_path, select_cached, unix_now};
 use crate::remote_head::{Phase, remote_head_store_path};
 use crate::timing::{self, ChildrenKind, Scope, Span, SpanList, Stage, Timings, WorkerReport, WorkerReportStatus};
@@ -327,12 +325,14 @@ type History = (Option<GraphFacts>, Option<VerboseData>);
 /// the ref-dependent facts, and graph and verbose history from that
 /// snapshot. They are joined before `--ff` runs. When remote work was
 /// followed or a fast-forward attempted, refs are read again: the first
-/// gather is accepted only when both reads succeeded with equal tips;
-/// otherwise the ref-dependent facts, graph, and verbose data are gathered
-/// once more from the final read ([`Listing::regathered`]). Dirtiness is
-/// kept, except that a checkout `--ff` moved is measured again. The gathers'
-/// persistent effects (cache save, fork-record and copy-record pruning)
-/// happen once, in [`WorktreeList::commit`] of the accepted results.
+/// gather is accepted only when both reads succeeded with equal tips and
+/// the repository's comparison inputs (configuration, grafts, shallow
+/// boundary, and so on) are unchanged; otherwise the ref-dependent facts,
+/// graph, and verbose data are gathered once more from the final read
+/// ([`Listing::regathered`]). Dirtiness is kept, except that a checkout
+/// `--ff` moved is measured again. The gathers' persistent effects
+/// (fork-record and copy-record pruning) happen once, in
+/// [`WorktreeList::commit`] of the accepted results.
 ///
 /// A wait budget limits only the wait: a longer local gather is waited for.
 /// `on_phase` is called on this thread only, during the wait.
@@ -362,11 +362,11 @@ pub fn gather(
     };
 
     let needs_graph = options.graph;
-    let (initial, cache, first_input) = timing::record(root.as_mut(), Stage::PrepareLocal, || {
+    let (initial, mut comparisons, first_input) = timing::record(root.as_mut(), Stage::PrepareLocal, || {
         let initial = list.ref_snapshot().clone();
-        let cache = list.load_comparison_cache();
+        let comparisons = list.comparisons_for_run();
         let first_input = GatherInput::from_list(&list, initial.tips());
-        (initial, cache, first_input)
+        (initial, comparisons, first_input)
     });
     let needs_verbose = options.verbose && first_input.has_verbose();
     let needs_history = needs_graph || needs_verbose;
@@ -396,7 +396,7 @@ pub fn gather(
             counted.run(|| {
                 #[cfg(test)]
                 tests::overlap::arrive(tests::overlap::Gather::List);
-                let local = gather_local(&list, initial.tips(), &cache, timed);
+                let local = gather_local(&list, initial.tips(), &comparisons, timed);
                 #[cfg(test)]
                 tests::overlap::finished(tests::overlap::Gather::List);
                 local
@@ -439,20 +439,22 @@ pub fn gather(
     // The fetch and the fast-forward move refs; everything shown describes
     // the state they left. Without either, the initial read is the final one.
     let reread = remote.waited.is_some() || ff.is_some();
-    let accepted_refs = if reread {
-        timing::record(root.as_mut(), Stage::RefReread, || RefSnapshot::read_in(list.repo()))
+    let (accepted_refs, inputs_changed) = if reread {
+        timing::record(root.as_mut(), Stage::RefReread, || {
+            (RefSnapshot::read_in(list.repo()), comparisons.recapture(list.repo()))
+        })
     } else {
-        initial.clone()
+        (initial.clone(), false)
     };
-    let regathered = reread && !initial.matches(&accepted_refs);
+    let regathered = reread && (inputs_changed || !initial.matches(&accepted_refs));
     let (facts, history) = if !regathered {
         (first_facts, first_history)
     } else {
         timing::record_parent(root.as_mut(), Stage::Regather, ChildrenKind::Sequential, |steps| {
-            regather(&list, accepted_refs.tips(), &cache, needs_graph, needs_verbose, steps)
+            regather(&list, accepted_refs.tips(), &comparisons, needs_graph, needs_verbose, steps)
         })
     };
-    timing::record(root.as_mut(), Stage::Commit, || list.commit(accepted_refs, dirty, facts, cache));
+    timing::record(root.as_mut(), Stage::Commit, || list.commit(accepted_refs, dirty, facts));
     if let Some(FfResult::Moved { checkout: Some(checkout), .. }) = &ff {
         timing::record(root.as_mut(), Stage::CheckoutRefresh, || list.refresh_dirty_status(checkout));
     }
@@ -506,11 +508,11 @@ fn gather_history(input: &GatherInput, needs_graph: bool, needs_verbose: bool, t
 fn gather_local(
     list: &WorktreeList,
     refs: &RefTips,
-    cache: &Mutex<Cache>,
+    run: &ListingComparisons,
     timed: bool,
 ) -> (Vec<DirtyStatus>, RefFacts, Option<Span>) {
     if !timed {
-        let (dirty, facts) = list.gather_local(refs, cache);
+        let (dirty, facts) = list.gather_local(refs, run);
         return (dirty, facts, None);
     }
     let ((dirty, facts, sides), span) = timing::measure(Stage::LocalGather, || {
@@ -519,7 +521,7 @@ fn gather_local(
             let dirty = scope.spawn(|| {
                 counted.run(|| timing::measure(Stage::WorktreeStatus, || gather_dirtiness(list.entries(), list.removals())))
             });
-            let (facts, comparisons) = timing::measure(Stage::BranchComparisons, || list.gather_ref_facts(refs, cache));
+            let (facts, comparisons) = timing::measure(Stage::BranchComparisons, || list.gather_ref_facts(refs, run));
             let (dirty, status) = calls::joined(dirty.join().expect("dirtiness thread panicked"));
             let mut sides = SpanList::concurrent();
             sides.push(status);
@@ -538,7 +540,7 @@ fn gather_local(
 fn regather(
     list: &WorktreeList,
     refs: &RefTips,
-    cache: &Mutex<Cache>,
+    run: &ListingComparisons,
     needs_graph: bool,
     needs_verbose: bool,
     mut steps: Option<&mut SpanList>,
@@ -553,7 +555,7 @@ fn regather(
                 scope.spawn(|| counted.run(|| gather_history(&input, needs_graph, needs_verbose, timed)))
             });
             let facts =
-                timing::record(group.as_deref_mut(), Stage::BranchComparisons, || list.gather_ref_facts(refs, cache));
+                timing::record(group.as_deref_mut(), Stage::BranchComparisons, || list.gather_ref_facts(refs, run));
             let history = history.map(|handle| calls::joined(handle.join().expect("graph regather thread panicked")));
             (facts, history)
         });
