@@ -110,14 +110,23 @@ commits only the target can reach, and merged means ahead is zero.
 
 Reuse Sniff’s [ahead_behind](sniff/lib/src/filesystem/git/remote_refresh.rs)
 history walks for ordinary repositories, including when Git is missing.
-Those walks already honor replacement refs, but not a grafts file
-(`info/grafts`), which `git` still reads. Preserve Git’s history semantics for
-`wt` in a repository that has one, using the existing
-`git rev-list --left-right --count target...branch` there. The first number is
-behind. Never mix counts and a prediction
-from different histories. If the counts fail, preserve the unavailable
-comparison in `wt` and propagate Sniff’s existing history errors. A failed
-prediction alone keeps valid counts and yields unknown.
+Use one Git history path for active replacements, grafts and shallow
+boundaries. Run `git rev-list --left-right --count target...branch` on the
+captured IDs, in the isolated repository below for Sniff status and Darkmatter,
+and in the live repository for `wt`, where its merge also runs. The first
+number is behind.
+The existing walk honored a single packed replacement in trials, but missed
+a second replacement in a chain, ignored `info/grafts` and disagreed with Git
+when a shallow commit’s parent was reachable from the other tip.
+
+Use the same history for counts, ancestry shortcuts, merge bases, participating
+paths and the merge itself, including paths-only requests. Git history
+queries may precede the driver check under the same isolation rules. Never
+use an unmodified graph or a fallback that cannot reproduce those semantics.
+If Git is missing, use the in-process walk only where equivalent.
+If the counts fail, preserve the unavailable comparison in `wt` and propagate
+Sniff’s existing history errors. A failed prediction alone keeps valid counts
+and yields unknown.
 
 When either count is zero, a requested prediction is clean. For a paths-only
 request, check ancestry without counting the entire history. Skip driver
@@ -134,7 +143,9 @@ an unknown merge with valid counts.
 
 Try [Git’s two-commit merge](https://github.com/git/git/blob/v2.38.0/Documentation/git-merge-tree.txt)
 once per eligible divergent pair. Git 2.38.0 supports the required options.
-Avoid a routine version check. Use `git merge-tree --write-tree --name-only --no-messages -z`
+Git 2.37.0 returned usage exit 129 for the exact invocation with two valid
+commit IDs in a scratch repository. Avoid a routine version check.
+Use `git merge-tree --write-tree --name-only --no-messages -z`
 with the destination first. Read stdout as bytes. Require a complete,
 NUL-terminated hexadecimal tree ID of the repository’s object format.
 Parse remaining NUL-terminated names without splitting on whitespace or
@@ -191,46 +202,104 @@ content affects the prediction and that evaluating Markdown cannot launch
 commands selected by repository configuration. Redirecting object writes
 alone does not enforce those guarantees.
 
-- For Sniff status and Darkmatter, run Git in a private temporary Git directory
-  with no checkout. Give it the source object format, private refs and index,
-  and read-only access to the common object store and its alternates. Supply
-  attributes from the captured destination tree even on older Git. Verify
-  built-in attribute behavior such as `merge=union`. A bare directory alone
-  does not establish which attributes Git reads, and loading the destination
-  into the private index does not either. `GIT_ATTR_SOURCE` works from Git 2.41.
-  For Git 2.38 to 2.40, a private work tree holding only the destination’s
-  `.gitattributes` files gives the same result.
-- Carry the source’s history overrides into the private directory: replacement
-  refs (`refs/replace/`), the `shallow` file, and any grafts file. Without them
-  Git sees a different history. In trials with a replaced commit and with a
-  shallow clone, the source repository refused the merge as unrelated while a
-  private directory without these files reported it clean.
+For Sniff status and Darkmatter, start in a fresh, template-free private
+repository with its own refs, HEAD, index, object directory and work tree.
+Use a trusted Git executable and a clean child environment. Exclude inherited
+Git overrides, system and global configuration, hooks, tracing destinations
+and external attribute files (including `GIT_ATTR_NOSYSTEM=1` and an empty
+private `core.attributesFile`). Never point `GIT_COMMON_DIR` at the source.
+
+“Committed content” means file contents and attributes come from captured
+Git objects. The effective history and supported merge settings remain
+inputs, so two repositories with identical tip IDs can disagree.
+
+#### Capture the history once
+
+- Resolve shared metadata and objects through the linked checkout’s common
+  directory. Read the effective configuration for the selected worktree,
+  including worktree-specific settings. Match the source object format
+  (SHA-1 or SHA-256) throughout. Sniff currently requests only the `sha1`
+  feature of `gix`. If a reader cannot handle the object or ref format,
+  report unavailable before making any inference.
+- Capture effective replacement mappings as original and replacement object
+  IDs through a ref reader that understands the source backend. Recreate
+  direct private refs under `refs/replace/`. A directory copy misses packed
+  refs and reftable. Respect disabled replacements (`core.useReplaceRefs`),
+  chains and replacements of trees and blobs as well as commits. Capture
+  the common `shallow` and `info/grafts` files, including absence. Account
+  for explicit history overrides such as `GIT_REPLACE_REF_BASE`,
+  `GIT_NO_REPLACE_OBJECTS`, `GIT_SHALLOW_FILE` and `GIT_GRAFT_FILE` when
+  resolving the source, or reject unsupported overrides. Never forward
+  source paths to the private process.
+- Capture each input once, before the counts, and use the captured values for
+  the whole comparison. Do not recheck or retry. These inputs rarely change, a
+  prediction describes one moment, and the next run sees any later change.
+  Reject malformed data as unavailable.
+
+#### Supply committed attributes
+
+Use an attributes-only private work tree on every supported Git version.
+Copy regular `.gitattributes` blobs verbatim from the destination tree at
+their original relative paths, including nested directories. Do not run
+checkout or filters, follow symlinks or allow paths to escape, alias one
+another or enter Git metadata. Fail closed on missing blobs or paths the
+host cannot represent safely. In a shell prototype on this repository,
+preparing the private directory took about 40 ms, the merge 75 ms and cleanup
+12 ms. Keep the source index, checkout and
+`info/attributes` out of this process. The latter overrides even committed
+attributes in the source repository, so this difference is deliberate.
+
+A root rule overridden by nested `merge=union` worked with this method on
+Git 2.38.0 through 2.42.0, 2.44.0, 2.45.0 and 2.55.0. An index alone is
+insufficient. Although Git introduced `GIT_ATTR_SOURCE` in 2.41, the same
+merge crashed with it on 2.41.0 and 2.42.0. See the
+[2.43 release notes](https://github.com/git/git/blob/v2.43.0/Documentation/RelNotes/2.43.0.txt).
+
+#### Restrict configuration and object access
+
 - Reuse Sniff’s [configuration check](sniff/lib/src/filesystem/git/merge_conflicts.rs)
-  before launching Git. Restrict it to participating paths, including changes
+  before launching the merge. Restrict it to participating paths, including changes
   against every merge base. Preserve the existing error for applicable drivers,
   filters and renormalization. A clean built-in merge cannot justify bypassing
-  this check. Configure the isolated process only with supported data settings
-  needed for equivalent merge behavior. Exclude ambient configuration,
-  hooks, command overrides and live index or worktree attributes. If the
-  captured semantics cannot be reproduced safely, return unknown or an error.
+  this check. Check for configured drivers even under built-in names.
+  Git 2.55.0 ran a configured `merge.union.driver` for `merge=union`.
+  Enforce isolation independently of that check. Generate private config
+  from validated data settings only. Account for built-in `merge.default`,
+  rename detection and limits (including diff fallbacks), directory renames
+  and case sensitivity where applicable. Never copy configuration sections,
+  includes or command strings. If equivalence needs unsupported settings or
+  local submodule history for a gitlink merge, return unknown or an error.
 - `wt list` explicitly permits the configured merge drivers as it does today.
   Run in its repository context with captured IDs and temporary object storage.
   This exception is specific to `wt`. Git’s own writes are isolated, but an
   external program can write files or access the network independently.
   Never promise isolation of arbitrary driver side effects.
 - Send synthesized objects to a unique temporary `GIT_OBJECT_DIRECTORY`.
-  Set `GIT_ALTERNATE_OBJECT_DIRECTORIES` on the child with absolute native paths
-  and Git’s list quoting rules, including separators inside names. Resolve
-  linked checkouts through their common object directory. Never modify the
-  parent environment. Remove private files after reaping the process tree
-  on success, failure, cancellation and timeout.
-- Disable prompts and lazy fetching for every comparison subprocess. Set
-  `GIT_NO_LAZY_FETCH=1`, which Git documents from 2.45. Older versions may
-  ignore it. For partial clones, ensure the child has no configured
-  source for downloading missing objects, or require positive support for
-  disabling lazy fetch before using the live repository. If neither is safe,
-  return unavailable without starting that command. Missing required objects
-  never trigger a download. Explicit refresh operations remain separate.
+  Read source objects through `GIT_ALTERNATE_OBJECT_DIRECTORIES`, with absolute
+  native paths and Git’s list quoting rules, and resolve relative alternates
+  against their owning object store.
+- **A prediction may refresh timestamps in the source object store.** When a
+  merge result already exists there, Git updates the modification time of that
+  loose object or its pack instead of writing a copy. `git add` does the same.
+  The only effect is that Git keeps an unreachable object longer before pruning
+  it. The guarantee covers object contents, the set of object files, refs, the
+  index and the checkout, not these timestamps. Preventing the refresh would
+  need a read-only view of the object store or a private copy of it (895 MiB in
+  this repository), which costs far more than it protects.
+- Disable prompts and set `GIT_NO_LAZY_FETCH=1` on every comparison process.
+  [Git 2.45 documents the switch](https://git-scm.com/docs/git/2.45.0),
+  but 2.44.0 ignored it and 2.45.0 still fetched missing blobs during
+  merge prefetch. Git 2.55.0 honored it in a trial. Keep all promisor configuration out of the private
+  repository, including `extensions.partialClone`, `remote.*.promisor`
+  and `remote.*.partialCloneFilter`. Removing URLs alone is insufficient.
+  For live-context commands, including `wt` counts, require that no promisor
+  fetch can occur or use the isolated context if equivalent. Otherwise
+  return unavailable before starting the command. The implementation must find
+  the first version that honors the switch during a merge, so that `wt list`
+  keeps working in partial clones from that version on. Missing required objects never trigger a download.
+  Explicit refresh operations remain separate.
+- Never modify the parent environment. Remove private files after reaping
+  the process tree on success, failure, cancellation and timeout.
 - Start Git through Sniff’s [command builder](sniff/lib/src/programs/git_program.rs)
   for Windows installation handling and its [bounded process helpers](sniff/lib/src/process.rs).
   Drain both streams, enforce the existing resource limits, and keep child
@@ -252,9 +321,10 @@ version and no way for a wrong answer to outlive the run that produced it.
 
 - **Within one run, results are still shared in memory.** `wt list` can compare
   the same branches twice, once before and once after it fetches. A pair whose
-  commits did not change is not compared again. Share one in-flight result
-  per ordered pair in the same repository and policy across the caption,
-  target and parent, including unknown or failed results. Concurrent requests
+  commits and other captured inputs did not change is not compared again.
+  Share one in-flight result per ordered pair with the same repository,
+  captured inputs and policy across the caption, target and parent,
+  including unknown or failed results. Concurrent requests
   for different pairs must still run in parallel. A changed tip gets a new
   comparison. Discard the map at the end of the listing.
 - **The caption's commit count goes with it.** When the default branch is behind
@@ -395,19 +465,26 @@ requested comparison of resolved tips. Keep JSON stdout a single value.
    and usage exit 129 reach the fallback. Force each engine deterministically.
    Verify the rename-heavy fallback skips the listing merge but returns paths
    for Darkmatter. Distinguish unrelated, shallow and corrupt histories. With
-   a replacement ref, a grafts file or a shallow boundary, the private directory
-   must give the same outcome as Git run in the source repository.
-4. Confirm once with Git older than 2.38 that the fixed invocation exits 129.
-   Record the result in the implementation log. Exercise both directions,
-   filenames with whitespace, literal ID suffixes and moving branch tips.
+   packed and chained replacements, grafts or a shallow boundary whose
+   parent remains reachable elsewhere, compare counts and bases with Git.
+   Exercise linked worktrees, reftable and SHA-256.
+   Verify equivalent results or explicit unavailability for unsupported
+   inputs. A shallow refusal alone does not prove unrelated histories.
+4. Record the Git 2.37.0 usage result above in the implementation log.
+   Exercise both directions, filenames with whitespace, literal ID suffixes
+   and moving branch tips.
 5. Use marker files to prove applicable drivers run only for `wt list` and
    filters and hooks cannot run through restricted prediction. Cover staged
-   and unstaged attribute overrides, committed built-in drivers, unrelated
+   and unstaged attribute overrides, conflicting source `info/attributes`,
+   nested committed rules, a driver named `union`, unrelated
    configuration and clean shortcuts. Check Darkmatter’s structured errors.
 6. Verify unchanged source refs, index, checkout and object files for clean,
    conflicted and failed probes, including linked checkouts. Check temporary
    cleanup after timeout and use a local partial-clone fixture to prove no
-   attempted fetch. Test external driver effects separately.
+   attempted fetch, including a content merge requiring missing blobs.
+   Preseed the result in loose and packed form and assert unchanged object
+   contents and file set, ignoring modification times. Test external driver
+   effects separately.
 7. Exercise simultaneous duplicate pairs and changed tips across a fetch.
    Verify no comparison cache reads or writes and preserve unrelated stores.
    Keep subprocess accounting visible across the library boundary. Replace
