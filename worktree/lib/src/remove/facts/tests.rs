@@ -12,7 +12,7 @@ use sniff::filesystem::query::{
 use super::*;
 use crate::remove::repair::{self, RepairAttempt};
 use crate::remove::submodules::Submodule;
-use crate::remove::test_support::{FixedMounts, TestRepo, link_dir, replace_with_link};
+use crate::remove::test_support::{FixedMounts, SUBMODULE, TestRepo, link_dir, replace_with_link};
 use crate::worktree::parse_worktree_list;
 
 /// What a scripted query does: the report it returns, or its failure.
@@ -891,7 +891,9 @@ fn with_submodules(repo: &TestRepo, source: &TestRepo, names: &[&str]) -> (PathB
     let admin = admin_entry_for(&repo.path(), &checkout).unwrap();
     let mut subs = Vec::new();
     for name in names {
-        repo.git_in(&checkout, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", source.path().to_str().unwrap(), name]);
+        let url = source.path();
+        let args = [&SUBMODULE[..], &["add", "--quiet", url.to_str().unwrap(), name]].concat();
+        repo.git_in(&checkout, &args);
         crate::test_support::append_config(
             &admin.dir.join("modules").join(name).join("config"),
             &[("user.email", "test@example.com"), ("user.name", "Test User"), ("commit.gpgsign", "false")],

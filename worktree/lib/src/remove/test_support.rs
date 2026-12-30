@@ -13,6 +13,12 @@ use super::clock::{Clock, Slept};
 use super::faults::{FsFaults, FsOp};
 use super::mounts::{Mount, MountInfo};
 
+/// `git submodule` with local clones allowed, for a subcommand run at the top
+/// of a checkout. It names the builtin that the `git submodule` shell script
+/// hands these subcommands to: on Windows, the script's own processes cost
+/// more than the clone.
+pub const SUBMODULE: [&str; 3] = ["-c", "protocol.file.allow=always", "submodule--helper"];
+
 pub struct TestRepo {
     dir: tempfile::TempDir,
 }

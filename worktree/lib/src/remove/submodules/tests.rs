@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::remove::admin_entry::admin_entry_for;
-use crate::remove::test_support::TestRepo;
-
-const FILE_PROTOCOL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+use crate::remove::test_support::{SUBMODULE, TestRepo};
 
 /// A repository with a linked worktree `wt` and a source repository the
 /// tests add as submodules (one commit on `main`).
@@ -28,7 +26,7 @@ impl Fixture {
     /// `git submodule add <url> <path>` in the worktree; returns the
     /// submodule's checkout, configured to commit.
     fn add_submodule(&self, url: &Path, path: &str) -> PathBuf {
-        let args = [&FILE_PROTOCOL[..], &["submodule", "add", "-q", url.to_str().unwrap(), path]].concat();
+        let args = [&SUBMODULE[..], &["add", "--quiet", url.to_str().unwrap(), path]].concat();
         self.repo.git_in(&self.checkout, &args);
         self.configure_module(path);
         self.checkout.join(path)
@@ -117,11 +115,11 @@ fn a_nested_submodule_is_reported_with_its_full_path() {
     let fixture = Fixture::new();
     let outer = TestRepo::new();
     let source = fixture.source.path();
-    let args = [&FILE_PROTOCOL[..], &["submodule", "add", "-q", source.to_str().unwrap(), "inner"]].concat();
+    let args = [&SUBMODULE[..], &["add", "--quiet", source.to_str().unwrap(), "inner"]].concat();
     outer.git(&args);
     outer.git(&["commit", "-q", "-m", "add inner"]);
     let sub = fixture.add_submodule(&outer.path(), "outer");
-    fixture.repo.git_in(&sub, &[&FILE_PROTOCOL[..], &["submodule", "update", "-q", "--init"]].concat());
+    fixture.repo.git_in(&sub, &[&SUBMODULE[..], &["update", "--quiet", "--init"]].concat());
     fs::write(sub.join("inner").join("draft.txt"), "draft").unwrap();
 
     let report = fixture.inspect();

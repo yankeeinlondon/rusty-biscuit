@@ -666,34 +666,52 @@ fn the_main_checkout_is_never_removed() {
 
 // --- Crashes, and the run that finishes ----------------------------------
 
+/// One test per row, so that nextest spreads the rows, each with its own
+/// repository, across cores.
+macro_rules! per_boundary {
+    ($module:ident: $check:ident { $($name:ident: $at:expr),* $(,)? }) => {
+        mod $module {
+            use super::*;
+
+            $(
+                #[test]
+                fn $name() {
+                    $check($at);
+                }
+            )*
+        }
+    };
+}
+
 /// Every edge of the flowchart: a crash there is finished by the next
 /// `wt remove` of the same name, with the saved approval, asking nothing.
 /// The worktree is locked and has a branch step so that every edge is
 /// passed.
-#[test]
-fn a_crash_at_every_step_is_finished_by_the_next_run() {
-    for at in [
-        Boundary::Begun,
-        Boundary::Unlocked,
-        Boundary::Moved,
-        Boundary::ContentRemoved,
-        Boundary::Unregistered,
-        Boundary::BranchAction(0),
-        Boundary::BranchesDone,
-    ] {
-        let f = fixture();
-        f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
-        let facts = f.facts();
-        let doubles = Doubles::default();
-        let branches = [f.delete_branch(StepApproval::Explicit)];
-        crash_at(&f, &facts, &branches, &doubles, at);
-        assert_eq!(f.stored().len(), 1, "{at:?}: the record survives the crash");
+fn crash_and_finish(at: Boundary) {
+    let f = fixture();
+    f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
+    let facts = f.facts();
+    let doubles = Doubles::default();
+    let branches = [f.delete_branch(StepApproval::Explicit)];
+    crash_at(&f, &facts, &branches, &doubles, at);
+    assert_eq!(f.stored().len(), 1, "{at:?}: the record survives the crash");
 
-        let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
+    let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
 
-        assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}: {finished:?}");
-        assert!(!f.branch_exists(), "{at:?}");
-        f.assert_gone();
+    assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}: {finished:?}");
+    assert!(!f.branch_exists(), "{at:?}");
+    f.assert_gone();
+}
+
+per_boundary! {
+    a_crash_is_finished_by_the_next_run: crash_and_finish {
+        begun: Boundary::Begun,
+        unlocked: Boundary::Unlocked,
+        moved: Boundary::Moved,
+        content_removed: Boundary::ContentRemoved,
+        unregistered: Boundary::Unregistered,
+        branch_action: Boundary::BranchAction(0),
+        branches_done: Boundary::BranchesDone,
     }
 }
 
@@ -1571,66 +1589,80 @@ fn break_store(f: &Fixture) {
 
 /// R2-F2.1–F2.6: for every kind of target, an approval that cannot be saved
 /// unlocks, deletes, and unregisters nothing, and runs no branch step.
-#[test]
-fn an_unsavable_approval_of_any_target_changes_nothing() {
-    type Setup = fn(&Fixture) -> Option<Target>;
-    let cases: [(&str, Setup); 6] = [
-        ("own link", |f| {
+fn unsavable_approval_changes_nothing(case: &str, setup: impl Fn(&Fixture) -> Option<Target>) {
+    let f = fixture();
+    f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
+    let injected = setup(&f);
+    let mut facts = f.facts();
+    if let Some(target) = injected {
+        facts.target = target;
+    }
+    let before = rename::identity(&f.gone).ok();
+    let real = f.gone.with_file_name("real");
+    let entry = f.entry();
+    let branches = [f.delete_branch(StepApproval::Explicit)];
+    break_store(&f);
+
+    let refusal = refused(remove(&request(&f, &entry, &facts, &branches), &Doubles::default().env()));
+
+    assert!(matches!(refusal, Refusal::NotSaved(_)), "{case}: {refusal:?}");
+    assert_eq!(refusal.exit_class(), ExitClass::Failure, "{case}");
+    assert_eq!(rename::identity(&f.gone).ok(), before, "{case}: the entry at the path is kept");
+    if case == "own_link" {
+        assert!(real.join("target/debug/a.o").is_file(), "{case}: the real checkout is kept");
+    }
+    assert!(f.registered(), "{case}: Git's record is kept");
+    assert!(f.admin_dir().join("locked").exists(), "{case}: the lock is kept");
+    assert!(f.branch_exists(), "{case}: the branch is kept");
+    assert!(f.store().is_file(), "{case}: nothing was saved");
+}
+
+macro_rules! per_target {
+    ($module:ident { $($name:ident: $setup:expr),* $(,)? }) => {
+        mod $module {
+            use super::*;
+
+            $(
+                #[test]
+                fn $name() {
+                    unsavable_approval_changes_nothing(stringify!($name), $setup);
+                }
+            )*
+        }
+    };
+}
+
+per_target! {
+    an_unsavable_approval_changes_nothing {
+        own_link: |f| {
             replace_with_link(&f.gone, "real");
             None
-        }),
-        ("unrelated link", |f| {
+        },
+        unrelated_link: |f| {
             fs::remove_dir_all(&f.gone).unwrap();
             let unrelated = f.gone.with_file_name("unrelated");
             fs::create_dir(&unrelated).unwrap();
             link_dir(&unrelated, &f.gone);
             None
-        }),
-        ("file", |f| {
+        },
+        file: |f| {
             fs::remove_dir_all(&f.gone).unwrap();
             fs::write(&f.gone, "a file").unwrap();
             None
-        }),
-        ("missing", |f| {
+        },
+        missing: |f| {
             fs::remove_dir_all(&f.gone).unwrap();
             None
-        }),
-        ("vanished", |f| {
+        },
+        vanished: |f| {
             fs::remove_dir_all(&f.gone).unwrap();
             Some(Target::Vanished)
-        }),
-        ("uninspectable", |f| {
+        },
+        uninspectable: |f| {
             fs::remove_dir_all(&f.gone).unwrap();
             fs::write(&f.gone, "a file").unwrap();
             Some(Target::Uninspectable)
-        }),
-    ];
-    for (case, setup) in cases {
-        let f = fixture();
-        f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
-        let injected = setup(&f);
-        let mut facts = f.facts();
-        if let Some(target) = injected {
-            facts.target = target;
-        }
-        let before = rename::identity(&f.gone).ok();
-        let real = f.gone.with_file_name("real");
-        let entry = f.entry();
-        let branches = [f.delete_branch(StepApproval::Explicit)];
-        break_store(&f);
-
-        let refusal = refused(remove(&request(&f, &entry, &facts, &branches), &Doubles::default().env()));
-
-        assert!(matches!(refusal, Refusal::NotSaved(_)), "{case}: {refusal:?}");
-        assert_eq!(refusal.exit_class(), ExitClass::Failure, "{case}");
-        assert_eq!(rename::identity(&f.gone).ok(), before, "{case}: the entry at the path is kept");
-        if case == "own link" {
-            assert!(real.join("target/debug/a.o").is_file(), "{case}: the real checkout is kept");
-        }
-        assert!(f.registered(), "{case}: Git's record is kept");
-        assert!(f.admin_dir().join("locked").exists(), "{case}: the lock is kept");
-        assert!(f.branch_exists(), "{case}: the branch is kept");
-        assert!(f.store().is_file(), "{case}: nothing was saved");
+        },
     }
 }
 
@@ -1669,43 +1701,55 @@ fn a_cancelled_own_link_removal_is_pending_and_finished_without_a_question() {
 /// A crash at every step of removing a missing checkout's record, its
 /// approved unlock and branch step included, is finished by the next run
 /// without a question.
-#[test]
-fn a_crash_at_every_step_of_a_missing_checkout_is_finished_by_the_next_run() {
-    for at in [Boundary::Begun, Boundary::Unlocked, Boundary::Unregistered, Boundary::BranchAction(0)] {
-        let f = fixture();
-        f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
-        fs::remove_dir_all(&f.gone).unwrap();
-        let facts = f.facts();
-        let branches = [f.delete_branch(StepApproval::Explicit)];
-        let doubles = Doubles::default();
-        crash_at(&f, &facts, &branches, &doubles, at);
-        assert_eq!(f.record().target, ApprovedTarget::Absent, "{at:?}");
+fn crash_and_finish_missing(at: Boundary) {
+    let f = fixture();
+    f.repo.git(&["worktree", "lock", f.gone.to_str().unwrap()]);
+    fs::remove_dir_all(&f.gone).unwrap();
+    let facts = f.facts();
+    let branches = [f.delete_branch(StepApproval::Explicit)];
+    let doubles = Doubles::default();
+    crash_at(&f, &facts, &branches, &doubles, at);
+    assert_eq!(f.record().target, ApprovedTarget::Absent, "{at:?}");
 
-        let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
+    let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
 
-        assert!(matches!(finished.checkout, CheckoutResult::AlreadyRemoved), "{at:?}: {finished:?}");
-        assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}");
-        assert!(!f.branch_exists(), "{at:?}");
-        f.assert_gone();
+    assert!(matches!(finished.checkout, CheckoutResult::AlreadyRemoved), "{at:?}: {finished:?}");
+    assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}");
+    assert!(!f.branch_exists(), "{at:?}");
+    f.assert_gone();
+}
+
+per_boundary! {
+    a_crash_removing_a_missing_checkout_is_finished_by_the_next_run: crash_and_finish_missing {
+        begun: Boundary::Begun,
+        unlocked: Boundary::Unlocked,
+        unregistered: Boundary::Unregistered,
+        branch_action: Boundary::BranchAction(0),
     }
 }
 
 /// A crash at every step of removing an own link and its checkout is
 /// finished by the next run without a question.
-#[test]
-fn a_crash_at_every_step_of_an_own_link_is_finished_by_the_next_run() {
-    for at in [Boundary::Begun, Boundary::Unlocked, Boundary::ContentRemoved, Boundary::Unregistered] {
-        let f = fixture();
-        let real = replace_with_link(&f.gone, "real");
-        let facts = f.facts();
-        let doubles = Doubles::default();
-        crash_at(&f, &facts, &[], &doubles, at);
+fn crash_and_finish_own_link(at: Boundary) {
+    let f = fixture();
+    let real = replace_with_link(&f.gone, "real");
+    let facts = f.facts();
+    let doubles = Doubles::default();
+    crash_at(&f, &facts, &[], &doubles, at);
 
-        let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
+    let finished = finished(finish_pending(&f.base(), &f.pending_id(), &doubles.env()));
 
-        assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}: {finished:?}");
-        assert!(absent(&real), "{at:?}");
-        f.assert_gone();
+    assert_eq!(finished.exit_class(), ExitClass::Success, "{at:?}: {finished:?}");
+    assert!(absent(&real), "{at:?}");
+    f.assert_gone();
+}
+
+per_boundary! {
+    a_crash_removing_an_own_link_is_finished_by_the_next_run: crash_and_finish_own_link {
+        begun: Boundary::Begun,
+        unlocked: Boundary::Unlocked,
+        content_removed: Boundary::ContentRemoved,
+        unregistered: Boundary::Unregistered,
     }
 }
 
