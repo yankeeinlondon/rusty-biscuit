@@ -196,101 +196,28 @@ fn level2_columns_word_wrap_in_pane() {
         .get_or_init(|| WezTermHarness::shared_or_spawn().expect("attach/spawn WezTerm"));
     let harness = guard.as_mut().expect("shared WezTerm harness present");
 
-    // Read the actual pane geometry so the wrap-row math is portable
-    // across host font configurations.
-    let pane_size = harness.pane_size().expect("pane_size failed");
-    let cols = pane_size.cols as usize;
-    assert!(
-        cols >= 20,
-        "pane too narrow ({cols} cols) for wrap test; need at least 20"
-    );
+    let cols = harness.pane_size().expect("pane_size failed").cols as usize;
+    assert_overlong_word_fills_the_pane(harness, cols);
+}
 
-    // Construct a continuous-letter word longer than the pane so wrapping
-    // is guaranteed. Using lowercase ASCII keeps unicode-width = 1 per
-    // char and makes the boundary math exact.
-    let word_len = cols + 5;
-    let long_word: String = std::iter::repeat_n('a', word_len).collect();
-    let frame = run_bt_output(harness, &format!("prose \"{long_word}\""), &[]);
-    let plain = &frame.plain;
+#[test]
+#[serial(level2_terminal)]
+fn level2_columns_word_wrap_in_tmux() {
+    require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    // Locate the *output* lines — rows whose trimmed content is
-    // composed entirely of 'a' characters (and optionally a single
-    // trailing hyphen, which textwrap may insert as a soft-break marker
-    // when forced to break inside a word).
-    let is_wrap_row = |line: &str| -> bool {
-        let trimmed = line.trim_end();
-        if trimmed.is_empty() {
-            return false;
-        }
-        // Strip an optional trailing soft-break hyphen the prose
-        // renderer may emit when forcibly breaking inside a word.
-        let core = trimmed.strip_suffix('-').unwrap_or(trimmed);
-        !core.is_empty() && core.chars().all(|c| c == 'a')
-    };
-    let wrap_rows: Vec<(usize, &str)> = plain
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| is_wrap_row(line))
-        .collect();
+    let mut guard = SHARED_TMUX
+        .get_or_init(|| TmuxHarness::shared_or_spawn().expect("attach/spawn tmux"));
+    let harness = guard.as_mut().expect("shared tmux harness present");
+    let cols = harness.pane_cols().expect("pane_cols failed") as usize;
+    assert_overlong_word_fills_the_pane(harness, cols);
+}
 
-    assert!(
-        wrap_rows.len() >= 2,
-        "expected the long word to wrap across at least 2 rows; \
-         found {} wrap rows in capture.\ncols={cols}, word_len={word_len}\n\
-         plain:\n{plain}",
-        wrap_rows.len(),
-    );
-
-    // The two rows must be consecutive (wrap continuation, not unrelated
-    // lines).
-    let (first_idx, first_row) = wrap_rows[0];
-    let (second_idx, second_row) = wrap_rows[1];
-    assert_eq!(
-        second_idx,
-        first_idx + 1,
-        "expected wrap continuation row immediately after the first wrapped row; \
-         got rows {first_idx} and {second_idx}.\nplain:\n{plain}",
-    );
-
-    // The first wrapped row's visible width must be exactly `cols` —
-    // the prose renderer fills to the hard pane boundary then wraps
-    // (optionally appending a trailing hyphen which itself counts toward
-    // the cell budget).
-    let first_trimmed = first_row.trim_end();
-    let first_width = UnicodeWidthStr::width(first_trimmed);
-    assert_eq!(
-        first_width, cols,
-        "expected first wrapped row visible width to equal pane cols ({cols}); \
-         got {first_width}.\nrow: {first_row:?}",
-    );
-
-    // The first row's visible width MUST NOT exceed the pane.
-    assert!(
-        first_width <= cols,
-        "first wrapped row width {first_width} exceeds pane cols {cols}.\n\
-         row: {first_row:?}",
-    );
-
-    // Count 'a' characters across the wrap rows. With a soft-break
-    // hyphen at the end of the first row, the count of 'a's equals
-    // word_len (the hyphen is added, not substituted).
-    let total_a: usize = wrap_rows
-        .iter()
-        .map(|(_, r)| r.trim_end().chars().filter(|c| *c == 'a').count())
-        .sum();
-    assert_eq!(
-        total_a, word_len,
-        "expected {word_len} total 'a' characters across wrapped rows; got {total_a}.\n\
-         rows: {wrap_rows:?}\nplain:\n{plain}",
-    );
-
-    // The continuation row's first non-space character must be 'a' — the
-    // wrap point is exactly at the column boundary.
-    let continuation = second_row.trim_start();
-    assert!(
-        continuation.starts_with('a'),
-        "expected continuation row to start with 'a'; got {continuation:?}",
-    );
+/// `bt prose` prints a word wider than the pane whole, so the terminal breaks
+/// it at its last column and no row carries an added hyphen.
+fn assert_overlong_word_fills_the_pane<H: TerminalHarness>(harness: &mut H, cols: usize) {
+    let frame = run_bt_output(harness, &format!("prose \"{}\"", "a".repeat(cols + 5)), &[]);
+    let rows: Vec<&str> = frame.plain.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows, ["a".repeat(cols), "a".repeat(5)], "plain:\n{}", frame.plain);
 }
 
 // ------------------------------------------------------------------

@@ -2377,7 +2377,7 @@ impl Writer<'_> {
             Err(_) if terminal_hints.borderless => return Ok(emit_stacked_rows(&data, available)),
             // Width planning failed (table cannot fit): degrade to the
             // structured error message, matching the bespoke component.
-            Err(error) => return Ok(error.to_string()),
+            Err(error) => return Ok(error.notice(available)),
         };
 
         if terminal_hints.borderless {

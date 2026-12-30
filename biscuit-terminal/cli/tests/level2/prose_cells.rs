@@ -386,6 +386,62 @@ pub(crate) fn attr_run_cells(row: &str, on_code: &str) -> Vec<(char, bool)> {
     })
 }
 
+/// Reconstructs whether each cell across a captured raw row has a background.
+/// See [`sgr_run_cells`].
+pub(crate) fn background_run_cells(row: &str) -> Vec<(char, bool)> {
+    sgr_run_cells(row, |params, active| {
+        each_sgr_code(params, |code| match code {
+            "" | "0" | "49" => *active = false,
+            "48" | "40" | "41" | "42" | "43" | "44" | "45" | "46" | "47" | "100" | "101" | "102" | "103" | "104"
+            | "105" | "106" | "107" => *active = true,
+            _ => {}
+        });
+    })
+}
+
+/// Reconstructs whether each cell across a captured raw row is underlined, in
+/// any style. See [`sgr_run_cells`].
+pub(crate) fn underline_run_cells(row: &str) -> Vec<(char, bool)> {
+    sgr_run_cells(row, |params, active| {
+        each_sgr_code(params, |code| match code {
+            "" | "0" | "24" | "4:0" => *active = false,
+            "4" | "21" => *active = true,
+            _ if code.starts_with("4:") => *active = true,
+            _ => {}
+        });
+    })
+}
+
+/// Reconstructs whether each cell across a captured raw row is italic. See
+/// [`sgr_run_cells`].
+pub(crate) fn italic_run_cells(row: &str) -> Vec<(char, bool)> {
+    sgr_run_cells(row, |params, active| {
+        each_sgr_code(params, |code| match code {
+            "" | "0" | "23" => *active = false,
+            "3" => *active = true,
+            _ => {}
+        });
+    })
+}
+
+/// Calls `visit` with each code of one SGR parameter list, an extended color
+/// arriving as its introducer alone (`48`) in either spelling, so a color
+/// channel is never read as a code. An underline subtype keeps its form (`4:3`).
+fn each_sgr_code(params: &str, mut visit: impl FnMut(&str)) {
+    let mut groups = params.split(';');
+    while let Some(group) = groups.next() {
+        match group {
+            "38" | "48" | "58" => {
+                let channels = if groups.next() == Some("5") { 1 } else { 3 };
+                groups.by_ref().take(channels).for_each(drop);
+                visit(group);
+            }
+            _ if group.starts_with("4:") => visit(group),
+            _ => visit(group.split(':').next().unwrap_or(group)),
+        }
+    }
+}
+
 /// Reconstructs whether the active SGR foreground is red, cell-by-cell across a
 /// captured raw row. See [`sgr_run_cells`] and [`apply_sgr_fg_red`].
 pub(crate) fn fg_red_run_cells(row: &str) -> Vec<(char, bool)> {

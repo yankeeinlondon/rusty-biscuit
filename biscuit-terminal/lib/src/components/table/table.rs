@@ -1165,7 +1165,7 @@ impl Table {
         let plan =
             match self.plan_widths_for_render_width(available_width.unwrap_or(u32::MAX) as usize) {
                 Ok(plan) => plan,
-                Err(error) => return error.to_string(),
+                Err(error) => return error.notice(available_width.unwrap_or(u32::MAX)),
             };
         let widths = plan.content_widths();
 
@@ -1410,7 +1410,7 @@ impl Table {
 
         let plan = match self.plan_widths_for_render_width(available_width as usize) {
             Ok(plan) => plan,
-            Err(error) => return error.to_string(),
+            Err(error) => return error.notice(available_width),
         };
         let widths = plan.content_widths();
 

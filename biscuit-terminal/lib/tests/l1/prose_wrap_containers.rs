@@ -422,3 +422,22 @@ fn two_columns_stay_within_their_edges() {
     assert!(rows[1..].iter().all(|row| row.chars().skip(edge).all(|ch| "side ".contains(ch))), "{rows:#?}");
     assert_letters_kept(&rows, "darkmatter");
 }
+
+#[test]
+fn the_notice_for_a_table_that_cannot_fit_wraps_like_prose() {
+    let table = Table::new()
+        .with_columns(vec![TableColumn::new("name").with_fixed_width(40)])
+        .with_data(vec![vec!["value".into()]]);
+    let cursor = table.clone().prefer_cursor_alignment();
+    let mut term = Terminal::builder().width(20).build();
+    term.is_tty = true;
+    for table in [&table, &cursor] {
+        let rows: Vec<String> = table.render(&term).lines().map(str::to_string).collect();
+        assert!(rows.len() > 1 && rows.iter().all(|row| visible_width(row) <= 20), "{rows:#?}");
+        assert_eq!(
+            rows.join(" "),
+            "Table could not be rendered in 20 columns. \
+             Fixed-width columns require 40 content columns before borders."
+        );
+    }
+}

@@ -125,7 +125,7 @@ fn file_rules_and_fingerprints_fit_an_80_column_table() {
         .run(&["renew", "--plain", "--today", "2026-09-29", "docs/guide.md"])
         .success();
     for output in [&check.stdout, &preview.stdout] {
-        assert!(!output.contains("could not be rendered"), "{output}");
+        assert!(!output.contains("Table could not"), "{output}");
         let table = output.lines().filter(|line| line.starts_with(['┌', '│', '├', '└']));
         assert!(table.clone().count() > 3 && table.clone().all(|line| line.chars().count() <= 80), "{output}");
         assert!(output.contains("blake3-"), "{output}");

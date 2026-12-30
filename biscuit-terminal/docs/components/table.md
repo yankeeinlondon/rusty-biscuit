@@ -101,6 +101,14 @@ let table = Table::new()
   `TableTerminalHints`. Browser and Markdown output ignore it, as they ignore
   striping.
 
+### When No Layout Fits
+
+A table that cannot fit the available width is replaced by a notice that starts
+`Table could not be rendered in N columns`. The notice wraps between words like
+prose, so code that looks for it in rendered output must treat a line break as a
+space. `plan_widths(width)` returns the same condition as a typed
+`TableWidthError`.
+
 ### Minimum Width
 
 `with_min_width(cells)` sets the narrowest the whole table is drawn, borders

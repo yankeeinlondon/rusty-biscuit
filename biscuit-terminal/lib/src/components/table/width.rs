@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::utils::block_constraint::wrap_lines;
 use crate::utils::wrap_policy::WordWrap;
 
 /// Measured width facts for a single visible table column.
@@ -104,6 +105,13 @@ pub enum TableWidthError {
         blocking_column_indices: Vec<usize>,
         dropped_column_indices: Vec<usize>,
     },
+}
+
+impl TableWidthError {
+    /// The message as printed in place of the table, wrapped to `width`.
+    pub(crate) fn notice(&self, width: u32) -> String {
+        wrap_lines(vec![self.to_string()], &WordWrap::WrapProse(None, None), width.max(1)).join("\n")
+    }
 }
 
 impl TableWidthPlan {

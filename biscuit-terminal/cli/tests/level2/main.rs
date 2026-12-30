@@ -20,6 +20,7 @@ mod level2_cursor_and_hygiene;
 mod level2_image;
 mod level2_layout;
 mod level2_prose_styling;
+mod level2_prose_wrap_containers;
 mod level2_render_tree_style;
 mod level2_status_block;
 mod level2_style_everywhere_matrix;
