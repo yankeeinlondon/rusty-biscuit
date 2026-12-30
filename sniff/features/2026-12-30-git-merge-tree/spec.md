@@ -109,8 +109,8 @@ which Git reports with exit 128, the same code as a damaged repository. `sniff`
 checks for a common ancestor to tell them apart.
 
 The fallback keeps the existing `gix` code, including its rename shortcut. It
-can still take seconds in the case described above. That is accepted for the
-few hosts it affects.
+can still take seconds in the case described above; Q1 asks what listings should
+do then.
 
 ### D3. `sniff` owns the comparison and `worktree` calls it
 
@@ -177,7 +177,37 @@ command.
 
 The `gix` fallback can never run a driver, so there the result is "unknown".
 
-### D6. JSON can say "not checked"
+### D6. The comparison cache is removed
+
+`wt list` stores each comparison on disk by its pair of commit IDs. That cache
+is deleted, and `sniff` does not gain one. Measured on this repository with six
+worktrees, three runs each:
+
+| `wt list` | Branch comparisons | Working-tree status, running at the same time |
+| --- | --- | --- |
+| empty cache | 75–129 ms | 117–138 ms |
+| full cache | about 1 ms | 121–159 ms |
+
+The comparisons finish in about the time `git status` needs anyway, so the cache
+rarely changes how long the user waits. Without it there is no file format to
+version and no way for a wrong answer to outlive the run that produced it.
+
+- **Within one run, results are still shared in memory.** `wt list` can compare
+  the same branches twice, once before and once after it fetches. A pair whose
+  commits did not change is not compared again.
+- **The caption's commit count goes with it.** When the default branch is behind
+  `origin`, the cache also holds the number of commits on `origin`'s own line.
+  That is one `git rev-list`, about 4 ms here, and is now run each time.
+- **Only the comparison cache goes.** The stored pull requests, fork records,
+  and remote-head records are separate files and stay, along with the shared
+  helpers in `cache.rs` that write them.
+- **Existing cache files are left alone.** They are small, and nothing reads
+  them.
+
+The cost falls on listings with many worktrees, which start more processes each
+time, and on fallback hosts (see Q1).
+
+### D7. JSON can say "not checked"
 
 `has_conflicts` in `sniff repo git-status --json` is `false` both when a merge
 is clean and when nobody looked. It becomes:
@@ -202,8 +232,9 @@ is no compatibility period.
 | `sniff repo git-status --json` | can take 12 s or more | one Git process per detailed worktree |
 | same, with a custom merge driver | the command fails | that worktree has `"has_conflicts": null` |
 | same, worktrees not examined | `"has_conflicts": false` | `"has_conflicts": null` |
-| `wt list` with Git older than 2.38 | `?` | an answer from the fallback |
+| `wt list` with Git older than 2.38 | `?` | an answer from the fallback, except as decided in Q1 |
 | `wt list` | leaves a few objects in the repository | leaves none |
+| `wt list`, branches unchanged since the last run | reads saved comparisons | compares again |
 | `predict_conflicts()` | in-process merge | Git, with the same results and errors |
 
 ## Out of scope
@@ -231,47 +262,33 @@ is no compatibility period.
 6. A prediction leaves refs, index, working tree, and object files unchanged,
    and leaves no temporary directory behind, including after a failure.
 7. `worktree` contains no merge prediction or ahead/behind code of its own for
-   the listing. `wt list` compares each uncached pair once, and a warm listing starts no
-   merge or ahead/behind process.
+   the listing. One `wt list` run compares each pair of commits at most once,
+   even when it fetches partway through, and reads and writes no comparison
+   cache file. The tests and benchmarks of the cold and warm cache are removed
+   or rewritten to match, and `just test-perf` still meets its limits.
 8. Everything passes on macOS, Linux, native Windows, and WSL2. The object
    directory setup is checked on Windows, where the variable's separator is `;`.
 9. Updated in the same change: `sniff/docs/sniff-library-architecture.md`,
    `sniff/docs/cli/repo_git-status.md`, `sniff/docs/dependencies.md` (which says
-   all production Git access is `gix`), `worktree/docs/cli/list.md`, Darkmatter's
+   all production Git access is `gix`), `worktree/docs/cli/list.md`, `worktree/docs/performance-testing.md`, Darkmatter's
    `predict_conflicts` documentation, and the `sniff` and `worktree` skills.
 
 ## Open questions
 
-### Q1. Should the comparison cache move to `sniff` too?
+### Q1. What should `wt list` do when the fallback would be slow?
 
-`wt list` stores each comparison on disk by its pair of commit IDs. An entry
-never goes stale, because a new commit makes a new pair. Measured on this
-repository with six worktrees, three runs each:
+On a host without Git 2.38, the `gix` fallback is quick unless a rename could
+matter, for example when one side edited a file the other deleted. Then it
+searches every rename, which took 12 s in the case measured above. With no
+cache, `wt list` would pay that on every run, for each such branch.
 
-| `wt list` | Branch comparisons | Working-tree status, running at the same time |
-| --- | --- | --- |
-| empty cache | 75–129 ms | 117–138 ms |
-| full cache | about 1 ms | 121–159 ms |
-
-With Git doing the merge, comparisons finish in about the time `git status`
-needs anyway, so the cache rarely changes how long the user waits. It still
-helps with many worktrees, where starting processes is slow, and most of all on
-fallback hosts, where it turns a comparison that can take seconds into a
-one-time cost.
-
-- **Option A (recommended): keep the cache in `worktree`, wrapped around the new
-  `sniff` operation.** The caller that compares many pairs has the cache, and
-  `sniff` gains no file on disk to version, lock, or clean up. Cost: another
-  tool that compares many branches would need its own cache, and
-  `sniff repo git-status --json` stays slow on fallback hosts.
-- **Option B: move it to `sniff` as something callers opt into.** Any caller can
-  reuse it, and `sniff` and `wt` share answers. Cost: `sniff` takes on a
-  persistent cache for a small gain, and the key must also record whether merge
-  drivers were allowed (D5), because the two settings can give different
-  answers.
-
-Either way, "unknown" is never cached, and the method (Git or `gix`) is not part
-of the key, since both predict the same merge.
+- **Option A (recommended): show `?` for that branch.** The listing stays fast,
+  and `?` already means "could not tell". The same applies to
+  `sniff repo git-status --json`, which reports `null`. `predict_conflicts()`
+  still does the full search, because its caller asked for that one answer.
+  Cost: these hosts sometimes get no answer until Git is upgraded.
+- **Option B: always do the full search.** Every branch gets an answer. Cost:
+  some listings take many seconds, every time.
 
 ### Q2. Should the text report show the current worktree's conflict state?
 
