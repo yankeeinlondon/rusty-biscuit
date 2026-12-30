@@ -357,7 +357,8 @@ Windows App Paths behavior.
 All subprocesses go through `process::run_with_timeout` or
 `process::run_command_with_timeout` (whose core, `run_command_in_tree`, takes
 a `TreeConfig` for a probe that needs Windows creation flags, as the
-windowless shell lookups do). These helpers own deadlines, concurrent
+windowless shell lookups do; `run_command_observed` adds a callback per
+started child, on the calling thread, for a caller that counts starts). These helpers own deadlines, concurrent
 pipe draining, process-tree termination, and reaping on macOS, Linux, and
 Windows. Preserve caller cwd and environment when using the builder form;
 the one exception is the `EXEPATH` that
@@ -365,6 +366,10 @@ the one exception is the `EXEPATH` that
 `main`, before the Tokio runtime is built), which `run_command_with_timeout` strips with
 `forget_installation_hint`. A new spawn that bypasses the helpers must call
 that hook itself. `wt` re-exports these and `git_program::command`.
+`git_program::resolve_outside` is the stricter lookup for branch comparisons
+(`filesystem/git/comparison/`): absolute `PATH` entries only, never a Git inside
+the compared repository. Only `ResolveError::Missing` means that there is no
+Git; a spawn error never does, because it also covers tree-ownership failures.
 
 `process` is public for three things. The process-tree owner
 (`ProcessTree`, `TreeConfig`, `TreeIsolation`, `CleanupScan`,

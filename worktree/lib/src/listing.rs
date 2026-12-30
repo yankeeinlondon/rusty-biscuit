@@ -163,44 +163,7 @@ impl RefSnapshot {
     }
 }
 
-/// One branch measured against one target tip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Comparison {
-    /// Commits on the branch that the target lacks.
-    pub ahead: usize,
-    /// Commits on the target that the branch lacks.
-    pub behind: usize,
-    /// Whether merging the branch into the target would not conflict; `None`
-    /// when Git could not tell.
-    pub is_clean: Option<bool>,
-}
-
-/// What merging a branch into a target would do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MergeState {
-    /// Merging the branch into the target would not conflict (including when
-    /// it has nothing to merge).
-    Clean,
-    /// Git would not complete the merge: contents conflict, or the histories
-    /// are unrelated.
-    Conflicts,
-    /// Git could not try the merge.
-    Unknown,
-}
-
-impl Comparison {
-    pub fn merge_state(&self) -> MergeState {
-        // A branch with nothing to merge cannot conflict, whatever `is_clean` says.
-        if self.ahead == 0 {
-            return MergeState::Clean;
-        }
-        match self.is_clean {
-            Some(true) => MergeState::Clean,
-            Some(false) => MergeState::Conflicts,
-            None => MergeState::Unknown,
-        }
-    }
-}
+pub use sniff::filesystem::git::{Comparison, MergeState};
 
 /// Compares `branch_sha` against `target_sha` through the SHA-pair cache,
 /// running Git in `repo`.
@@ -917,19 +880,6 @@ malformed
         assert!(!failed.matches(&failed.clone()), "two failed reads are not two empty repositories");
         let empty = RefSnapshot::new(tips(""), 2);
         assert!(empty.matches(&RefSnapshot::new(tips(""), 3)), "an empty repository read twice is unchanged");
-    }
-
-    #[test]
-    fn merge_state_reads_ahead_first() {
-        let state = |ahead, behind, is_clean| Comparison { ahead, behind, is_clean }.merge_state();
-        assert_eq!(state(0, 5, Some(false)), MergeState::Clean);
-        assert_eq!(state(0, 5, None), MergeState::Clean);
-        assert_eq!(state(0, 0, Some(true)), MergeState::Clean);
-        assert_eq!(state(0, 0, Some(false)), MergeState::Clean);
-        assert_eq!(state(2, 0, Some(true)), MergeState::Clean);
-        assert_eq!(state(2, 3, Some(true)), MergeState::Clean);
-        assert_eq!(state(2, 3, Some(false)), MergeState::Conflicts);
-        assert_eq!(state(2, 3, None), MergeState::Unknown);
     }
 
     #[test]

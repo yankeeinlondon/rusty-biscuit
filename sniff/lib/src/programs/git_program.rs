@@ -40,7 +40,13 @@
 //! `sniff`'s and `wt`'s `main` call before any other thread starts, and
 //! [`forget_installation_hint`], which keeps that hint from their children.
 //! `worktree/docs/git-for-windows.md` describes both entries and the hint.
+//!
+//! [`resolve_outside`] is the stricter lookup for branch comparisons, which
+//! must not run a program the compared repository supplies. It applies the
+//! same launcher mapping to the executable it chooses.
 
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A [`Command`] for Git: the real Git for Windows binary when a recognized
@@ -118,6 +124,120 @@ pub fn forget_installation_hint(child: &mut Command) {
     if SET_EXEPATH.load(std::sync::atomic::Ordering::Relaxed) {
         child.env_remove("EXEPATH");
     }
+}
+
+/// Why no trusted Git executable is available to a branch comparison.
+///
+/// Only [`ResolveError::Missing`] means that this host has no Git. The other
+/// variants are failures, and must never be answered as if Git were absent.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum ResolveError {
+    #[error("no Git executable was found on PATH")]
+    Missing,
+    #[error("the Git executable {} cannot be run: {reason}", path.display())]
+    Denied { path: PathBuf, reason: String },
+    #[error("refusing to run the Git executable {}: it is inside the repository at {}", path.display(), root.display())]
+    Untrusted { path: PathBuf, root: PathBuf },
+}
+
+/// One Git executable, chosen once and kept for a whole comparison.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedGit {
+    executable: PathBuf,
+    installation: Option<Direct>,
+}
+
+impl ResolvedGit {
+    /// Runs this executable with the caller's environment, plus what the Git
+    /// for Windows launcher would add when `PATH` named the launcher.
+    pub(crate) fn command(&self) -> Command {
+        #[cfg(windows)]
+        if let Some(direct) = &self.installation {
+            return direct.command();
+        }
+        Command::new(&self.executable)
+    }
+
+    /// `PATH` and `MSYSTEM` for a child that inherits nothing: the
+    /// installation's own directories, never the caller's.
+    pub(crate) fn installation_env(&self) -> Vec<(&'static str, OsString)> {
+        match &self.installation {
+            Some(direct) => vec![("PATH", direct.path_prefix.clone()), ("MSYSTEM", direct.msystem.into())],
+            None => self.executable.parent().map(|dir| ("PATH", dir.into())).into_iter().collect(),
+        }
+    }
+}
+
+/// The Git that a branch comparison may run: the caller's first executable
+/// `git` (`git.exe` on Windows) on an absolute `PATH` entry.
+///
+/// `untrusted_roots` are the checkout and Git directories being compared. A
+/// repository must not choose the program that inspects it, so an executable
+/// that is in one of them, by its spelling or through a symlink, is an error
+/// and no later entry is tried. Relative and empty `PATH` entries, which name
+/// the current directory, are skipped; so is Windows' implicit search of the
+/// current and application directories, because the result is always absolute.
+///
+/// A file that cannot be executed is passed over, as a shell does, but when
+/// nothing later runs it is reported as [`ResolveError::Denied`]: Git is
+/// present and unusable, which is not the same as absent.
+pub(crate) fn resolve_outside(untrusted_roots: &[PathBuf]) -> Result<ResolvedGit, ResolveError> {
+    resolve_on(std::env::var_os("PATH").as_deref(), untrusted_roots)
+}
+
+fn resolve_on(path: Option<&OsStr>, untrusted_roots: &[PathBuf]) -> Result<ResolvedGit, ResolveError> {
+    const FILE_NAME: &str = if cfg!(windows) { "git.exe" } else { "git" };
+    let canonical = biscuit_file::canonicalize_simplified;
+    let roots: Vec<PathBuf> =
+        untrusted_roots.iter().map(|root| canonical(root).unwrap_or_else(|_| root.clone())).collect();
+
+    let mut denied = None;
+    let entries = path.into_iter().flat_map(std::env::split_paths).filter(|entry| entry.is_absolute());
+    for dir in entries {
+        let found = dir.join(FILE_NAME);
+        match executable_file(&found) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                denied.get_or_insert(ResolveError::Denied { path: found, reason: error.to_string() });
+                continue;
+            }
+        }
+        let installation = launcher_layout(&found);
+        let executable = installation.as_ref().map_or(&found, |direct| &direct.executable).clone();
+        for file in [&dir, &found, &executable] {
+            let resolved = canonical(file)
+                .map_err(|error| ResolveError::Denied { path: found.clone(), reason: error.to_string() })?;
+            if let Some(root) = roots.iter().find(|root| resolved.starts_with(root)) {
+                return Err(ResolveError::Untrusted { path: found.clone(), root: root.clone() });
+            }
+        }
+        return Ok(ResolvedGit { executable, installation });
+    }
+    Err(denied.unwrap_or(ResolveError::Missing))
+}
+
+/// Whether `path` is a file this process may execute; `Ok(false)` when there
+/// is no such file, and an error when there is one that cannot be run or
+/// examined.
+fn executable_file(path: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return Ok(false),
+        Ok(_) => {}
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: `name` is a NUL-terminated string that outlives the call.
+        if unsafe { libc::access(name.as_ptr(), libc::X_OK) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(true)
 }
 
 /// The real Git binary of a Git for Windows installation, how `PATH`
@@ -297,7 +417,6 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
 
     use super::*;
 
@@ -315,6 +434,118 @@ mod tests {
         let bin = top.join(prefix).join("bin");
         let path_prefix = format!("{};{};", bin.display(), top.join("usr").join("bin").display());
         Direct { executable: bin.join("git.exe"), entry, path_prefix: path_prefix.into(), msystem }
+    }
+
+    #[cfg(windows)]
+    const GIT: &str = "git.exe";
+    #[cfg(not(windows))]
+    const GIT: &str = "git";
+
+    /// An executable stand-in named `git` in `dir`, by its canonical path.
+    fn install(dir: &Path) -> PathBuf {
+        let file = dir.join(GIT);
+        touch(&file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        file
+    }
+
+    fn resolve(entries: &[&Path], roots: &[&Path]) -> Result<PathBuf, ResolveError> {
+        let path = std::env::join_paths(entries).unwrap();
+        let roots: Vec<PathBuf> = roots.iter().map(|root| root.to_path_buf()).collect();
+        resolve_on(Some(&path), &roots).map(|git| git.executable)
+    }
+
+    #[test]
+    fn the_first_absolute_path_entry_with_git_wins() {
+        let top = tempfile::tempdir().unwrap();
+        let [empty, first, second] = ["empty", "first", "second"].map(|name| top.path().join(name));
+        // A directory named like the program is not a candidate.
+        fs::create_dir_all(empty.join(GIT)).unwrap();
+        let expected = install(&first);
+        install(&second);
+        let entries = [Path::new(""), Path::new("."), Path::new("relative/bin"), &empty, &first, &second];
+        assert_eq!(resolve(&entries, &[]).unwrap(), expected);
+    }
+
+    #[test]
+    fn git_is_missing_only_when_no_absolute_entry_holds_it() {
+        let top = tempfile::tempdir().unwrap();
+        for entries in [&[][..], &[top.path()], &[&top.path().join("absent"), Path::new(".")]] {
+            assert!(matches!(resolve(entries, &[]), Err(ResolveError::Missing)), "{entries:?}");
+        }
+        assert!(matches!(resolve_on(None, &[]), Err(ResolveError::Missing)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_cannot_be_executed_is_denied_rather_than_missing() {
+        let top = tempfile::tempdir().unwrap();
+        let [denied, usable] = ["denied", "usable"].map(|name| top.path().join(name));
+        touch(&denied.join(GIT));
+        match resolve(&[&denied], &[]) {
+            Err(ResolveError::Denied { path, .. }) => assert_eq!(path, denied.join(GIT)),
+            other => panic!("{other:?}"),
+        }
+        let expected = install(&usable);
+        assert_eq!(resolve(&[&denied, &usable], &[]).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_git_inside_the_compared_repository_is_refused() {
+        let top = tempfile::tempdir().unwrap();
+        let [checkout, sibling] = ["checkout", "checkout-tools"].map(|name| top.path().join(name));
+        install(&checkout.join("bin"));
+        let trusted = install(&sibling);
+        let refused = resolve(&[&checkout.join("bin"), &sibling], &[&checkout]);
+        assert!(matches!(refused, Err(ResolveError::Untrusted { .. })), "{refused:?}");
+        // A shared name prefix is not containment.
+        assert_eq!(resolve(&[&sibling], &[&checkout]).unwrap(), trusted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_into_or_out_of_the_compared_repository_is_refused() {
+        use std::os::unix::fs::symlink;
+        let top = tempfile::tempdir().unwrap();
+        let [checkout, outside] = ["checkout", "outside"].map(|name| top.path().join(name));
+        fs::create_dir_all(checkout.join("links")).unwrap();
+        fs::create_dir_all(outside.join("links")).unwrap();
+        symlink(install(&checkout.join("bin")), outside.join("links").join(GIT)).unwrap();
+        symlink(install(&outside.join("bin")), checkout.join("links").join(GIT)).unwrap();
+        // The root itself may be spelled through a link as well.
+        let alias = top.path().join("alias");
+        symlink(&checkout, &alias).unwrap();
+        for dir in [outside.join("links"), checkout.join("links")] {
+            let refused = resolve(&[&dir], &[&alias]);
+            assert!(matches!(refused, Err(ResolveError::Untrusted { .. })), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn an_isolated_child_gets_the_installation_directories_only() {
+        let top = tempfile::tempdir().unwrap();
+        touch(&join(top.path(), &["mingw64", "bin", "git.exe"]));
+        let direct = installation(top.path(), "mingw64", "MINGW64", Entry::Launcher);
+        let launched = ResolvedGit { executable: direct.executable.clone(), installation: Some(direct.clone()) };
+        assert_eq!(launched.installation_env(), [("PATH", direct.path_prefix), ("MSYSTEM", "MINGW64".into())]);
+
+        let plain = ResolvedGit { executable: top.path().join("git"), installation: None };
+        assert_eq!(plain.installation_env(), [("PATH", top.path().as_os_str().to_owned())]);
+    }
+
+    /// The comparison lookup maps the launcher as [`command`] does.
+    #[cfg(windows)]
+    #[test]
+    fn the_launcher_on_path_resolves_to_the_binary_behind_it() {
+        let top = tempfile::tempdir().unwrap();
+        let binary = join(top.path(), &["mingw64", "bin", "git.exe"]);
+        touch(&binary);
+        install(&top.path().join("cmd"));
+        assert_eq!(resolve(&[&top.path().join("cmd")], &[]).unwrap(), binary);
     }
 
     /// One test per prefix and entry: `<top>` holds only `<prefix>\bin\git.exe`

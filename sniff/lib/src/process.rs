@@ -47,7 +47,7 @@
 //! exploits is an interval boundary by construction and not by timing estimate.
 
 use std::ffi::OsStr;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use tracing::warn;
@@ -102,6 +102,10 @@ pub(crate) mod timeouts {
 
     /// Explicit remote-tracking refresh (`git fetch`).
     pub(crate) const REMOTE_REFRESH: Duration = Duration::from_secs(30);
+
+    /// Each Git command of a branch comparison
+    /// (`filesystem::git::comparison`).
+    pub(crate) const COMPARISON: Duration = Duration::from_secs(30);
 
     /// NTP status queries.
     pub(crate) const NTP: Duration = Duration::from_secs(3);
@@ -347,6 +351,33 @@ pub(crate) fn run_command_in_tree(
     timeout: Duration,
     tree: TreeConfig,
 ) -> Result<CapturedOutput, ProcessError> {
+    run_command_observed(command, timeout, tree, || {})
+}
+
+/// Kills and reaps the child it holds when the supervising call unwinds, so
+/// the caller can drop storage the child writes to. On Windows the child may
+/// still be suspended, and would otherwise stay so forever.
+struct ReapOnUnwind(Child);
+
+impl Drop for ReapOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// [`run_command_in_tree`] with `on_spawn` called on this thread once the
+/// child exists, wherever [`counters::PROC_SPAWNS`] counts it. A start is
+/// therefore reported even when owning the child's tree, or the command
+/// itself, fails later; a command that never started is not.
+pub(crate) fn run_command_observed(
+    command: &mut Command,
+    timeout: Duration,
+    tree: TreeConfig,
+    on_spawn: impl FnOnce(),
+) -> Result<CapturedOutput, ProcessError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -355,9 +386,12 @@ pub(crate) fn run_command_in_tree(
     crate::programs::git_program::forget_installation_hint(command);
 
     let program = command.get_program().to_owned();
-    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    // Declared before the tree, so an unwind terminates the tree first.
+    let mut guard = ReapOnUnwind(command.spawn().map_err(ProcessError::Spawn)?);
+    let child = &mut guard.0;
     performance::increment_counter(counters::PROC_SPAWNS, 1);
-    let mut process_tree = match ProcessTree::attach(&child) {
+    on_spawn();
+    let mut process_tree = match ProcessTree::attach(child) {
         Ok(process_tree) => process_tree,
         Err(error) => {
             let _ = child.kill();
@@ -1288,6 +1322,47 @@ mod tests {
             run_for_stdout("sh", &["-c", "exit 3"], Duration::from_secs(5)),
             None
         );
+    }
+
+    /// The observer reports starts, whatever becomes of the command later.
+    #[test]
+    fn the_spawn_observer_runs_once_per_started_child() {
+        let executable = std::env::current_exe().expect("current test executable should resolve");
+        let run = |command: &mut Command| {
+            let mut starts = 0;
+            let result = run_command_observed(
+                command,
+                Duration::from_millis(200),
+                TreeConfig::process_group(),
+                || starts += 1,
+            );
+            (result, starts)
+        };
+        let (timed_out, starts) = run(Command::new(&executable).args(test_child_args(SLEEPING_CHILD)));
+        assert!(matches!(timed_out, Err(ProcessError::Timeout)));
+        assert_eq!(starts, 1);
+
+        let (missing, starts) = run(&mut Command::new("sniff-nonexistent-program-xyz"));
+        assert!(matches!(missing, Err(ProcessError::Spawn(_))));
+        assert_eq!(starts, 0);
+    }
+
+    /// A panic between the spawn and the tree's ownership leaves no child.
+    #[cfg(unix)]
+    #[test]
+    fn a_panicking_spawn_observer_leaves_no_child() {
+        let unwound = std::panic::catch_unwind(|| {
+            run_command_observed(
+                Command::new("sleep").arg("30"),
+                Duration::from_secs(20),
+                TreeConfig::process_group(),
+                || panic!("observer"),
+            )
+        });
+        assert!(unwound.is_err());
+        // SAFETY: `waitpid` with WNOHANG only reports already-exited children.
+        let rc = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!((rc, std::io::Error::last_os_error().raw_os_error()), (-1, Some(libc::ECHILD)));
     }
 
     #[test]

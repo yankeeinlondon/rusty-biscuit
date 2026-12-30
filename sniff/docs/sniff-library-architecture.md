@@ -909,6 +909,10 @@ Every subprocess goes through `process::run_with_timeout` or its builder-capable
 `process::run_command_with_timeout` form, which own the deadline, concurrent pipe draining, and
 process-tree termination/reaping. A probe that must also choose its Windows creation flags (the
 windowless [shell lookups](topics/windows-shells.md)) uses the same core with its own `TreeConfig`.
+`process::run_command_observed` is that core with a callback that runs on the calling thread as soon
+as the child exists, once per started child even when the command later fails or times out, so a
+caller can count starts exactly as `process.spawns` does. If the callback panics, the child is killed
+and reaped before the panic continues.
 The builder form preserves caller-configured working directories
 and environments. The process tree is owned by the public `sniff::process::ProcessTree` (a dedicated
 process group on Unix, a kill-on-close Job Object attached before the child runs on Windows), so
