@@ -1,0 +1,27 @@
+]4;0;?]4;1;?]4;2;?]4;3;?]4;4;?]4;5;?]4;6;?]4;7;?]4;8;?]4;9;?]4;10;?]4;11;?]4;12;?]4;13;?]4;14;?]4;15;?
+■ Error: Unknown Parameter: /start/0/sya
+  (parameters/unknown)
+┃
+┃ The schema does not declare sya (at `/start/0/sya`).
+┃ Remove each undeclared key, or rename it to a key
+┃ the schema declares.
+┃
+┃ Did you mean:
+┃
+┃ - `say`
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ failing.md
+┃
+┃   start:
+┃       - action: announce
+┃ ▶       sya: goodbye, and thanks for reading a line
+┃         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+┃   long enough that it has to wrap inside every
+┃   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+┃   narrow terminal
+┃   ^^^^^^^^^^^^^^^
+┃   ---
+┃
+┃ property: start/0

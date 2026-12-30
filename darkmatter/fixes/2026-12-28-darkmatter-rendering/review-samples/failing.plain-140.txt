@@ -1,0 +1,5 @@
+- ✗ the document failing.md failed schema validation:
+    - start/0 Additional properties are not allowed ('sya' was unexpected)
+        hint: did you mean `say`?
+      ▶       sya: goodbye, and thanks for reading a line long enough that it has to wrap inside every narrow terminal
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

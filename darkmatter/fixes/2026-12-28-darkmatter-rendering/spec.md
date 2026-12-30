@@ -36,6 +36,8 @@ references:
         `biscuit-terminal`, `darkmatter`) across styled terminal, plain,
         Markdown, and HTML targets, including verified rendering samples and
         discovered edge cases.
+implemented: true
+implemented-by: "claude/opus"
 ---
 
 # Darkmatter Rendering

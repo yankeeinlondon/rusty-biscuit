@@ -1,0 +1,7 @@
+]4;0;?]4;1;?]4;2;?]4;3;?]4;4;?]4;5;?]4;6;?]4;7;?]4;8;?]4;9;?]4;10;?]4;11;?]4;12;?]4;13;?]4;14;?]4;15;?- [31m✗[0m [3m[2mthe document[0m[0m [34m]8;;file:///checkout/darkmatter/fixes/2026-12-28-darkmatter-rendering/review-samples/fixtures/failing.md\failing.md]8;;\[0m [3m[2mfailed schema validation:[0m[0m
+    - [7mstart/0[0m Additional properties are not allowed ('sya' was unexpected)
+        [2mhint:[0m did you mean [2msay[0m?
+      [0m[48;2;40;44;52m                                                                          [0m
+      [0m[48;2;40;44;52m [38;2;224;108;117m[1m▶[22m [38;2;220;223;228m      [48;2;142;36;77m[1;4m[38;2;255;255;255msya[38;2;220;223;228m: [38;2;152;195;121mgoodbye, and thanks for reading a line long enough that it[22;24m[48;2;40;44;52m  [0m
+      [0m[48;2;40;44;52m   [48;2;142;36;77m[1;4m[38;2;152;195;121mhas to wrap inside every narrow terminal[22;24m[48;2;40;44;52m                               [0m
+      [0m[48;2;40;44;52m                                                                          [0m

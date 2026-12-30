@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-28
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -60,6 +60,7 @@ packages:
     - git-wt-cli
     - observed-mqtt-cli
     - tree-hugger-cli
+    - renderable
 source_files_during_phase_2:
     - biscuit-terminal/lib/src/components/prose/parity.rs
     - biscuit-terminal/lib/src/components/status_block.rs
@@ -233,6 +234,391 @@ skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/SKILL.md
     - .claude/skills/darkmatter/errors.md
     - .claude/skills/darkmatter/user-events.md
+source_files_during_phase_4:
+    - claudine/lib/src/composition/report_diagnostics/tests/lifecycle_call_form.rs
+    - darkmatter/cli/src/collection_failure.rs
+    - darkmatter/cli/src/commands/compose.rs
+    - darkmatter/cli/src/commands/compose/combined.rs
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/src/commands/graph.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/src/commands/schema/validate/report.rs
+    - darkmatter/cli/src/output/mod.rs
+    - darkmatter/cli/src/render_style.rs
+    - darkmatter/cli/tests/common/mod.rs
+    - darkmatter/cli/tests/l1/clean_fidelity.rs
+    - darkmatter/cli/tests/l1/clean_frontmatter.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/compose_edit_action.rs
+    - darkmatter/cli/tests/l1/compose_member_warnings.rs
+    - darkmatter/cli/tests/l1/compose_schema.rs
+    - darkmatter/cli/tests/l1/diagnostic_locations.rs
+    - darkmatter/cli/tests/l1/diagnostic_positions.rs
+    - darkmatter/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/get_set_rm.rs
+    - darkmatter/cli/tests/l1/help.rs
+    - darkmatter/cli/tests/l1/lifecycle_schema_fallback.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+    - darkmatter/cli/tests/l1/schema_recursive.rs
+    - darkmatter/cli/tests/l1/schema_validate.rs
+    - darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/cli/tests/l1/standalone_baseline.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/cli/tests/level2/level2_errors.rs
+    - darkmatter/cli/tests/level2/level2_layout_dimensions.rs
+    - darkmatter/cli/tests/level2/level2_schema_validate.rs
+    - darkmatter/lib/src/findings/mod.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/presentation/mod.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/output/command/value.rs
+    - darkmatter/lib/src/user_events/source.rs
+    - darkmatter/lib/tests/l1/captured_excerpts.rs
+docs_updated_during_phase_4: []
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/errors.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/darkmatter/testing.md
+source_files_during_phase_5:
+    - darkmatter/cli/tests/l1/render_dispatch.rs
+    - darkmatter/cli/tests/level2/level2_frontmatter_images.rs
+    - darkmatter/cli/tests/level2/level2_ordered_lists.rs
+    - darkmatter/lib/src/markdown/output/code_excerpt/tests.rs
+    - darkmatter/lib/tests/l1/error_contract_domains.rs
+    - darkmatter/user-events/parameters/invalid-type/event.md
+    - darkmatter/user-events/parameters/invalid-value/event.md
+    - darkmatter/user-events/parameters/malformed-path/event.md
+    - darkmatter/user-events/parameters/missing/event.md
+    - darkmatter/user-events/parameters/removed/event.md
+    - darkmatter/user-events/parameters/unknown/event.md
+    - darkmatter/lib/tests/l1/findings_portable_paths.rs
+    - renderable/src/wrap_policy.rs
+docs_updated_during_phase_5:
+    - claudine/docs/topics/argv-normalization.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/configuration.md
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/README.md
+    - darkmatter/docs/cli/clean.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/graph.md
+    - darkmatter/docs/cli/index.md
+    - darkmatter/docs/cli/output-and-width.md
+    - darkmatter/docs/cli/policy.md
+    - darkmatter/docs/cli/render.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/cli/validate.md
+    - darkmatter/docs/darkmatter-rendering-pipeline.md
+    - darkmatter/docs/errors/README.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/errors/file-reference-failures.md
+    - darkmatter/docs/errors/message-standard.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/call-check.md
+    - darkmatter/docs/inline/interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/inline/shell-expansion.md
+    - darkmatter/docs/rendering/code-highlighting.md
+    - darkmatter/docs/rendering/style.md
+    - darkmatter/docs/topics/compose-requests.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/layouts-and-style.md
+    - darkmatter/docs/topics/list-documents.md
+    - darkmatter/docs/topics/numbers.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - darkmatter/docs/topics/schemas/schema-validation.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+docs_created_during_phase_5:
+    - darkmatter/fixes/2026-12-28-darkmatter-rendering/review-samples/README.md
+skills_files_updated_during_phase_5:
+    - .claude/skills/darkmatter/testing.md
+    - .claude/skills/darkmatter/user-events.md
+source-code:
+    - biscuit-terminal/lib/src/components/prose/parity.rs
+    - biscuit-terminal/lib/src/components/status_block.rs
+    - biscuit-terminal/lib/src/components/table/table.rs
+    - biscuit-terminal/lib/src/components/two_column.rs
+    - biscuit-terminal/lib/src/render_tree/render.rs
+    - biscuit-terminal/lib/src/utils/block_constraint.rs
+    - biscuit-terminal/lib/src/utils/layout.rs
+    - biscuit-terminal/lib/tests/l1/main.rs
+    - biscuit-terminal/lib/tests/l1/prose_wrap_containers.rs
+    - biscuit-terminal/lib/tests/l1/status_block_parity.rs
+    - biscuit-visualized/src/src/tests/component_fallback_tests.rs
+    - claudine/cli/src/commands/wrap/exec/spawn/semantic.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/output/error_report.rs
+    - claudine/cli/src/output/error_walker.rs
+    - claudine/cli/src/output/error_walker/tests.rs
+    - claudine/cli/tests/common/mod.rs
+    - claudine/cli/tests/l1/agent_text_is_data.rs
+    - claudine/cli/tests/l1/authored_site_context.rs
+    - claudine/cli/tests/l1/compose_cli.rs
+    - claudine/cli/tests/l1/config_yaml_wiring.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/darkmatter_config_gate.rs
+    - claudine/cli/tests/l1/doctor.rs
+    - claudine/cli/tests/l1/dry_run_authored_trails.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_check.rs
+    - claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+    - claudine/cli/tests/l1/dry_run_empty_inline_prompt.rs
+    - claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+    - claudine/cli/tests/l1/dry_run_launch_refusals.rs
+    - claudine/cli/tests/l1/dry_run_portable_paths.rs
+    - claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs
+    - claudine/cli/tests/l1/effective_diagnostic_render.rs
+    - claudine/cli/tests/l1/error_renderer_corpus.rs
+    - claudine/cli/tests/l1/inline_completion_lifecycle.rs
+    - claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs
+    - claudine/cli/tests/l1/inline_prompt_shell_preflight.rs
+    - claudine/cli/tests/l1/launch_refusal_blocks.rs
+    - claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs
+    - claudine/cli/tests/l1/lifecycle_call_form_invocation.rs
+    - claudine/cli/tests/l1/live_recovered_warnings.rs
+    - claudine/cli/tests/l1/loop_refusal_sites.rs
+    - claudine/cli/tests/l1/missing_key_sites.rs
+    - claudine/cli/tests/l1/required_property_dry_run.rs
+    - claudine/cli/tests/l1/required_property_runtime.rs
+    - claudine/cli/tests/l1/required_property_sequence.rs
+    - claudine/cli/tests/l1/section_value_origin.rs
+    - claudine/cli/tests/l1/sequence_containers.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_live_empty_prompt.rs
+    - claudine/cli/tests/l1/sequence_preflight_baselines.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/level2/level2_blast_radius_capture.rs
+    - claudine/cli/tests/level2/level2_initialize_generated_transclusion.rs
+    - claudine/cli/tests/level2/level2_inline_compose_mismatch_capture.rs
+    - claudine/cli/tests/level2/level2_invalid_file_reference_capture.rs
+    - claudine/cli/tests/level2/level2_lifecycle_control.rs
+    - claudine/cli/tests/level2/level2_malformed_frontmatter_capture.rs
+    - claudine/cli/tests/level2/level2_removed_validation_key_capture.rs
+    - claudine/cli/tests/level2/level2_schema_parse_capture.rs
+    - claudine/cli/tests/level2/level2_typed_error_render_capture.rs
+    - claudine/lib/src/composition/lifecycle/mod.rs
+    - claudine/lib/src/composition/preflight/tests.rs
+    - claudine/lib/src/composition/report_diagnostics/tests/lifecycle_call_form.rs
+    - claudine/lib/src/harness/report.rs
+    - claudine/lib/src/render/console.rs
+    - claudine/lib/src/render/task_stream/tests.rs
+    - darkmatter/cli/src/args/cli.rs
+    - darkmatter/cli/src/args/render/tests.rs
+    - darkmatter/cli/src/args/target.rs
+    - darkmatter/cli/src/args/wrappers.rs
+    - darkmatter/cli/src/collection_failure.rs
+    - darkmatter/cli/src/commands/compose.rs
+    - darkmatter/cli/src/commands/compose/combined.rs
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/src/commands/graph.rs
+    - darkmatter/cli/src/commands/render.rs
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/src/commands/schema/validate/report.rs
+    - darkmatter/cli/src/output/mod.rs
+    - darkmatter/cli/src/output/report.rs
+    - darkmatter/cli/src/render.rs
+    - darkmatter/cli/src/render_style.rs
+    - darkmatter/cli/tests/common/level2.rs
+    - darkmatter/cli/tests/common/mod.rs
+    - darkmatter/cli/tests/l1/approval_prompt.rs
+    - darkmatter/cli/tests/l1/clean_fidelity.rs
+    - darkmatter/cli/tests/l1/clean_frontmatter.rs
+    - darkmatter/cli/tests/l1/collection_blocks.rs
+    - darkmatter/cli/tests/l1/compose_body_excerpt_context.rs
+    - darkmatter/cli/tests/l1/compose_call_warnings.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/compose_data_output.rs
+    - darkmatter/cli/tests/l1/compose_diagnostic_identity.rs
+    - darkmatter/cli/tests/l1/compose_edit_action.rs
+    - darkmatter/cli/tests/l1/compose_expression_failures.rs
+    - darkmatter/cli/tests/l1/compose_file_interpolate.rs
+    - darkmatter/cli/tests/l1/compose_file_predicates.rs
+    - darkmatter/cli/tests/l1/compose_host_scope.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_grammar_refusals.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
+    - darkmatter/cli/tests/l1/compose_loader_wiring.rs
+    - darkmatter/cli/tests/l1/compose_member_warnings.rs
+    - darkmatter/cli/tests/l1/compose_portable_paths.rs
+    - darkmatter/cli/tests/l1/compose_report_diagnostics.rs
+    - darkmatter/cli/tests/l1/compose_schema.rs
+    - darkmatter/cli/tests/l1/compose_schema_enhancements.rs
+    - darkmatter/cli/tests/l1/compose_unknown_identifiers.rs
+    - darkmatter/cli/tests/l1/compose_value_provenance.rs
+    - darkmatter/cli/tests/l1/diagnostic_locations.rs
+    - darkmatter/cli/tests/l1/diagnostic_positions.rs
+    - darkmatter/cli/tests/l1/docs_style_examples.rs
+    - darkmatter/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/error_renderer_corpus.rs
+    - darkmatter/cli/tests/l1/get_set_rm.rs
+    - darkmatter/cli/tests/l1/help.rs
+    - darkmatter/cli/tests/l1/host_registration.rs
+    - darkmatter/cli/tests/l1/invalid_trigger_warnings.rs
+    - darkmatter/cli/tests/l1/lifecycle_schema_fallback.rs
+    - darkmatter/cli/tests/l1/link_titles.rs
+    - darkmatter/cli/tests/l1/list_data.rs
+    - darkmatter/cli/tests/l1/load_data.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/policy_verbs.rs
+    - darkmatter/cli/tests/l1/reference_report.rs
+    - darkmatter/cli/tests/l1/render_dispatch.rs
+    - darkmatter/cli/tests/l1/render_page_defaults.rs
+    - darkmatter/cli/tests/l1/render_style_acceptance.rs
+    - darkmatter/cli/tests/l1/render_style_carried_warnings.rs
+    - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+    - darkmatter/cli/tests/l1/schema_key_hints.rs
+    - darkmatter/cli/tests/l1/schema_recursive.rs
+    - darkmatter/cli/tests/l1/schema_triggers.rs
+    - darkmatter/cli/tests/l1/schema_validate.rs
+    - darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/cli/tests/l1/standalone_baseline.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/cli/tests/level2/level2_code_block_styling.rs
+    - darkmatter/cli/tests/level2/level2_errors.rs
+    - darkmatter/cli/tests/level2/level2_frontmatter_images.rs
+    - darkmatter/cli/tests/level2/level2_layout_dimensions.rs
+    - darkmatter/cli/tests/level2/level2_ordered_lists.rs
+    - darkmatter/cli/tests/level2/level2_reference_report.rs
+    - darkmatter/cli/tests/level2/level2_render_no_input.rs
+    - darkmatter/cli/tests/level2/level2_schema_about.rs
+    - darkmatter/cli/tests/level2/level2_schema_validate.rs
+    - darkmatter/lib/src/findings/mod.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/presentation/generic.rs
+    - darkmatter/lib/src/findings/presentation/mod.rs
+    - darkmatter/lib/src/findings/presentation/reference.rs
+    - darkmatter/lib/src/findings/report.rs
+    - darkmatter/lib/src/layout/context.rs
+    - darkmatter/lib/src/layout/page/tests.rs
+    - darkmatter/lib/src/markdown/code_block.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/highlighting/resolve.rs
+    - darkmatter/lib/src/markdown/highlighting/themes.rs
+    - darkmatter/lib/src/markdown/output/code_block.rs
+    - darkmatter/lib/src/markdown/output/code_excerpt.rs
+    - darkmatter/lib/src/markdown/output/code_excerpt/tests.rs
+    - darkmatter/lib/src/markdown/output/command/value.rs
+    - darkmatter/lib/src/markdown/output/html.rs
+    - darkmatter/lib/src/markdown/output/mod.rs
+    - darkmatter/lib/src/markdown/output/terminal.rs
+    - darkmatter/lib/src/markdown/reference/report.rs
+    - darkmatter/lib/src/markdown/render_tree/code_renderer.rs
+    - darkmatter/lib/src/markdown/render_tree/entrypoints.rs
+    - darkmatter/lib/src/markdown/yaml_block.rs
+    - darkmatter/lib/src/style/layer.rs
+    - darkmatter/lib/src/style/presentation.rs
+    - darkmatter/lib/src/style/schema/page.rs
+    - darkmatter/lib/src/user_events/presentation.rs
+    - darkmatter/lib/src/user_events/source.rs
+    - darkmatter/lib/tests/browser/browser_render.rs
+    - darkmatter/lib/tests/l1/captured_excerpts.rs
+    - darkmatter/lib/tests/l1/diagnostic_entry.rs
+    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+    - darkmatter/lib/tests/l1/error_contract_domains.rs
+    - darkmatter/lib/tests/l1/findings.rs
+    - darkmatter/lib/tests/l1/findings_portable_paths.rs
+    - darkmatter/lib/tests/l1/html_inversion.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/lib/tests/l1/mermaid_text_line_numbers.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/render_invariants.rs
+    - darkmatter/lib/tests/l1/style_effective_lowering.rs
+    - darkmatter/lib/tests/l1/user_event_occurrences.rs
+    - darkmatter/lib/tests/l1/user_event_presentation.rs
+    - darkmatter/lib/tests/level2/level2_render_tree_terminal/support/mod.rs
+    - darkmatter/user-events/parameters/invalid-type/event.md
+    - darkmatter/user-events/parameters/invalid-value/event.md
+    - darkmatter/user-events/parameters/malformed-path/event.md
+    - darkmatter/user-events/parameters/missing/event.md
+    - darkmatter/user-events/parameters/removed/event.md
+    - darkmatter/user-events/parameters/unknown/event.md
+    - observed-mqtt/cli/src/output/text.rs
+    - renderable/src/wrap_policy.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - worktree/cli/src/commands/list_table.rs
+documentation:
+    - .claude/skills/biscuit-terminal/components.md
+    - .claude/skills/biscuit-terminal/render-tree.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/errors.md
+    - .claude/skills/darkmatter/rendering.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/darkmatter/terminal.md
+    - .claude/skills/darkmatter/testing.md
+    - .claude/skills/darkmatter/user-events.md
+    - biscuit-terminal/docs/components/list.md
+    - biscuit-terminal/docs/components/status.md
+    - biscuit-terminal/docs/output.md
+    - claudine/docs/topics/argv-normalization.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/configuration.md
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/README.md
+    - darkmatter/docs/cli/clean.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/graph.md
+    - darkmatter/docs/cli/index.md
+    - darkmatter/docs/cli/output-and-width.md
+    - darkmatter/docs/cli/policy.md
+    - darkmatter/docs/cli/render.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/cli/validate.md
+    - darkmatter/docs/darkmatter-rendering-pipeline.md
+    - darkmatter/docs/errors/README.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/errors/file-reference-failures.md
+    - darkmatter/docs/errors/message-standard.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/call-check.md
+    - darkmatter/docs/inline/interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/inline/shell-expansion.md
+    - darkmatter/docs/rendering/code-highlighting.md
+    - darkmatter/docs/rendering/style.md
+    - darkmatter/docs/topics/compose-requests.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/layouts-and-style.md
+    - darkmatter/docs/topics/list-documents.md
+    - darkmatter/docs/topics/numbers.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - darkmatter/docs/topics/schemas/schema-validation.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/fixes/2026-12-28-darkmatter-rendering/review-samples/README.md
+    - darkmatter/lib/README.md
+    - tree-hugger/docs/symbol-reports/terminal-output.md
+completed-phase: 5
+implemented: true
 ---
 
 # Darkmatter Rendering Implementation Plan
@@ -505,7 +891,7 @@ of existing results.
 
 ## Phase 4 — CLI Diagnostic Integration
 
-- [ ] **CLI Locations**
+- [x] **CLI Locations**
   - Apply Rules 10–12 in `darkmatter/cli`. In `output/mod.rs` keep the entry join at two newlines
     and place the standalone leading blank line at `emit_document_entries`. In
     `commands/schema/validate.rs` use the now-available `DiagnosticEntry` portable and terminal
@@ -520,7 +906,7 @@ of existing results.
     the authored buffer is dropped. Use the proven span where available and the authored line with a
     point column for position-only producers. For missing or unavailable source, retain the file
     heading/location and the existing explanation. Remove the old coordinate suffixes from the human messages.
-- [ ] **CLI Regression Coverage**
+- [x] **CLI Regression Coverage**
   - Exercise failing `md compose`, `md render` and `md schema validate` through their own entry
     points, including legacy, classified, related and external-file locations. Assert styled OSC 8
     uses a bare file URI, and assert file-only output and aligned carets in explicit plain,
@@ -534,7 +920,7 @@ of existing results.
 
 ### Wave 4
 
-- [ ] **Canonical Documentation**
+- [x] **Canonical Documentation**
   - Update `darkmatter/docs/rendering/{code-highlighting,style}.md`,
     `docs/topics/layouts-and-style.md`, `docs/cli/{index,render,schema,output-and-width}.md`,
     `docs/errors/{README,message-standard,user-events}.md`, and the schema-validation location
@@ -546,7 +932,7 @@ of existing results.
     report. Update `docs/use-skills/use-darkmatter/{authoring,cli}.md`, keeping structured and
     editor guidance accurate, and refresh the stale inverse/default and positioned-notice statements
     in the Darkmatter repo skill. Keep docs standalone and use the spec as a historical record.
-- [ ] **Cross Target Samples**
+- [x] **Cross Target Samples**
   - Prepare review samples from a failing fixture independent of the repaired README. Capture
     dark/light at 80 columns, plain at 54 and 140, and portable Markdown/HTML, plus a list
     containing adjacent fences. Put samples in `review-samples/` beside this plan. Record any
@@ -555,7 +941,7 @@ of existing results.
 
 ### Completion Check
 
-- [ ] **Final Verification**
+- [x] **Final Verification**
   - After Wave 4, run `just test` and `just lint` in `biscuit-terminal`, `darkmatter`, and
     `claudine`. Run Darkmatter's targeted
     PTY suite with `just test-l2` and confirm the `level2_render_no_input` and `level2_errors` cases
