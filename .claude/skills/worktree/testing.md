@@ -74,10 +74,13 @@ The variable turns a missing-backend skip into a failure.
   `sh -c '"$0" remove …; status=$?; exit $status'`: the second command keeps
   `sh` from exec'ing `wt`, so `sh` stays the parent whose PID `facts`
   filters from the program list.
-- **Sniff's usage budget (2 s) has no test override.** A no-`--force` binary
-  test on a heavily loaded host can see `the time allowed for the check ran
-  out`, which is a warning and so exit 3. Rerun that test alone before
-  suspecting the code.
+- **A binary test that runs `wt remove` sets `WT_TEST_USAGE_BUDGET_MS`**
+  (`worktree_cli::env::TEST_USAGE_BUDGET_VAR`, debug builds only) to 60 s, as
+  the command builders in `remove.rs`, `remove_recovery.rs`,
+  `wrapper_protocol.rs`, and `powershell_wrapper_exec.rs` do. Under the real
+  2 s, a no-`--force` test on a loaded host sees `the time allowed for the
+  check ran out`, which is a warning and so exit 3: thirteen `remove` tests
+  failed that way in one full Windows run.
 - `cli/tests/level2_remove.rs` drives bash, zsh, and fish wrappers in tmux, with
   a `wt` shim that runs `WT_TEST_BETWEEN` before the handoff call.
 - `cli/tests/powershell_wrapper_exec.rs` is Windows-only L1, so a macOS run

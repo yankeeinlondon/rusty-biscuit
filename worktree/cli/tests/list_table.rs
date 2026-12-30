@@ -385,7 +385,7 @@ fn pr_badges_link_through_osc_8_and_print_no_url_without_it() {
     let rendered = list_table::render(&Example::new().facts(), &narrow, NOW);
     assert!(rendered.contains("PR #99"), "{rendered}");
     assert!(!rendered.contains("https://"), "{rendered}");
-    assert!(!rendered.contains("could not be rendered"), "{rendered}");
+    assert!(!rendered.contains("Table could not"), "{rendered}");
 }
 
 #[test]

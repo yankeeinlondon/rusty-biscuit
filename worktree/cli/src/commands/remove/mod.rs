@@ -271,7 +271,7 @@ pub fn run(name: &str, flags: Flags) -> Result<(), WorktreeError> {
     let gathered = facts::gather(&Sources {
         base: &base,
         entry: &entry,
-        usage: &SniffUsage,
+        usage: &host_usage(),
         mounts: &NativeMounts,
         git: &repair::Git,
         caller: &caller,
@@ -382,7 +382,7 @@ fn with_env<T>(terminal: &Terminal, base: &Path, body: impl FnOnce(&Env<'_>) -> 
     let revalidate = Reconfirm { base };
     let notify = Stderr { terminal };
     let env = Env {
-        usage: &SniffUsage,
+        usage: &host_usage(),
         mounts: &NativeMounts,
         clock: &HostClock,
         faults: &NoFaults,
@@ -391,6 +391,15 @@ fn with_env<T>(terminal: &Terminal, base: &Path, body: impl FnOnce(&Env<'_>) -> 
         notify: &notify,
     };
     body(&env)
+}
+
+/// The host's program check; only a debug build's test changes its limit.
+fn host_usage() -> SniffUsage {
+    #[cfg(debug_assertions)]
+    let budget = crate::env::test_usage_budget();
+    #[cfg(not(debug_assertions))]
+    let budget = None;
+    SniffUsage { budget }
 }
 
 /// Prints how the removal ended; `Err` carries the exit code.

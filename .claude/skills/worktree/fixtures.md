@@ -48,6 +48,8 @@ wall-clock time on a shared host is noise.
   rewrites the template's own files. One `repair` replaces about fifteen
   processes (`init`, `fast-import` and its `unpack-objects`, `reset`, and a
   `worktree add` plus its `reset` child per branch).
+- Keep both Git templates beside `deps` with `fixture_cache::root`. A
+  checkout inside `deps` makes `just sweep` skip the entire target.
 - **A template's commits are dated when it was built.** `wt list` dates the
   tracking ref from its commit's committer date (`reflog --format=%ct`
   prints the commit's date, not the reflog entry's), and tests read that
@@ -58,7 +60,7 @@ wall-clock time on a shared host is noise.
     wrote (`head_after_commit`), asking `git rev-parse` only when that file
     is not there.
   - **One template per test binary build.** `template()` builds `repo` (one
-    commit) and a bare `origin.git` once, beside the test binary (keyed by
+    commit) and a bare `origin.git` once, beside `deps` (keyed by
     its path, size, and mtime; built in a temporary directory and renamed
     into place, so racing test processes are safe). Each `Fixture` copies
     it. That replaced six processes per test (`init`, `add`, `commit`,

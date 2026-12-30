@@ -260,8 +260,8 @@ fn a_real_query_names_a_process_working_in_the_checkout() {
         holder.stdout.as_mut().unwrap().read_exact(&mut first).unwrap();
     }
 
-    let found = SniffUsage.query(&held);
-    let clear = SniffUsage.query(&free);
+    let found = SniffUsage::default().query(&held);
+    let clear = SniffUsage::default().query(&free);
 
     let _ = holder.kill();
     let _ = holder.wait();
@@ -287,7 +287,19 @@ fn a_real_query_names_a_process_working_in_the_checkout() {
 fn a_real_query_of_a_vanished_checkout_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
 
-    let result = SniffUsage.query(&dir.path().join("gone"));
+    let result = SniffUsage::default().query(&dir.path().join("gone"));
 
     assert!(matches!(result, Err(PathUsageError::MissingTarget { .. })), "{result:?}");
+}
+
+/// The user's check keeps Sniff's two seconds; only a supplied budget
+/// changes the limit.
+#[test]
+fn a_real_query_runs_under_the_supplied_budget_or_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let limit = |budget| SniffUsage { budget }.query(dir.path()).unwrap().budget_ms;
+
+    assert_eq!(limit(None), 2_000);
+    assert_eq!(limit(Some(Duration::from_secs(60))), 60_000);
 }

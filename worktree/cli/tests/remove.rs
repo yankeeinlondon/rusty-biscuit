@@ -7,11 +7,14 @@
 //! are local bare repositories: the PR lookup answers "unsupported host" at
 //! once and the live checks run `git ls-remote` against the bare repository.
 
+mod fixture_cache;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use predicates::prelude::*;
+use worktree_cli::env::TEST_USAGE_BUDGET_VAR;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = worktree::git::command()
@@ -98,13 +101,20 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+#[test]
+fn git_templates_stay_outside_cargo_artifacts() {
+    let profile = Path::new("target/custom");
+    assert_eq!(fixture_cache::root(&profile.join("deps/remove")), profile);
+    assert_eq!(fixture_cache::root(&profile.join("remove")), profile);
+}
+
 /// The start every [`Fixture`] copies: `repo` on `main` with one commit
 /// and a bare `origin.git` cloned from it, built once per build of this test
 /// binary and shared by its test processes (nextest runs each test in a
 /// process of its own). It holds no absolute path: the clone's
 /// `remote.origin.url` is cut, and a fixture names its own `origin`.
 ///
-/// It lives beside the binary, so `cargo clean` removes it, and is keyed by
+/// It lives in the profile directory so `cargo clean` removes it. Its key uses
 /// the binary's path, size, and modification time. A process that finds none
 /// builds one, renames it into place (a racing process's copy is discarded),
 /// and removes earlier builds' templates; a finished template is never
@@ -115,7 +125,7 @@ fn template() -> PathBuf {
     let metadata = fs::metadata(&exe).unwrap();
     let mut key = std::collections::hash_map::DefaultHasher::new();
     (&exe, metadata.len(), metadata.modified().unwrap()).hash(&mut key);
-    let parent = exe.parent().unwrap().join("wt-remove-fixture-templates");
+    let parent = fixture_cache::root(&exe).join("wt-remove-fixture-templates");
     let template = parent.join(format!("{:016x}", key.finish()));
     if template.is_dir() {
         return template;
@@ -301,6 +311,7 @@ impl Fixture {
             .env("GIT_TERMINAL_PROMPT", "0")
             // Plain text, so needles never straddle an SGR sequence.
             .env("NO_COLOR", "1")
+            .env(TEST_USAGE_BUDGET_VAR, "60000")
             .write_stdin("");
         cmd
     }

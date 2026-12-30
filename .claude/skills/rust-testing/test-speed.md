@@ -118,7 +118,8 @@ cache on the input's content so a changed file is recomputed.
 
 Under nextest every test is its own process, so a `LazyLock` shares nothing
 between tests. When many tests build the same starting fixture, build it once
-on disk beside the test binary, keyed by the binary (a rebuild gets a new
+on disk in the Cargo profile directory beside `deps` (Git checkouts inside
+`deps` block `just sweep` for the entire target), keyed by the binary (a rebuild gets a new
 key), rename it into place from a temporary directory so racing processes are
 safe, and copy it per test. Example: `template()` in
 `worktree/cli/tests/remove.rs` (fixtures about 0.65 s → 0.2 s each on Windows).

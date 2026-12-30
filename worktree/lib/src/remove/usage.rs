@@ -7,6 +7,7 @@
 //! while it waits ([`super::delete`]).
 
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sniff::filesystem::query::{
@@ -22,13 +23,19 @@ pub trait UsageSource: Sync {
 }
 
 /// [`UsageSource`] through Sniff with its default options (one shared
-/// two-second budget).
+/// two-second budget), or with `budget` in place of that limit.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SniffUsage;
+pub struct SniffUsage {
+    pub budget: Option<Duration>,
+}
 
 impl UsageSource for SniffUsage {
     fn query(&self, path: &Path) -> Result<PathUsageReport, PathUsageError> {
-        query_path_usage(path, &PathUsageOptions::default())
+        let options = PathUsageOptions::default();
+        query_path_usage(path, &match self.budget {
+            Some(budget) => options.with_deadline(budget),
+            None => options,
+        })
     }
 }
 

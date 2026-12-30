@@ -48,6 +48,7 @@ fn wt(cwd: &Path) -> assert_cmd::Command {
         .env_remove("WT_SHELL_WRAPPER")
         .env_remove("CI")
         .env_remove("COMPLETE")
+        .env(worktree_cli::env::TEST_USAGE_BUDGET_VAR, "60000")
         .write_stdin("");
     cmd
 }

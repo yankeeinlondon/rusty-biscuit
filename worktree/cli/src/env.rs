@@ -77,6 +77,25 @@ pub fn test_refresh_deadline() -> Option<Duration> {
     milliseconds_from(TEST_REFRESH_DEADLINE_VAR, std::env::var_os(TEST_REFRESH_DEADLINE_VAR).as_deref())
 }
 
+/// A debug build's override of the time `wt remove` gives its check for
+/// programs using the checkout (two seconds), in milliseconds.
+///
+/// Binary tests raise it: on a loaded host the check otherwise runs out of
+/// time, which is a warning and so exit 3 without `--force`. Only debug
+/// builds read it.
+pub const TEST_USAGE_BUDGET_VAR: &str = "WT_TEST_USAGE_BUDGET_MS";
+
+/// The program check's time a debug build's test asked for through
+/// [`TEST_USAGE_BUDGET_VAR`], if any.
+///
+/// ## Panics
+///
+/// As [`test_wait_budget`].
+#[cfg(debug_assertions)]
+pub fn test_usage_budget() -> Option<Duration> {
+    milliseconds_from(TEST_USAGE_BUDGET_VAR, std::env::var_os(TEST_USAGE_BUDGET_VAR).as_deref())
+}
+
 #[cfg(debug_assertions)]
 fn milliseconds_from(name: &str, value: Option<&OsStr>) -> Option<Duration> {
     let value = value?;
@@ -136,13 +155,15 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn the_test_refresh_deadline_is_read_only_when_set_to_positive_milliseconds() {
-        let read = |value: Option<&str>| milliseconds_from(TEST_REFRESH_DEADLINE_VAR, value.map(OsStr::new));
-        assert_eq!(read(None), None);
-        assert_eq!(read(Some("60000")), Some(Duration::from_secs(60)));
-        for refused in ["", "0", "-5", "10s"] {
-            let parsed = std::panic::catch_unwind(|| read(Some(refused)));
-            assert!(parsed.is_err(), "{TEST_REFRESH_DEADLINE_VAR}={refused:?} was accepted");
+    fn the_test_deadlines_are_read_only_when_set_to_positive_milliseconds() {
+        for name in [TEST_REFRESH_DEADLINE_VAR, TEST_USAGE_BUDGET_VAR] {
+            let read = |value: Option<&str>| milliseconds_from(name, value.map(OsStr::new));
+            assert_eq!(read(None), None);
+            assert_eq!(read(Some("60000")), Some(Duration::from_secs(60)));
+            for refused in ["", "0", "-5", "10s"] {
+                let parsed = std::panic::catch_unwind(|| read(Some(refused)));
+                assert!(parsed.is_err(), "{name}={refused:?} was accepted");
+            }
         }
     }
 

@@ -93,6 +93,7 @@ impl Scene {
             .env_remove("WT_SHELL_WRAPPER")
             .env_remove("CI")
             .env("NO_COLOR", "1")
+            .env(worktree_cli::env::TEST_USAGE_BUDGET_VAR, "60000")
             .output()
             .expect("powershell.exe is present on Windows");
         let log = format!(
@@ -147,6 +148,7 @@ fn a_directory_held_by_another_program_is_a_warning_and_refuses_without_force() 
         .env_remove("WT_SHELL_WRAPPER")
         .env_remove("CI")
         .env("NO_COLOR", "1")
+        .env(worktree_cli::env::TEST_USAGE_BUDGET_VAR, "60000")
         .output()
         .unwrap();
 

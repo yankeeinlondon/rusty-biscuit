@@ -84,6 +84,7 @@ impl Fixture {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("NO_COLOR", "1")
             .env(worktree::git::TEST_LIST_THROUGH_GIT_VAR, "1")
+            .env(worktree_cli::env::TEST_USAGE_BUDGET_VAR, "60000")
             .stdin(std::process::Stdio::null());
         if let Some(path) = path {
             command.env("PATH", path);
@@ -105,6 +106,7 @@ impl Fixture {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("NO_COLOR", "1")
             .env(worktree::git::TEST_LIST_THROUGH_GIT_VAR, "1")
+            .env(worktree_cli::env::TEST_USAGE_BUDGET_VAR, "60000")
             .env("PATH", path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

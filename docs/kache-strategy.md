@@ -322,6 +322,14 @@ found, and checks each one:
 | elsewhere, sources only, for example `target/clone` or a test's fixture repository at `target/debug/.ci-build-wrappers/…/workspace` | sweeps the target as usual; no pass reaches the checkout |
 | a directory the sweep cannot read | lists the target under `Not assessed` and leaves it alone, because a checkout there cannot be ruled out |
 
+If the skipped path includes `debug/deps/wt-mixed-fixture-templates` or
+`debug/deps/wt-remove-fixture-templates`, older `wt` tests cached Git fixtures
+beside the test executable. Stop those tests and move both template directories
+out of `deps` in each affected target. For example, move them into a new
+`debug/old-wt-fixtures/` directory to preserve any newer templates already in
+`debug/`. Run `just sweep-status` again to check for other skipped paths.
+Current tests store their templates directly under the profile directory.
+
 For example, with a clone in a build script's output directory:
 
 ```text
