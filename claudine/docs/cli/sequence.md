@@ -476,7 +476,7 @@ task two (sequence[1])
   ┃ resolved to missing.md (relative to seq.yaml)
   ┃ failure: no-match
   ┃
-  ┃ seq.yaml:7:13
+  ┃ seq.yaml
 
 The run stopped at: prompt file `./missing.md` could not be resolved: file not found
 ```
@@ -643,7 +643,7 @@ task find (sequence[0])
   ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
   ┃ provider
   ┃
-  ┃ renderers/_fleet.yaml:5:7
+  ┃ renderers/_fleet.yaml
   ┃
   ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
   ┃ a fallback in `default-values:`
@@ -652,7 +652,7 @@ task find (sequence[0])
   ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
   ┃ model
   ┃
-  ┃ renderers/_fleet.yaml:6:7
+  ┃ renderers/_fleet.yaml
   ┃
   ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
@@ -682,7 +682,7 @@ task metadata (sequence[1])
   ┃ `renderers/_fleet.yaml`, and a YAML file has no body. Add an executable
   ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
-  ┃ renderers/_fleet.yaml:10:7
+  ┃ renderers/_fleet.yaml
 
   ℹ not checked: provider, inputs (no executable)
 
@@ -703,7 +703,7 @@ task metadata (sequence[1])
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match
   ┃
-  ┃ renderers/_fleet.yaml:12:15
+  ┃ renderers/_fleet.yaml
 
   ℹ not checked: provider, inputs (the prompt file could not be read)
 ```
@@ -985,7 +985,7 @@ What the check does:
     ┃
     ┃ The value comes from the document's frontmatter.
     ┃
-    ┃ doc.md:3:8
+    ┃ doc.md
     ┃ ▶ topic: missing
     ┃          ^
   ```
@@ -1022,7 +1022,7 @@ What the check does:
     ┃ resolved to gone.md (relative to child.yaml)
     ┃ failure: no-match
     ┃
-    ┃ child.yaml:4:13
+    ┃ child.yaml
     ┃ …
 
   task again → inner (sequence[0])
@@ -1037,8 +1037,8 @@ What the check does:
   `sequence: "{{ … }}"` value. A bad row, such as one naming both `shell:`
   and `prompt:`, is reported at its own position, and the rows before and
   after it are still checked and previewed. A row from a referenced
-  sequence document or data file is located in that file, at the row's line
-  and column (`rows.yaml:3:3`); a row computed by an expression is
+  sequence document or data file is located in that file, with the row marked
+  (`--json` gives its line and column); a row computed by an expression is
   located only by the file that holds the expression.
 
   An invalid list value still leaves its document available for inspection.
@@ -1056,23 +1056,23 @@ What the check does:
   list is missing or needs a command to produce it.
 
   A file that does not parse at all has no rows to tell apart, so its whole
-  list is reported as one problem, at the line and column where the parser
-  stopped: a YAML or Markdown frontmatter syntax error or repeated key, a
+  list is reported as one problem, with the place where the parser stopped
+  marked: a YAML or Markdown frontmatter syntax error or repeated key, a
   JSON or JSON5 trailing token or repeated key, or the JSON Lines record
   that is malformed or repeats a key (counted in the file, blank lines
-  included). Line numbers are the file's own, so a Markdown file's count
-  includes its opening `---`. When the parser reports no position, the
+  included). The report prints no line numbers. Those in `--json` are the
+  file's own, so a Markdown file's count includes its opening `---`. When the parser reports no position, the
   finding names the file alone:
 
   ```text
   task l (sequence[3])
     ■ Error (lifecycle/failed)
-    ┃ sequence `…/bad.jsonl` has a record that is not valid JSON: line 2:
-    ┃ EOF while parsing a value at line 1 column 8
+    ┃ sequence `…/bad.jsonl` has a record that is not valid JSON:
+    ┃ EOF while parsing a value
     ┃
-    ┃ bad.jsonl:2:8
+    ┃ bad.jsonl
     ┃
-    ┃ hint: Fix line 2 of `…/bad.jsonl`: each line holds one JSON value.
+    ┃ hint: Fix the syntax of `…/bad.jsonl`: each line holds one JSON value.
   ```
 
   A list built by `$( … )` is reported as not checked, since only running its
@@ -1111,7 +1111,7 @@ What the check does:
     ■ Warning (parameters/unknown)
     ┃ key `wth` is not a declared field, so it is kept as data
     ┃
-    ┃ child.yaml:5:5
+    ┃ child.yaml
     ┃
     ┃ hint: did you mean `with`?
 
@@ -1119,7 +1119,7 @@ What the check does:
     ■ Warning (parameters/unknown)
     ┃ key `wth` is not a declared field, so it is kept as data
     ┃
-    ┃ child.yaml:5:5
+    ┃ child.yaml
     ┃
     ┃ hint: did you mean `with`?
   ```
@@ -1168,7 +1168,7 @@ What the check does:
     ┃ resolved to gone.md
     ┃ failure: no-match
     ┃
-    ┃ doc.md:9:1
+    ┃ doc.md
     ┃ 9 │ ::file ./gone.md
     ┃   │ ^
     ┃
@@ -1338,7 +1338,7 @@ What the check does:
     ┃ resolved to missing.md
     ┃ failure: no-match
     ┃
-    ┃ doc.md:3:1
+    ┃ doc.md
     ┃ 3 │ ::file ./missing.md
     ┃   │ ^
     ┃
@@ -1347,7 +1347,7 @@ What the check does:
     ■ Error (expression/arguments/invalid-value)
     ┃ interpolation of `3 / 0` failed: division(): Division by zero
     ┃
-    ┃ doc.md:5:7
+    ┃ doc.md
     ┃ 5 │ Value {{ 3 / 0 }}
     ┃   │       ^
     ┃
@@ -1405,7 +1405,7 @@ What the check does:
     ┃ resolved to missing.md
     ┃ failure: no-match
     ┃
-    ┃ child.md:6:1
+    ┃ child.md
     ┃
     ┃ included from doc.md:4
     ┃
@@ -1477,7 +1477,7 @@ What the check does:
     ┃ This is a dry run: a real run refuses every read and command that needs
     ┃ the permission.
     ┃
-    ┃ ~/.darkmatter.yaml:2:12
+    ┃ ~/.darkmatter.yaml
   ```
 
   In `--json`, that entry's `detail.reason` is `schema_violation`,

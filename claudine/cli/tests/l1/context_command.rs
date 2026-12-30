@@ -915,7 +915,7 @@ fn report_keeps_every_column(width: &str, report: &str) {
 
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
     assert!(
-        !stdout.contains("could not be rendered"),
+        !stdout.contains("Table could not"),
         "`claudine {args:?}` at COLUMNS={width} must wrap, not emit the \
          planner width-error; got stdout:\n{stdout}"
     );

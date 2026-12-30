@@ -203,16 +203,11 @@ fn position(range: &SourceRange) -> String {
 }
 
 fn finding(diagnostic: &Diagnostic, checkout: Option<&Path>) -> String {
-    let source = diagnostic.source.as_ref();
-    let file = source.and_then(|source| source.file.as_deref()).map(|file| {
+    let file = diagnostic.source.as_ref().and_then(|source| source.file.as_deref()).map(|file| {
         let relative = checkout.and_then(|checkout| file.strip_prefix(checkout).ok()).unwrap_or(file);
         biscuit_file::to_forward_slash_string(relative)
     });
-    let place = match (file, source.and_then(|source| source.line)) {
-        (Some(file), Some(line)) => format!(" ({} line {line})", code(&file)),
-        (Some(file), None) => format!(" ({})", code(&file)),
-        (None, _) => String::new(),
-    };
+    let place = file.map_or_else(String::new, |file| format!(" ({})", code(&file)));
     format!("{}: {}{place}", code(&diagnostic.code), message_markup(diagnostic))
 }
 

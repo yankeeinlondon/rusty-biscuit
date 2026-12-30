@@ -108,7 +108,7 @@ const ROWS: &[Row] = &[
         name: "loop_read_in_body",
         frontmatter: "",
         body: "Body\n\nLast: {{ _loop_last_output }}\n",
-        path: "body:",
+        path: "`body`",
         removed: "_loop_last_output",
         replacement: "loop.last_output",
     },

@@ -288,3 +288,15 @@ fn a_refusal_relates_to_the_configuration_by_its_typed_cause_never_by_wording() 
     let other = caused_by(classified("transclude/not-readable", CONFIG_WORDS, other_failure), &held[1].0);
     assert!(check.relate_to_permissions(other).related.is_empty(), "another remote failure is not the configuration's refusal");
 }
+
+#[test]
+fn a_stopping_message_loses_only_the_places_its_own_file_has() {
+    let shown = without_path_positions("Shell command 'a.md:3' at /r/seq.yaml:12 is refused; /r/seq.yaml:4:2, /r/seq.yaml: x", "/r/seq.yaml");
+    assert_eq!(shown, "Shell command 'a.md:3' at /r/seq.yaml is refused; /r/seq.yaml, /r/seq.yaml: x");
+    assert_eq!(without_path_positions("in C:\\r\\seq.md:7", "C:/r/seq.md"), "in C:\\r\\seq.md");
+}
+
+#[test]
+fn an_excluded_block_is_named_without_its_line() {
+    assert_eq!(without_prompt_lines("`a` (line 3 of the inline prompt), `b (line 4)` (line 5 of the inline prompt)."), "`a`, `b (line 4)`.");
+}

@@ -399,3 +399,14 @@ fn function_first_column_long_signature_wraps_within_table_contract() {
         "long signature must wrap to multiple lines; output:\n{out}"
     );
 }
+
+#[test]
+fn a_table_width_notice_is_recognized_when_it_wraps_inside_the_phrase() {
+    let mut table = Table::new().with_columns(vec![TableColumn::new("name").with_fixed_width(40)]);
+    table.add_row(vec!["value".into()]);
+    let mut term = Terminal::default();
+    for width in [16, 60] {
+        term.fixed_width = Some(width);
+        assert_eq!(is_table_width_notice(&render_table_within_contract(&table, &term)), width == 16, "{width}");
+    }
+}

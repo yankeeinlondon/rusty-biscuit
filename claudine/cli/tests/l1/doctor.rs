@@ -235,7 +235,7 @@ fn warnings_alone_exit_zero_and_both_formats_show_the_library_rows() {
         }
         let registration = row(&rows, "registration");
         for line in registration["detail"].as_str().unwrap().lines() {
-            assert!(human.stdout.contains(line), "{line}:\n{}", human.stdout);
+            assert!(human.stdout.contains(unnumbered(line)), "{line}:\n{}", human.stdout);
         }
         assert!(human.stdout.trim_end().ends_with("0 errors, 1 warning."), "{}", human.stdout);
     }
@@ -386,11 +386,16 @@ fn a_repository_handoff_is_left_by_setup_and_repaired_by_doctor_fix() {
     assert_eq!(std::fs::read_to_string(&darkmatter).unwrap(), "permissions: ./.claudine/config.yaml\n");
 }
 
+/// `text` as the human report shows it: `--json` alone keeps a position.
+fn unnumbered(text: &str) -> &str {
+    text.split_once(" (line ").map_or(text, |(shown, _)| shown)
+}
+
 /// A repository `.darkmatter.yaml` whose reference names a missing file is
 /// a located `config` error even without a repository Claudine file, where
 /// the handoff is skipped; `--fix` repairs nothing.
 #[test]
-fn a_broken_repository_reference_without_a_claudine_file_is_a_located_error_in_both_formats() {
+fn a_broken_repository_reference_without_a_claudine_file_is_an_error_in_both_formats() {
     let fixture = healthy("doctor-broken-repository-reference");
     assert!(common::init_git_repo(fixture.cwd()), "git init");
     let darkmatter = fixture.cwd().join(".darkmatter.yaml");
@@ -410,7 +415,8 @@ fn a_broken_repository_reference_without_a_claudine_file_is_a_located_error_in_b
         assert!(handoff.contains("repository scope skipped: this Claudine configuration does not exist"), "{handoff}");
 
         assert_eq!(human.code, Some(1), "{args:?}: {}", human.stderr);
-        assert!(human.stdout.contains(&format!("{}: {located}", darkmatter.display())), "{}", human.stdout);
+        assert!(human.stdout.contains(&format!("{}: {}", darkmatter.display(), unnumbered(located))), "{}", human.stdout);
+        assert!(!human.stdout.contains("(line "), "{}", human.stdout);
         assert!(!human.stdout.contains("policy.yaml") && !json.stdout.contains("policy.yaml"), "{}", human.stdout);
         assert_eq!(tree(fixture.cwd()), before, "{args:?}: nothing in the repository is written");
     }
@@ -481,7 +487,7 @@ fn a_repository_legacy_file_is_left_in_place_and_claudine_claude_converts_it() {
 // ------------------------------------------------------ located YAML errors
 
 #[test]
-fn a_duplicate_key_is_located_in_both_formats_and_changes_nothing() {
+fn a_duplicate_key_is_named_in_both_formats_and_located_in_json_and_changes_nothing() {
     let fixture = healthy("doctor-duplicate-key");
     common::write(&fixture.home().join(".claudine/config.yaml"), "logging: false\nlogging: true\npermissions:\n  network: deny\n");
     let before = tree(fixture.home());
@@ -501,14 +507,14 @@ fn a_duplicate_key_is_located_in_both_formats_and_changes_nothing() {
     assert_eq!(severity(&rows, "stray-config-keys"), "info", "an unreadable file is not inspected for keys");
 
     assert_eq!(human.code, Some(1), "{}", human.stderr);
-    assert!(human.stdout.contains(&format!("{}{location}", head("config", "error"))), "{}", human.stdout);
-    assert!(human.stdout.contains("config.yaml: ") && human.stdout.contains("(line 2, column 1)"), "{}", human.stdout);
+    assert!(human.stdout.contains(&format!("{}{} (+1 more)", head("config", "error"), unnumbered(location))), "{}", human.stdout);
+    assert!(human.stdout.contains("config.yaml: ") && !human.stdout.contains("(line "), "{}", human.stdout);
     assert_eq!(tree(fixture.home()), before, "nothing is rewritten or created");
     assert!(!fixture.audio_spool().exists(), "no worker or audio job is started");
 }
 
 #[test]
-fn a_nested_stray_key_is_located_in_both_formats_and_changes_nothing() {
+fn a_nested_stray_key_is_named_in_both_formats_and_located_in_json_and_changes_nothing() {
     let fixture = healthy("doctor-nested-key");
     common::write(&fixture.home().join(".claudine/config.yaml"), "logging: false\npermissions:\n  network: deny\n  sockets: []\n");
     let before = tree(fixture.home());
@@ -527,8 +533,9 @@ fn a_nested_stray_key_is_located_in_both_formats_and_changes_nothing() {
     assert!(stray["detail"].as_str().unwrap().contains(&format!("config.yaml: {location}")), "{stray}");
 
     assert_eq!(human.code, Some(1), "{}", human.stderr);
-    assert!(human.stdout.contains(&format!("{}{location}", head("stray-config-keys", "error"))), "{}", human.stdout);
-    assert!(human.stdout.contains(&format!("config.yaml: {location}")), "{}", human.stdout);
+    assert!(human.stdout.contains(&format!("{}{}", head("stray-config-keys", "error"), unnumbered(location))), "{}", human.stdout);
+    assert!(human.stdout.contains(&format!("config.yaml: {}", unnumbered(location))), "{}", human.stdout);
+    assert!(!human.stdout.contains("(line "), "{}", human.stdout);
     assert_eq!(tree(fixture.home()), before, "nothing is rewritten or created");
     assert!(!fixture.audio_spool().exists(), "no worker or audio job is started");
 }

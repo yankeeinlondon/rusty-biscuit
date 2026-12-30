@@ -337,8 +337,10 @@ impl Check {
                         source => source.display_location(),
                     };
                     let message = format!("{} default model: skipped {location} ({})", issue.provider, issue.reason);
+                    let shown = darkmatter::findings::without_positions(&message).into_owned();
                     let mut finding = Diagnostic::projected("config.provider_default_unreadable", Severity::Info, message, None)
                         .with_trail(task.trail.clone());
+                    finding.display.message = Some(shown);
                     finding.detail = Some(issue.detail());
                     if let claudine::provider::DefaultModelSource::File(path) = issue.source {
                         finding = finding.with_source(DiagnosticSource::file_only(Some(path)));

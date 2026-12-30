@@ -146,7 +146,9 @@ and `--plain` are plain text.
 ### The JSON report
 
 `--json` prints one array with one object per row, in the order above.
-Every object has exactly these fields:
+Every object has exactly these fields. Where a finding has a known place,
+`summary` and `detail` also give it, as `(line 2, column 1)`; the terminal
+report leaves those numbers out:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -233,7 +235,7 @@ configuration. A repository that has a `.darkmatter.yaml` and no
 ```yaml
 # {repo-root}/.darkmatter.yaml, with no {repo-root}/policy.yaml
 permissions: ./policy.yaml
-# config: {repo-root}/.darkmatter.yaml: has a `permissions` reference to a file that does not exist (line 1, column 14)
+# config: {repo-root}/.darkmatter.yaml: has a `permissions` reference to a file that does not exist
 ```
 
 The reference is broken when the file it names:
@@ -253,11 +255,10 @@ says so, beside that file's own finding:
 
 ```text
 /home/me/.claudine/config.yaml: is missing
-/home/me/.darkmatter.yaml: has a `permissions` reference to Claudine's configuration, which does not exist (line 1, column 14)
+/home/me/.darkmatter.yaml: has a `permissions` reference to Claudine's configuration, which does not exist
 ```
 
-The finding names the `.darkmatter.yaml` and the line and column where it
-writes `permissions`, never the reference or the file it names, since both
+The finding names the `.darkmatter.yaml` that writes `permissions`, never the reference or the file it names, since both
 spell what you wrote. A reference that is itself invalid (an empty string,
 a number, a boolean) is reported once, as an invalid value; nothing is
 followed. Doctor repairs neither: correct the reference or the file it
@@ -283,17 +284,17 @@ reading it). The remedies therefore name these commands:
 | --- | --- |
 | `~/.claudine/config.yaml` | `claudine actions` (or `claudine setup`) stops with the located error and exits 1. A mapper's regular expression is the exception: no load compiles it, so `claudine actions` lists the action and exits 0, and the remedy names the setting to correct, such as `actions.before_tool[0].call.mapper.pattern`. |
 | `{repo-root}/.claudine/config.yaml` | `claudine claude` run inside the repository stops with the located error before Claude Code starts. `claudine setup` and `claudine actions` do not read this file, and neither does a `--dry-run`. With a prompt, the same launch converts a legacy `config.json` there, or stops with the reason it cannot. |
-| a `.darkmatter.yaml` | `md compose` of a document that runs a shell command. Any `md compose` stops on a file that does not load; a `permissions` problem appears only when a shell command needs the policy. `md render` reports neither. An invalid `register` setting stops no compose, so its remedy says to correct `register` at the reported position. |
+| a `.darkmatter.yaml` | `md compose` of a document that runs a shell command. Any `md compose` stops on a file that does not load; a `permissions` problem appears only when a shell command needs the policy. `md render` reports neither. An invalid `register` setting stops no compose, so its remedy says to correct `register`. |
 
 For example, with an unclosed list in your user file:
 
 ```sh
 claudine doctor
-# • [error] Configuration files (config): is not one valid YAML mapping (line 2, column 1)
-#     - /home/me/.claudine/config.yaml: is not one valid YAML mapping (line 2, column 1)
+# • [error] Configuration files (config): is not one valid YAML mapping
+#     - /home/me/.claudine/config.yaml: is not one valid YAML mapping
 #     - Remedy: correct it; `claudine actions` prints the full message
 claudine actions
-# invalid configuration: /home/me/.claudine/config.yaml:2:1: not valid YAML: …
+# invalid configuration: /home/me/.claudine/config.yaml: not valid YAML: …
 ```
 
 #### Which file a rule names
@@ -335,8 +336,8 @@ settings.
 
 ### `stray-config-keys`: unknown keys
 
-Every key Claudine's schema does not know is an `error` here, with its file,
-line, and column, listed in the order they appear in the file. That
+Every key Claudine's schema does not know is an `error` here, with its file
+and the setting that holds it, listed in the order they appear in the file. That
 includes a user-only setting written in a repository
 file, such as `tts` in `{repo-root}/.claudine/config.yaml`. The `config` row
 also reports the file as invalid but leaves the keys to this row. When a
@@ -346,26 +347,26 @@ inspected.
 An action or messenger route still written in the earlier flat form
 (`- type: bash` beside `command:`) is an invalid value in `config`, not a
 stray key: its `type:` or `provider:` tag is never listed here. A misspelled
-setting inside such an entry is listed here all the same, at the line and
-column where the file writes it, so one run shows both edits:
+setting inside such an entry is listed here all the same, so one run shows
+both edits:
 
 ```yaml
 actions:
   session_start:
-    - type: bash          # config: has an invalid value at `/actions/session_start/0` (line 3, column 7)
+    - type: bash          # config: has an invalid value at `/actions/session_start/0`
       command: ./notify.sh
-      timout: 5           # stray-config-keys: unknown key `timout` in `/actions/session_start/0` (line 5, column 7)
+      timout: 5           # stray-config-keys: unknown key `timout` in `/actions/session_start/0`
 ```
 
 The rules that judge the whole file, such as writing both
 `preferred_agent` and `favorite_agent` or an exit expression with both or
 neither of `pattern` and `patterns`, are reported in `config` beside a flat
-entry's invalid value as well, each at its own line and column.
+entry's invalid value as well.
 
 ```text
-• [error] Unknown configuration keys (stray-config-keys): unknown key `tts` at the top level (line 1, column 1)
+• [error] Unknown configuration keys (stray-config-keys): unknown key `tts` at the top level
     - /home/me/.claudine/config.yaml: no unknown keys
-    - /work/repo/.claudine/config.yaml: unknown key `tts` at the top level (line 1, column 1)
+    - /work/repo/.claudine/config.yaml: unknown key `tts` at the top level
     - Remedy: it is a user setting; move it to `~/.claudine/config.yaml` or remove it
 ```
 
@@ -429,11 +430,11 @@ Doctor finds such an entry the way Darkmatter's writer does, by the file it
 would open, so `~/.claudine/darkmatter-host.yaml`,
 `./.claudine/darkmatter-host.yaml`, `.claudine/darkmatter-host.yaml`, and
 the absolute path are all the same entry. The finding gives the entry's
-position in the list and its line and column, never its text:
+position in the list, never its text:
 
 ```text
-• [warn] Darkmatter host registration (registration): `register` entry 2 names the retired format 1 manifest (line 4, column 5)
-    - /home/me/.darkmatter.yaml: `register` entry 2 names the retired format 1 manifest (line 4, column 5)
+• [warn] Darkmatter host registration (registration): `register` entry 2 names the retired format 1 manifest
+    - /home/me/.darkmatter.yaml: `register` entry 2 names the retired format 1 manifest
     - Darkmatter warns about it whenever it loads its configuration
     - Remedy: run `claudine doctor --fix`
 ```

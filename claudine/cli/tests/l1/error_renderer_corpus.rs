@@ -232,10 +232,14 @@ fn parity(records: &[Value], stderr: &str) {
         };
         let at = rest.find(&heading).unwrap_or_else(|| panic!("missing {heading}: {stderr}"));
         rest = &rest[at + heading.len()..];
-        let message = darkmatter::markdown::Markdown::from(row["message"].as_str().unwrap())
+        let mut message = darkmatter::markdown::Markdown::from(row["message"].as_str().unwrap())
             .as_terminal(darkmatter::markdown::output::TerminalOptions::default().with_output_options(
                 &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
             )).expect("finished event Markdown renders passively");
+        // A person reads the parser's words without its line and column.
+        if let Some(words) = row["detail"]["parser_message"].as_str() {
+            message = message.replace(words, &darkmatter::findings::without_positions(words));
+        }
         assert!(body.contains(&compact(&message)), "{row:#}\n{stderr}");
         assert!(row.get("display").is_none(), "display metadata never enters JSON");
         let source = row.get("location").unwrap_or(&row["source"]);

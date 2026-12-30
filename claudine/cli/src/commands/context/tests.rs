@@ -105,7 +105,7 @@ fn default_report_preserves_all_columns_at_minimum_supported_width() {
     );
 
     assert!(
-        !output.contains("could not be rendered"),
+        !output.contains("Table could not"),
         "render at the minimum supported width must wrap content rather than \
          emit the width-error string; output was:\n{output}",
     );
@@ -161,7 +161,7 @@ fn values_report_wraps_windows_paths_at_minimum_supported_width() {
     });
 
     assert!(
-        !output.contains("could not be rendered"),
+        !output.contains("Table could not"),
         "Windows-shaped paths must wrap at the minimum supported width; output was:\n{output}",
     );
 }

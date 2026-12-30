@@ -154,7 +154,7 @@ retired_loop_reads! {
         "loop.gate[0].info.text", "_loop_is_last", "loop.is_last";
     in_a_body_span:
         "---\ncounter: 0\nloop:\n    until: \"counter >= 1\"\n    action: increment(counter)\n---\nCounter {{ counter }}\n\nLast: {{ _loop_last_output }}\n",
-        "body:9", "_loop_last_output", "loop.last_output";
+        "`body`", "_loop_last_output", "loop.last_output";
 }
 
 fn a_retired_read_stops_compose(document: &str, place: &str, removed: &str, replacement: &str) {
@@ -170,7 +170,7 @@ fn a_retired_read_stops_compose(document: &str, place: &str, removed: &str, repl
 /// the loop condition, a gate concern, and a body span.
 #[test]
 fn every_place_a_retired_loop_name_can_be_read_has_a_case() {
-    assert_eq!(RETIRED_READ_PLACES, ["loop.until", "loop.gate[0].info.text", "body:9"]);
+    assert_eq!(RETIRED_READ_PLACES, ["loop.until", "loop.gate[0].info.text", "`body`"]);
 }
 
 /// Text that only names a retired spelling is data and runs.

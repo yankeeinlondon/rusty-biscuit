@@ -94,9 +94,8 @@ pub(crate) fn emit_document_failure(report: Report) -> Report {
     let term = crate::log::stderr_terminal();
     if let Some(CompositionError::CheckFailed { report: findings, cause }) = find_check_failed(root) {
         let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
-        let stopped = cause.to_string();
         for record in findings.diagnostics() { if let Some(event) = record.event.occurrence() { event.claim_terminal_delivery(); } }
-        let rendered = crate::commands::document_check::render_preflight_report(findings, Some(&stopped), &term, launch_dir.as_deref());
+        let rendered = crate::commands::document_check::render_preflight_report(findings, Some(cause), &term, launch_dir.as_deref());
         deliver_entries(&rendered);
         return report.wrap_err(DocumentDiagnosticEmitted);
     }
@@ -275,10 +274,9 @@ pub(crate) fn try_render_block_report(report: &Report, term: &Terminal) -> Optio
     // in place of its cause's block; the cause still speaks for `err.*`.
     if let Some(CompositionError::CheckFailed { report, cause }) = find_check_failed(root) {
         let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
-        let stopped = cause.to_string();
         return Some(crate::commands::document_check::render_preflight_report(
             report,
-            Some(&stopped),
+            Some(cause),
             term,
             launch_dir.as_deref(),
         ));

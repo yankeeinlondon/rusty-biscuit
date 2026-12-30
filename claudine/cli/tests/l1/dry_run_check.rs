@@ -439,10 +439,9 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     assert!(!stderr.contains("(internal/bug)"), "{}", human.stderr);
     for expected in [
         "The file is not valid YAML",
-        "duplicate entry with key \"name\" at line 3 column 5",
+        "duplicate entry with key \"name\"",
         "child.yaml",
         "The file is not valid JSON or JSON5",
-        "line 1 column 15 (char 14)",
         "rows.json5",
         "The key `name` appears twice in the top-level object",
         "rows.jsonl",
@@ -451,6 +450,7 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", human.stderr);
     }
+    assert!(!stderr.contains(" column ") && !stderr.contains("(char "), "{}", human.stderr);
     // Each parser's coordinate is marked in the file's own frame (`child.md`'s
     // frontmatter starts on line 2).
     for at in ["child.yaml:3:5", "rows.json5:1:15", "rows.jsonl:3:23", "child.md:4:5"] {

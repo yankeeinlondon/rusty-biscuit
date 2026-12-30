@@ -55,8 +55,9 @@ flowchart TD
   `logging: "yes"` and `max_repeats: "30"` are refused. Duplicate keys,
   several documents, and an empty file are errors; write `{}` for a file that
   keeps every default.
-- **Located.** Each problem names the file, line, column, and the JSON pointer
-  of the value (`~/.claudine/config.yaml:4:12 at /protect/enabled: …`).
+- **Located.** Each problem names the file and the JSON pointer of the value
+  (`/protect/enabled`). A terminal shows no line numbers; data output, such as
+  a dry run's `--json`, adds the line and column.
 - **Closed.** A key the scope does not declare is an error at that key, and
   its line and column are the key's own. A repository file that sets `tts`,
   for example, fails. The same holds inside a setting that takes several

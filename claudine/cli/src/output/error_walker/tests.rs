@@ -435,7 +435,8 @@ fn renders_frontmatter_parse_block_through_composition_error() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("frontmatter/malformed") && plain.contains("line 3 column 4"), "got:\n{plain}");
+    assert!(plain.contains("frontmatter/malformed") && plain.contains("did not find expected key"), "got:\n{plain}");
+    assert!(!plain.contains("column"), "got:\n{plain}");
     assert!(plain.contains("metadata.md"), "got:\n{plain}");
 }
 

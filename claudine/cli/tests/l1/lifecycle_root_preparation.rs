@@ -78,7 +78,11 @@ fn a_root_that_is_not_valid_utf8_runs_no_stack() {
         std::fs::write(fixture.cwd().join("doc.md"), bytes).unwrap();
         "doc.md".into()
     });
-    assert!(stderr.contains("(system/file/not-readable)") && stderr.contains("could not be read.") && stderr.contains("valid UTF-8"), "{stderr}");
+    // The entry names a temporary path, whose length decides where it wraps.
+    let unwrapped = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    for text in ["(system/file/not-readable)", "could not be read.", "valid UTF-8"] {
+        assert!(unwrapped.contains(text), "{stderr}");
+    }
 }
 
 #[test]

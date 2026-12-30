@@ -1954,7 +1954,7 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
 /// newline.
 pub(crate) fn render_preflight_report(
     report: &FindingReport,
-    stopped: Option<&str>,
+    stopped: Option<&CompositionError>,
     term: &biscuit_terminal::terminal::Terminal,
     launch_dir: Option<&Path>,
 ) -> String {
@@ -1974,8 +1974,8 @@ pub(crate) fn render_preflight_report(
     // The failure is named only when no row already says it (the failure's
     // text, or its text under a wrapper's `…: ` prefix): the first row can
     // belong to another task than the one the run stopped at.
-    if let Some(stopped) = stopped {
-        let stopped = claudine::harness::concise_message(stopped);
+    if let Some(cause) = stopped {
+        let stopped = claudine::harness::concise_message(&cause.to_string());
         let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
         let failure = words(&stopped);
         let said = report.diagnostics().iter().any(|diagnostic| {
@@ -1983,8 +1983,88 @@ pub(crate) fn render_preflight_report(
             !row.is_empty() && failure.ends_with(&row) && (row.len() == failure.len() || failure[failure.len() - row.len() - 1].ends_with(':'))
         });
         if !said {
-            out.push_str(&format!("\nThe run stopped at: {stopped}\n"));
+            let shown = claudine::harness::concise_message(&stopped_text(cause));
+            out.push_str(&format!("\nThe run stopped at: {shown}\n"));
         }
+    }
+    out
+}
+
+/// `cause`'s message without the line and column numbers it was built with.
+/// The message joins a parser's words with the author's text, so an authored
+/// value the failure's event names stays as written, even one that reads like
+/// a position.
+fn stopped_text(cause: &CompositionError) -> String {
+    let message = cause.to_string();
+    let event = cause.user_event_occurrence();
+    let mut authored = Vec::new();
+    if let Some(event) = &event {
+        authored_values(event.facts().detail(), &mut authored);
+    }
+    let mut shown = String::new();
+    let mut rest = message.as_str();
+    while let Some((at, value)) = authored.iter().filter_map(|value| Some((rest.find(value)?, *value))).min_by_key(|(at, value)| (*at, std::cmp::Reverse(value.len()))) {
+        shown.push_str(&darkmatter::findings::without_positions(&rest[..at]));
+        shown.push_str(value);
+        rest = &rest[at + value.len()..];
+    }
+    shown.push_str(&darkmatter::findings::without_positions(rest));
+    let shown = without_prompt_lines(&shown);
+    match event.as_ref().and_then(|event| event.facts().location.as_ref()) {
+        Some(location) => without_path_positions(&shown, &location.file),
+        None => shown,
+    }
+}
+
+/// `text` without the ` (line 3 of the inline prompt)` an empty inline
+/// prompt's message writes after each excluded block's condition.
+fn without_prompt_lines(text: &str) -> String {
+    let mut parts = text.split(" (line ");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.trim_start_matches(|ch: char| ch.is_ascii_digit()).strip_prefix(" of the inline prompt)") {
+            Some(after) => out.push_str(after),
+            None => {
+                out.push_str(" (line ");
+                out.push_str(part);
+            }
+        }
+    }
+    out
+}
+
+/// The event facts [`stopped_text`] would otherwise change.
+fn authored_values<'a>(detail: &'a Value, found: &mut Vec<&'a str>) {
+    match detail {
+        Value::Object(fields) => {
+            fields.iter().filter(|(name, _)| !matches!(name.as_str(), "parser_message" | "parser_error")).for_each(|(_, value)| authored_values(value, found));
+        }
+        Value::Array(items) => items.iter().for_each(|item| authored_values(item, found)),
+        Value::String(text) if *darkmatter::findings::without_positions(text) != **text => found.push(text),
+        _ => {}
+    }
+}
+
+/// `text` without the `:12` or `:12:3` written after a path to `file`.
+fn without_path_positions(text: &str, file: &str) -> String {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    if name.is_empty() {
+        return text.to_string();
+    }
+    let mut parts = text.split(name);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(name);
+        let mut after = part;
+        for _ in 0..2 {
+            let Some(place) = after.strip_prefix(':') else { break };
+            let unnumbered = place.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            if unnumbered.len() == place.len() {
+                break;
+            }
+            after = unnumbered;
+        }
+        out.push_str(after);
     }
     out
 }

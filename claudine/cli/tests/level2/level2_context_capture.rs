@@ -502,7 +502,7 @@ fn level2_context_default_narrow_preserves_type_and_wraps_in_tmux() {
         );
     }
     assert!(
-        !frame.plain.contains("Table could not be rendered"),
+        !frame.plain.contains("Table could not"),
         "narrow report must wrap, not emit the width-error string.\nplain:\n{}",
         frame.plain,
     );
@@ -833,7 +833,7 @@ const MIN_SUPPORTED_WIDTH: u32 = 53;
 /// Asserts the visible frame carries no table planner width-error diagnostic.
 fn assert_no_planner_diagnostic(frame: &CapturedFrame) {
     assert!(
-        !frame.plain.contains("could not be rendered"),
+        !frame.plain.contains("Table could not"),
         "constrained-width report must wrap, not emit the planner width-error.\nplain:\n{}",
         frame.plain,
     );

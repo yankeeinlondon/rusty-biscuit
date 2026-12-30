@@ -269,6 +269,7 @@ mod caller_schema_override;
 #[cfg(feature = "test-fixtures")]
 mod supplied_launch_origin;
 #[cfg(feature = "test-fixtures")]
+mod shown_positions;
 mod sequence_preflight_baselines;
 #[cfg(unix)]
 mod level1_compose_autocomplete_failure_pty;

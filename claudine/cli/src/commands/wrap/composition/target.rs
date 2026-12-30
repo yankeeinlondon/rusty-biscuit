@@ -681,7 +681,7 @@ pub(crate) fn report_model_config(
     let unreadable = complete_model(target, invocation, workspace, non_interactive, provider_args);
     if !silent {
         for issue in unreadable {
-            log::message(&Prose::new(Prose::escape_text(&issue.message())).render(&log::terminal()));
+            log::message(&Prose::new(Prose::escape_text(&darkmatter::findings::without_positions(&issue.message()))).render(&log::terminal()));
         }
     }
 }

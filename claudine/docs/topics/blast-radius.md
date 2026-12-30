@@ -105,8 +105,8 @@ Documents
 
 Findings
 • `blast-radius/uncheckable-entry`: The `blast-radius` entry `api` could not be checked: the scope it is looked up in has no symbol coverage, so the report treats it as unchecked.
-  Write the entry as `path#Name` to name the file that declares it. (`docs/sig.md` line 3)
-• `blast-radius/missing-symbol`: The `blast-radius` entry `sig/lib/src/lib.rs#gone` names no declaration in `sig/lib/src/lib.rs`, at the base or in the working tree. Correct the name, or remove the entry. (`docs/sig.md` line 4)
+  Write the entry as `path#Name` to name the file that declares it. (`docs/sig.md`)
+• `blast-radius/missing-symbol`: The `blast-radius` entry `sig/lib/src/lib.rs#gone` names no declaration in `sig/lib/src/lib.rs`, at the base or in the working tree. Correct the name, or remove the entry. (`docs/sig.md`)
 ```
 
 - **Brackets.** Bracket 1 lists, for each package that runs in full,

@@ -14,8 +14,7 @@ use claudine::provider::{PROVIDERS_DISPLAY_ORDER, Provider};
 use claudine::provider::{all_providers, provider_info};
 
 use super::context_render::{
-    TABLE_WIDTH_ERROR_SENTINEL, configure_shared_table, render_table_within_contract,
-    report_column,
+    configure_shared_table, is_table_width_notice, render_table_within_contract, report_column,
 };
 use crate::cli_utils::bool_indicator;
 use crate::log;
@@ -334,7 +333,7 @@ fn render_mapping() -> Result<()> {
     // width contract can afford it (same stance as the context report's
     // Example column).
     let with_description = render_table_within_contract(&build(true), &term);
-    let rendered = if with_description.contains(TABLE_WIDTH_ERROR_SENTINEL) {
+    let rendered = if is_table_width_notice(&with_description) {
         render_table_within_contract(&build(false), &term)
     } else {
         with_description

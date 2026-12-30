@@ -248,8 +248,12 @@ pub enum TableLayout {
     Wrap,
 }
 
-/// The sentinel the table planner emits inline when no layout fits the width.
-pub const TABLE_WIDTH_ERROR_SENTINEL: &str = "could not be rendered";
+/// Whether `rendered` is the notice the table planner prints in place of a table
+/// that no layout fits. The notice wraps to the terminal, so its words may be on
+/// separate rows.
+pub fn is_table_width_notice(rendered: &str) -> bool {
+    rendered.split_whitespace().collect::<Vec<_>>().join(" ").contains("could not be rendered")
+}
 
 /// Renders a table under the width contract, relaxing the shared width pins only
 /// as far as the terminal forces.
@@ -270,7 +274,7 @@ pub const TABLE_WIDTH_ERROR_SENTINEL: &str = "could not be rendered";
 #[allow(dead_code)]
 pub fn render_table_resilient(term: &Terminal, build: impl Fn(TableLayout) -> Table) -> String {
     let pinned = render_table_within_contract(&build(TableLayout::Pinned), term);
-    if !pinned.contains(TABLE_WIDTH_ERROR_SENTINEL) {
+    if !is_table_width_notice(&pinned) {
         return pinned;
     }
     render_table_within_contract(&build(TableLayout::Wrap), term)

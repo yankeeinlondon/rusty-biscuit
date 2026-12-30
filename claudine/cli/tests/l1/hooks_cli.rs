@@ -66,7 +66,7 @@ fn hooks_support_legend_documents_glyph_vocabulary() {
         );
     }
     assert!(
-        !output.contains("Table could not be rendered"),
+        !output.contains("Table could not"),
         "support view refused to render instead of chunking:\n{output}"
     );
     assert!(

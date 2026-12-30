@@ -438,8 +438,8 @@ macro_rules! line_delimited {
                 task_when_boolean_is_rejected: record_1(TASK, "{\"label\": \"fan\", \"when\": true,") => Expect::Rejects { file: $file, says: WHEN_NOT_STRING };
                 task_when_empty_is_rejected: record_1(TASK, "{\"label\": \"fan\", \"when\": \"\",") => Expect::Rejects { file: $file, says: WHEN_EMPTY };
                 task_when_unparsable_is_rejected: record_1(TASK, "{\"label\": \"fan\", \"when\": \"n >=\",") => Expect::Rejects { file: $file, says: WHEN_UNPARSABLE };
-                task_duplicate_key_is_rejected: record_1(TASK, "{\"label\": \"fan\", \"label\": \"again\",") => Expect::Rejects { file: $file, says: "line 1: duplicate key `label` at `<root>`" };
-                task_trailing_content_is_rejected: record_1("]}}", "]}} junk") => Expect::Rejects { file: $file, says: "line 1" };
+                task_duplicate_key_is_rejected: record_1(TASK, "{\"label\": \"fan\", \"label\": \"again\",") => Expect::Rejects { file: $file, says: "duplicate key `label` at `<root>`" };
+                task_trailing_content_is_rejected: record_1("]}}", "]}} junk") => Expect::Rejects { file: $file, says: "expected `,` or `]`" };
                 loop_beside_an_inline_group_is_misplaced: record_1(TASK, "{\"label\": \"fan\", \"loop\": {\"until\": \"true\"},") => Expect::Rejects { file: $file, says: LOOP_BESIDE_GROUP };
 
                 group_loop_runs: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"until\": \"true\"},") => Expect::Runs(2);
@@ -449,7 +449,7 @@ macro_rules! line_delimited {
                 group_loop_unknown_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"untill\": \"true\"},") => Expect::Rejects { file: $file, says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
                 group_loop_fail_fast_is_removed: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"until\": \"true\", \"fail_fast\": false},") => Expect::Rejects { file: $file, says: FAIL_FAST };
                 group_loop_on_rate_limit_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"until\": \"true\", \"on_rate_limit\": \"pause\"},") => Expect::Rejects { file: $file, says: RATE_LIMIT };
-                group_loop_duplicate_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"while\": \"true\", \"while\": \"false\"},") => Expect::Rejects { file: $file, says: "line 1: duplicate key `while` at `group.loop`" };
+                group_loop_duplicate_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"while\": \"true\", \"while\": \"false\"},") => Expect::Rejects { file: $file, says: "duplicate key `while` at `group.loop`" };
                 group_when_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"when\": \"true\",") => Expect::Rejects { file: $file, says: GROUP_WHEN };
                 group_leg_not_an_object_is_rejected: record_1("{\"name\": \"leg\", \"side_effect\": {\"append_line\": [\"leg.trace\", \"ran\"]}}", "\"leg\"") => Expect::Rejects { file: $file, says: LEG_NOT_OBJECT };
 
