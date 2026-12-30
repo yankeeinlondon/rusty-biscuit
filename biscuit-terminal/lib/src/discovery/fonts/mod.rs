@@ -165,6 +165,13 @@ fn detect_font_name() -> Option<String> {
 /// }
 /// ```
 pub fn font_size() -> Option<u32> {
+    // Cached for the same reason as `font_name`: the iTerm2 fallback spawns a
+    // `defaults read` for every `Terminal` that is built.
+    static FONT_SIZE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *FONT_SIZE.get_or_init(detect_font_size)
+}
+
+fn detect_font_size() -> Option<u32> {
     let app = get_terminal_app();
 
     // Handle terminals that use macOS preferences instead of config files
