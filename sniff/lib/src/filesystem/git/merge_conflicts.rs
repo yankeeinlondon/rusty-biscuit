@@ -54,7 +54,7 @@ pub(crate) fn merge_conflicts_between(
     // Rejection precedes the merge: the built-in approximation is only a valid
     // prediction once no external driver or filter could have changed its
     // outcome, and running it first would already have executed them.
-    let participating = participating_paths(
+    let participating = participating_changes(
         &probe,
         ours,
         theirs,
@@ -62,7 +62,7 @@ pub(crate) fn merge_conflicts_between(
         theirs_tree,
         &mut diff_cache,
     )?;
-    reject_unsafe_configuration(&probe, &ours_index, &participating)?;
+    reject_unsafe_configuration(&probe, &ours_index, &participating.paths)?;
 
     let attribute_stack = committed_attribute_stack(&probe, &ours_index);
     let filter =
@@ -85,6 +85,11 @@ pub(crate) fn merge_conflicts_between(
         .map_err(|error| SniffError::git("merge_options", error))?
         .into();
     tree_options.fail_on_conflict = None;
+    if !participating.renames_can_interact {
+        // Similarity scoring diffs every deleted file against every added one,
+        // which on long-diverged branches costs hundreds of times the merge.
+        tree_options.rewrites = None;
+    }
     let options = gix::merge::plumbing::commit::Options {
         allow_missing_merge_base: false,
         tree_merge: tree_options,
@@ -185,7 +190,58 @@ fn committed_attribute_stack(
     )
 }
 
-/// Committed paths taking part in the merge: every path that differs between a
+/// What takes part in a merge, observed before the merge runs.
+#[derive(Debug, Default)]
+struct Participating {
+    paths: BTreeSet<BString>,
+    /// Whether detecting renames could change the outcome. `true` whenever
+    /// that was not ruled out, as for a virtual merge base.
+    renames_can_interact: bool,
+}
+
+/// One side's changes since the merge base, by how they can meet the other's.
+#[derive(Debug, Default)]
+struct SideChanges {
+    /// Every changed path except modified directories, which only say that
+    /// something below them changed.
+    touched: BTreeSet<BString>,
+    added: BTreeSet<BString>,
+    deleted: BTreeSet<BString>,
+}
+
+impl SideChanges {
+    /// Whether one of this side's renames could meet a change in `other`.
+    ///
+    /// A rename pairs a deletion with an addition, and the merge treats it
+    /// differently from that separate pair only where the other side changed
+    /// the same path, one above it, or one below it (which includes a file
+    /// added to a renamed directory).
+    fn renames_can_meet(&self, other: &Self) -> bool {
+        !self.added.is_empty()
+            && !self.deleted.is_empty()
+            && self
+                .added
+                .iter()
+                .chain(&self.deleted)
+                .any(|path| overlaps(path.as_bstr(), &other.touched))
+    }
+}
+
+/// Whether `paths` holds `path`, a directory above it, or anything below it.
+fn overlaps(path: &BStr, paths: &BTreeSet<BString>) -> bool {
+    let contains = |candidate: &[u8]| paths.contains(candidate.as_bstr());
+    if contains(path) || path.find_iter("/").any(|end| contains(&path[..end])) {
+        return true;
+    }
+    let mut below = path.to_owned();
+    below.push(b'/');
+    paths
+        .range::<BString, _>(&below..)
+        .next()
+        .is_some_and(|next| next.starts_with(&below))
+}
+
+/// The changes taking part in the merge. `paths` holds every path that differs between a
 /// merge base and either side.
 ///
 /// This is deliberately wider than the set of paths the built-in merge reports
@@ -199,14 +255,14 @@ fn committed_attribute_stack(
 ///
 /// `diff_cache` must be the committed-tree cache: the diff platform otherwise
 /// builds its own from the live index, which this module must never read.
-fn participating_paths(
+fn participating_changes(
     repo: &gix::Repository,
     ours: gix::ObjectId,
     theirs: gix::ObjectId,
     ours_tree: gix::ObjectId,
     theirs_tree: gix::ObjectId,
     diff_cache: &mut gix::diff::blob::Platform,
-) -> Result<BTreeSet<BString>> {
+) -> Result<Participating> {
     let bases = repo
         .merge_bases_many(ours, &[theirs])
         .map(|bases| {
@@ -223,14 +279,19 @@ fn participating_paths(
     // merge. No path participates, however far the tips have diverged in
     // content, so no driver, filter, or renormalization can apply.
     if bases.len() == 1 && (bases[0] == ours || bases[0] == theirs) {
-        return Ok(BTreeSet::new());
+        return Ok(Participating::default());
     }
 
     let mut paths = BTreeSet::new();
     if bases.is_empty() {
         collect_tree_changes(repo, ours_tree, theirs_tree, diff_cache, &mut paths)?;
-        return Ok(paths);
+        return Ok(Participating {
+            paths,
+            renames_can_interact: true,
+        });
     }
+    let single_base = bases.len() == 1;
+    let mut renames_can_interact = !single_base;
     for base in bases {
         let base_tree = repo
             .find_commit(base)
@@ -238,11 +299,16 @@ fn participating_paths(
             .tree_id()
             .map_err(|error| SniffError::git("merge_base_tree", error))?
             .detach();
-        for side in [ours_tree, theirs_tree] {
-            collect_tree_changes(repo, base_tree, side, diff_cache, &mut paths)?;
+        let ours = collect_tree_changes(repo, base_tree, ours_tree, diff_cache, &mut paths)?;
+        let theirs = collect_tree_changes(repo, base_tree, theirs_tree, diff_cache, &mut paths)?;
+        if single_base {
+            renames_can_interact = ours.renames_can_meet(&theirs) || theirs.renames_can_meet(&ours);
         }
     }
-    Ok(paths)
+    Ok(Participating {
+        paths,
+        renames_can_interact,
+    })
 }
 
 fn collect_tree_changes(
@@ -251,7 +317,10 @@ fn collect_tree_changes(
     to: gix::ObjectId,
     diff_cache: &mut gix::diff::blob::Platform,
     out: &mut BTreeSet<BString>,
-) -> Result<()> {
+) -> Result<SideChanges> {
+    use gix::object::tree::diff::Change;
+
+    let mut side = SideChanges::default();
     let from = repo
         .find_tree(from)
         .map_err(|error| SniffError::git("merge_participating_from_tree", error))?;
@@ -266,11 +335,29 @@ fn collect_tree_changes(
             options.track_rewrites(None);
         })
         .for_each_to_obtain_tree_with_cache(&to, diff_cache, |change| {
-            out.insert(change.location().to_owned());
+            let path = change.location().to_owned();
+            match &change {
+                Change::Addition { .. } => {
+                    side.added.insert(path.clone());
+                }
+                Change::Deletion { .. } => {
+                    side.deleted.insert(path.clone());
+                }
+                Change::Modification { .. } | Change::Rewrite { .. } => {}
+            }
+            let modified_directory = matches!(
+                &change,
+                Change::Modification { previous_entry_mode, entry_mode, .. }
+                    if previous_entry_mode.is_tree() && entry_mode.is_tree()
+            );
+            if !modified_directory {
+                side.touched.insert(path.clone());
+            }
+            out.insert(path);
             Ok::<_, gix::Error>(gix::object::tree::diff::Action::Continue(()))
         })
         .map_err(|error| SniffError::git("merge_participating_changes", error))?;
-    Ok(())
+    Ok(side)
 }
 
 /// Reject configuration whose external behavior the built-in merge cannot model.
@@ -363,4 +450,49 @@ fn lossy_path(bytes: &BStr) -> PathBuf {
 fn portable_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(paths: &[&str]) -> BTreeSet<BString> {
+        paths.iter().map(|path| BString::from(*path)).collect()
+    }
+
+    fn side(added: &[&str], deleted: &[&str], modified: &[&str]) -> SideChanges {
+        let (added, deleted) = (paths(added), paths(deleted));
+        let mut touched = paths(modified);
+        touched.extend(added.iter().chain(&deleted).cloned());
+        SideChanges {
+            touched,
+            added,
+            deleted,
+        }
+    }
+
+    #[test]
+    fn renames_meet_only_changes_at_above_or_below_their_ends() {
+        let renamed = side(&["new/file"], &["old/file"], &[]);
+        for (modified, expected) in [
+            ("old/file", true),
+            ("new/file", true),
+            ("old", true),
+            ("new/file/child", true),
+            ("old/file.txt", false),
+            ("old/file-2/child", false),
+            ("old/other", false),
+            ("ol", false),
+        ] {
+            let other = side(&[], &[], &[modified]);
+            assert_eq!(renamed.renames_can_meet(&other), expected, "{modified}");
+        }
+    }
+
+    #[test]
+    fn a_side_without_both_ends_of_a_rename_has_none() {
+        let other = side(&[], &[], &["file"]);
+        assert!(!side(&["file"], &[], &[]).renames_can_meet(&other));
+        assert!(!side(&[], &["file"], &[]).renames_can_meet(&other));
+    }
 }

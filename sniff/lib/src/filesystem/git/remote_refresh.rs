@@ -1046,7 +1046,7 @@ pub(crate) fn get_worktrees(
     full_details: bool,
     current_worktree_path: Option<&Path>,
 ) -> crate::Result<HashMap<String, WorktreeInfo>> {
-    get_worktrees_from_snapshot(repo, full_details, current_worktree_path, None)
+    get_worktrees_from_snapshot(repo, full_details, true, current_worktree_path, None)
 }
 
 #[derive(Debug)]
@@ -1057,9 +1057,12 @@ struct LinkedWorktreeMetadata {
     tip: Option<gix::ObjectId>,
 }
 
+/// [`get_worktrees`] over an existing ref snapshot. `predict_conflicts` set to
+/// `false` skips the merge-conflict probe for every worktree.
 pub(crate) fn get_worktrees_from_snapshot(
     repo: &gix::Repository,
     full_details: bool,
+    predict_conflicts: bool,
     current_worktree_path: Option<&Path>,
     refs: Option<&RefSnapshot>,
 ) -> crate::Result<HashMap<String, WorktreeInfo>> {
@@ -1193,7 +1196,7 @@ pub(crate) fn get_worktrees_from_snapshot(
 
             // R5: a merged branch cannot conflict, so skip the merge probe;
             // only unmerged branches are merged in-memory to detect conflicts.
-            let has_conflicts = if compute_full {
+            let has_conflicts = if compute_full && predict_conflicts {
                 if merged {
                     false
                 } else {

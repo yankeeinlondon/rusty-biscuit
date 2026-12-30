@@ -3327,6 +3327,50 @@ fn test_git_status_subcommand_compact_output() {
         .stdout(predicate::str::contains("\x1b[1m\x1b[4mMeta").not());
 }
 
+/// `merge.renormalize` makes the prediction an error, so the text report
+/// succeeding under it shows that no prediction ran.
+#[test]
+fn git_status_predicts_worktree_conflicts_only_for_json() {
+    let (_dir, path) = create_test_repo();
+    let repo = git2::Repository::open(&path).unwrap();
+    let commit = |repo: &git2::Repository, content: &str| {
+        let root = repo.workdir().unwrap();
+        std::fs::write(root.join("shared.txt"), content).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("shared.txt")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, content, &tree, &[&parent])
+            .unwrap();
+    };
+    commit(&repo, "base\n");
+    let worktrees = tempfile::tempdir().unwrap();
+    let feature = worktrees.path().join("feature");
+    repo.worktree("feature", &feature, None).unwrap();
+    commit(&repo, "main\n");
+    commit(&git2::Repository::open(&feature).unwrap(), "feature\n");
+
+    let status = |args: &[&str]| {
+        common::owned_sniff_command()
+            .ambient_context(&feature)
+            .args(["repo", "git-status"])
+            .args(args)
+            .assert()
+    };
+    let output = status(&["--json"]).success().get_output().stdout.clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["worktrees"]["feature"]["has_conflicts"], true, "{json}");
+
+    repo.config()
+        .unwrap()
+        .set_bool("merge.renormalize", true)
+        .unwrap();
+    status(&["--json"]).failure();
+    status(&[]).success().stdout(predicate::str::contains("feature"));
+}
+
 #[test]
 fn test_git_status_subcommand_json_output() {
     let (_dir, path) = create_test_repo();

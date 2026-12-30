@@ -1179,6 +1179,7 @@ impl GitRepo {
             super::remote_refresh::get_worktrees_from_snapshot(
                 &self.gix.borrow(),
                 request.full_worktree_details,
+                !request.skip_worktree_conflicts,
                 Some(self.repo_root.as_path()),
                 ref_snapshot.as_ref(),
             )?
@@ -1598,6 +1599,7 @@ pub struct WorktreeInfo {
     /// The base branch used for ahead/behind comparison (e.g., "main").
     pub base_branch: String,
     /// Whether merging this worktree's HEAD into the base branch would produce conflicts.
+    /// Also `false` when the request did not ask for this worktree's prediction.
     pub has_conflicts: bool,
     /// Whether this worktree's branch is fully merged into the base branch.
     pub merged: bool,

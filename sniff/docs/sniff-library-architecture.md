@@ -869,6 +869,10 @@ commits, because `commit_count: 0` wins. `full()` keeps paying for branch diverg
 preset's published `ahead`/`behind` values are contract — so only an explicit
 `branch_divergence(false)` skips the two reachability walks per non-current branch.
 
+`GitRequest::skip_worktree_conflicts(true)` keeps worktree detail but skips each worktree's
+merge-conflict prediction, leaving `has_conflicts` `false`. `sniff repo git-status` sets it unless
+`--json` is given, because the text report does not show the prediction.
+
 One request-scoped `RefSnapshot` performs a single ref-store iteration and peels only the local,
 remote-tracking, and tag refs needed by that request. Recent-commit decorations, local branches,
 remote details, tracking status, and containment reuse that observation; focused combinations never
@@ -1008,6 +1012,22 @@ worktree, and on-disk object database unchanged. Applicable external merge
 drivers, filters, and renormalization are rejected; no hook, subprocess, fetch,
 credential helper, or network operation is invoked. The required plumbing is
 re-exported by `gix`, so this boundary adds no direct dependency.
+
+Rename detection is the expensive part of a prediction: it compares the content
+of every deleted file with every added one, which took 12 seconds on a branch
+where `main` had added 7,488 files and deleted 50. The probe therefore runs it
+only when a rename could change the answer. That is the case when a path one
+side added or deleted was also changed by the other side, or lies above or below
+such a path. For example, if `main` renames `old.rs` to `new.rs`:
+
+- your branch edited `old.rs`: renames are detected, so the edit is merged into
+  `new.rs`
+- your branch never touched `old.rs` or `new.rs`: detection is skipped, because
+  a rename and a separate delete and add merge to the same result
+
+A prediction that does need rename detection on long-diverged branches still
+pays its full cost. Branches with more than one merge base always detect
+renames.
 
 ### Parallel Program Detection with Shared Executable Index
 

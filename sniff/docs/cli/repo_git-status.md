@@ -148,6 +148,21 @@ The current worktree shows its ahead/behind status relative to `main` (detached 
 
 When `--refresh-remotes` is used (or when the library request sets `full_worktree_details: true`), every linked worktree receives full detail: ahead/behind counts, merge status, and uncommitted-file counts. In the default mode, only the current worktree is fully characterized; all others are counted but not probed, keeping latency under 500 ms on standard repositories.
 
+#### Merge conflicts are reported only in JSON
+
+Predicting whether a worktree's branch would conflict with `main` means merging
+the two in memory, which can take seconds when they have diverged a long way.
+The text report does not show the result, so the prediction runs only with
+`--json`, where it is the worktree's `has_conflicts` value:
+
+```sh
+sniff repo git-status           # no prediction
+sniff --json repo git-status    # predicts, and reports has_conflicts
+```
+
+In JSON, only the current worktree is predicted unless `--refresh-remotes` is
+given; the others report `false`.
+
 ### Meta Section
 
 Shows repository metadata as a nested `UnorderedList`.

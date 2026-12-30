@@ -41,6 +41,9 @@ pub struct GitStatusOptions<'a> {
     pub refresh_remotes: bool,
     /// Link the displayed commits to their containing remote's browser page.
     pub include_commit_links: bool,
+    /// Predict whether each detailed worktree would conflict with its base
+    /// branch. When `false`, `WorktreeInfo::has_conflicts` is always `false`.
+    pub include_worktree_conflicts: bool,
     pub package: Option<&'a str>,
     pub package_area: Option<&'a str>,
     pub branch: Option<&'a str>,
@@ -67,7 +70,8 @@ pub(crate) fn status_request(options: &GitStatusOptions<'_>) -> FilesystemReques
     } else {
         GitRequest::full()
     }
-    .commit_count(options.history_count);
+    .commit_count(options.history_count)
+    .skip_worktree_conflicts(!options.include_worktree_conflicts);
     let request = FilesystemRequest::new()
         .git(git)
         .without_docs()

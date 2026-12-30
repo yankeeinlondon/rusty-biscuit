@@ -397,6 +397,66 @@ fn structural_fixtures_match_canonical_git_when_available() {
     }
 }
 
+/// Prediction skips rename detection when no rename can meet the other side's
+/// changes, so each case pins one way a rename does, or does not, matter.
+#[test]
+fn renames_match_canonical_git_whether_or_not_they_meet_the_other_side() {
+    const BODY: &str = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    const EDITED: &str = "one\ntwo\nthree\nfour\nfive\nSIX\n";
+    const CLASHING: &str = "one\ntwo\nthree\nfour\nfive\n6\n";
+    let files = [("old/file", BODY), ("shared", "base\n")];
+    let rename = || vec![Change::Rename("old/file", "new/file")];
+    let cases = [
+        (
+            "an unrelated rename leaves other conflicts",
+            vec![
+                Change::Rename("old/file", "new/file"),
+                Change::Write("shared", "ours\n"),
+            ],
+            vec![Change::Write("shared", "theirs\n")],
+            vec!["shared"],
+        ),
+        (
+            "an edit follows a rename",
+            rename(),
+            vec![Change::Write("old/file", EDITED)],
+            vec![],
+        ),
+        (
+            "a rename follows on their side too",
+            vec![Change::Write("old/file", EDITED)],
+            rename(),
+            vec![],
+        ),
+        (
+            "clashing edits conflict at the destination",
+            vec![
+                Change::Rename("old/file", "new/file"),
+                Change::Write("new/file", CLASHING),
+            ],
+            vec![Change::Write("old/file", EDITED)],
+            vec!["new/file"],
+        ),
+        (
+            "both sides make the same rename",
+            rename(),
+            rename(),
+            vec![],
+        ),
+    ];
+
+    for (name, ours, theirs, expected) in cases {
+        let fixture = Fixture::diverged(&files, &ours, &theirs);
+        let actual = merge_conflicts_with_branch_at(fixture.path(), "incoming")
+            .unwrap_or_else(|error| panic!("{name}: prediction failed: {error}"));
+        let expected = expected.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{name}");
+        if let Some(canonical) = canonical_git_conflict_paths(&fixture) {
+            assert_eq!(actual, canonical, "{name}: canonical git");
+        }
+    }
+}
+
 #[test]
 fn clean_and_no_op_merges_return_empty_and_accept_exact_branch_spellings() {
     let fixture = Fixture::diverged(

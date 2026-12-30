@@ -42,6 +42,8 @@ pub(super) fn handle_repo_git_status(
         history_count: args.history,
         refresh_remotes: args.refresh_remotes,
         include_commit_links: !json && !plain && args.history > 0,
+        // The text report never shows the prediction, which can take seconds.
+        include_worktree_conflicts: json,
         package: args.package,
         package_area: args.package_area,
         branch: args.branch.flatten(),

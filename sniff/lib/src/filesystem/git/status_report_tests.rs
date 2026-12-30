@@ -772,3 +772,26 @@ fn a_root_package_selection_keeps_the_repository_history_and_changes() {
     );
     assert_eq!(selection_error(inside_area), "Package 'root-app' is in area '', not 'area'");
 }
+
+#[test]
+fn worktree_conflicts_are_predicted_only_on_request() {
+    let mut fixture = Fixture::new();
+    fixture.commit(&[("shared.txt", "base\n")], "base");
+    let worktree = fixture.worktree("feature");
+    fixture.commit(&[("shared.txt", "main\n")], "main edit");
+    fixture.commit_in(&worktree, &[("shared.txt", "feature\n")], "feature edit");
+
+    for include_worktree_conflicts in [true, false] {
+        let (result, _) = prepare(
+            &worktree,
+            &GitStatusOptions {
+                include_worktree_conflicts,
+                ..options(1)
+            },
+        );
+        let git = result.unwrap().git.unwrap();
+        let entry = &git.worktrees["feature"];
+        assert_eq!(entry.has_conflicts, include_worktree_conflicts);
+        assert_eq!((entry.ahead, entry.behind), (1, 1), "other detail is unaffected");
+    }
+}

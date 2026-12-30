@@ -447,6 +447,14 @@ pub struct GitRequest {
     /// receives full detail; all other linked worktrees skip the expensive
     /// commit graph walks.
     pub full_worktree_details: bool,
+    /// Skip predicting whether each detailed worktree would conflict with its
+    /// base branch, leaving `WorktreeInfo::has_conflicts` `false`.
+    ///
+    /// The prediction is an in-memory merge that can take seconds on
+    /// long-diverged branches, so a caller that does not show it should skip
+    /// it. Omitted from JSON when `false`, which keeps older plans unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_worktree_conflicts: bool,
     /// When true, return only repository identity (root, branch, HEAD id,
     /// worktree flag, base root, org/repo) and skip every expensive walk,
     /// including the working-tree status walk.
@@ -482,6 +490,7 @@ impl GitRequest {
             include_commit_remote_containment: false,
             max_remote_branches: None,
             full_worktree_details: false,
+            skip_worktree_conflicts: false,
             identity_only: false,
             metadata: None,
         }
@@ -504,6 +513,7 @@ impl GitRequest {
             include_commit_remote_containment: false,
             max_remote_branches: None,
             full_worktree_details: false,
+            skip_worktree_conflicts: false,
             identity_only: true,
             metadata: None,
         }
@@ -528,6 +538,7 @@ impl GitRequest {
             include_commit_remote_containment: false,
             max_remote_branches: None,
             full_worktree_details: false,
+            skip_worktree_conflicts: false,
             identity_only: false,
             metadata: None,
         }
@@ -551,6 +562,7 @@ impl GitRequest {
             include_commit_remote_containment: false,
             max_remote_branches: None,
             full_worktree_details: false,
+            skip_worktree_conflicts: false,
             identity_only: false,
             metadata: None,
         }
@@ -569,6 +581,7 @@ impl GitRequest {
             include_commit_remote_containment: true,
             max_remote_branches: Some(50),
             full_worktree_details: true,
+            skip_worktree_conflicts: false,
             identity_only: false,
             metadata: None,
         }
@@ -632,6 +645,11 @@ impl GitRequest {
 
     pub fn max_remote_branches(mut self, limit: Option<usize>) -> Self {
         self.max_remote_branches = limit;
+        self
+    }
+
+    pub fn skip_worktree_conflicts(mut self, skip: bool) -> Self {
+        self.skip_worktree_conflicts = skip;
         self
     }
 
