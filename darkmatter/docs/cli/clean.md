@@ -143,6 +143,7 @@ output prints the [version-1 envelope](#version-1-json-envelope) instead.
 
   ```text
   ■ Warning: Malformed Schema (schema/malformed)
+  ┃
   ┃ This schema-trigger file holds keys the trigger grammar does not declare:
   ┃
   ┃ - `title`
@@ -156,6 +157,7 @@ output prints the [version-1 envelope](#version-1-json-envelope) instead.
   ┃ - `match`
   ┃ - `$schema`
   ┃ - `types`
+  ┃ - `registration-mode`
   ┃
   ┃ Remove each unknown key, or correct its spelling.
   ┃

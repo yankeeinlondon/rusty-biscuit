@@ -31,8 +31,25 @@ each file on its own row. How schemas are layered and what each message means is
 $ md schema validate good.md bad.md
 - ✔ the document good.md has a schema definition and is valid based on its inline $schema and the Darkmatter default schema.
 - ✗ the document bad.md failed schema validation:
-    - count is a required property (at line 2, column 1)
+    - count is a required property
+      ▶ $schema: { count: number(required) }
+                   ^^^^^^^^^^^^^^^^^^^^^^^
 ```
+
+Under each problem are the lines to look at, as you wrote them: the value that is
+wrong or, for a missing property, the declaration that asks for it. `▶` marks the
+line and `^^^` the text; a color terminal highlights the text instead. The report
+never prints line or column numbers. They are in a data output, described below.
+
+| `--output` | A problem is |
+|---|---|
+| `terminal`, `plain` | a row under the file, with the marked source lines |
+| `markdown`, `markdown-plus` | a nested list item, with the lines in a fenced code block and the file's name as a link |
+| `html` | the same nested list, with a highlighted code block |
+| `json`, `json5`, `yaml`, `toml` | a record with `line` and `column` |
+
+A problem whose schema lives in another file, or whose text could not be proven,
+has no source lines.
 
 | Argument or option | What it does |
 |---|---|
@@ -105,7 +122,9 @@ change the exit status.
 ```text
 $ md schema validate review.md
 - ✔ the document review.md …
-    - warning [output/required-property] The required property `ticket` may be missing at completion. … (at line 6, column 3)
+    - warning [output/required-property] The required property `ticket` may be missing at completion. …
+      ▶   ticket: string(required)
+          ^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 `--composed` checks a prompt that has finished running instead: every
@@ -123,13 +142,15 @@ the file record's `warnings`. See
 A lifecycle action written as a call, such as `merge_frontmatter('./x.md', 5)`
 under `composed:`, is refused the way `md compose` refuses it: one problem on
 the action's property, with the registered code the lifecycle classifies it
-under and the line and column of the offending argument (or of the point where
-a missing one belongs). The formatted output shows the code in brackets:
+under, placed at the offending argument (or at the point where a missing one
+belongs). The formatted output shows the code in brackets:
 
 ```text
 $ md schema validate doc.md
 - ✗ the document doc.md failed schema validation:
-    - composed/0 [expression/arguments/invalid-type] merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind) (at line 3, column 33)
+    - composed/0 [expression/arguments/invalid-type] merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind)
+      ▶   - merge_frontmatter('./x.md', 5)
+                                        ^
 ```
 
 The data record adds `code` and the call's facts in `detail`:
@@ -204,7 +225,9 @@ and exits 1:
 
 ```text
 $ md schema validate good.md --schema ./missing-schema.md
+
 ■ Error: Missing Schema File: ./missing-schema.md (schema/missing-file)
+┃
 ┃ No file matches the schema reference `./missing-schema.md`. Check the path, or create the schema file it names.
 ```
 
@@ -237,7 +260,9 @@ labeled with its `dm.list.*` code and located at the token it is about:
 ```text
 $ md schema validate roster.yaml
 - ✗ the document roster.yaml failed schema validation:
-    - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
+    - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number
+      ▶   - 5
+            ^
 ```
 
 In a data output, a list problem retains its validation-result fields and
@@ -294,9 +319,13 @@ place to fix it (`at:`) and the place it was checked against (`related:`):
 ```text
 $ md schema validate run.yaml
 - ✗ the document run.yaml failed schema validation:
-    - categories the namespace schema is invalid: `types.run.count`: category `pass` is not declared in the `categories:` list of `/work/run.yaml` (at line 4, column 5)
-        at: /work/library.yaml:4:23
-        related: the namespace's `categories:` list (at /work/run.yaml:4:5)
+    - categories the namespace schema is invalid: `types.run.count`: category `pass` is not declared in the `categories:` list of `/work/run.yaml`
+        at: /work/library.yaml
+      ▶         count: number(category(pass))
+                              ^^^^^^^^^^^^^^
+        related: the namespace's `categories:` list (in /work/run.yaml)
+      ▶     - Pass
+            ^^^^^^
 ```
 
 In a data output the problem keeps its usual fields (`line` and `column` are
@@ -385,10 +414,12 @@ slot on line 3 of `provider.md` loads a data file that does not exist:
 ```text
 $ md schema validate provider.md
 - ✗ the document provider.md could not be checked: its schema's slots did not resolve:
+
     ■ Error: Missing File for Transclusion: ./data/gone.yaml (transclude/missing-file)
+    ┃
     ┃ No file exists at `./data/gone.yaml`, which `load_data()` reads. Create the file, or correct the reference.
     ┃
-    ┃ provider.md:3:12
+    ┃ provider.md
 ```
 
 ## `md schema detect`

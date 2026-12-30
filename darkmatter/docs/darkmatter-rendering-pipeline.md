@@ -92,9 +92,9 @@ event loop, `MarkProcessor`, `RuleProcessor`) have been **deleted**.
   recognized by the block-extension processor and folded to `NodeKind::Disclosure`
   so every target can render them natively. See [Disclosure Blocks](./rendering/disclosure.md).
 - Code highlighting resolves the mode-agnostic `ThemePair` (`code_theme`) to a
-  concrete light/dark theme via `color_mode`. Both the HTML and terminal paths
-  invert the code theme for page contrast (`ColorMode::inverted()`), so a dark
-  page gets a light code panel on either target. See
+  concrete light/dark theme via `color_mode` and `CodeBlockMode`. The default,
+  `Same`, gives a dark page a dark code panel on both the HTML and terminal paths;
+  `Inverse` picks the opposite variant. See
   [Code Highlighting](./rendering/code-highlighting.md).
 - The HTML browser fold produces a fragment; `DarkmatterPage::render_to_browser`
   and `HtmlPage` assembly compose the full document. Raw HTML handling follows

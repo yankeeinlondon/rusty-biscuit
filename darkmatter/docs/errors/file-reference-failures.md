@@ -14,12 +14,17 @@ you script against `md`: the message's wording may change; the class does not.
 
 ```text
 $ md compose esc.md
+
 ■ Error: Malformed Path for Transclusion: ../../outside.md (transclude/malformed-path)
+┃
 ┃ The reference `../../outside.md` cannot name a file.
 ┃
 ┃ It leaves the file tree it is allowed to read. Name a file inside the repository or the document's folder.
 ┃
-┃ esc.md:3:1
+┃ esc.md
+┃
+┃   # T
+┃
 ┃ ▶ ::file ../../outside.md
 ┃   ^
 ```
@@ -68,7 +73,9 @@ by the typed cause classification (`parameters/missing-file` for no match,
 
 ```text
 $ md compose '&/nothing.md'
+
 ■ Error: Missing File for Parameter: &/nothing.md (parameters/missing-file)
+┃
 ┃ No file exists at `&/nothing.md`. Pass the path of an existing file.
 ┃
 ┃ Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
@@ -84,14 +91,15 @@ including a malformed one:
 
 ```text
 $ md toc '@'
+
 ■ Error: Malformed Path for Parameter: @ (parameters/malformed-path)
+┃
 ┃ The argument `@` cannot be resolved: it is not a valid file reference. Pass the path of a local file.
 ┃
 ┃ A relative path stays inside the repository, and a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
 ┃
 ┃ The value comes from the caller.
 ┃
-┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
 ```
 
@@ -107,21 +115,24 @@ reports such an argument as a typed failure diagnostic whose `failure` field
 is the class and whose `reference` field is the argument as written.
 
 A **schema `file` value**, both in `md compose`'s entry and in
-`md schema validate`, here for a `docs/schema.md` whose fourth line is
-`target: ./nope.md` under `$schema: { target: file(eager) }`, so the location
-is the start of that value:
+`md schema validate`, here for a `docs/schema.md` that holds `target: ./nope.md`
+under `$schema: { target: file(eager) }`:
 
 ```text
 $ md compose docs/schema.md
+
 ■ Error: Missing File for Parameter: /target (parameters/missing-file)
+┃
 ┃ `/target` names `./nope.md`, and no file exists there (resolved from /work/repo/docs). Create the file, or correct the path.
 ┃
 ┃ The value comes from the document's frontmatter.
 ┃
-┃ docs/schema.md:4:9
+┃ docs/schema.md
+┃
 ┃   $schema:
 ┃     target: file(eager)
 ┃ ▶ target: ./nope.md
+┃   ^^^^^^^^^^^^^^^^^
 ┃   ---
 ┃
 ┃ property: target
@@ -133,10 +144,11 @@ $ md compose docs/schema.md
 ```text
 $ md schema validate docs/schema.md
 - ✗ the document docs/schema.md failed schema validation:
-    - target no existing file matched reference `./nope.md` while resolving
-      from `/work/repo/docs` (at line 4, column 9)
+    - target no existing file matched reference `./nope.md` while resolving from `/work/repo/docs`
         a union type of: enum | string
         failure: no-match
+      ▶ target: ./nope.md
+        ^^^^^^^^^^^^^^^^^
 ```
 
 A **tolerated failure**, where composition replaced the content with a
@@ -148,16 +160,23 @@ typed error's block (`TocLinkingError::Unresolved`, a transclusion error).
 A **glob reference** reports the class its pattern's prefix would give a
 single file reference. A `find_files()` expression's error prints the
 `failure:` line in its entry, and so does the warning of a
-`::file-links <glob>`, here on the third line of `fl.md`:
+`::file-links <glob>`, here in `fl.md`:
 
 ```text
 $ md compose fl.md
+
 ■ Warning: Directive Not Allowed Here: ../../**/*.md (directive/not-allowed)
+┃
 ┃ The glob reference `../../**/*.md` climbs out of the file tree it is resolved in, /work/repo. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`.
 ┃
-┃ failure: invalid-reference
+┃ fl.md
 ┃
-┃ fl.md:3:1
+┃   # T
+┃
+┃ ▶ ::file-links ../../**/*.md
+┃   ^
+┃
+┃ failure: invalid-reference
 ```
 
 A `::toc-linking` chain reports the class of its first (authored) target.
@@ -179,23 +198,36 @@ written, the construct that wrote it, and what to do, with the authored line:
 
 ```text
 $ md compose guide.md
+
 Broken references in guide.md
 
 guide.md
+
   ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
-  ┃ guide.md:3:5
+  ┃ guide.md
+  ┃
+  ┃   # G
+  ┃
   ┃ ▶ See [missing](./missing.md).
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃   [a](./shared/intro.md)
 
-shared/intro.md (transcluded at guide.md:8)
+shared/intro.md (transcluded at guide.md)
+
   ■ Error: Missing File for Transclusion: ./examples/basic.rs (transclude/missing-file)
+  ┃
   ┃ No file exists at `./examples/basic.rs`, which `::code` names. Create the file, or correct the reference.
   ┃
-  ┃ shared/intro.md:9:1
+  ┃ shared/intro.md
+  ┃
+  ┃   c
+  ┃
   ┃ ▶ ::code ./examples/basic.rs
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Checked 5 references across 2 documents: 3 ok, 2 broken
 ```
@@ -229,17 +261,23 @@ message:
 
 ```text
 $ md compose g.md
+
 Broken references in g.md
 
 g.md
+
   ■ Error: Missing File for Transclusion: docs/*.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `docs/*.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ A file reference reads `*`, `?`, and `[` literally. To include a set of files, use `::file-links`, which accepts a glob.
   ┃
-  ┃ g.md:3:1
+  ┃ g.md
+  ┃
+  ┃   # T
+  ┃
   ┃ ▶ ::file docs/*.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 ```
@@ -248,7 +286,9 @@ An `md` file argument says so in its message too:
 
 ```text
 $ md compose 'docs/*.md'
+
 ■ Error: Missing File for Parameter: docs/*.md (parameters/missing-file)
+┃
 ┃ No file exists at `docs/*.md`. Pass the path of an existing file.
 ┃
 ┃ A file reference reads `*`, `?`, and `[` literally. To match a set of files, use a form that accepts a glob reference, such as `::file-links`.

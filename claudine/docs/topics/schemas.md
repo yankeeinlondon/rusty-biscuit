@@ -1747,6 +1747,7 @@ warning for it before the provider starts:
 
 ```text
 ■ Warning: Malformed Schema (schema/malformed)
+┃
 ┃ This schema-trigger file holds keys the trigger grammar does not declare:
 ┃
 ┃ - `title`

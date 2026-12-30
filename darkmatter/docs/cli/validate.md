@@ -6,7 +6,7 @@ kind: canonical-documentation
 
 `md validate refs` checks every reference in a document (links, images, media,
 frames, transclusions, CSS and script imports) and tells you which ones are broken and
-exactly where each is written. It reads the document and any documents it
+shows each one where you wrote it. It reads the document and any documents it
 transcludes, and runs nothing.
 
 ```sh
@@ -20,20 +20,31 @@ $ md validate refs broken.md
 Broken references in broken.md
 
 broken.md
+
   ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
-  ┃ broken.md:3:5
+  ┃ broken.md
+  ┃
+  ┃   # T
+  ┃
   ┃ ▶ See [missing](./missing.md).
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃   ::file ./child.md
 
-child.md (transcluded at broken.md:5)
+child.md (transcluded at broken.md)
+
   ■ Error: Missing File for Image: ./nope.png (image/missing-file)
+  ┃
   ┃ No file exists at the image source `./nope.png`. Add the image file, or correct the source.
   ┃
-  ┃ child.md:2:1
+  ┃ child.md
+  ┃
+  ┃   # C
   ┃ ▶ ![diagram](./nope.png)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
@@ -116,10 +127,15 @@ the check never opens it as a document or sends a request for it:
 
 ```text
 $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./notes.txt`
+
 ■ Error: Invalid Option for Transclusion: /work/notes.txt (transclude/invalid-option)
+┃
 ┃ `/work/notes.txt` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
 ┃
-┃ doc.md:7:1
+┃ doc.md
+┃
+┃   b
+┃
 ┃ ▶ ::file ./notes.txt
 ┃   ^
 ```
@@ -146,12 +162,17 @@ check:
 
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
+
 ■ Error: Malformed Directive (directive/malformed)
+┃
 ┃ This directive cannot be read as written.
 ┃
 ┃ It names nothing to act on. Write the target after the directive keyword.
 ┃
-┃ doc.md:3:1
+┃ doc.md
+┃
+┃   # T
+┃
 ┃ ▶ ::file
 ┃   ^
 $ echo $?
@@ -166,18 +187,23 @@ cannot be checked and is reported as an error with the reason
 
 A link or image whose target is not a valid file reference, such as
 `[setup](@)` (the `@` sigil needs a path after it), is a broken reference of
-its own, reported at the link's line and column (code `link/malformed`,
+its own, reported at the link (code `link/malformed`,
 issue code `InvalidReference`). It is an error, so
 the command exits 1, but the rest of the document is still checked:
 
 ```text
 doc.md
+
   ■ Error: Malformed Link: @ (link/malformed)
+  ┃
   ┃ The hyperlink destination `@` is not a file reference that can resolve. Write a relative path such as `./notes.md` or a repository path such as `/docs/notes.md`.
   ┃
-  ┃ doc.md:3:1
+  ┃ doc.md
+  ┃
+  ┃   # T
+  ┃
   ┃ ▶ [setup](@)
-  ┃   ^
+  ┃   ^^^^^^^^^^
 ```
 
 In `--output json` its diagnostic is the typed cause classification with
@@ -229,26 +255,33 @@ $ md validate refs broken.md --fail-fast
 Broken references in broken.md
 
 broken.md
+
   ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
-  ┃ broken.md:3:5
+  ┃ broken.md
+  ┃
+  ┃   # T
+  ┃
   ┃ ▶ See [missing](./missing.md).
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃   ::file ./child.md
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
 
 ### `--show-all`
 
-A section lists every reference with its location, followed by any warnings and the
+A section lists every reference with the file that holds it, followed by any warnings and the
 summary. In a data output the same list is the `references` field.
 
 ```text
 $ md validate refs notes.md --show-all
 All references
-  in hyperlink  `https://example.com/docs`  notes.md:8:61
-  in image      `./diagram.png`             notes.md:15:1
+  in hyperlink  `https://example.com/docs`  notes.md
+  in image      `./diagram.png`             notes.md
 
 Remote URL not verified: https://example.com/docs
 
@@ -352,7 +385,7 @@ reference problems with the others.
 Problems are grouped under the document that contains them, because that is where
 the fix goes: the named document first, then transcluded documents depth-first. A
 transcluded document's heading says how it was reached, outermost first:
-`(transcluded at types.md:22 → intro.md:4)`.
+`(transcluded at types.md → intro.md)`.
 
 On a terminal and in `plain`, each problem is an entry. Its header gives the
 severity (`Error`, `Warning`, or `Info`) and the diagnostic code; on a color
@@ -362,12 +395,13 @@ severity's color. The body says, in order:
 - the message, which names the reference as written and the construct that
   holds it, and says what to change; files with a similar name, when the
   resolver found any, follow it;
-- the location, the authored line under it, and a caret under the column.
+- the file, then the authored lines, with `▶` on the line and the reference itself
+  marked (see [How an excerpt looks](../errors/README.md#how-an-excerpt-looks)).
 
 The header's title names the problem and the reference
 (`Missing File for Link: ./missing.md`). In `markdown`, `markdown-plus`, and
 `html` each problem is the same header followed by a quoted block with the
-message and the location.
+message, a link to the file, and the authored lines as a code block.
 
 The summary tallies the problems by reason. The reasons are:
 
@@ -411,25 +445,31 @@ When nothing is broken, the report is one line, never empty:
 Checked 3 references across 1 document: all ok
 ```
 
-An entry wraps its prose to the width. A location always stays whole on its
+An entry wraps its prose to the width. A file name always stays whole on its
 own line, since you may want to copy it. An authored line too long for the
-width is cut with `…`, and its caret still points at the column. At
+width wraps at a space, and the marks stay under the reference. At
 `--width 30`:
 
 ```text
 d.md
+
   ■ Error: Missing File for
     Link: ./missing.md
     (link/missing-file)
+  ┃
   ┃ No file exists at the
   ┃ hyperlink destination
-  ┃ `./missing.md`. Create
-  ┃ the file, or correct the
-  ┃ link.
+  ┃ `./missing.md`. Create the
+  ┃ file, or correct the link.
   ┃
-  ┃ d.md:3:5
-  ┃ ▶ See [missing](./missing…
-  ┃       ^
+  ┃ d.md
+  ┃
+  ┃   # T
+  ┃
+  ┃ ▶ See
+  ┃   [missing](./missing.md)
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃   for more.
 ```
 
 The header wraps too, with its continuation lines indented under the title.
@@ -437,18 +477,19 @@ The header wraps too, with its continuation lines indented under the title.
 ### Locations
 
 A location always names the source document holding the problem, never a position in
-the composed output, so transclusion cannot shift it. Each output carries the same
-three facts (path, heading, line and column) in the form it supports:
+the composed output, so transclusion cannot shift it. A report you read names the
+file, and shows the place as marked source text. Only a data output gives the line
+and column:
 
 | Output | A location becomes |
 |---|---|
-| `terminal` with OSC 8 links | `broken.md:3:5`, linked to the bare `file://` path, with `line`, `column`, and `heading` as link parameters |
-| `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, the report's title and each group heading also give the document's URI, as `broken.md <file:///work/broken.md>` |
-| `markdown`, `markdown-plus` | `[broken.md:3:5](/work/broken.md#broken '{ qp: { line: 3, column: 5 } }')` |
-| `html` | `<a href="/work/broken.md?heading=broken&line=3&column=5">` |
-| a data output | the diagnostic's `location` fields |
+| `terminal` with OSC 8 links | `broken.md`, linked to the `file://` path of the file |
+| `terminal` without them, and `plain` | the text `broken.md`; with `-v`, the report's title and each group heading also give the document's URI, as `broken.md <file:///work/broken.md>` |
+| `markdown`, `markdown-plus` | `[broken.md](/work/broken.md#setup)`, where `#setup` is the heading above the problem |
+| `html` | `<a href="/work/broken.md#setup">broken.md</a>` |
+| a data output | the diagnostic's `location` fields: `file`, `line`, `column` |
 
-Lines and columns are one-based, and a column counts characters, not bytes. Displayed
+Those lines and columns are one-based, and a column counts characters, not bytes. Displayed
 relative paths use `/` on every OS.
 
 ## Output

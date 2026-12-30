@@ -49,20 +49,30 @@ run, because the document did not compose:
 
 ```text
 $ md compose doc.md
+
 doc.md
+
   ■ Error: Missing File for Link: ./missing-one.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing-one.md`. Create the file, or correct the link.
   ┃
-  ┃ doc.md:1:1
+  ┃ doc.md
+  ┃
   ┃ ▶ [one](./missing-one.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃   [two](./missing-two.md)
 
   ■ Error: Missing File for Link: ./missing-two.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing-two.md`. Create the file, or correct the link.
   ┃
-  ┃ doc.md:2:1
+  ┃ doc.md
+  ┃
+  ┃   [one](./missing-one.md)
   ┃ ▶ [two](./missing-two.md)
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃   {{ 1 / 0 }}
 
   ℹ not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))
 
@@ -103,17 +113,22 @@ draft: false
 
 ```text
 $ md compose notes.md
+
 notes.md
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ changes.md:1:1
-  ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃ changes.md
   ┃
-  ┃ included from notes.md:6
+  ┃ ▶ ::file ./missing.md
+  ┃   ^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃ included from notes.md
 
   ■ Warning: Empty Document Body (body/empty)
+  ┃
   ┃ The body would be empty, so there is nothing to render or send.
   ┃
   ┃ Every block was left out because its condition was false:
@@ -122,7 +137,8 @@ notes.md
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
-  ┃ notes.md:5:1
+  ┃ notes.md
+  ┃
   ┃ ▶ ::block when="draft"
   ┃   ^
   ┃   ::file ./changes.md
@@ -708,7 +724,8 @@ it, or a caller changed the text after loading the file), the message names
 no line and `location.line` is `null`.
 
 A directive that parses but names a target that cannot be used is reported at
-the same place, and the message starts with that place as `file:line:column`.
+the same place: the record's `location` holds its line and column, and the entry
+shows the directive.
 Here `nested.md`, which `doc.md` includes, writes `::file @` on line 7, and a
 bare `@` names no file:
 
@@ -815,24 +832,29 @@ reports that miss once, as its reference-check record. You see the
 composition warning above where only composition can report the miss, such as
 a document read from stdin (with a `null` `location`) or a host's dry run.
 
-In a terminal, the entry for such a failure gives the place as
-`file:line:column`, with the directive's line under it:
+In a terminal, the entry for such a failure names the file, with the directive's
+line marked under it:
 
 ```text
 $ md compose doc.md
+
 ■ Error: Malformed Path for Transclusion (transclude/malformed-path)
+┃
 ┃ The reference cannot name a file.
 ┃
 ┃ Its syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form.
 ┃
-┃ nested.md:7:1
+┃ nested.md
+┃
+┃   b
+┃
 ┃ ▶ ::file @
 ┃   ^
 ```
 
 A link or image is not an inclusion: an invalid target such as `[setup](@)`
 does not stop the reference check part-way. The check reports it as a broken
-reference at the link's line and column, code `link/malformed`, beside
+reference at the link, code `link/malformed`, beside
 every other broken reference it finds, and
 `md compose` then fails with status 1, as it does for a missing link target.
 

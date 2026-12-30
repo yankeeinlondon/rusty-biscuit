@@ -62,11 +62,19 @@ n: 9007199254740993
 ```
 
 ```text
-Failed to parse frontmatter in doc.md: n: number 9007199254740993 cannot be represented exactly; quote it to keep it as text at line 1 column 4
+■ Error: Malformed Frontmatter (frontmatter/malformed)
+┃
+┃ The frontmatter cannot be read as YAML, so none of its values could be read.
+┃
+┃ The number `9007199254740993` cannot be held exactly. Quote it to keep it as text, or write a number that can be.
+┃
+┃ doc.md
+┃
+┃   ---
+┃ ▶ n: 9007199254740993
+┃      ^
+┃   ---
 ```
-
-Line and column count from the first line inside the frontmatter fences. A
-nested value names its path (`a.b[1]`).
 
 An exponent too large for an `f64` is the exception. YAML does not read
 `n: 1e400` as a number, so the document loads with `n` holding the text
@@ -101,7 +109,8 @@ n: "9007199254740993"   # fails: "…" is not of type "number": the number canno
 A raw JSON Schema (`.json`, or a YAML file that is not a SimplifiedSchema
 document) has every number admitted when it loads: bounds, `multipleOf`,
 `enum` and `const` members, `default`, and every other value. A failure is a
-schema-load error naming the JSON Pointer, line, and column:
+schema-load error whose reason names the JSON Pointer and quotes the reader's
+position in the schema file:
 
 ```json
 { "properties": { "n": { "maximum": 9007199254740993.0 } } }

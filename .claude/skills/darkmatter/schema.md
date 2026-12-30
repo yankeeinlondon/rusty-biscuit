@@ -459,8 +459,9 @@ validation report, shared by every problem and root-union arm):
   (only when a node must be located; one `TriggerSourcePositions` holder per
   reported file serves both the error span and the finding's line) never
   build a map for a valid source.
-- `md schema validate` prints `(at line L, column C)`; the compose block
-  prints ` at L:C`; DMLS ranges start at the same nodes.
+- `md schema validate` and `md compose` show the authored line with a caret
+  and write no position; the data records keep `line` and `column`; DMLS
+  ranges start at the same nodes.
 - Every projection keeps the instance path beside the position; a position
   alone does not name the list item or field. `md schema validate` and the
   compose block print the pointer without its leading `/`

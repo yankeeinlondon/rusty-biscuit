@@ -526,13 +526,15 @@ value at its row. See
 `md schema validate roster.yaml` and the editor (DMLS) check a list's
 structure without rendering it: they read no file a declaration names and
 run no template. Each problem is reported under the same classification
-and pointer a call would fail with, at the line and column of the token it
+and pointer a call would fail with, at the token it
 is about (the key of an unknown or reserved key, the mapping that lacks a
 missing value, otherwise the value):
 
 ```text
 - ✗ the document roster.yaml failed schema validation:
-    - list/1 [list/invalid-type] row 2 must be a name or a mapping, got a number (at line 4, column 7)
+    - list/1 [list/invalid-type] row 2 must be a name or a mapping, got a number
+      ▶   - 5
+            ^
 ```
 
 The check covers the root keys, the rows property, each row's type, its

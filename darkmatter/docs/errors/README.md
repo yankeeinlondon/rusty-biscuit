@@ -17,36 +17,43 @@ Darkmatter shows a problem with a document in one of two forms:
 
 An entry is one finding drawn as a header and a body. The header gives the
 severity, prepared title and code; the body sits beside a thick bar and holds everything
-else, in a fixed order. For a document `doc.md` whose third line holds the
-unfinished expression `title +`:
+else, in a fixed order. For a document `doc.md` that holds the unfinished
+expression `title +`:
 
 ```text
 ■ Error: Malformed Expression (expression/malformed)
+┃
 ┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
 ┃
 ┃ The expression ends early, where the parser expected expression. Complete it: an
 ┃ operator needs a value after it, and every opening bracket needs its closing one.
 ┃
-┃ doc.md:3
+┃ doc.md
+┃
+┃ ▶ {{ title + }}
+┃   ^^^^^^^^^^^^^
 ```
 
 The explanation, the remedy, and the quoted parser message all come from the
 code's message template (`darkmatter/user-events/expression/malformed/event.md`);
 the code that found the problem supplied only the expression, the parser's
-words, and the location. From top to bottom, an entry shows:
+words, and the location. An entry never prints a line or column number: the marked
+lines show you the place, and a program reads the numbers from the
+[JSON record](#where-entries-appear). From top to bottom, an entry shows:
 
 1. **The header**, `■ <Severity>: <Title> (<code>)`. The severity is `Error`,
    `Warning`, or `Info`, as recorded. On a color terminal the square and the
    bar share the severity's color: red for an error, orange for a warning,
-   blue for info. A pipe, `--output plain`, or `NO_COLOR` draws the same
-   layout with no color.
+   blue for info. The severity and title are bold and the code is italic. An
+   empty row (a bare `┃`) separates the header from the body. A pipe,
+   `--output plain`, or `NO_COLOR` draws the same layout with no color.
 2. **The prepared Markdown message**, written by the code's template in the
    embedded catalog: what happened, the remedy, any text quoted from outside
    (a parser, the operating system, a provider), and each source excerpt the
    template places, under its own location (see
    [Excerpts an event message places](#excerpts-an-event-message-places)).
 3. **Evidence** the template does not write, one line each, when the finding
-   has it: the position inside a data file (`data: rows.yaml:4:8 (/1/age)`),
+   has it: the place inside a data file (`data: rows.yaml (/1/age)`),
    authored descriptions for schema problems, the iteration that reached
    the problem, and a line a host adds for its own context (Claudine names
    the provider and its exit code). For a reference problem outside the `transclude`, `link`,
@@ -56,15 +63,14 @@ words, and the location. From top to bottom, an entry shows:
    [File reference failures](./file-reference-failures.md)). A local file
    miss in an expression may scan nearby names when preparing terminal
    output. JSON output and editor diagnostics skip that scan.
-4. **The location**, `path:line:column`, with the path relative to the
-   launch directory. On a terminal that supports OSC 8 links, the
-   location is a link to the file. A location the message already linked
+4. **The location**, the file's path relative to the launch directory. On a
+   terminal that supports OSC 8 links, it is a link to the file. A location the message already linked
    above a placed excerpt is not repeated here. No source line is added
    here: source text appears only where the template placed it.
-5. **Related locations**, such as `other.md:7:2: first declared here`.
+5. **Related locations**, such as `other.md: first declared here`.
 6. **Inclusion context**: for a problem inside a transcluded document, the
-   chain that reached it, outermost first (`included from guide.md:3 →
-   part.md:3`).
+   chain that reached it, outermost first (`included from guide.md →
+   part.md`).
 
 A classified entry has no `hint:` line, and a Darkmatter finding's hint and
 notes are not shown on it: the remedy is part of the message. Only a record with no classified event, drawn
@@ -95,7 +101,7 @@ found, so it never points at the wrong line:
 | What is known | What the entry shows |
 | --- | --- |
 | the authored text of the site, and a template that places it | the location, then the site's lines with the context the template asks for |
-| a line, with no captured text or no placement | the location (`u.md:4`, or `u.md:4:7` with a column) |
+| a line, with no captured text or no placement | the path alone (the line is in the JSON record) |
 | the file, but no proven position | the path alone |
 | a value supplied from outside the document (`--set`, a setter, a host such as Claudine), an inserted construct, or a position proven only in rewritten text | the location, with no excerpt |
 
@@ -106,6 +112,7 @@ entry ends with the file alone:
 
 ```text
 ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+┃
 ┃ …
 ┃
 ┃ doc.md
@@ -115,26 +122,49 @@ A value the document did not write names the file alone, and the message
 says where the value came from (see the
 [message standard](./message-standard.md#origins-are-honest)).
 
-#### The one-line excerpt of an unclassified record
+#### How an excerpt looks
 
-A record with no classified event, drawn by `DiagnosticEntry`, shows at most
-one numbered line under its location, with a caret under the column when the
-column is proven:
+Every excerpt is a code block in the language of the source: YAML for
+frontmatter, otherwise the language of the file's extension. It has no line
+numbers and no language label. `▶` marks each line of the problem, and long lines
+wrap at spaces, up to 120 columns or the width of the entry.
+
+| Where you read it | How the problem text is marked |
+| --- | --- |
+| a color terminal | a rose background, bold and underlined, inside the highlighted code |
+| `plain`, a pipe, or `NO_COLOR` | `^^^` under the text, repeated under every row it wraps onto |
+| `--output markdown` | not marked: a fenced code block with the source lines as written, so you can copy it |
+| `--output html` | a `<mark class="excerpt-highlight">` element inside the code block |
+
+For example, at `--width 30` the problem text wraps to its own row and its marks
+go with it:
 
 ```text
-┃ e.md:4:7
-┃ 4 │ Hello {{ upper(name }}.
-┃   │       ^
+┃ d.md
+┃
+┃   # T
+┃
+┃ ▶ See
+┃   [missing](./missing.md)
+┃   ^^^^^^^^^^^^^^^^^^^^^^^
+┃   for more.
 ```
+
+A single word wider than the excerpt, such as a long link, breaks after a `/` or
+`#`, or at the edge when it has neither. No hyphen is added.
+
+#### The excerpt of an unclassified record
+
+A record with no classified event, drawn by `DiagnosticEntry`, shows its line the
+same way when its source text was captured. A proven column marks the character
+there.
 
 Library hosts that retain the source used to prove such a record's location
 can attach its line with `FindingReport::filling_excerpts`. The callback
 returns a `DiagnosticExcerpt` from that retained text; it does not reopen
 files. Excerpts remain display-only and do not change report data or
-equality. The line is drawn so the caret stays under the right character: a
-tab advances to the next four-cell stop, and a control character is shown as
-an escape (`\e`, `\x07`). When the line is wider than the entry, the excerpt
-shows one slice of it that holds the caret, with `…` where it was cut.
+equality. The marks stay under the right characters: a tab advances to the next
+four-cell stop, and a control character is shown as an escape (`\e`, `\x07`).
 
 #### Excerpts an event message places
 
@@ -145,13 +175,17 @@ when the problem was found:
 
 ```text
 ■ Error: Removed Parameter: pre_checks (parameters/removed)
+┃
 ┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event
 ┃ instead.
 ┃
-┃ doc.md:2
+┃ doc.md
+┃
 ┃   ---
 ┃ ▶ pre_checks:
+┃   ^^^^^^^^^^^
 ┃ ▶   - command: test
+┃   ^^^^^^^^^^^^^^^^^
 ┃   ---
 ```
 
@@ -170,12 +204,15 @@ After two.
 
 ```text
 ■ Warning: Undefined Variable: missing (interpolate/undefined-untyped)
+┃
 ┃ …
 ┃
-┃ doc.md:6
+┃ doc.md
+┃
 ┃   Before one.
 ┃   Before two.
 ┃ ▶ {{ missing }}
+┃   ^^^^^^^^^^^^^
 ┃   After one.
 ┃   After two.
 ```
@@ -184,10 +221,8 @@ The same holds for a failed expression, a directive that cannot be parsed, a
 `::file` or `::code` whose target is missing, a broken link or image, and a
 block that left the body empty.
 
-- The lines have no line-number gutter; `▶` flags every line of the site,
-  and the location above the lines is the only place a line number appears.
-  When the event's location has a column, that location shows it too
-  (`doc.md:2:1`); a site known only by its lines shows `doc.md:2`.
+- `▶` marks every line of the site, and the file's name stands above the lines.
+  Neither shows a line or column number.
 - `context=N` on the directive sets how many lines show above and below the
   site; it defaults to 2. The lines stay inside the authored region: a
   frontmatter site shows the `---` fences, as above, a body site never shows
@@ -217,12 +252,12 @@ A report that groups findings keeps its own context around the entries:
 
 - a **subject heading**, the document (or, in Claudine, the task) the entries
   below it are about, with each entry indented two cells under it and one
-  blank line between entries;
+  blank line before each entry;
 - **`ℹ not checked: …` rows**, one per reason, naming the checks that could
   not run; each is still its own `dm.check.not_checked` record in a data
   output;
 - the **inclusion heading** of a reference report
-  (`child.md (transcluded at broken.md:5)`), its title
+  (`child.md (transcluded at broken.md)`), its title
   (`Broken references in …`), and its summary
   (`Checked 5 references across 2 documents: 3 ok, 2 broken`);
 - a closing **tally** (`Checked notes.md: 1 error, 1 warning`).
@@ -232,13 +267,17 @@ expression that cannot be evaluated:
 
 ```text
 $ md compose doc.md
+
 doc.md
+
   ■ Error: Missing File for Link: ./missing-one.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing-one.md`. Create the file, or
   ┃ correct the link.
   ┃ …
 
   ■ Error: Missing File for Link: ./missing-two.md (link/missing-file)
+  ┃
   ┃ No file exists at the hyperlink destination `./missing-two.md`. Create the file, or
   ┃ correct the link.
   ┃ …
@@ -264,12 +303,14 @@ Each `…` stands for the rest of that entry or row, left out here.
 
 A data output (`--output json`, `json5`, `yaml`, `toml`) never shows an
 entry: it writes one value to stdout, with each finding as a record in its
-`diagnostics`, and leaves stderr empty (see
+`diagnostics`, and leaves stderr empty. The record's `location` keeps the line and column (see
 [Data contracts](../cli/data-contracts.md#diagnostics)). `--output markdown`,
 `markdown-plus`, and `html` keep the reference report as a table.
 
 Each stream is judged on its own: entries on stderr follow stderr's width,
 color, and link support, whatever stdout is. A piped stream is not wrapped.
+Entries on stderr start with one blank line, so they stand apart from what was
+printed before them.
 
 ### From the library
 

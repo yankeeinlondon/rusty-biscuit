@@ -115,7 +115,7 @@ or from the command line like any other (see
 
 - `style.page.theme=NAME`: prose theme
 - `style.page.code.theme=NAME`: code theme override (selects *which* theme pair, e.g. `dracula`)
-- `style.page.code.mode=MODE`: the code panel's light/dark variant (`inverse`, the default, `dark`, `light`, or `same`)
+- `style.page.code.mode=MODE`: the code panel's light/dark variant (`same`, the default, `inverse`, `dark`, or `light`)
 - `style.code-block.line-numbers=true`: include code line numbers in terminal rendering
 
 ```sh
@@ -123,6 +123,22 @@ md README.md style.page.theme=github style.code-block.line-numbers=true
 ```
 
 [`md list-themes`](./list-themes.md) lists the theme names these take.
+
+### Default page margins
+
+On a styled terminal, `md` leaves 2 blank columns on the left and right of the
+page and 1 blank row above and below it. Everything you set yourself wins over
+that, one side at a time, whether it is in the document's `style:`, a `--style`
+file, or a setter:
+
+```sh
+md notes.md                       # 2 columns left and right, 1 row above and below
+md notes.md style.margin=0        # no margins
+md notes.md style.ml=6            # 6 columns on the left; the other sides keep the default
+```
+
+`--output plain`, a pipe (which prints `plain`), and `--output html` have no
+default margin.
 
 ### Styling from the command line
 
@@ -285,11 +301,21 @@ order found:
 
 ```text
 $ md render notes.md --style missing.yaml --output plain   # line 3 of notes.md is `  magin: 4`, under `style:`
+
 ■ Warning: Unknown Style Key: style.magin (style/unknown)
+┃
 ┃ `style.magin` is not a style key, so its value is ignored. Correct its spelling, or remove it.
 ┃
-┃ notes.md:3:3
+┃ notes.md
+┃
+┃   ---
+┃   style:
+┃ ▶   magin: 4
+┃     ^^^^^^^^
+┃   ---
+
 ■ Error: Missing File for Parameter: missing.yaml (parameters/missing-file)
+┃
 ┃ No file exists at `missing.yaml`. Pass the path of an existing file.
 ┃
 ┃ Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
@@ -580,7 +606,7 @@ md README.md style.mx=6 style.page.theme=github
 | `--max-width N` (also `md render --max-width`) | `style.max-width=N`, or `style='{ max-width: N }'`; see [Width](#width) |
 | `--theme NAME` | `style.page.theme=NAME` |
 | `--code-theme NAME` | `style.page.code.theme=NAME` |
-| `--code-block MODE` | `style.page.code.mode=MODE` (`inverse`, `dark`, `light`, or `same`) |
+| `--code-block MODE` | `style.page.code.mode=MODE` (`same`, `inverse`, `dark`, or `light`) |
 | `--line-numbers`, `--line-numbers BOOL` | `style.code-block.line-numbers=true` (or `false`); the value is no longer optional |
 | `--alignment ALIGN` | `style.alignment=ALIGN`: the page and every component (`images`, `ul`, `ol`, `li`, `block-quote`, `table`, `code-block`, `hyperlinks`, `hr`, and `disclosure`) |
 | `--align-images ALIGN` | `style.images.alignment=ALIGN` |

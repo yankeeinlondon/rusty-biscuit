@@ -36,36 +36,34 @@ pairs use the same theme in their light slot:
 | `monokai` | One Half Light | Monokai Extended |
 | `vs-dark` | GitHub Light | VS Dark |
 
-Mode resolution and the inversion below are never a no-op: a dark page yields the
-pair's light theme and a light page its dark theme. The two modes therefore
-produce different output for the same `ThemePair`. (Because `dracula`, `nord`,
-and `monokai` share One Half Light, their light panels are identical to each
-other.)
+Because the two slots differ, the same `ThemePair` always produces different
+output for a dark and a light page. (`dracula`, `nord`, and `monokai` share One
+Half Light, so their light panels are identical to each other.)
 
-## Code blocks contrast against the page
+## Code blocks match the page
 
-By **default**, a code block resolves its theme *variant* against the
-**inverted** color mode — a *light* code panel in a dark page, and a *dark*
-panel in a light page. The contrast is what lifts and separates the code panel
-from surrounding prose. Prose, headings, tables, and the page background keep the
-real (un-inverted) mode so body text stays readable. The variant is chosen from
-the **terminal's** color mode (the same source the page uses), so the panel stays
-consistent regardless of environment color detection.
+By **default**, a code block uses the same color mode as the page around it: a
+*dark* code panel on a dark page, and a *light* panel on a light one. The panel's
+own background color is what separates it from the surrounding prose. In a
+terminal the mode is the **terminal's** (the same source the page uses), so the
+panel and the prose always agree.
+
+You can ask for a contrasting panel instead, or pin one variant, with the mode
+described next.
 
 ### `style.page.code.mode` / `CodeBlockMode`
 
-The inversion is the default, but is configurable per document through the
-`style.page.code.mode` frontmatter value (`inverse`, `dark`, `light`, or
-`same`) — backed by the [`CodeBlockMode`] enum and
+Choose the panel's variant per document with the `style.page.code.mode`
+frontmatter value (`same`, `inverse`, `dark`, or `light`), backed by the [`CodeBlockMode`] enum and
 `DarkmatterPage::with_code_block_mode(...)`. `md schema about --code-block
 <MODE>` sets the same mode for that report (it is not a rendering flag):
 
 | Mode | Code-block variant |
 |------|--------------------|
-| `inverse` (default) | opposite of the terminal — light panel on dark, dark panel on light |
+| `same` (default) | match the page: dark panel on dark, light panel on light |
+| `inverse` | opposite of the page: light panel on dark, dark panel on light |
 | `dark` | always the dark variant |
 | `light` | always the light variant |
-| `same` | match the terminal's own mode |
 
 Set the code theme and mode in frontmatter, or for one render with style
 setters on the command line; a setter wins over the document's value:
@@ -76,7 +74,7 @@ style:
     page:
         code:
             theme: github
-            mode: same
+            mode: inverse
 ---
 ```
 
@@ -91,7 +89,8 @@ variable, else the pair matching the prose theme (`page.theme`); see
 A fence's own `theme=` still wins for that block.
 
 `CodeBlockMode::resolve(page_mode)` produces the concrete [`ColorMode`] the code
-highlighter resolves the theme against (`inverse` → `page_mode.inverted()`).
+highlighter resolves the theme against (`same` → `page_mode`, `inverse` →
+`page_mode.inverted()`).
 The terminal render-tree path threads the mode through `TerminalCodeRenderer`
 and builds the highlighter with `CodeHighlighter::new(theme, resolved_mode)`.
 The HTML/browser path honors the mode too: it travels on
@@ -99,30 +98,32 @@ The HTML/browser path honors the mode too: it travels on
 and `render_browser_code` resolves the panel variant against it through the same
 `ThemePair::resolve_for_surface` boundary the terminal uses.
 
-Theme *selection* uses the resolved (by default inverted) mode; the panel's
+Theme *selection* uses the resolved mode; the panel's
 *internal* contrast decisions — the header-pill text color and the
 highlighted-line background math — key off the **resolved theme background** via
 `code_block::mode_for_background`, not the requested mode. That keeps the panel
 chrome readable whichever of a pair's two themes is shown — e.g. light header
-text when a pair's dark theme lands on a light page.
+text when `mode: inverse` puts a pair's dark theme on a light page.
 
 ```rust
-use darkmatter::markdown::highlighting::ColorMode;
+use darkmatter::markdown::highlighting::{CodeBlockMode, ColorMode};
 
-assert_eq!(ColorMode::Dark.inverted(), ColorMode::Light);
-// Dark page + `github` code theme  -> GithubLight panel  (light on dark page)
-// Light page + `github` code theme -> GithubDark panel   (dark on light page)
-// Dark page + `dracula` code theme -> OneHalfLight panel (dracula's light theme)
-// Light page + `dracula` code theme -> Dracula panel     (dracula's dark theme)
+assert_eq!(CodeBlockMode::default(), CodeBlockMode::Same);
+assert_eq!(CodeBlockMode::Same.resolve(ColorMode::Dark), ColorMode::Dark);
+assert_eq!(CodeBlockMode::Inverse.resolve(ColorMode::Dark), ColorMode::Light);
+// On a dark page:
+// `github` code theme, `same`     -> GithubDark panel
+// `github` code theme, `inverse`  -> GithubLight panel
+// `dracula` code theme, `inverse` -> OneHalfLight panel (dracula's light theme)
 ```
 
-## HTML inverts too (cross-target parity)
+## HTML follows the same rule
 
-HTML/browser code blocks invert exactly as the terminal does. The terminal
-detects the live light/dark mode; for HTML the `HtmlOptions::color_mode` is the
+HTML/browser code blocks choose their variant exactly as the terminal does. The
+terminal detects the live light/dark mode; for HTML the `HtmlOptions::color_mode` is the
 caller-declared page mode. In both cases the *code* theme resolves against the
-mode produced by `CodeBlockMode::resolve(page_mode)` (the inverse by default), so
-a dark page emits a light code panel and a Markdown ` ```yaml ` fence renders
+mode produced by `CodeBlockMode::resolve(page_mode)`, so by default a dark page
+emits a dark code panel, and a Markdown ` ```yaml ` fence renders
 byte-identically to a `YamlBlock`.
 
 The browser path renders the highlighted markup from the page's resolved
@@ -145,7 +146,7 @@ wins over the page/context theme on both surfaces.
   `TerminalCodeRenderer`, which threads `CodeBlockMode` and resolves the
   terminal code-block variant via `CodeHighlighter::new`.
 - `darkmatter/cli/src/args/target.rs` — `md schema about --code-block`.
-- HTML/browser inversion site: `markdown/render_tree/code_renderer.rs`
+- HTML/browser variant selection: `markdown/render_tree/code_renderer.rs`
   (`render_browser_code`) and the `as_html` path.
 
 [`ThemePair`]: ../../lib/src/markdown/highlighting/themes.rs

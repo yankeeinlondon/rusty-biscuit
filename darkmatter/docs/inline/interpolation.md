@@ -180,8 +180,18 @@ whether anything **declares** the name:
 | none of the above, including a runtime-context name such as `branch` | advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`, once per name per source document |
 
 ```text
-`colour` at docs/page.md:5 is an undeclared document property (unknown type;
-`null` unless supplied at runtime)
+■ Warning: Undefined Variable: colour (interpolate/undefined-untyped)
+┃
+┃ A substitution reads `colour`, which has no value at run time and no type in the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
+┃
+┃ docs/page.md
+┃
+┃ ▶ {{ colour }}
+┃   ^^^^^^^^^^^^
 ```
 
 The advisory is decided by the name's root: `{{ user.name }}` is reported when

@@ -172,7 +172,9 @@ Review it.
 $ md schema validate review.md
 - ✔ the document review.md …
     - warning [parameters/missing] …
-    - warning [output/required-property] The required property `ticket` may be missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it. (at line 6, column 3)
+    - warning [output/required-property] The required property `ticket` may be missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it.
+      ▶   ticket: string(required)
+          ^^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
 The first warning is for `spec`, which a caller must pass at launch; the

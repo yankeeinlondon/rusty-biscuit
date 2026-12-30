@@ -504,6 +504,7 @@ report:
 
 ```text
 ■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃
 ┃ The forwarded argument `-c model_reasoning_effort=low`, supplied on the
 ┃ command line before `--`, does not fit claude: the switch takes no value, but
 ┃ one was forwarded with it. Pass the provider arguments after `--` to forward
@@ -521,6 +522,7 @@ outcome. With `phase` declared, `--codex -c phase=2 x=y` fails the same way:
 
 ```text
 ■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃
 ┃ The forwarded argument `-c`, supplied on the command line before `--`, does
 ┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass
 ┃ the provider arguments after `--` to forward them as written.

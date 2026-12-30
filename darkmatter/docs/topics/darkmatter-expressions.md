@@ -607,7 +607,14 @@ server: { name: web, port: 80 }
 ```
 
 ```text
-Member 'nmae' is not declared by the known object type of 'server' at docs/page.md:6.
+■ Warning: Undefined Member: nmae of server (interpolate/undefined-untyped)
+┃
+┃ A substitution reads `nmae` of `server`, but `server` is declared as `{name: string, port: number} | null`, which has no such member. Check the member's spelling against that type, or add the member to the type.
+┃
+┃ docs/page.md
+┃
+┃ ▶ {{ server.nmae }}
+┃             ^
 ```
 
 The warning never changes the value: the lookup still returns `null`, and the

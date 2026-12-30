@@ -342,15 +342,17 @@ Terminal output (the default) renders one styled block per file:
 ```
 - ✔ the document post.md has a schema definition and is valid based on its $schema ./schemas/post.yaml and the Darkmatter default schema.
 - ✗ the document draft.md failed schema validation:
-    - title is a required property (at line 2, column 1)
-    - tags/1 42 is not of type "string" (at line 6, column 5)
+    - title is a required property
+    - tags/1 {"name":"cli"} is not of type "string"
+      ▶   - { name: cli }
+            ^^^^^^^^^^^^^
 ```
 
-Each location points at the offending YAML node — the value, unknown key, or
-mapping that is wrong — counted in lines of the complete file (the opening
-`---` is line 1) and 1-based UTF-8 byte columns. Above, `tags/1` is the second
-item of a block list on line 6, so its value starts at column 5, after the
-`- `. See [Problem Locations](../topics/schemas/definition.md#problem-locations)
+The marked line holds the offending YAML node: the value, unknown key, or mapping
+that is wrong. A data output (`--output json`) gives the same place as numbers:
+lines of the complete file (the opening `---` is line 1) and 1-based UTF-8 byte
+columns. Above, `tags/1` is the second item of a block list on line 6, so its value
+starts at column 5, after the `- `. See [Problem Locations](../topics/schemas/definition.md#problem-locations)
 for the full rules and fallbacks.
 
 `--output json` prints one JSON document with one record per file under `files`, for piping into other tools (`json5`, `yaml`, and `toml` carry the same data), and `--quiet` suppresses the success lines.
@@ -726,7 +728,7 @@ A compose schema failure renders as a styled `BlockError` with an OSC8 link to t
 - `type {property}: {message}`
 - `invalid {property}: {message}` (format/constraint failures such as `darkmatter-file`)
 
-Each bullet carries the YAML `line:col` when available, and root-union failures include the matched arm index. Crucially, the error names the *property* — not the downstream tool that would otherwise have blown up.
+Each bullet shows the authored YAML line when it is known, and root-union failures include the matched arm index. Crucially, the error names the *property* — not the downstream tool that would otherwise have blown up.
 
 ## Type Coercion
 

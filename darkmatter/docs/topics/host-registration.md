@@ -1347,11 +1347,13 @@ see any refusal the lifecycle artifact still has.
 `md` loads the registrations once per run (per repository a run's documents
 resolve in) and reports each distinct warning once: on stderr for a formatted
 output, in the result's `diagnostics` for a data output, whose stderr stays
-empty. A formatted warning with a position starts with it, as
-`path:line:column:` (the path written with forward slashes):
+empty. A formatted warning whose place is known is a
+[log entry](darkmatter/docs/errors/README.md#log-entries) that names the file it
+is about. The data output adds that place's `line` and `column`. The message
+itself reads:
 
 ```text
-/home/me/.acme/schemas/library.yaml:4:15: host registration `./.acme/darkmatter-host.yaml` (entry 1 of `register` in `/home/me/.darkmatter.yaml`) is not loaded at `files[2]`: imported by `files[0]` (`schemas/widget.yaml`): …
+host registration `./.acme/darkmatter-host.yaml` (entry 1 of `register` in `/home/me/.darkmatter.yaml`) is not loaded at `files[2]`: imported by `files[0]` (`schemas/widget.yaml`): …
 ```
 
 The entry number counts the `register` list of the named file from 1, as

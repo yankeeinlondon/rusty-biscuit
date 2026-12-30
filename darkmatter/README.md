@@ -39,11 +39,14 @@ last_updated: 2026-11-06
 - Keep selected frontmatter local with `isolated`. For example,
   `audience: string(isolated)` lets a parent retain its own audience
   when it [includes a child document](./docs/transclusion/fm-transclusion.md#which-values-an-included-document-inherits).
-- Validate frontmatter against a [schema](./docs/topics/schemas/definition.md); each problem points at the [offending YAML node](./docs/topics/schemas/definition.md#problem-locations), however deeply nested, as a line and column in the complete file:
+- Validate frontmatter against a [schema](./docs/topics/schemas/definition.md); each problem points at the [offending YAML node](./docs/topics/schemas/definition.md#problem-locations), however deeply nested, and shows the lines you wrote:
 
   ```text
   - ✗ the document plan.md failed schema validation:
-      - start/0/then/1 Additional properties are not allowed ('sya' was unexpected) (at line 5, column 9)
+      - start/0/then/1 Additional properties are not allowed ('sya' was unexpected)
+          hint: did you mean `say`?
+        ▶       - sya: goodbye
+                  ^^^^^^^^^^^^
   ```
 
   Spelling hints use the authored object's available fields. See [Schema validation](./docs/cli/schema.md).

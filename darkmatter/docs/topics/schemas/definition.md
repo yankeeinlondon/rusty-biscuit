@@ -1350,7 +1350,9 @@ md schema validate schemas/roster.yaml data/platforms.yaml
 ```text
 $ md schema validate service.yaml
 - ✗ the document service.yaml failed schema validation:
-    - port "2.5" is not of type "integer": converted to 2.5, which fails integer (whole, below 2^64) (at line 3, column 7)
+    - port 2.5 is not of type "integer"
+      ▶ port: 2.5
+        ^^^^^^^^^
 ```
 
 In JSON the `schema` field names what validated the file: the definition of
@@ -1448,7 +1450,7 @@ $schema: ./schemas/post.yaml
 status: orange
 tags:
   - rust
-  - 42
+  - { name: cli }
 ---
 ```
 
@@ -1457,13 +1459,17 @@ tags:
 ```
 - ✔ the document post.md has a schema definition and is valid based on its $schema ./schemas/post.yaml and the Darkmatter default schema.
 - ✗ the document draft.md failed schema validation:
-    - title is a required property (at line 2, column 1)
+    - title is a required property
         The post's title
-    - status "orange" is not one of "draft", "published" or "archived" (at line 3, column 9)
-    - tags/1 42 is not of type "string" (at line 6, column 5)
+    - status "orange" is not one of "draft", "published" or "archived"
+      ▶ status: orange
+        ^^^^^^^^^^^^^^
+    - tags/1 {"name":"cli"} is not of type "string"
+      ▶   - { name: cli }
+            ^^^^^^^^^^^^^
 ```
 
-Each bullet starts with the failing path (`tags/1`), or with the missing property's name when the root lacks it, and ends with the problem's [location](#problem-locations) in the complete file: `(at line L, column C)`, `(at line L)` when no column is known, or nothing when the problem has no location.
+Each bullet starts with the failing path (`tags/1`), or with the missing property's name when the root lacks it, followed by the message. Under it, `▶` marks the authored line of the problem's [location](#problem-locations) and `^^^` marks the text; a color terminal highlights the text instead. A missing property shows its declaration when the document declares it inline, and no lines when, as here, the schema is another file. No line or column number is printed; a [data output](#json-output) has both.
 
 When the failing property declares a `description` (via `-> ...`, an inline-object
 per-property description, or a `description` keyword in a referenced JSON Schema),
@@ -1475,11 +1481,11 @@ For root-union failures, problems are prefixed with `arm[N]`:
 
 ```
 - ✗ the document post.md failed schema validation:
-    - arm[0]: title is a required property (at line 2, column 1)
+    - arm[0]: title is a required property
 ```
 
 A recognized Claudine prompt's warnings follow its row as yellow
-`warning [<code>] <message> (at line L, column C)` bullets, whether the row
+`warning [<code>] <message>` bullets, each with its authored line, whether the row
 passed or failed; see
 [Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt).
 
@@ -1493,7 +1499,7 @@ passed or failed; see
     {"file":"post.md","valid":true,"schema":"./schemas/post.yaml","layers":{"document":{"form":"reference","reference":"./schemas/post.yaml"},"triggers":[],"baseline":{"form":"darkmatter"}},"problems":[]},
     {"file":"draft.md","valid":false,"schema":"./schemas/post.yaml","layers":{"document":{"form":"reference","reference":"./schemas/post.yaml"},"triggers":[],"baseline":{"form":"darkmatter"}},"problems":[
       {"path":"","property":"title","message":"\"title\" is a required property","kind":"missing","line":2,"column":1,"arm_index":null,"description":"The post's title"},
-      {"path":"/tags/1","property":null,"message":"42 is not of type \"string\"","kind":"type","line":6,"column":5,"arm_index":null,"description":null}
+      {"path":"/tags/1","property":null,"message":"{\"name\":\"cli\"} is not of type \"string\"","kind":"type","line":6,"column":5,"arm_index":null,"description":null}
     ]}
   ],
   "outcome": "failure",
@@ -1541,10 +1547,13 @@ start:
 ---
 ```
 
-the unknown-key problem keeps the path `/start/0/then/1` and is reported at line 5, column 9, the `s` of `sya`:
+the unknown-key problem keeps the path `/start/0/then/1` and is located at line 5, column 9, the `s` of `sya`. The report you read marks that line, and a data output holds the two numbers:
 
 ```
-    - start/0/then/1 Additional properties are not allowed ('sya' was unexpected) (at line 5, column 9)
+    - start/0/then/1 Additional properties are not allowed ('sya' was unexpected)
+        hint: did you mean `say`?
+      ▶       - sya: goodbye
+                ^^^^^^^^^^^^
 ```
 
 **Coordinates.** Lines count the complete Markdown file, so the opening `---` is line 1. Columns are 1-based UTF-8 byte columns: a `😀` before the node counts as 4 columns. LF and CRLF line endings give the same line and column.
@@ -2493,11 +2502,15 @@ $schema: note.yaml
 ```
 
 ```text
-ignoring invalid schema trigger …/schemas/note-trigger.yaml: not valid YAML at line 4, column 18:
-mapping values are not allowed in this context
+■ Warning: Malformed Schema (schema/malformed)
+┃
+┃ The schema-trigger file is not valid YAML. The YAML parser reported: `mapping values are not allowed in this context`
+┃
+┃ schemas/note-trigger.yaml
 ```
 
-The line and column are one-based, and the column counts characters. The
+In a data output the record's `location` also has the line and column (here 4
+and 18). Both are one-based, and the column counts characters. The
 usual cause is a plain value that contains `: ` or ` #`, or starts with an
 indicator such as `@` or `*`; quote it
 (`description: "Note: a colon here is fine"`). DMLS publishes the warning on

@@ -149,12 +149,17 @@ For `{{ min(count, 5) }}` on line 6 of `doc.md`, with `count: string` and
 ```text
 $ md compose doc.md
 4
+
 ■ Warning: Wrong Argument Type: min (expression/arguments/invalid-type)
+┃
 ┃ An argument of `min` might not have a type the function accepts: some values of its type convert and others do not. Convert the value explicitly, or declare it more narrowly in the schema.
 ┃
 ┃ - argument 1 (`a`) expects number but is string | null
 ┃
-┃ doc.md:6:8
+┃ doc.md
+┃
+┃ ▶ {{ min(count, 5) }}
+┃          ^
 ```
 
 The same check covers lifecycle stacks: a category 3 call in a `when:` or an

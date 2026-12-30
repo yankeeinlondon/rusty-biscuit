@@ -193,8 +193,7 @@ image: Logo <./logo.png>
 
 A URL this rule prints is never broken by word wrap. It counts as one unbreakable
 word: when it does not fit on the current line it moves to a line of its own, and
-if it is longer than the width it overflows that line rather than being split or
-hyphenated.
+if it is longer than the width it overflows that line rather than being split.
 
 ```text
 $ md render long.md --output plain -v --width 30
@@ -205,7 +204,32 @@ here.
 ```
 
 The [reference report](./validate.md#the-reference-report) never puts information
-only in a URL: a problem's `file:line:column` is always visible text.
+only in a URL: the file that holds a problem is always visible text.
+
+### Where a problem is
+
+A formatted output shows you a problem's place by its file name and the lines you
+wrote, never by a line or column number. After frontmatter, transclusions, and
+generated text, a number is easy to misread; the text itself is not. The file name
+is a link to the file where the terminal supports links. The problem text is
+marked in the lines under it:
+
+- **on a color terminal**, the lines are a highlighted code block, `▶` marks each
+  line of the problem, and the problem text has a rose background, bold and
+  underlined;
+- **without color** (`plain`, a pipe, `NO_COLOR`), `▶` marks the lines and `^^^`
+  sits under the problem text.
+
+```text
+┃ notes.md
+┃
+┃ ▶ See [missing](./missing.md).
+┃       ^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+A script reads the numbers from a [data output](./data-contracts.md#diagnostics),
+whose `location` always has `line` and `column` when they are known. The older
+error blocks that start with `⤫` still print a position.
 
 ## Choosing a width
 
@@ -297,10 +321,10 @@ the width, depending on the value.
 
 | Element | Under `N` columns | Under `unlimited` |
 |---|---|---|
-| prose paragraph | wrapped at word boundaries | one line, never wrapped |
+| prose paragraph, list item, quote | wrapped at word boundaries; a word wider than the line stays whole on its own line | one line, never wrapped |
 | code block | lines unchanged, and cut off at `N` in a styled terminal | lines unchanged |
 | code panel background | padded to `N` | padded to the block's longest line |
-| table | fitted to `N`, cells wrap | natural column widths |
+| table | fitted to `N`, cells wrap; a word wider than its column is split at the column edge, with no hyphen added | natural column widths |
 | horizontal rule | `N` glyphs in a styled terminal; `---` in `plain` | a short rule in a styled terminal; `---` in `plain` |
 | `md graph` line | cut off with `…` | never cut |
 | image or Mermaid image in a styled terminal | sized against `N` | its natural size |
@@ -362,8 +386,8 @@ that would need interactive approval fails the run instead of prompting.
 Everything else (warnings, a composition's problem report, `-v` summaries, `--perf`
 timings, lifecycle output) goes to stderr, styled according to what stderr itself
 supports. A run-level warning or notice that has a source position (a host
-registration refused at a member's field, for example) starts with it, as
-`path:line:column:`, with the path written with forward slashes; one without a
+registration refused at a member's field, for example) is a
+[log entry](../errors/README.md#log-entries) that names the file; one without a
 position is its message alone.
 
 **A report that is the deliverable** goes to stdout in the requested format. This

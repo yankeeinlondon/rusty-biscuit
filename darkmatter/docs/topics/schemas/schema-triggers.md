@@ -36,6 +36,7 @@ trigger file may hold:
 
 ```text
 ■ Warning: Malformed Schema (schema/malformed)
+┃
 ┃ This schema-trigger file holds keys the trigger grammar does not declare:
 ┃
 ┃ - `title`
@@ -292,7 +293,9 @@ $ md compose --shell prompt.md
 No shell commands discovered.
 
 No ICMP probes discovered.
+
 ■ Warning: Malformed Schema (schema/malformed)
+┃
 ┃ This schema-trigger file holds keys the trigger grammar does not declare: …
 ┃
 ┃ schemas/memory.yaml

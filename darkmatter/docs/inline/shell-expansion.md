@@ -75,7 +75,18 @@ composes to `{{ area }} and ::file log.md`, with nothing evaluated or transclude
 By default, a command that exits non-zero stops the composition:
 
 ```text
-Error: Shell command failed (exit 1) at line 12: 'git log -1 v9.9.9'
+■ Error: Shell Command Failed (shell/failed)
+┃
+┃ The shell command `git log -1 v9.9.9` ran and exited with status 128.
+┃
+┃ The command wrote to stderr: fatal: ambiguous argument 'v9.9.9': unknown revision …
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+┃
+┃ doc.md
+┃
+┃ ▶ ::shell git log -1 v9.9.9
+┃   ^
 ```
 
 That is the right default for a fact the document cannot do without. For a fact that may legitimately be absent, tell the directive what to insert instead. The options go between `::shell` and the command:
@@ -165,7 +176,16 @@ The process's own current directory is never consulted, so a library that compos
 A command has 10 seconds. One that runs longer stops the composition:
 
 ```text
-Error: Shell command timed out after 10s at line 4: 'just ci-local --plan'
+■ Error: Shell Command Timed Out (shell/timed-out)
+┃
+┃ The shell command `just ci-local --plan` was still running after its time limit of 10000 ms, so it was stopped and its output was not used.
+┃
+┃ Make the command finish sooner, or raise its time limit.
+┃
+┃ doc.md
+┃
+┃ ▶ ::shell just ci-local --plan
+┃   ^
 ```
 
 - `md compose --timeout <seconds>` changes the limit for every command in the run. In the library, use `ComposeOptions::with_shell_timeout()`.
@@ -239,8 +259,14 @@ runs, and they cover every `::shell` line in the document and in every file
 it transcludes, including lines inside a `::block` whose condition is false.
 
 ```text
-Error: Blocked command at line 3: 'rm -rf build'
-Reason: 'rm' is a dangerous command
+■ Error: Shell Command Is Never Allowed (shell/not-approved/rejected)
+┃
+┃ The shell command `rm -rf build` is on the built-in list of dangerous commands, so it never runs. No setting or approval overrides that list; remove the command, or do the work another way.
+┃
+┃ doc.md
+┃
+┃ ▶ ::shell rm -rf build
+┃   ^
 ```
 
 ```text

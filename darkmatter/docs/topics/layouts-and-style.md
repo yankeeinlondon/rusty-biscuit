@@ -129,6 +129,12 @@ Vertical page fields are row counts, so `margin-top: 1` is valid but
 
 ### Shorthands and Top-Level Page Keys
 
+On a styled terminal, `md` starts every page with a margin of 2 columns left and
+right and 1 row above and below. Your `style:` and command-line setters go on top
+of it, one side at a time: `mt: 0` removes only the top row, and `margin: 0`
+removes all four. `plain` output, a pipe, and `html` start with no margin, as
+does the library's `DarkmatterPage::new`.
+
 Page margins and padding have CSS-style shorthands:
 
 | Key | Sets | Value |
@@ -414,15 +420,15 @@ style:
         theme: nord           # prose theme
         code:
             theme: github     # code-block theme
-            mode: inverse     # inverse, dark, light, or same
+            mode: inverse     # same (default), inverse, dark, or light
     code-block:
         line-numbers: true    # false turns the gutter off
 ```
 
 Theme names are the ones `md list-themes` prints, in any case (`Base16-Ocean`,
 `vs-dark`). `mode` chooses a code block's light or dark variant relative to the
-page: `inverse` (the default) gives a light panel on a dark page and the
-reverse, `same` follows the page, and `dark`/`light` pin one variant.
+page: `same` (the default) follows the page, `inverse` gives a light panel on a
+dark page and the reverse, and `dark`/`light` pin one variant.
 
 When a key is not set, Darkmatter decides it like this:
 
@@ -430,7 +436,7 @@ When a key is not set, Darkmatter decides it like this:
 | --- | --- |
 | `page.theme` | the `THEME` environment variable, else `one-half` |
 | `page.code.theme` | the `CODE_THEME` environment variable, else the prose theme (including one set by `page.theme`) |
-| `page.code.mode` | `inverse` |
+| `page.code.mode` | `same` |
 | `code-block.line-numbers` | off |
 
 An environment value that names no theme falls back to `one-half`. A theme set
@@ -608,7 +614,20 @@ setter is checked, even one whose value a later layer replaces. A failure
 names the property and where it came from:
 
 ```text
-Error: invalid style: `style.page.max-width`: "abc" is not valid under any of the schemas listed in the 'anyOf' keyword (in the style file `bad.yaml` at line 1, column 12)
+$ md render doc.md --style bad.yaml     # bad.yaml holds `max-width: abc`
+
+■ Error: Invalid Value for Parameter: style.page.max-width (parameters/invalid-value)
+┃
+┃ `style.page.max-width` breaks a rule its declaration sets. Change the value so it meets the rule.
+┃
+┃ The validator reported: `"abc" is not valid under any of the schemas listed in the 'anyOf' keyword`
+┃
+┃ The value comes from a style file.
+┃
+┃ bad.yaml
+┃
+┃ ▶ max-width: abc
+┃              ^
 ```
 
 Common examples:

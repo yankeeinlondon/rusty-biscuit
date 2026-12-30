@@ -259,8 +259,9 @@ and `http`/`https`/`mailto` links. The entry has no outer margins; the report in
   bare `file://` URI a terminal links to (only for an absolute path), and the
   portable `path#heading` destination Markdown and HTML use. A record with no
   file shows `(unnamed input)`. A test proves where an entry points through
-  the marked excerpt (`shown_sites` in `cli/tests/common`, `marks`/`placed`
-  in Claudine's), never by a `file:4:7` string.
+  the marked excerpt (`shown_sites` for an entry and
+  `assert_report_marks` for a validation row in `cli/tests/common`,
+  `marks`/`placed` in Claudine's), never by a `file:4:7` string.
 - **One frame, every target.** `entry_frame` builds the `StatusBlock` for both
   entry kinds. `render` passes the terminal; `markdown()` and
   `render_html_fragment()` pass none, so an excerpt is a fenced block without
@@ -272,7 +273,20 @@ and `http`/`https`/`mailto` links. The entry has no outer margins; the report in
 - **Spacing.** An entry's text has no blank line around it. Entries of one
   report are joined by a blank line, a group heading is followed by one, and a
   delivery writes one before its text and none after (`error_walker.rs::deliver_entries` in
-  Claudine). Never add a blank line anywhere else.
+  Claudine; in `md`, `output::emit_document_entries`, `StderrEntries::emit`,
+  `emit_reference_report`, and the combined report's `deliver`). Never add a
+  blank line anywhere else.
+- **A report with its own rows.** `md schema validate` and the collection
+  failure word a finding themselves and add `findings::SourceExcerpt` under
+  it: `of_site` or `of_diagnostic` cuts it from captured text, `render` draws
+  it for a terminal, and `portable_nodes` is its code block for a Markdown or
+  HTML document. `commands/schema/validate/report.rs` words the validation
+  report once (`sections`) and has two drawings, `terminal` and `portable`.
+  A schema problem's site is `report_diagnostics::schema_problem_site`: the
+  whole property when it is one line, else the problem's own line, and a
+  missing property's declaration or parent. An HTML page that holds an
+  excerpt needs `CommandValue::with_highlighted_code`, or its mark is lost.
+  Links come from `terminal_file_uri` and `portable_file_destination`.
 
 - **Display metadata.** `Diagnostic::display: DiagnosticDisplay` holds an
   optional `DiagnosticExcerpt` and display-only notes (`with_display_note`,

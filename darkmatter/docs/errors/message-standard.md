@@ -41,13 +41,16 @@ A Claudine sequence task names a prompt file that does not exist:
 
 ```text
 task metadata (sequence[1])
+
   ■ Error: Sequence Target Is Missing: ./_frontmatter.md (sequence/missing-file)
+  ┃
   ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
-  ┃ renderers/_fleet.yaml:12:15
+  ┃ renderers/_fleet.yaml
+  ┃
   ┃ ▶       prompt: ./_frontmatter.md
-  ┃                 ^
+  ┃                 ^^^^^^^^^^^^^^^^^
   ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
@@ -57,7 +60,7 @@ task metadata (sequence[1])
 | Part | Where it is |
 | --- | --- |
 | What | the `prompt:` reference `./_frontmatter.md`, under the subject `task metadata` |
-| Where | `renderers/_fleet.yaml:12:15`, the authored position of the value, with the line as written and a caret under the value |
+| Where | `renderers/_fleet.yaml`, with the line as written and the value marked; the line and column are only in the JSON record |
 | Why | `names no document`, with the path it resolved to and the file it was resolved against; nothing about permissions, because no permission problem was found |
 | Fix | the message's last sentence: create the document, or correct the reference |
 
@@ -86,6 +89,7 @@ When the position is not proven, the entry names the file alone:
 
 ```text
   ■ Error: Missing Parameter: /topic (parameters/missing)
+  ┃
   ┃ The schema requires `/topic`, but no value was given for it. Supply a value, or
   ┃ give its declaration a default.
   ┃
@@ -142,6 +146,10 @@ message means editing Markdown, not Rust.
   site with `::code {{ err.location }}` where the message needs it; an entry
   whose template places none shows its location and no source lines. See
   [Excerpts an event message places](./README.md#excerpts-an-event-message-places).
+- **A person sees text, a program reads numbers.** Never write a line or column
+  number in a template or in a title. An entry names the file and marks the
+  authored text; `location.line` and `location.column` in the JSON record and in
+  a lifecycle handler's `err.location` are for programs.
 - **Machine text is prose only.** The JSON record's `message` and a lifecycle
   handler's `err.message` hold the template's prose, never a source excerpt.
   See [What each reader receives](./user-events.md#what-each-reader-receives).
@@ -151,6 +159,7 @@ changed setting from typed facts and gives the one remedy that applies:
 
 ```text
 ■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume)
+┃
 ┃ `resume` was refused: the refreshed document no longer matches the session
 ┃ it would continue, because these launch settings changed:
 ┃
@@ -190,7 +199,7 @@ glued onto the front of the message. It rides on the record as typed data:
 
 A report renders that context once, as the heading the entries are grouped
 under (`task first → inner (sequence[0])`), or, for an entry on its own, as
-an `included from guide.md:3 → part.md:3` line in its body, so the same
+an `included from guide.md → part.md` line in its body, so the same
 message reads the same wherever it is reached from.
 
 ### Severity belongs to the finding

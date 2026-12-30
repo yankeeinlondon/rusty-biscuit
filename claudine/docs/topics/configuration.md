@@ -41,7 +41,7 @@ any hook action, agent, provider, or composition runs:
 ```mermaid
 flowchart TD
     A[config.yaml text] --> B{one YAML mapping?}
-    B -->|no: syntax, duplicate key, empty file| E[error with file:line:column]
+    B -->|no: syntax, duplicate key, empty file| E[error naming the file, with the line shown when known]
     B -->|yes| C{schema accepts it?}
     C -->|no| E
     C -->|yes| D[insert the user file's defaults]

@@ -323,6 +323,7 @@ This run still exits `0`, and prints:
 
 ```text
 ■ Warning: File Operation Is Not Allowed: /etc/notes.md (system/file/not-allowed)
+┃
 ┃ `/etc/notes.md` is outside the folder this run may change (`/work/project`),
 ┃ so nothing was written. Name a file inside that folder.
 ```
@@ -2561,10 +2562,14 @@ failures are reported, and the child's is not repeated.
 
 ```text
 ⤫ step 1/1 failed
+
 ■ Error: File Operation Is Not Allowed: /work/other/a.md (system/file/not-allowed)
+┃
 ┃ `/work/other/a.md` is outside the folder this run may change
 ┃ (`/work/project`), so nothing was written. Name a file inside that folder.
+
 ■ Error: File Operation Is Not Allowed: /work/other/b.md (system/file/not-allowed)
+┃
 ┃ `/work/other/b.md` is outside the folder this run may change
 ┃ (`/work/project`), so nothing was written. Name a file inside that folder.
 ```

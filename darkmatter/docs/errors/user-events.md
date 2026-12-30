@@ -203,7 +203,7 @@ handler never needs the message to choose a repair:
 | `schema/invalid-type`, `callable_catalog` | `catalog`: the catalog rule, such as `missing_categories`, `duplicate_category`, `built_in_name`, `differing_categories`, `duplicate_overload` | `callable`, `callable_other`; the `grammar` facts when a callable's type string does not parse |
 | `style/invalid-value`, `invalid_length`, `invalid_color`, `invalid_rule` | `rule`: `unsupported_unit`, `negative`, `malformed_percent`, `percent_range`, `zero_width`, …; `hex_length`, `non_hex_digit`, `opacity_range`, `unrecognized`, …; `rules_not_mapping`, `unknown_rule`, `rule_value` | `property`, `value`, and `allowed[]` where the field accepts a fixed set |
 | `frontmatter/malformed` and `config/malformed`, `yaml_syntax` (also `source_yaml_syntax`, `target_yaml_syntax`) | `parser_message` when the YAML parser refused the text; otherwise `rule`: `number_inexact`, `number_not_finite`, `number_underflow`, `non_string_key`, and in an editor `nesting_depth`, `anchor_count`, `alias_expansion`, `circular_alias`, `undefined_alias`, `unresolved_scalar`, `unexpected_end`, `unreadable` | `number` (as written) for the number rules; `alias` for the alias rules |
-| `parameters/*` schema problems | `via`: who supplied the value (`frontmatter`, `setter`, `with`, `directive_set`, `lifecycle_set`, `lifecycle_action`, `parent`, `state`, `default`, `data`, `caller`, `schema-default`) | `property`; `setter_argument` (the `key=value` as written) for a command-line setter; `supplier_action` and `supplier_key` for a lifecycle action's `with`, `supplier_key` for a task's `with`, `supplier_event` for a lifecycle `set`; `validator_message` holds the validator's words only, never the supplier |
+| `parameters/*` schema problems | `via`: who supplied the value (`frontmatter`, `setter`, `with`, `directive_set`, `lifecycle_set`, `lifecycle_action`, `parent`, `state`, `default`, `data`, `caller`, `schema-default`, or `file` for a `--style` file) | `property`; `setter_argument` (the `key=value` as written) for a command-line setter; `supplier_action` and `supplier_key` for a lifecycle action's `with`, `supplier_key` for a task's `with`, `supplier_event` for a lifecycle `set`; `validator_message` holds the validator's words only, never the supplier |
 | `parameters/invalid-value`, `config/invalid-value`, `config/malformed-path`, `integration/malformed`, `list/invalid-value`, each `output/invalid-value` problem, and `schema/malformed` (`invalid_default`; each item of `refusals` when a default is refused more than once), a SimplifiedSchema keyword's refusal | `keyword.rule`: `integer_magnitude`, `url_scheme`, `match_arm`, `datetime_format`, `time_format`, `declaration_form`, `declaration_not_required`, `declaration_not_container`, `declaration_not_mapping`, `declaration_missing_property`, `declaration_unparsed`, `error_record`; or `keyword.grammar` (the schema grammar's rule) when a value that must be a declaration does not parse | under `keyword`: `allowed[]` (URL schemes, or `match(...)` groups), `expected[]` (the admitted forms), `found`, `name` and `arm` (the declared property and root-union alternative judged), `actual_type`; for `grammar`, that rule's operands |
 | `schema/malformed`, `trigger_match` | `rule`: `unknown_keys`, `missing_key`, `wrong_shape`, `null_value`, `empty`, `non_string_key`, `invalid_name`, `count_out_of_range`, `path_pattern`, `type_expression`, `union_not_allowed`, `duplicate_name` | `field`, and per rule `keys[]` and `allowed[]`, `missing_key`, `expected_type` and `actual_type`, `value`, `count` and `children`, `failure` and `glob_error`, the `grammar` rule and its operands for `type_expression`, `others[]` |
 | `data/invalid-type`, `contract_mismatch` | `violation`: `wrong_type`, `malformed_text`, `number_not_admitted`, `constraint`, `missing_required`, `unexpected_element`, `unexpected_property`, `ambiguous_union`, `conflicting_declarations`, `no_option_accepts`, `assertion_failed`, `resource_limit` | `constraint` (the rule as the contract wrote it) for `constraint`; `expected_type`, `actual_type`, `data_location` |
@@ -417,6 +417,7 @@ message with the classification as its title:
 
 ```text
 ■ Warning: interpolate/not-allowed (interpolate/not-allowed)
+┃
 ┃ The message for this event could not be prepared.
 ```
 
@@ -1188,7 +1189,7 @@ do not claim delivery, and a new occurrence remains independently deliverable.
 A plain profile disables terminal formatting. An unlimited width adds no
 right-side fill. Supplied values stay literal, even when they contain Markdown,
 HTML, or expression syntax. A supplied value without a proven authored position
-shows its file when known and has no invented line, caret, or excerpt.
+shows its file when known and has no invented excerpt.
 
 Call `.with_timestamps(true)` to show the event's occurrence time in the header
 using the local timezone. `.with_time_offset(offset)` pins the display offset
@@ -1214,19 +1215,23 @@ Only the human views add source text:
 | --- | --- | --- | --- |
 | JSON record (`md --output json`, `serde_json::to_value(&entry)`, DMLS `data.user_event`) | yes | never | the `location` object |
 | lifecycle `err` (`err.title`, `err.message`) | yes | never | `err.location` |
-| terminal, HTML, editor Markdown, editor plain text | yes | where the template placed it, when source was captured | a location link above each excerpt, or below the body when none is placed |
+| terminal, HTML, editor Markdown, editor plain text | yes | where the template placed it, when source was captured | the file's name, as a link, above each excerpt, or below the body when none is placed; never a line or column number |
 
 For a removed `pre_checks` key, a person sees the excerpt:
 
 ```text
 ■ Error: Removed Parameter: pre_checks (parameters/removed)
+┃
 ┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event
 ┃ instead.
 ┃
-┃ doc.md:2
+┃ doc.md
+┃
 ┃   ---
 ┃ ▶ pre_checks:
+┃   ^^^^^^^^^^^
 ┃ ▶   - command: test
+┃   ^^^^^^^^^^^^^^^^^
 ┃   ---
 ```
 
@@ -1423,12 +1428,11 @@ the offending source text itself. A property that reached the document from a
 parent or a transcluded file points at the file that wrote it.
 
 The excerpt is cut from the source captured when the problem was found, so
-rendering never opens a file. It has no line numbers; every line of the site
-is marked, and the location link above it is the only place a line number
-appears. When the event's location (or a related location in the same site)
-has a column, the link names it too, as `file:line:column` (for example
-`task.md:3:7`); otherwise it is `file:line`. Context stays inside the authored region: a frontmatter site shows
-the `---` fences, a body site never shows frontmatter, and blank lines at the
+rendering never opens a file. It is a highlighted code block under the file's
+name. Every line of the site is marked, and so is the exact problem text (see
+[How an excerpt looks](./README.md#how-an-excerpt-looks)). No person-facing view
+prints a line or column number; the JSON record's `location` holds them. Context
+stays inside the authored region: a frontmatter site shows the `---` fences, a body site never shows frontmatter, and blank lines at the
 edges are dropped. When nothing was captured for the target (a value supplied
 from outside the document, a missing cause or related index), the placement
 renders nothing and the entry keeps its normal location. Nothing else adds

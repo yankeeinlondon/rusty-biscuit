@@ -110,23 +110,30 @@ The reports from `validate refs`, `graph --validate`, `schema validate`, and
 In a formatted output each finding is one log entry: a
 `■ <Severity>: <Title> (<code>)` header, then, beside a `┃` bar, the message
 (what happened and how to fix it, with no separate `hint:` line), any
-evidence, and the location. Where the message shows the authored lines of
-the problem, they follow their location with each line of the site flagged
-`▶`, up to two lines of context around them, no line numbers, and a caret
-under the column when it is known. A report groups entries under the document they are about and closes with a
+evidence, and the file. It never prints a line or column number. The authored
+lines of the problem follow the file name when they are known, with `▶` on
+each line of the problem and `^^^` under the exact text (a color terminal
+highlights the text instead). Read `location` in a data output for the line
+and column. A report groups entries under the document they are about and closes with a
 tally. The text is for people; scripts read a data output.
 
 ```text
 $ md compose g.md
+
 Broken references in g.md
 
 g.md
+
   ■ Error: Missing File for Transclusion: ./gone.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./gone.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ g.md:5:1
+  ┃ g.md
+  ┃
+  ┃   Text.
+  ┃
   ┃ ▶ ::file ./gone.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 ```
@@ -371,6 +378,12 @@ md doc.md --style ./print.yaml                         # JSON/JSON5/YAML/TOML st
 md doc.md --output html > doc.html
 md doc.md --deny style                                 # fail on unknown/deprecated style keys
 ```
+
+On a color terminal, a page has a default margin of two columns on each side
+and one row above and below; set `style.mx=0` or `style.my=0` to remove it.
+Plain, piped, Markdown, and HTML output have none. A code block's panel follows
+the page's light or dark mode; `style.page.code.mode=inverse` (or `dark`,
+`light`) changes that.
 
 Put render options **after** `render` (or anywhere on a bare `md FILE`).
 They are never allowed before another subcommand. `--width`, `-v`, and

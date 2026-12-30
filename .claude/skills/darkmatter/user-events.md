@@ -380,7 +380,9 @@ guide's "Author and verify a template"; internals:
   (`catalog_facts`), a style value's `rule` and `allowed`, and
   `yaml_documents::YamlLoadFault` → `rule`, `number` wherever a YAML load
   quotes no parser. A schema problem's supplier is `via` (a
-  `SupplySite` token), `origin`, and the `SupplyFacts` operands
+  `SupplySite` token, or `file` when `style_problem` judges a `--style` file;
+  only the six `parameters/*` codes it can place declare `file`, pinned by
+  `error_contract_domains.rs`), `origin`, and the `SupplyFacts` operands
   (`supplier_action`, `supplier_key`, `supplier_event`, `setter_argument`;
   `ProblemSupplier` on `ValidationProblem::supplier`), never its noun; the clause the native message appends
   (`ValidationProblem::attribute`) is cut from `validator_message` by

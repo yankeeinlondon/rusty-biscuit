@@ -49,8 +49,9 @@ version: "$(git describe --tags)"   # top-level $(…) shell expansion (needs ap
 ```
 
 - Duplicate keys at any depth are a parse error. Key order is preserved.
-- Schema problems point at the YAML node by line and column. Check them with
-  `md schema validate doc.md`.
+- Schema problems show the YAML line that is wrong, with the bad text marked.
+  Check them with `md schema validate doc.md`; `--output json` adds the line and
+  column.
 - With no `$schema`, the built-in baseline schema applies. It types `style`,
   `content_policy`, and the other keys Darkmatter knows. Schema triggers in
   the repository's schema roots can attach a schema by path or by `kind`.

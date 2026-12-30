@@ -301,12 +301,17 @@ When `--validate` is enabled:
   Broken references in broken.md
 
   broken.md
+
     ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+    ┃
     ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
     ┃
-    ┃ broken.md:3:5
+    ┃ broken.md
+    ┃
+    ┃   # T
+    ┃
     ┃ ▶ See [missing](./missing.md)
-    ┃       ^
+    ┃       ^^^^^^^^^^^^^^^^^^^^^^^
 
   Checked 1 reference across 1 document: 0 ok, 1 broken
   ```

@@ -214,8 +214,15 @@ route that prints the report: `md validate refs`, `md graph --validate`, and a
 `md compose` refusal on stderr with stdout redirected. Style is read per cell by
 replaying the capture's SGR. tmux gets the owned, resized panes; its capture
 carries no hyperlinks, so the location's OSC 8 link is checked on WezTerm, which
-orders link parameters itself. Byte contracts (plain, data, exit codes) stay in
+orders link parameters itself. Without a WezTerm socket those tests skip and
+pass; `XDG_RUNTIME_DIR=<empty dir> wezterm-mux-server` opens no window, and
+`WEZTERM_UNIX_SOCKET=<dir>/wezterm/sock` makes them run. Byte contracts (plain, data, exit codes) stay in
 Level 1 (`lib/tests/l1/reference_report.rs`, `cli/tests/l1/reference_report.rs`).
+
+A real-terminal test that measures a column or a wrap width sets `style.mx=0`:
+`md render` gives a styled terminal two-column side margins, so every measured
+column is otherwise two too large. `level2_layout_dimensions.rs` covers the
+margins themselves.
 
 ## DMLS sessions
 

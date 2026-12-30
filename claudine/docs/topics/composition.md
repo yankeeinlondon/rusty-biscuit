@@ -172,6 +172,7 @@ starts. The words after it never move up to fill the gap, so
 
 ```text
 ■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃
 ┃ The forwarded argument `-c`, supplied on the command line before `--`, does
 ┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass
 ┃ the provider arguments after `--` to forward them as written.
@@ -1148,20 +1149,25 @@ in a prompt produces:
 
 ```text
 ■ Error: Malformed Expression (expression/malformed)
+┃
 ┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
 ┃
 ┃ The expression ends early, where the parser expected expression. Complete it: an
 ┃ operator needs a value after it, and every opening bracket needs its closing one.
 ┃
-┃ doc.md:3
+┃ doc.md
+┃
+┃ ▶ {{ title + }}
+┃   ^^^^^^^^^^^^^
 ```
 
 An entry shows its recorded severity, title, and code, then the message its
 code's template writes: what happened, the remedy, and any text quoted from
 outside, such as the parser's words above. There is no separate `hint:`
-line. Evidence and the location follow. Where the template places an excerpt
-of the authored site, the entry shows those lines under the location, each
-line of the site flagged with `▶` and with no line numbers; see
+line. Evidence and the file follow, never a line or column number. Where the
+template places an excerpt of the authored site, the entry shows those lines
+under the file name, with `▶` on each line of the problem and the exact text
+highlighted (or underlined with `^^^` without color); see
 [Excerpts an event message places](darkmatter/docs/errors/README.md#excerpts-an-event-message-places).
 The lines come from source already retained by the run; rendering
 never reopens the file. A lifecycle handler's `err.message` and the JSON
@@ -1311,6 +1317,7 @@ provider with `agent`, its authored location identifies that key:
 
 ```text
 ■ Error: Model Selection Is Missing (agent/missing)
+┃
 ┃ OpenCode needs a model in a non-interactive run, and none was given. Pass
 ┃ `-m <model>`, add `model:` to the prompt's frontmatter, or configure a
 ┃ default model in the provider's own settings.
@@ -1319,7 +1326,7 @@ provider with `agent`, its authored location identifies that key:
 ┃
 ┃ - `OPENCODE_MODEL`
 ┃
-┃ plan.md:2:1: provider: from `agent`
+┃ plan.md: provider: from `agent`
 ```
 
 The refusal's code is `agent/missing`, with `err.detail.reason` set to
@@ -1446,14 +1453,15 @@ run shows the same setting origins and remedy:
 
 ```text
 ■ Error: Conflicting Session Settings (session/conflict)
+┃
 ┃ `--timeout` cannot apply to an interactive session, which never ends on a
 ┃ timer.
 ┃
 ┃ Drop the timeout, or run it non-interactively (`--no-interactive`, or
 ┃ `interactive: false`).
 ┃
-┃ plan.md:3:1: interactive: from `interactive`
-┃ plan.md:4:1: timeout: from `timeout`
+┃ plan.md: interactive: from `interactive`
+┃ plan.md: timeout: from `timeout`
 ```
 
 A sequence's `failure` handler tells the two refusals apart by code:
@@ -1617,7 +1625,9 @@ and its finding lists each source it read, in order:
 
 ```text
 release.md
+
   ■ Error: Agent Selection Is Missing (agent/missing)
+  ┃
   ┃ Nothing selects a provider here.
   ┃
   ┃ Add `agent: <provider>` to `release.md`, or run with `--provider
@@ -1690,16 +1700,19 @@ that names the file, and names the file's declaration as a related location:
 
 ```text
 prompt.md
+
   ■ Error: Required Prompt Property (output/required-property)
+  ┃
   ┃ The required property `revision` is missing at completion. Supply it at
   ┃ launch, set it in a lifecycle action that runs before completion, or mark
   ┃ it eager so the caller is asked for it.
   ┃
-  ┃ prompt.md:4:5
+  ┃ prompt.md
+  ┃
   ┃   agent: goose
   ┃   $schema:
   ┃ ▶     revision: string(required)
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^^^^^^^^^^^^^
   ┃   ---
 ```
 
@@ -2148,6 +2161,7 @@ warning entry naming the value and why it failed:
 
 ```text
 ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+┃
 ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
 ┃ the rule.
 ┃
@@ -2159,9 +2173,10 @@ warning entry naming the value and why it failed:
 ┃
 ┃ The value comes from the document's frontmatter.
 ┃
-┃ opt.md:2:8
+┃ opt.md
+┃
 ┃ ▶ topic: missing
-┃          ^
+┃          ^^^^^^^
 ```
 
 The entry's code is the one the schema problem has (here
@@ -2193,6 +2208,7 @@ settings:
 
 ```text
 ■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown)
+┃
 ┃ `/settings/keeep` is not a key the schema declares inside `settings`.
 ┃ Remove it, or rename it to a key the schema declares.
 ┃
@@ -2207,12 +2223,14 @@ settings:
 ┃
 ┃ The value comes from the document's frontmatter.
 ┃
-┃ doc.md:6:1
+┃ doc.md
+┃
 ┃       $constraints: {closed: true}
 ┃       keep: string
 ┃ ▶ settings:
-┃   ^
+┃   ^^^^^^^^^
 ┃ ▶   keeep: x
+┃   ^^^^^^^^^^
 ┃   ---
 ```
 
@@ -2275,7 +2293,9 @@ $schema:
 
 ```text
 doc.md
+
   ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+  ┃
   ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
   ┃ the rule.
   ┃
@@ -2287,11 +2307,13 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ doc.md:2:8
+  ┃ doc.md
+  ┃
   ┃ ▶ topic: "{{ 'missing' }}"   # optional, enum(a)
-  ┃          ^
+  ┃          ^^^^^^^^^^^^^^^^^
 
   ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+  ┃
   ┃ `/count` has the wrong type for its declaration. Change the value to the
   ┃ declared type.
   ┃
@@ -2299,10 +2321,12 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ doc.md:3:8
+  ┃ doc.md
+  ┃
   ┃   ---
   ┃   topic: "{{ 'missing' }}"   # optional, enum(a)
   ┃ ▶ count: many                # required number
+  ┃   ^^^^^^^^^^^
   ┃   $schema:
   ┃     topic: enum(a)
   ┃

@@ -279,7 +279,7 @@ All multi-word frontmatter keys use hyphens: `max-width`, `bg-color`, `local-sty
 | `alignment`          | `left` \| `center` \| `right`                    | Also broadcasts to every component bucket (see [Precedence: Page Broadcast, Then Component Style](#precedence-page-broadcast-then-component-style)) |
 | `background`         | `transparent` \| `subtle` \| `pronounced`        | Maps to `PageBackground` enum                               |
 | `color`, `bg-color`  | color                                           | See [Color & Background-Color](#color--background-color)    |
-| `theme`, `code.theme`, `code.mode` | theme name; `inverse` \| `dark` \| `light` \| `same` | See [Presentation](#presentation-themes-code-block-mode-line-numbers) |
+| `theme`, `code.theme`, `code.mode` | theme name; `same` \| `inverse` \| `dark` \| `light` | See [Presentation](#presentation-themes-code-block-mode-line-numbers) |
 | `stylesheet`, `meta` | See [Bespoke Knobs](#bespoke-knobs)             | HTML-only                                                   |
 
 Shorthands normalize onto these fields within each layer, most specific
@@ -1058,12 +1058,12 @@ A command-line setter (`style.page.code.theme=NAME`) or `--style` file wins over
 |---|---|
 | prose theme | `page.theme` → captured `THEME` (`ThemePair::from_str_or_default`) → `one-half` |
 | code theme | `page.code.theme` → captured `CODE_THEME` (`from_str_or_default`) → `get_code_theme_for_prose(prose theme)` |
-| code-block mode | `page.code.mode` → `inverse` |
+| code-block mode | `page.code.mode` → `same` |
 | line numbers | `code-block.line-numbers` (an explicit `false` is kept) → off |
 
 `PresentationDefaults` holds the `THEME`/`CODE_THEME` values of a request snapshot (`from_snapshot`, `from_context`, `from_env`); it never reads the process environment. A fence's `theme=` and a directly constructed `CodeBlock` theme still outrank every row. Color mode is not part of it: it comes from the `Terminal` or output options the page was built from. `md` resolves over the merged style, so a setter or `--style` file value wins and one left out leaves the document's value.
 
-The existing code-block contrast model is preserved: `ThemePair` resolves against the **inverted** color mode so the code panel contrasts against the page (light code on a dark page, and vice versa).
+By default the code theme resolves against the page's own color mode (a dark panel on a dark page). `page.code.mode: inverse` resolves it against the opposite mode, for a panel that contrasts with the page.
 
 ```yaml
 ---
@@ -1455,14 +1455,14 @@ color with the luminosity level.
 - you can also add in Tailwind's convention of an opacity setting with `red-500/50` where the trailing `/50` indicates the opacity setting 
     - Note: the opacity is only used when targeting HTML, it is dropped everywhere else
 
-## Code Block Theme & Contrast
+## Code Block Theme & Mode
 
 The `page.code` theme (`style.page.code.theme`) is a mode-agnostic
-`ThemePair`, resolved to a concrete light/dark theme at render time. Code blocks
-deliberately resolve against the *inverted* color mode so the panel contrasts
-against the page (light code on a dark page, and vice versa); prose, tables, and
-the page background follow the real mode. This holds for **both terminal and
-HTML** output, so the targets agree. Every `ThemePair` is a (light theme, dark
-theme) couple, so this inversion applies to all of them.
+`ThemePair`, a (light theme, dark theme) couple resolved to one of its two themes
+at render time. By default a code block takes the page's own mode: a dark panel
+on a dark page, a light one on a light page. `style.page.code.mode` changes that:
+`inverse` takes the opposite variant, and `dark` or `light` pins one. Prose,
+tables, and the page background always follow the page's mode. The rule is the
+same for **terminal and HTML** output.
 
 See [Code Highlighting](./code-highlighting.md) for the full model.

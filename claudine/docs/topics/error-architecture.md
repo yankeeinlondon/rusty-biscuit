@@ -288,19 +288,21 @@ value without an authored position never borrows the displaced value's line.
 
 ### Where a refusal is located
 
-This section covers the `location` an entry links (`seq.yaml:5:5`) and the
-lines shown under it, so you can predict where a report will point and read
-`err.location` in a handler. A location is `file`, then `line`, then `column`,
+This section covers the `location` of a refusal and the lines an entry shows for
+it, so you can predict where a report will point and read `err.location` in a
+handler. An entry prints only the file's name and the marked lines; the `line` and
+`column` described here are in `err.location` and in a data output. A location is `file`, then `line`, then `column`,
 and each part is present only when the program proved it from text it had
 already read. A real run and `--dry-run` name the same file and line for the
 same refusal.
 
-**A value that is wrong is located at the value.** The link names the value's
-first character, its line is marked `▶`, and a caret sits under that
-character:
+**A value that is wrong is located at the value.** `location` holds the position
+of the value's first character. The entry marks its line with `▶` and highlights
+the value (`^^^` without color):
 
 ```text
-┃ seq.yaml:7:12
+┃ seq.yaml
+┃
 ┃       until: "true"
 ┃ ▶     max: 0
 ┃            ^
@@ -315,7 +317,7 @@ a `group:` with no `tasks`, are placed at the `loop` or `group` key:
 ```yaml
 sequence:
   - name: inner
-    loop:        # ← seq.yaml:5:5, the refusal's location
+    loop:        # ← the refusal's location: line 5, column 5
       max: 2     #   not here: `max` is fine
     sequence: [ … ]
 ```
@@ -330,13 +332,13 @@ a trigger), the location is the document alone:
 ```yaml
 ---
 $schema:
-  topic: string(required; eager)   # ← doc.md:3 when `topic` has no value
+  topic: string(required; eager)   # ← line 3, the location when `topic` has no value
 ---
 ```
 
 **A column is never invented.** A location that proves only a line has no
-column and no caret; only a refusal whose character was found in the text
-has both. A value supplied from outside the document (a `key=value` setter, a
+column, and the entry marks the whole line; only a refusal whose character was
+found in the text has both. A value supplied from outside the document (a `key=value` setter, a
 task's `with:`, a lifecycle `set`) is not written in it, so its refusal names
 the file alone and shows none of the document's lines, which hold the value it
 replaced.
@@ -347,10 +349,12 @@ the schema does not declare, or has removed, is located at that key, at the
 root or inside an object:
 
 ```text
-┃ doc.md:7
+┃ doc.md
+┃
 ┃           keep: string
 ┃   settings:
 ┃ ▶     keeep: x
+┃       ^^^^^^^^
 ┃   other: neighbor
 ┃   ---
 ```
@@ -363,11 +367,11 @@ flowchart TD
     A[Refusal] --> B{Value written in the document?}
     B -- no, supplied --> F[file alone]
     B -- yes --> C{Which text is at fault?}
-    C -- a value --> V[file:line:column at the value, caret]
+    C -- a value --> V[line and column of the value, which is marked]
     C -- a key the schema refuses --> U[the key's own line, never the object that holds it]
-    C -- a key the mapping lacks --> K[file:line:column at the holding property, caret]
+    C -- a key the mapping lacks --> K[line and column of the holding property]
     C -- an input with no value --> D{Declared inline in this document?}
-    D -- yes --> S[file:line at the $schema declaration]
+    D -- yes --> S[line of the $schema declaration]
     D -- no --> F
 ```
 

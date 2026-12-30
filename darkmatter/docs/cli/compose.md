@@ -219,21 +219,23 @@ always writes Markdown.
 
 In the Markdown output, every warning and problem on stderr is a
 [log entry](../errors/README.md#log-entries): a header with the severity,
-title, and code, then the message with the fix, and the place with the line
-as written. A
-failure that the document's `failed` lifecycle event handles is shown once,
+title, and code, then the message with the fix, and the file with the lines you
+wrote, the problem marked. A failure that the document's `failed` lifecycle event handles is shown once,
 before that event's and `finalize`'s output:
 
 ```text
 $ md compose lc.md      # line 7 is `Hi {{ 1 / 0 }}`; `finalize` writes "finalize ran"
+
 ■ Error: Invalid Argument Value: division (expression/arguments/invalid-value)
+┃
 ┃ The expression divides by zero. Guard the divisor.
 ┃
 ┃ The expression is `1 / 0`.
 ┃
-┃ lc.md:7:4
+┃ lc.md
+┃
 ┃ ▶ Hi {{ 1 / 0 }}
-┃      ^
+┃      ^^^^^^^^^^^
 finalize ran
 ```
 
@@ -317,27 +319,38 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   Broken references in broken.md
 
   broken.md
+
     ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+    ┃
     ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
     ┃
-    ┃ broken.md:3:5
+    ┃ broken.md
+    ┃
+    ┃   # T
+    ┃
     ┃ ▶ See [missing](./missing.md).
-    ┃       ^
+    ┃       ^^^^^^^^^^^^^^^^^^^^^^^
+    ┃
+    ┃   ::file ./child.md
 
-  child.md (transcluded at broken.md:5)
+  child.md (transcluded at broken.md)
+
     ■ Error: Missing File for Image: ./nope.png (image/missing-file)
+    ┃
     ┃ No file exists at the image source `./nope.png`. Add the image file, or correct the source.
     ┃
-    ┃ child.md:2:1
+    ┃ child.md
+    ┃
+    ┃   # C
     ┃ ▶ ![diagram](./nope.png)
-    ┃   ^
+    ┃   ^^^^^^^^^^^^^^^^^^^^^^
 
-  Checked 5 references across 2 documents: 3 ok, 2 broken
+  Checked 4 references across 2 documents: 2 ok, 2 broken
   ```
 
   Each broken reference is one log entry: the title and code, a message
-  that names the reference as written and the fix, and the location with
-  its authored line (see
+  that names the reference as written and the fix, and the file with the
+  authored line marked (see
   [Error Rendering Conventions](../errors/README.md#log-entries)). A data
   output reports the same problems in `diagnostics`, with the document as `null`.
 
@@ -354,6 +367,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
   ```text
   ■ Warning: Empty Document Body (body/empty)
+  ┃
   ┃ The body is empty, so there is nothing to render or send.
   ┃
   ┃ Every block was left out because its condition was false:
@@ -362,7 +376,12 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
-  ┃ notes.md:5:1
+  ┃ notes.md
+  ┃
+  ┃ ▶ ::block when="draft"
+  ┃   ^
+  ┃   Text.
+  ┃   ::end-block
   ```
 
   The document is still written and the exit status is 0.
@@ -373,11 +392,15 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
   ```text
   ■ Warning: Empty Link: [Expression Engine]() (link/empty)
+  ┃
   ┃ The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.
   ┃
-  ┃ link.md:3:5
+  ┃ link.md
+  ┃
+  ┃   # T
+  ┃
   ┃ ▶ See [Expression Engine]() for details.
-  ┃       ^
+  ┃       ^^^^^^^^^^^^^^^^^^^^^
   ```
 
 - **`--allow` allowances** relax validation for specific categories. When every error is a missing target of an allowed kind, compose proceeds normally: content goes to stdout, issues are reported on stderr, and the exit status is 0. If any other error remains (a target of a kind not allowed, or an invalid, unreadable, or malformed target of any kind), compose still blocks with exit status 1, writes no document, and runs no `composed` event.
@@ -453,16 +476,20 @@ and `changes.md`, which includes a file that does not exist:
 
 ```text
 notes.md
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ changes.md:1:1
-  ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃ changes.md
   ┃
-  ┃ included from notes.md:6
+  ┃ ▶ ::file ./missing.md
+  ┃   ^^^^^^^^^^^^^^^^^^^
+  ┃
+  ┃ included from notes.md
 
   ■ Warning: Empty Document Body (body/empty)
+  ┃
   ┃ The body would be empty, so there is nothing to render or send.
   ┃
   ┃ Every block was left out because its condition was false:
@@ -471,7 +498,8 @@ notes.md
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
-  ┃ notes.md:5:1
+  ┃ notes.md
+  ┃
   ┃ ▶ ::block when="draft"
   ┃   ^
   ┃   ::file ./changes.md
@@ -516,13 +544,16 @@ alone, with exit status 1:
 ```text
 Broken references in notes.md
 
-changes.md (transcluded at notes.md:6)
+changes.md (transcluded at notes.md)
+
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ changes.md:1:1
+  ┃ changes.md
+  ┃
   ┃ ▶ ::file ./missing.md
-  ┃   ^
+  ┃   ^^^^^^^^^^^^^^^^^^^
 
 Checked 2 references across 2 documents: 1 ok, 1 broken
 ```
@@ -566,14 +597,20 @@ flowchart TD
 
   ```text
   call.md
+
     ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+    ┃
     ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
     ┃
-    ┃ call.md:6:1
+    ┃ call.md
+    ┃
+    ┃   {{ upper("a", "b", "c") }}
+    ┃
     ┃ ▶ ::file ./missing.md
-    ┃   ^
+    ┃   ^^^^^^^^^^^^^^^^^^^
 
     ■ Error: Too Many Function Arguments: upper (expression/arguments/too-many)
+    ┃
     ┃ `upper` was called with 3 arguments, more than any of its signatures takes. Remove the extra arguments.
     ┃
     ┃ The fewest arguments any signature takes is 1.
@@ -586,9 +623,12 @@ flowchart TD
     ┃
     ┃ The expression is `upper("a", "b", "c")`.
     ┃
-    ┃ call.md:4:4
+    ┃ call.md
+    ┃
     ┃ ▶ {{ upper("a", "b", "c") }}
-    ┃      ^
+    ┃      ^^^^^^^^^^^^^^^^^^^^
+    ┃
+    ┃   ::file ./missing.md
 
     ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)
 
@@ -603,14 +643,20 @@ flowchart TD
 
   ```text
   doc.md
+
     ■ Warning: Empty Link: [x]() (link/empty)
+    ┃
     ┃ The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.
     ┃
-    ┃ doc.md:4:5
+    ┃ doc.md
+    ┃
     ┃ ▶ See [x]().
-    ┃       ^
+    ┃       ^^^^^
+    ┃
+    ┃   ::block when="draft"
 
     ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+    ┃
     ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
     …
   ```

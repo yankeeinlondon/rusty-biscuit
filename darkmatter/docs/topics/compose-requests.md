@@ -71,7 +71,7 @@ source and its errors keep naming the identity. When that text sits beneath
 the file's own frontmatter (an inline prompt), name the file and its text with
 `Markdown::with_frontmatter_authored_in(path, text)`: a missing `prologue` or
 `epilogue` target is then reported as that key's, at the value the file
-wrote (`file not found in prologue:` at `notes.md:4:11`), while the body's own
+wrote (`file not found in prologue:`, located in `notes.md`), while the body's own
 failures keep naming the identity.
 
 `from_process` takes the home directory from `biscuit_file::home_dir()`:

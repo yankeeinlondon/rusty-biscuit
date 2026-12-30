@@ -154,7 +154,7 @@ A command that fails inside a repeated copy is reported like any other
 command in the `prompt`: `doc.md`, `Origin: frontmatter.prompt`.
 
 Commands, failures, and warnings in a file the `prompt` transcludes keep that
-file's line (`child.md:3`), and a frontmatter `$( … )` value keeps its own
+file's place (line 3 of `child.md`), and a frontmatter `$( … )` value keeps its own
 line. A remote (`https://…`) child's failure keeps the child's own text and
 line; it is never reported at the document's `prompt`.
 
@@ -795,20 +795,25 @@ that check proves, once, instead of the single error block:
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
+
   ■ Error: Missing Parameter: topic (parameters/missing)
+  ┃
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
   ┃ needs.md
 
 task two (sequence[1])
+
   ■ Error: Sequence Target Is Missing: ./missing.md (sequence/missing-file)
+  ┃
   ┃ The `prompt:` reference `./missing.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
-  ┃ seq.yaml:7:13
+  ┃ seq.yaml
+  ┃
   ┃ ▶     prompt: ./missing.md
-  ┃               ^
+  ┃               ^^^^^^^^^^^^
   ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)

@@ -360,7 +360,11 @@ md compose doc.md --deny condition/undefined-untyped --deny interpolate/undefine
 ```
 
 ```text
-Member 'nmae' is not declared by the known object type of 'server' at doc.md:6.
+■ Warning: Undefined Member: nmae of server (interpolate/undefined-untyped)
+┃
+┃ …
+┃
+┃ doc.md
 ```
 
 The warning keeps its `warning` severity in either run; `--deny` changes only
