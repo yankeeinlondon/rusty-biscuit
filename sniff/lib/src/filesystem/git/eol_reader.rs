@@ -80,42 +80,45 @@ impl GitRepo {
                 path: self.repo_root().to_path_buf(),
             });
         }
-        self.with_gix(|repo| {
-            let snapshot = repo.config_snapshot();
-            let config = eol::Configuration {
-                auto_crlf: parse_auto_crlf(
-                    snapshot
-                        .plumbing()
-                        .string_implicit("core.autocrlf")
-                        .as_ref(),
-                )
-                .map_err(|value| invalid_config("core.autocrlf", value, self))?,
-                eol: parse_eol(snapshot.plumbing().string_implicit("core.eol").as_ref())
-                    .map_err(|value| invalid_config("core.eol", value, self))?,
-            };
-            let index = super::open::read_index(repo)?;
-            let stack = repo
-                .attributes_only(
-                    &index,
-                    gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-                )
-                .map_err(|error| SniffError::git("attributes", error))?
-                .detach();
-            let attributes = stack.selected_attribute_matches(["text", "eol", "crlf"]);
-            Ok(EolReader {
-                config,
-                state: Mutex::new(State {
-                    repo: repo.clone(),
-                    index,
-                    stack,
-                    attributes,
-                }),
-            })
-        })
+        self.with_gix(EolReader::new)
     }
 }
 
 impl EolReader {
+    /// [`GitRepo::eol_reader`] for a repository known to have a working tree.
+    pub(super) fn new(repo: &gix::Repository) -> Result<Self> {
+        let snapshot = repo.config_snapshot();
+        let config = eol::Configuration {
+            auto_crlf: parse_auto_crlf(
+                snapshot
+                    .plumbing()
+                    .string_implicit("core.autocrlf")
+                    .as_ref(),
+            )
+            .map_err(|value| invalid_config("core.autocrlf", value, repo))?,
+            eol: parse_eol(snapshot.plumbing().string_implicit("core.eol").as_ref())
+                .map_err(|value| invalid_config("core.eol", value, repo))?,
+        };
+        let index = super::open::read_index(repo)?;
+        let stack = repo
+            .attributes_only(
+                &index,
+                gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+            )
+            .map_err(|error| SniffError::git("attributes", error))?
+            .detach();
+        let attributes = stack.selected_attribute_matches(["text", "eol", "crlf"]);
+        Ok(Self {
+            config,
+            state: Mutex::new(State {
+                repo: repo.clone(),
+                index,
+                stack,
+                attributes,
+            }),
+        })
+    }
+
     /// Converts working-tree `bytes` at `path` to the form Git would store,
     /// applying only end-of-line conversion.
     ///
@@ -259,11 +262,11 @@ fn quoted(value: &BStr) -> String {
     format!("'{value}'")
 }
 
-fn invalid_config(key: &'static str, value: String, repo: &GitRepo) -> SniffError {
+fn invalid_config(key: &'static str, value: String, repo: &gix::Repository) -> SniffError {
     SniffError::InvalidGitConfig {
         key,
         value,
-        path: repo.repo_root().to_path_buf(),
+        path: repo.workdir().unwrap_or(repo.git_dir()).to_path_buf(),
     }
 }
 

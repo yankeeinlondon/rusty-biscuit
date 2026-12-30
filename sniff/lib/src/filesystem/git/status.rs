@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use crate::Result;
 use crate::performance::{self, counters};
 
+use super::eol_reader::{EolConversion, EolReader};
+use super::git_path::GitPath;
 use super::types::*;
 
 /// Test-only registry recording every working-tree status walk, keyed by the
@@ -398,6 +400,9 @@ struct StatusContext<'repo> {
     head_tree: Option<gix::Tree<'repo>>,
     index: Option<gix::worktree::Index>,
     workdir: Option<PathBuf>,
+    /// Built by the first worktree file holding a carriage return; `None`
+    /// inside when its attribute sources cannot be read.
+    eol: std::cell::OnceCell<Option<EolReader>>,
 }
 
 impl<'repo> StatusContext<'repo> {
@@ -412,6 +417,7 @@ impl<'repo> StatusContext<'repo> {
             head_tree,
             index,
             workdir: repo.workdir().map(Path::to_path_buf),
+            eol: std::cell::OnceCell::new(),
         })
     }
 
@@ -429,11 +435,28 @@ impl<'repo> StatusContext<'repo> {
             .find_entry(gix::bstr::BString::from(path.to_vec()))
     }
 
-    /// Read the worktree side of `path`, counting the load.
+    /// Read the worktree side of `path` with the line endings Git would store,
+    /// counting the load.
+    ///
+    /// A CRLF checkout of an LF blob would otherwise count every line as
+    /// changed. Line statistics are best effort, so a file whose line-ending
+    /// rule cannot be read is diffed as it is on disk.
     fn read_worktree(&self, path: &gix::bstr::BStr) -> Option<Vec<u8>> {
         let workdir = self.workdir.as_deref()?;
         performance::increment_counter(counters::GIT_BLOB_LOADS, 1);
-        std::fs::read(workdir.join(bstr_to_path(path))).ok()
+        let bytes = std::fs::read(workdir.join(bstr_to_path(path))).ok()?;
+        if !bytes.contains(&b'\r') {
+            return Some(bytes);
+        }
+        let converted = self
+            .eol
+            .get_or_init(|| EolReader::new(self.repo).ok())
+            .as_ref()
+            .and_then(|eol| eol.to_git(&GitPath::new(path.to_vec()).ok()?, &bytes).ok());
+        Some(match converted {
+            Some(EolConversion::Converted(converted)) => converted,
+            Some(EolConversion::Unchanged) | None => bytes,
+        })
     }
 }
 
@@ -1330,6 +1353,21 @@ mod tests {
             assert!(matches!(result.unwrap(), Err(crate::SniffError::Git { .. })), "context must reject corruption at {length}");
         }
         std::fs::write(index, original).unwrap();
+    }
+
+    #[test]
+    fn crlf_checkout_of_an_lf_blob_counts_only_edited_lines() {
+        let (dir, _) = setup_repo();
+        std::fs::write(dir.path().join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+        std::fs::write(dir.path().join("test.txt"), "initial content\r\nadded\r\n").unwrap();
+
+        let (status, changes) =
+            get_repo_status_with_changes(&open_gix(dir.path()), true).unwrap();
+
+        let change = find_change(&changes, "test.txt");
+        assert_eq!((change.lines_added, change.lines_removed), (1, 0));
+        let diff = dirty_diff(&status, "test.txt");
+        assert!(diff.contains(" initial content\n+added\n"), "{diff}");
     }
 
     /// Stage a path (`git add <path>`).
