@@ -6,12 +6,13 @@
 //! branch merges into the column's target?
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Mutex;
 
 use crate::cache::{CACHE_FORMAT_VERSION, Cache, CacheKey, CacheValue};
 use crate::fork_origin::ForkOriginStore;
-use crate::git::{calls, git_command_in};
+use crate::git::{calls, git_command_in, git_command_in_allow_no_match, git_from_output};
 use crate::pull_requests::unix_now;
 use crate::worktree::WorktreeEntry;
 
@@ -169,8 +170,9 @@ pub struct Comparison {
     pub ahead: usize,
     /// Commits on the target that the branch lacks.
     pub behind: usize,
-    /// Merging the branch into the target would not conflict.
-    pub is_clean: bool,
+    /// Whether merging the branch into the target would not conflict; `None`
+    /// when Git could not tell.
+    pub is_clean: Option<bool>,
 }
 
 /// What merging a branch into a target would do.
@@ -179,16 +181,23 @@ pub enum MergeState {
     /// Merging the branch into the target would not conflict (including when
     /// it has nothing to merge).
     Clean,
+    /// Git would not complete the merge: contents conflict, or the histories
+    /// are unrelated.
     Conflicts,
+    /// Git could not try the merge.
+    Unknown,
 }
 
 impl Comparison {
     pub fn merge_state(&self) -> MergeState {
         // A branch with nothing to merge cannot conflict, whatever `is_clean` says.
-        if self.ahead == 0 || self.is_clean {
-            MergeState::Clean
-        } else {
-            MergeState::Conflicts
+        if self.ahead == 0 {
+            return MergeState::Clean;
+        }
+        match self.is_clean {
+            Some(true) => MergeState::Clean,
+            Some(false) => MergeState::Conflicts,
+            None => MergeState::Unknown,
         }
     }
 }
@@ -199,27 +208,29 @@ impl Comparison {
 /// On a miss, `rev-list --left-right --count` and a speculative
 /// `merge-tree --write-tree` run in parallel; the merge result is discarded
 /// when one side contains the other, since such a merge cannot conflict.
-/// `None` when `rev-list` fails; a failure is never cached.
+/// `None` when `rev-list` fails. A failure of either command is never cached.
 pub fn compare_cached(repo: &Path, cache: &Mutex<Cache>, target_sha: &str, branch_sha: &str) -> Option<Comparison> {
     let key = cache_key(target_sha, branch_sha);
     if let Some(value) = cache.lock().expect("cache mutex poisoned").get(&key).copied() {
         return Some(Comparison {
             ahead: value.ahead,
             behind: value.behind,
-            is_clean: value.is_clean,
+            is_clean: Some(value.is_clean),
         });
     }
 
     let comparison = compare_live(repo, target_sha, branch_sha)?;
-    cache.lock().expect("cache mutex poisoned").put(
-        key,
-        CacheValue {
-            ahead: comparison.ahead,
-            behind: comparison.behind,
-            is_clean: comparison.is_clean,
-            line: None,
-        },
-    );
+    if let Some(is_clean) = comparison.is_clean {
+        cache.lock().expect("cache mutex poisoned").put(
+            key,
+            CacheValue {
+                ahead: comparison.ahead,
+                behind: comparison.behind,
+                is_clean,
+                line: None,
+            },
+        );
+    }
     Some(comparison)
 }
 
@@ -251,17 +262,35 @@ fn compare_live(repo: &Path, target_sha: &str, branch_sha: &str) -> Option<Compa
     let handle = calls::TaskHandle::current();
     std::thread::scope(|scope| {
         let counts = scope.spawn(move || handle.run(|| ahead_behind(repo, target_sha, branch_sha)));
-        let merge = scope.spawn(move || {
-            handle.run(|| git_command_in(repo, &["merge-tree", "--write-tree", target_sha, branch_sha]).is_ok())
-        });
+        let merge = scope.spawn(move || handle.run(|| merges_cleanly(repo, target_sha, branch_sha)));
         let speculative_is_clean = calls::joined(merge.join().expect("merge-tree thread panicked"));
         let (ahead, behind) = calls::joined(counts.join().expect("rev-list thread panicked"))?;
         Some(Comparison {
             ahead,
             behind,
-            is_clean: ahead == 0 || behind == 0 || speculative_is_clean,
+            is_clean: if ahead == 0 || behind == 0 { Some(true) } else { speculative_is_clean },
         })
     })
+}
+
+/// Whether Git could merge `branch` into `target`; `None` when it could not
+/// try, for example because an object is missing or Git predates
+/// `merge-tree --write-tree` (2.38).
+fn merges_cleanly(repo: &Path, target: &str, branch: &str) -> Option<bool> {
+    let args = ["merge-tree", "--write-tree", target, branch].map(OsStr::new);
+    let output = git_from_output(repo, repo, &args).ok()?;
+    match output.status.code() {
+        Some(0) => Some(true),
+        // Status 1 also means "not a commit"; only a real conflict prints
+        // the tree it wrote.
+        Some(1) if !output.stdout.is_empty() => Some(false),
+        // `git merge` refuses unrelated histories, which `merge-tree` reports
+        // with the same status as a broken repository.
+        _ => match git_command_in_allow_no_match(repo, &["merge-base", target, branch]) {
+            Ok(None) => Some(false),
+            Ok(Some(_)) | Err(_) => None,
+        },
+    }
 }
 
 /// `(ahead, behind)` of `branch` relative to `target`.
@@ -893,12 +922,14 @@ malformed
     #[test]
     fn merge_state_reads_ahead_first() {
         let state = |ahead, behind, is_clean| Comparison { ahead, behind, is_clean }.merge_state();
-        assert_eq!(state(0, 5, false), MergeState::Clean);
-        assert_eq!(state(0, 0, true), MergeState::Clean);
-        assert_eq!(state(0, 0, false), MergeState::Clean);
-        assert_eq!(state(2, 0, true), MergeState::Clean);
-        assert_eq!(state(2, 3, true), MergeState::Clean);
-        assert_eq!(state(2, 3, false), MergeState::Conflicts);
+        assert_eq!(state(0, 5, Some(false)), MergeState::Clean);
+        assert_eq!(state(0, 5, None), MergeState::Clean);
+        assert_eq!(state(0, 0, Some(true)), MergeState::Clean);
+        assert_eq!(state(0, 0, Some(false)), MergeState::Clean);
+        assert_eq!(state(2, 0, Some(true)), MergeState::Clean);
+        assert_eq!(state(2, 3, Some(true)), MergeState::Clean);
+        assert_eq!(state(2, 3, Some(false)), MergeState::Conflicts);
+        assert_eq!(state(2, 3, None), MergeState::Unknown);
     }
 
     #[test]
@@ -1129,6 +1160,54 @@ mod repo_tests {
         for branch in ["chore/merged", "feat/clean", "feat/conflict"] {
             assert_eq!(comparisons(&list, branch).parent, ParentComparison::NotApplicable);
         }
+    }
+
+    /// A merge Git could not try keeps its commit counts, is not reported as
+    /// a conflict, and is tried again once the repository is repaired.
+    #[test]
+    #[serial_test::serial]
+    fn a_merge_git_cannot_try_is_unknown_and_never_cached() {
+        let repo = TestRepo::new();
+        let _stores = stores(&repo);
+        let _guard = DirGuard::enter(&repo.path());
+        fs::write(repo.path().join("shared.txt"), "1\n2\n3\n4\n5\n6\n7\n").unwrap();
+        repo.git(&["add", "shared.txt"]);
+        repo.git(&["commit", "-q", "-m", "shared"]);
+        let feature = repo.add_worktree("feat/x", "x", "main");
+        fs::write(feature.join("shared.txt"), "one\n2\n3\n4\n5\n6\n7\n").unwrap();
+        repo.git_in(&feature, &["commit", "-q", "-am", "theirs"]);
+        fs::write(repo.path().join("shared.txt"), "1\n2\n3\n4\n5\n6\nseven\n").unwrap();
+        repo.git(&["commit", "-q", "-am", "ours"]);
+
+        let blob = repo.sha("feat/x:shared.txt");
+        let object = repo.path().join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        let aside = repo.path().join(".git/aside");
+        fs::rename(&object, &aside).unwrap();
+        let list = list_worktrees().unwrap();
+        let comparison = comparisons(&list, "feat/x").target.expect("the counts are known");
+        assert_eq!((comparison.ahead, comparison.behind), (1, 1));
+        assert_eq!(comparison.merge_state(), MergeState::Unknown);
+        assert!(!cached(&repo, &repo.sha("main"), &repo.sha("feat/x")));
+
+        fs::rename(&aside, &object).unwrap();
+        assert_eq!(target_state(&list_worktrees().unwrap(), "feat/x"), MergeState::Clean);
+        assert!(cached(&repo, &repo.sha("main"), &repo.sha("feat/x")));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn unrelated_histories_do_not_merge() {
+        let repo = TestRepo::new();
+        let _stores = stores(&repo);
+        let _guard = DirGuard::enter(&repo.path());
+        let pages = repo.add_worktree("pages", "pages", "main");
+        repo.git_in(&pages, &["checkout", "-q", "--orphan", "unrelated"]);
+        repo.git_in(&pages, &["commit", "-q", "-m", "unrelated"]);
+
+        let list = list_worktrees().unwrap();
+
+        assert_eq!(target_state(&list, "unrelated"), MergeState::Conflicts);
+        assert!(cached(&repo, &repo.sha("main"), &repo.sha("unrelated")));
     }
 
     #[test]

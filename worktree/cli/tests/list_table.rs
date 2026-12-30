@@ -45,12 +45,12 @@ fn color_terminal() -> Terminal {
 }
 
 /// The two tips are the same commit.
-const EQUAL_TIPS: Comparison = Comparison { ahead: 0, behind: 0, is_clean: true };
+const EQUAL_TIPS: Comparison = Comparison { ahead: 0, behind: 0, is_clean: Some(true) };
 /// Nothing to merge; the target has moved on.
-const NOTHING_TO_MERGE: Comparison = Comparison { ahead: 0, behind: 4, is_clean: true };
-const AHEAD_ONLY: Comparison = Comparison { ahead: 3, behind: 0, is_clean: true };
-const CLEAN: Comparison = Comparison { ahead: 2, behind: 1, is_clean: true };
-const CONFLICTS: Comparison = Comparison { ahead: 1, behind: 3, is_clean: false };
+const NOTHING_TO_MERGE: Comparison = Comparison { ahead: 0, behind: 4, is_clean: Some(true) };
+const AHEAD_ONLY: Comparison = Comparison { ahead: 3, behind: 0, is_clean: Some(true) };
+const CLEAN: Comparison = Comparison { ahead: 2, behind: 1, is_clean: Some(true) };
+const CONFLICTS: Comparison = Comparison { ahead: 1, behind: 3, is_clean: Some(false) };
 
 /// The spec's example repository, standing in `fix-wt-ux`.
 struct Example {
@@ -623,6 +623,17 @@ fn the_table_at_99_columns_shows_no_counts() {
 #[test]
 fn the_table_at_100_columns_shows_counts() {
     insta::assert_snapshot!(plain_at(100, &Example::new()));
+}
+
+#[test]
+fn a_merge_git_could_not_try_shows_a_question_mark_with_its_counts() {
+    let mut example = Example::new();
+    let unknown = Comparison { is_clean: None, ..CONFLICTS };
+    example.comparisons.get_mut("fix/wt-ux").unwrap().target = Some(unknown);
+
+    let rendered = plain_at(100, &example);
+
+    assert_eq!(target_cells(row(&rendered, "fix/wt-ux")).0, "? +1 -3  PR #99");
 }
 
 #[test]

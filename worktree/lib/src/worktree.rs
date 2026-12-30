@@ -1373,7 +1373,7 @@ branch refs/heads/fix/bug-42
         let fast_forward = target_of(&list, "fast-forward");
 
         assert_eq!((fast_forward.ahead, fast_forward.behind), (1, 0));
-        assert!(fast_forward.is_clean);
+        assert_eq!(fast_forward.is_clean, Some(true));
         assert_eq!(
             merge_tree_branch_count(&calls, &rev_parse(repo.path(), "fast-forward")),
             1,

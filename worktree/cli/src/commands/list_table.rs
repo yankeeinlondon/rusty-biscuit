@@ -1088,6 +1088,7 @@ fn merge_markup(comparison: Comparison, show_metrics: bool) -> String {
     let mut out = match comparison.merge_state() {
         MergeState::Clean => "<dim><i>clean</i></dim>".to_string(),
         MergeState::Conflicts => "<red>conflicts</red>".to_string(),
+        MergeState::Unknown => "<dim>?</dim>".to_string(),
     };
     if show_metrics {
         if comparison.ahead > 0 {

@@ -125,7 +125,7 @@ flowchart TD
 - `WorktreeList::commit` persists SHA-pair comparison results under the user
   cache directory, including those of a discarded speculative gather (they
   describe fixed SHA pairs). Failed comparisons are never cached.
-- Key: `(target_tip_sha, branch_tip_sha, CACHE_FORMAT_VERSION)` (version 2). One
+- Key: `(target_tip_sha, branch_tip_sha, CACHE_FORMAT_VERSION)` (version 3). One
   cache serves the `-> {default}` column, the `-> parent` column, and the
   caption (local default vs `origin/<default>`); any tip movement
   self-invalidates.
@@ -281,8 +281,12 @@ Pure over `TableFacts`; snapshot tests in `cli/tests/list_table.rs`.
 
 ### Columns, counts, colors
 
-- `MergeState` is two-state (`Clean`, `Conflicts`); `ahead == 0` is `Clean`
-  whatever `is_clean` says.
+- `MergeState` is `Clean`, `Conflicts`, or `Unknown` (`is_clean: None`,
+  rendered `?` with its counts, never cached); `ahead == 0` is `Clean`
+  whatever `is_clean` says. **Trap:** `merge-tree` exits 1 both for a conflict
+  and for a bad commit (only a conflict prints a tree), and 128 both for a
+  broken repository and for unrelated histories, which count as `Conflicts`
+  (`listing::merges_cleanly`).
 - From `METRICS_MIN_WIDTH` (100) columns both comparison cells append dim green
   `+ahead` and dim red `-behind` (zero side omitted) before any PR badge.
 - The width gate reads the width of the `Terminal` passed to `render`, **never

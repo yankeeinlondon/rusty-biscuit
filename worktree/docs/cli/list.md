@@ -231,10 +231,10 @@ The table is never narrower than the legend beneath it; a table with short conte
     - a detached worktree shows `detached @ <sha>` and comes last
 - **`-> {target}`** -- the header names the target as a remote (`origin/main`) or local (`main`) badge. The cell compares the branch with it:
     - `clean` (dim italic): it would merge without conflicts, including when it has nothing to merge
-    - `conflicts` (red): it would not
+    - `conflicts` (red): it would not, because contents conflict or the two branches share no history
     - from 100 terminal columns, `clean` and `conflicts` are followed by `+N` (dim green, commits the branch has that the target lacks) and `-N` (dim red, commits the target has that the branch lacks); a zero side is left out, so equal tips read `clean` alone. Below 100 columns only the state word shows. The width is the terminal's; `-w` / `--width` sizes only the graph
     - `—`: the default branch's own row, and detached worktrees
-    - `?`: git could not answer; `wt` never shows a guessed result
+    - `?`: git could not answer, for example because the repository is missing an object, or because git is older than 2.38 and cannot test a merge. When only the merge test failed, the commit counts still follow it (`? +2 -1`). `wt` never shows a guessed result, and asks again on the next run
 - **`-> parent`** -- the same comparison, counts included, against the recorded fork parent's local branch (never its `origin/*` copy). `—` when there is no non-default parent; `parent deleted` when the recorded parent is gone.
 
 Comparison results are cached by the pair of commit SHAs, so a warm `wt list` runs no `rev-list` or `merge-base`; see [performance-testing.md](../performance-testing.md). Uncommitted-file status is always checked live.

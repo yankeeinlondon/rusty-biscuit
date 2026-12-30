@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::WorktreeError;
 use crate::git::repo_info;
 
-pub const CACHE_FORMAT_VERSION: u32 = 2;
+/// Version 3 has version 2's shape; the bump drops entries that recorded a
+/// failed `merge-tree` as a conflict.
+pub const CACHE_FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CacheKey {
