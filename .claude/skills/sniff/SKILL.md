@@ -331,9 +331,11 @@ Worktree projection has two distinct paths:
   stale registration (directory or `.git` file absent, as `git worktree list`
   marks prunable) but reports a corrupt repository whose `.git` file exists.
 
-Conflict prediction operates on captured committed tips in memory. It must not
-fetch, run hooks or subprocesses, consult the live index, or mutate the
-worktree. Actual live-index conflicts and predicted branch conflicts remain
+Conflict prediction (`filesystem/git/comparison/`) operates on captured
+committed tips: one isolated `git merge-tree`, or `gix` in memory where Git is
+missing or too old. Under `MergePolicy::CommittedOnly` it must not fetch, run
+hooks, drivers or filters, consult the live index, or mutate the repository.
+Actual live-index conflicts and predicted branch conflicts remain
 separate APIs.
 
 ## Remote authority

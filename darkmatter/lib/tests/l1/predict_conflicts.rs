@@ -3,7 +3,8 @@ use std::fs;
 use std::path::Path;
 
 use darkmatter::markdown::compose::expression::{
-    EvaluationLookup, ResolutionContext, evaluate, expression_function_descriptors, parse,
+    EvaluationLookup, ExpressionError, FunctionRule, ResolutionContext, evaluate,
+    expression_function_descriptors, parse,
 };
 use darkmatter::markdown::compose::{ComposeOperation, ComposeOptions};
 use darkmatter::markdown::Markdown;
@@ -668,4 +669,100 @@ fn remove_change_fixture_is_exercised() {
         evaluate_at(fixture.path(), "predict_conflicts(\"incoming\")").unwrap(),
         json!(["shared.txt"])
     );
+}
+
+/// The error of `predict_conflicts("incoming")`: the Git detail it carries,
+/// beside the branch and repository a `failure` event reports.
+#[track_caller]
+fn git_error(fixture: &Fixture) -> String {
+    let parsed = parse("predict_conflicts(\"incoming\")").expect("valid expression");
+    let context = ResolutionContext::new(biscuit_file::FileResolutionContext::new(fixture.path()));
+    let error = evaluate(&parsed, &Lookup { context }).expect_err("no list of paths");
+    let ExpressionError::Other { function, fault: Some(fault), .. } = error else {
+        panic!("an error without structured detail: {error:?}");
+    };
+    assert_eq!((function.as_str(), fault.rule()), ("predict_conflicts", FunctionRule::GitFailed));
+    assert_eq!(fault.operand("branch"), Some(&json!("incoming")));
+    assert_eq!(fault.operand("repository"), Some(&json!(fixture.path().display().to_string())));
+    fault.operand("git_error").and_then(Value::as_str).expect("the Git detail").to_string()
+}
+
+/// One side divides a directory that the other side adds a file to. Git
+/// reports a conflict there without naming a path, and `[]` would mean clean.
+#[test]
+fn a_conflict_without_a_path_is_an_error() {
+    let bodies = ["a", "b", "c", "d"].map(|name| format!("{name}\n").repeat(20));
+    let names = ["old/a", "old/b", "old/c", "old/d"];
+    let moved = ["x/a", "x/b", "y/c", "y/d"];
+    let files = names.iter().zip(&bodies).map(|(name, body)| (*name, body.as_str())).collect::<Vec<_>>();
+    let removed = names.iter().map(|name| Change::Remove(name));
+    let written = moved.iter().zip(&bodies).map(|(name, body)| Change::Write(name, body));
+    let ours = removed.chain(written).collect::<Vec<_>>();
+    let fixture = Fixture::diverged(&files, &ours, &[Change::Write("old/new", "new\n")]);
+    let detail = git_error(&fixture);
+    assert!(detail.contains("without naming a path"), "{detail}");
+}
+
+#[test]
+fn a_missing_object_is_an_error() {
+    let fixture = conflict_fixture();
+    let blob = fixture.repo.revparse_single("incoming:shared.txt").expect("their file").id().to_string();
+    let object = fixture.repo.path().join("objects").join(&blob[..2]).join(&blob[2..]);
+    fs::remove_file(object).expect("remove the object");
+    let detail = git_error(&fixture);
+    assert!(detail.contains("merge prediction"), "{detail}");
+}
+
+/// `merge=union` alone is Git's own. A driver of that name is a command.
+#[test]
+fn a_command_configured_under_a_builtin_driver_name_is_an_error() {
+    let fixture = Fixture::diverged(
+        &[(".gitattributes", "shared.txt merge=union\n"), ("shared.txt", "base\n")],
+        &[Change::Write("shared.txt", "ours\n")],
+        &[Change::Write("shared.txt", "theirs\n")],
+    );
+    assert_eq!(evaluate_at(fixture.path(), "predict_conflicts(\"incoming\")").unwrap(), json!([]));
+
+    let sentinel = fixture.path().join("driver-launched");
+    let command = format!("echo ran > '{}'", sentinel.display().to_string().replace('\\', "/"));
+    let mut config = fixture.repo.config().expect("repository config");
+    config.set_str("merge.union.driver", &command).expect("configure the driver");
+    let detail = git_error(&fixture);
+    assert!(detail.contains("merge.union.driver") && detail.contains("shared.txt"), "{detail}");
+    assert!(!sentinel.exists(), "merge driver must never be launched");
+}
+
+/// A file one side deleted and the other edited, among many added files. The
+/// result is the same without Git, in a child process that finds none.
+#[test]
+fn a_rename_search_is_completed_without_git() {
+    // Names the repository to ask about in the child that has no Git.
+    const WITHOUT_GIT: &str = "DARKMATTER_TEST_WITHOUT_GIT";
+    const TEST: &str = "predict_conflicts::a_rename_search_is_completed_without_git";
+    let assert_found = |repository: &Path| {
+        assert_eq!(
+            evaluate_at(repository, "predict_conflicts(\"incoming\")").unwrap(),
+            json!(["shared.txt"])
+        );
+    };
+    if let Some(repository) = std::env::var_os(WITHOUT_GIT) {
+        return assert_found(Path::new(&repository));
+    }
+
+    let names = (0..10).map(|index| format!("added/{index}.txt")).collect::<Vec<_>>();
+    let mut theirs = names.iter().map(|name| Change::Write(name, "added\n")).collect::<Vec<_>>();
+    theirs.push(Change::Remove("shared.txt"));
+    let fixture =
+        Fixture::diverged(&[("shared.txt", "base\n")], &[Change::Write("shared.txt", "ours\n")], &theirs);
+    assert_found(fixture.path());
+    let empty = tempfile::tempdir().expect("empty PATH directory");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([TEST, "--exact", "--nocapture"])
+        .env("PATH", empty.path())
+        .env(WITHOUT_GIT, fixture.path())
+        .output()
+        .expect("run the case again");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.contains("1 passed"), "{TEST} did not run:\n{stdout}");
 }

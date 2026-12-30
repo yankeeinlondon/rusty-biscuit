@@ -450,7 +450,7 @@ pub struct GitRequest {
     /// Skip predicting whether each detailed worktree would conflict with its
     /// base branch, leaving `WorktreeInfo::has_conflicts` `false`.
     ///
-    /// The prediction is an in-memory merge that can take seconds on
+    /// The prediction is a merge in temporary storage that can take seconds on
     /// long-diverged branches, so a caller that does not show it should skip
     /// it. Omitted from JSON when `false`, which keeps older plans unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

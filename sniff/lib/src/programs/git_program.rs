@@ -130,7 +130,7 @@ pub fn forget_installation_hint(child: &mut Command) {
 ///
 /// Only [`ResolveError::Missing`] means that this host has no Git. The other
 /// variants are failures, and must never be answered as if Git were absent.
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResolveError {
     #[error("no Git executable was found on PATH")]
     Missing,
@@ -141,7 +141,7 @@ pub(crate) enum ResolveError {
 }
 
 /// One Git executable, chosen once and kept for a whole comparison.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedGit {
     executable: PathBuf,
     installation: Option<Direct>,

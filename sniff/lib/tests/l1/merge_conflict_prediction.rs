@@ -1,15 +1,94 @@
+//! Every case runs twice: with the host's Git, and in a child process whose
+//! `PATH` holds none, where the merge happens in memory. Where the two answer
+//! differently, the case says so.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use git2::{
     IndexAddOption, Oid, Repository, RepositoryInitOptions, ResetType, build::CheckoutBuilder,
 };
 use sniff::{
-    SniffError, filesystem::git::merge_conflicts_with_branch_at, programs::find_program_with_source,
+    SniffError,
+    filesystem::git::merge_conflicts_with_branch_at as predict,
+    performance::{PerformanceCollector, counters, with_current_collector},
+    programs::find_program_with_source,
 };
 use tempfile::TempDir;
+
+/// Set in a child without Git, to the path of the Git that serves as oracle.
+const WITHOUT_GIT: &str = "SNIFF_TEST_ORACLE_GIT";
+
+macro_rules! with_and_without_git {
+    ($($case:ident,)*) => {
+        mod with_git {
+            $(#[test] fn $case() { super::$case() })*
+        }
+        mod without_git {
+            $(#[test] fn $case() {
+                super::without_git(concat!(module_path!(), "::", stringify!($case)), super::$case)
+            })*
+        }
+    };
+}
+
+// A case left out is an unused function, which the lint rejects.
+with_and_without_git! {
+    public_api_matches_git2_index_oracle_for_core_conflicts,
+    structural_conflicts_preserve_every_temporary_index_path,
+    conflict_paths_are_direction_sensitive,
+    multi_path_conflicts_are_sorted_deduplicated_and_portable,
+    structural_fixtures_match_canonical_git_when_available,
+    renames_match_canonical_git_whether_or_not_they_meet_the_other_side,
+    clean_and_no_op_merges_return_empty_and_accept_exact_branch_spellings,
+    prediction_preconditions_are_errors,
+    unsafe_merge_configuration_is_rejected_without_launching_commands,
+    an_invalid_merge_setting_is_an_error,
+    trivial_merges_return_empty_despite_unsupported_configuration,
+    unsafe_merge_configuration_is_rejected_when_the_builtin_merge_is_clean,
+    live_index_and_worktree_state_do_not_affect_prediction,
+    prediction_is_read_only_for_a_clean_auto_merge,
+    prediction_is_read_only_for_criss_cross_virtual_merge_base,
+    a_split_directory_conflicts_at_no_path,
+}
+
+/// Runs `case` in a child process of its own that finds no Git. `test` is the
+/// calling test, which the child enters again.
+fn without_git(test: &str, case: fn()) {
+    if std::env::var_os(WITHOUT_GIT).is_some() {
+        return case();
+    }
+    let empty = TempDir::new().expect("empty PATH directory");
+    let (oracle, _) = find_program_with_source("git").expect("Git as the oracle");
+    let (_, test) = test.split_once("::").expect("the crate name first");
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args([test, "--exact", "--nocapture"])
+        .env("PATH", empty.path())
+        .env(WITHOUT_GIT, oracle)
+        .output()
+        .expect("run the case again");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "without Git:\n{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "{test} did not run:\n{stdout}");
+}
+
+/// The public prediction, which must have used the engine this run is for.
+fn merge_conflicts_with_branch_at(path: &Path, branch: &str) -> sniff::Result<Vec<PathBuf>> {
+    let collector = PerformanceCollector::new_shared();
+    let result = with_current_collector(Some(collector.clone()), || predict(path, branch));
+    let report = collector.snapshot(Duration::ZERO);
+    let other = if std::env::var_os(WITHOUT_GIT).is_some() {
+        counters::GIT_MERGE_TREE_ATTEMPTS
+    } else {
+        counters::GIT_GIX_MERGES
+    };
+    assert_eq!(report.counters.get(other), None, "{other}");
+    result
+}
 
 #[derive(Clone, Copy)]
 enum Change<'a> {
@@ -189,7 +268,10 @@ fn branch_tip(repo: &Repository, branch: &str) -> Oid {
 }
 
 fn canonical_git_conflict_paths(fixture: &Fixture) -> Option<Vec<PathBuf>> {
-    let (git, _) = find_program_with_source("git")?;
+    let git = match std::env::var_os(WITHOUT_GIT) {
+        Some(oracle) => oracle.into(),
+        None => find_program_with_source("git")?.0,
+    };
     let git_command = || {
         let mut command = Command::new(&git);
         command
@@ -254,7 +336,6 @@ fn criss_cross_fixture() -> Fixture {
     fixture
 }
 
-#[test]
 fn public_api_matches_git2_index_oracle_for_core_conflicts() {
     let cases = [
         (
@@ -296,7 +377,6 @@ fn public_api_matches_git2_index_oracle_for_core_conflicts() {
     }
 }
 
-#[test]
 fn structural_conflicts_preserve_every_temporary_index_path() {
     let fixture = Fixture::diverged(
         &[("old.txt", "base\n")],
@@ -322,7 +402,6 @@ fn structural_conflicts_preserve_every_temporary_index_path() {
     );
 }
 
-#[test]
 fn conflict_paths_are_direction_sensitive() {
     let fixture = Fixture::diverged(
         &[],
@@ -341,7 +420,6 @@ fn conflict_paths_are_direction_sensitive() {
     assert_ne!(theirs_into_ours, ours_into_theirs);
 }
 
-#[test]
 fn multi_path_conflicts_are_sorted_deduplicated_and_portable() {
     let fixture = Fixture::diverged(
         &[("nested/z.txt", "base\n"), ("a.txt", "base\n")],
@@ -360,7 +438,6 @@ fn multi_path_conflicts_are_sorted_deduplicated_and_portable() {
     );
 }
 
-#[test]
 fn structural_fixtures_match_canonical_git_when_available() {
     let fixtures = [
         Fixture::diverged(
@@ -397,9 +474,35 @@ fn structural_fixtures_match_canonical_git_when_available() {
     }
 }
 
-/// Prediction skips rename detection when no rename can meet the other side's
+/// One side divides a directory between two others, and the other side adds a
+/// file to it. Git cannot tell where the file belongs, and that conflict has
+/// no path. The merge in memory does not look for renamed directories, so it
+/// leaves the file where it was added.
+fn a_split_directory_conflicts_at_no_path() {
+    let bodies = ["a", "b", "c", "d"].map(|name| format!("{name}\n").repeat(20));
+    let names = ["old/a", "old/b", "old/c", "old/d"];
+    let files = names.iter().zip(&bodies).map(|(name, body)| (*name, body.as_str())).collect::<Vec<_>>();
+    let fixture = Fixture::diverged(
+        &files,
+        &[
+            Change::Rename("old/a", "x/a"),
+            Change::Rename("old/b", "x/b"),
+            Change::Rename("old/c", "y/c"),
+            Change::Rename("old/d", "y/d"),
+        ],
+        &[Change::Write("old/new", "new\n")],
+    );
+    let result = merge_conflicts_with_branch_at(fixture.path(), "incoming");
+    if std::env::var_os(WITHOUT_GIT).is_some() {
+        assert_eq!(result.expect("prediction in memory"), Vec::<PathBuf>::new());
+    } else {
+        let error = result.expect_err("a conflict without paths is no list of paths").to_string();
+        assert!(error.contains("without naming a path"), "{error}");
+    }
+}
+
+/// Without Git, prediction skips rename detection when no rename can meet the other side's
 /// changes, so each case pins one way a rename does, or does not, matter.
-#[test]
 fn renames_match_canonical_git_whether_or_not_they_meet_the_other_side() {
     const BODY: &str = "one\ntwo\nthree\nfour\nfive\nsix\n";
     const EDITED: &str = "one\ntwo\nthree\nfour\nfive\nSIX\n";
@@ -457,7 +560,6 @@ fn renames_match_canonical_git_whether_or_not_they_meet_the_other_side() {
     }
 }
 
-#[test]
 fn clean_and_no_op_merges_return_empty_and_accept_exact_branch_spellings() {
     let fixture = Fixture::diverged(
         &[("ours.txt", "base\n"), ("theirs.txt", "base\n")],
@@ -497,7 +599,6 @@ fn clean_and_no_op_merges_return_empty_and_accept_exact_branch_spellings() {
     );
 }
 
-#[test]
 fn prediction_preconditions_are_errors() {
     let outside = TempDir::new().expect("non-repository directory");
     assert!(merge_conflicts_with_branch_at(outside.path(), "main").is_err());
@@ -578,11 +679,12 @@ fn prediction_preconditions_are_errors() {
     assert!(merge_conflicts_with_branch_at(corrupt.path(), "incoming").is_err());
 }
 
-#[test]
 fn unsafe_merge_configuration_is_rejected_without_launching_commands() {
     for (attribute, setting) in [
         ("merge=unsafe", "merge.unsafe.driver"),
         ("filter=unsafe", "filter.unsafe.process"),
+        // Configured, so Git would run it in place of its own driver.
+        ("merge=union", "merge.union.driver"),
     ] {
         let attributes = format!("shared.txt {attribute}\n");
         let fixture = Fixture::diverged(
@@ -642,10 +744,54 @@ fn unsafe_merge_configuration_is_rejected_without_launching_commands() {
     );
 }
 
+/// Git refuses to merge with such a value, so no prediction is made up for it.
+fn an_invalid_merge_setting_is_an_error() {
+    let fixture = Fixture::diverged(
+        &[("shared.txt", "base\n")],
+        &[Change::Write("shared.txt", "ours\n")],
+        &[Change::Write("shared.txt", "theirs\n")],
+    );
+    fixture
+        .repo
+        .config()
+        .expect("repository config")
+        .set_str("merge.renames", "unclear")
+        .expect("invalid setting");
+    assert!(matches!(
+        merge_conflicts_with_branch_at(fixture.path(), "incoming"),
+        Err(SniffError::InvalidGitConfig { key: "merge.renames", value, .. }) if value.contains("unclear")
+    ));
+}
+
+/// The public capture reads a repository once and notices later changes.
+#[test]
+fn comparison_inputs_are_captured_and_compared() {
+    use sniff::filesystem::git::{ComparisonContext, GitRepo, MergePolicy};
+    let fixture = Fixture::new(&[("file.txt", "base\n")]);
+    let first = fixture.head().to_string();
+    let second = fixture.commit("second", &[Change::Write("file.txt", "more\n")], &[]).to_string();
+    let capture = |policy| {
+        let repo = GitRepo::discover(fixture.path()).expect("discover").expect("a repository");
+        ComparisonContext::capture(&repo, policy).expect("capture")
+    };
+    let context = capture(MergePolicy::CommittedOnly);
+    assert!(context.same_inputs(&capture(MergePolicy::CommittedOnly)));
+    assert!(!context.same_inputs(&capture(MergePolicy::LiveDrivers)));
+    assert_eq!(context.first_parent_rows(&first, &second).expect("rows"), [1]);
+    assert!(context.first_parent_rows("main", &second).is_err(), "only full IDs are accepted");
+
+    fixture
+        .repo
+        .config()
+        .expect("repository config")
+        .set_bool("merge.renames", false)
+        .expect("setting");
+    assert!(!context.same_inputs(&capture(MergePolicy::CommittedOnly)));
+}
+
 /// Rejecting unsupported settings must not swallow the merges that cannot
 /// reach a content merge at all: git takes one side wholesale, so no external
 /// behavior is in play no matter what the repository configures.
-#[test]
 fn trivial_merges_return_empty_despite_unsupported_configuration() {
     let enable_renormalize = |fixture: &Fixture| {
         fixture
@@ -685,7 +831,6 @@ fn trivial_merges_return_empty_despite_unsupported_configuration() {
 
 /// A clean built-in merge is not evidence that the real merge is clean: the
 /// approximation ignores exactly the external behavior that would decide it.
-#[test]
 fn unsafe_merge_configuration_is_rejected_when_the_builtin_merge_is_clean() {
     // Each side touches a different file, so the built-in merge never conflicts.
     // `.gitattributes` is committed in the base and unchanged on both sides,
@@ -776,7 +921,6 @@ fn unsafe_merge_configuration_is_rejected_when_the_builtin_merge_is_clean() {
     );
 }
 
-#[test]
 fn live_index_and_worktree_state_do_not_affect_prediction() {
     let fixture = Fixture::diverged(
         &[
@@ -936,7 +1080,6 @@ fn collect_object_ids(root: &Path, directory: &Path, out: &mut BTreeSet<String>)
     }
 }
 
-#[test]
 fn prediction_is_read_only_for_a_clean_auto_merge() {
     let fixture = Fixture::diverged(
         &[("ours.txt", "base\n"), ("theirs.txt", "base\n")],
@@ -952,7 +1095,6 @@ fn prediction_is_read_only_for_a_clean_auto_merge() {
     assert_eq!(snapshot(&fixture), before);
 }
 
-#[test]
 fn prediction_is_read_only_for_criss_cross_virtual_merge_base() {
     let fixture = criss_cross_fixture();
     let a2 = branch_tip(&fixture.repo, "main");

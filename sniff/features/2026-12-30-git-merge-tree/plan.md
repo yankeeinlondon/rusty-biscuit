@@ -2,7 +2,7 @@
 total-phases: 5
 created: 2026-12-30
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.3-astra
 yolo: true
 source_files_during_phase_1:
@@ -28,6 +28,71 @@ skills_files_updated_during_phase_1:
 packages:
     - sniff
     - worktree
+    - darkmatter
+    - biscuit-terminal
+source_files_during_phase_2:
+    - sniff/lib/src/filesystem/git/comparison/attributes.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/command.rs
+    - sniff/lib/src/filesystem/git/comparison/command_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/history_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/mod.rs
+    - sniff/lib/src/filesystem/git/comparison/private.rs
+    - sniff/lib/src/filesystem/git/comparison/private_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/session.rs
+    - sniff/lib/src/filesystem/git/comparison/settings.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot.rs
+    - sniff/lib/src/filesystem/git/comparison/snapshot_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/test_support.rs
+    - sniff/lib/src/filesystem/git/comparison/version.rs
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/src/programs/git_program.rs
+    - sniff/lib/tests/l1/merge_conflict_prediction.rs
+docs_updated_during_phase_2:
+    - sniff/docs/sniff-library-architecture.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/sniff/architecture.md
+    - .claude/skills/sniff/remote-and-repository.md
+source_files_during_phase_3:
+    - sniff/lib/src/filesystem/git/api.rs
+    - sniff/lib/src/filesystem/git/comparison/attributes.rs
+    - sniff/lib/src/filesystem/git/comparison/command.rs
+    - sniff/lib/src/filesystem/git/comparison/command_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/history.rs
+    - sniff/lib/src/filesystem/git/comparison/isolation_tests.rs
+    - sniff/lib/src/filesystem/git/comparison/live_fallback.rs
+    - sniff/lib/src/filesystem/git/comparison/mod.rs
+    - sniff/lib/src/filesystem/git/comparison/prediction.rs
+    - sniff/lib/src/filesystem/git/comparison/tests.rs
+    - sniff/lib/src/filesystem/git/merge_conflicts.rs
+    - sniff/lib/src/filesystem/git/remote_refresh.rs
+    - sniff/lib/src/performance/counters.rs
+    - sniff/lib/src/request.rs
+    - sniff/lib/tests/l1/merge_conflict_prediction.rs
+    - darkmatter/lib/tests/l1/predict_conflicts.rs
+    - biscuit-terminal/lib/src/discovery/fonts/mod.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - sniff/cli/src/args/mod.rs
+    - sniff/cli/tests/l1/cli.rs
+    - sniff/cli/tests/l1/snapshots.rs
+docs_updated_during_phase_3:
+    - sniff/docs/sniff-library-architecture.md
+    - sniff/docs/cli/repo_git-status.md
+    - sniff/docs/dependencies.md
+    - sniff/lib/README.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/sniff/SKILL.md
+    - .claude/skills/sniff/architecture.md
+    - .claude/skills/sniff/remote-and-repository.md
+    - .claude/skills/os/SKILL.md
+    - .claude/skills/os/macos.md
 ---
 
 # Shared committed-branch comparisons
@@ -249,14 +314,14 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 2
 
-- [ ] **Capture repository inputs**
+- [x] **Capture repository inputs**
   - Implement `comparison/snapshot.rs` and context construction per rules 3–5 and 11. Use
     `GitRepo::with_gix` and a sync handle with thread-local views. Expose
     `same_inputs(&self, other: &Self) -> bool` for listing reuse. Capture invalid prediction-only
     settings as deferred errors so counts and shortcuts remain available.
   - Check packed and chained replacements, disabled and cyclic replacements, linked per-worktree config,
     alternate owners, missing refs, format rejection and every version floor plus its predecessor.
-- [ ] **Build private repository**
+- [x] **Build private repository**
   - In `comparison/private.rs` implement rules 8–10 from snapshot values. Materialize only regular
     destination .gitattributes blobs at original nested paths. Use the captured tree index for ordinary
     objects and Git object reads for altered graphs. Read no live checkout files for restricted
@@ -265,7 +330,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
     symlink traversal and case/normalization collisions. Create directories and files exclusively,
     reusing only identically spelled owned directories. Fail on missing blobs and unrepresentable names.
     Test nested overrides, unsafe paths, quoted alternates and Windows drives.
-- [ ] **Factor fallback merge**
+- [x] **Factor fallback merge**
   - Split preparation and execution in merge_conflicts.rs. Pass known bases into participation and reuse
     its rename result. Preserve `with_object_memory`, labels, index stages and the existing private entry
     point until the shared path route lands. Inspect unresolved conflicts before returning an empty path
@@ -275,7 +340,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 3
 
-- [ ] **Implement graph queries**
+- [x] **Implement graph queries**
   - In `comparison/history.rs` make ahead_behind crate-visible within Git, implement rule 5 and
     distinguish no base from read errors. Parse exactly two unsigned counts and full-width base IDs. Add
     guarded `ComparisonContext::first_parent_rows(&self, from: &str, to: &str) -> Result<Vec<usize>>`
@@ -284,7 +349,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
   - Compare with Git on linked, packed, chained, tree/blob replacement, graft and shallow fixtures
     including a parent reachable from the opposite side. Prove no ordinary count subprocess and no
     history substitution on failure.
-- [ ] **Validate merge inputs**
+- [x] **Validate merge inputs**
   - Implement rule 12 in `comparison/attributes.rs` against the shared capture and private repository.
     Keep the driver check independent of the child config allowlist. Preserve Git's unconfigured
     attribute semantics. Check nested attributes against staged, unstaged, source info and global
@@ -296,7 +361,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 4
 
-- [ ] **Route comparison requests**
+- [x] **Route comparison requests**
   - Wire `ComparisonContext::compare` and internal paths-only prediction in comparison/mod.rs. Implement
     rules 5–6 and 13, including bounded fallback after exit 129. Add `git.merge_tree_attempts` and
     `git.gix_merges` at the invocation sites in `sniff/lib/src/performance/counters.rs`. Keep generic
@@ -311,7 +376,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
 
 ### Wave 5
 
-- [ ] **Exercise both engines**
+- [x] **Exercise both engines**
   - Parameterize `sniff/lib/tests/l1/merge_conflict_prediction.rs` over real Git and forced missing Git.
     Use std::process::Command on the test binary with --exact and an engine marker to run each test body
     once per engine. Give the fallback child an empty absolute PATH directory and supply a separate
@@ -322,7 +387,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
   - Cover reversed directions, whitespace, real ID suffixes, moved refs after capture, corrupt commits
     and the edit/delete plus many additions fixture. Assert one Git attempt and zero gix merges there,
     zero listing merges on expensive fallback and full paths on explicit fallback.
-- [ ] **Prove process isolation**
+- [x] **Prove process isolation**
   - Add `comparison/tests.rs` runner cases for every result row, malformed hex and width, missing final
     NUL, empty records, success with paths, non-commit exit 1, 128, permission, signal, timeout and
     cleanup on cancellation. Use byte fixtures and assert public comparison/path results.
@@ -331,7 +396,7 @@ filenames relative to `sniff/lib/src/filesystem/git/`.
     a local filtered clone with missing required content and a recording upload-pack wrapper. Require
     zero fetch attempts in restricted and live modes, including guarded-out versions. Separate driver
     marker effects from Git writes.
-- [ ] **Verify expression contract**
+- [x] **Verify expression contract**
   - Extend `darkmatter/lib/tests/l1/predict_conflicts.rs` through the evaluator for pathless conflict,
     missing objects, configured union and rename-heavy fallback. Preserve `predict_conflicts_fn` in
     `darkmatter/lib/src/markdown/compose/expression/functions/git.rs`, alias, volatility, launch anchor,

@@ -495,7 +495,7 @@ if let Some(worktrees) = sniff::filesystem::git::list_worktrees(Path::new("."))?
 let actual = sniff::filesystem::git::merge_conflicts_at(Path::new("."))?;
 
 // Predicted conflicts from merging local `feature/api` into the current branch.
-// This ignores the live index/worktree and never fetches or runs Git commands.
+// This ignores the live index/worktree and never fetches or changes the repository.
 let predicted = sniff::filesystem::git::merge_conflicts_with_branch_at(
     Path::new("."),
     "feature/api",
@@ -503,8 +503,8 @@ let predicted = sniff::filesystem::git::merge_conflicts_with_branch_at(
 ```
 
 Conflict prediction captures both local commit tips before the merge, derives
-attributes from the current (`ours`) commit tree, and keeps synthesized merge
-objects in probe-local memory. It rejects applicable external merge drivers,
+attributes from the current (`ours`) commit tree, and has Git merge them in a
+temporary repository (in memory when Git 2.38 or newer is missing). It rejects applicable external merge drivers,
 filters, and renormalization rather than executing or silently approximating
 them. Empty output means the requested observation or prediction completed and
 found no conflict; missing prediction prerequisites remain errors.

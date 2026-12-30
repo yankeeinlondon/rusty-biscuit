@@ -371,6 +371,35 @@ that hook itself. `wt` re-exports these and `git_program::command`.
 the compared repository. Only `ResolveError::Missing` means that there is no
 Git; a spawn error never does, because it also covers tree-ownership failures.
 
+`filesystem/git/comparison/` (module list in its `mod.rs`) captures every input
+of a branch comparison once in `RepositorySnapshot`. Traps it exists to avoid:
+
+- gix follows one replacement hop, ignores grafts, passes over missing commits
+  in its merge-base search, and joins a nested relative alternate onto the
+  first store. So once `alters_history()`, every query (counts, bases, trees,
+  attributes) goes through a Git child in the same `Session`; in ordinary
+  history use the module's `merge_bases`, never `Repository::merge_bases_many`,
+  whose empty result does not prove unrelated histories.
+- A Git child of `CommittedOnly` works in `PrivateRepository`, which gets only
+  parsed values (`MergeSettings`) and committed `.gitattributes`. Never copy
+  source configuration there.
+- Driver and filter checks read the captured configuration, not the private
+  one, and a driver configured as `text`, `binary` or `union` counts.
+- `prediction.rs` decides between the engines. Only `GitRunError::is_missing()`
+  and exit 129 reach gix; every other failure is `is_clean: None` from `compare`
+  and an error from `conflict_paths`. `compare` also gives `None` instead of
+  gix's rename search; `conflict_paths` runs it.
+- Live Git reads attributes from the checkout and outside files, gix here only
+  from the destination commit, so `live_fallback.rs` refuses unless all agree.
+- `git.merge_tree_attempts` and `git.gix_merges` count the two engines' merges.
+- In a partial clone a live child needs a Git that honors
+  `GIT_NO_LAZY_FETCH` (`version.rs`); an unknown version is refused.
+- Tests build repositories with `comparison/test_support.rs` (`fast-import`,
+  one process per repository) and run each merge case in both kinds of history.
+  `GitRunner::with_script` answers chosen commands with exact bytes.
+  `tests/l1/merge_conflict_prediction.rs` runs every case with Git and again in
+  a child whose `PATH` holds none.
+
 `process` is public for three things. The process-tree owner
 (`ProcessTree`, `TreeConfig`, `TreeIsolation`, `CleanupScan`,
 `TreeTermination`) owns a spawned child and everything it starts; the bounded

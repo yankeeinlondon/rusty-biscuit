@@ -498,8 +498,10 @@ no longer watches files, so its user docs no longer describe fseventsd.
   increase its timeout to accommodate shared terminal state.
 - **Terminal detection runs `defaults`.** On an iTerm2 host,
   `biscuit_terminal::Terminal::default()` runs `defaults read
-  com.googlecode.iterm2 …` for font settings. It checks only `TERM_PROGRAM`,
-  not whether there is a TTY. A test that shims `defaults` must match on argv.
+  com.googlecode.iterm2 …` for font settings, once per process: a probe
+  that spawns must be cached, because a renderer builds one `Terminal` per
+  document (uncached, `font_size` took a render-heavy test from 0.5 s to
+  11 s). It checks only `TERM_PROGRAM`, not whether there is a TTY. A test that shims `defaults` must match on argv.
   Don't add a TTY guard: glyph choice for redirected output depends on these
   queries.
 - **Shell init can deadlock without a TTY.** Editors capture the environment by

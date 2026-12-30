@@ -2062,11 +2062,20 @@ Markdown document's directory.
 
 Prediction uses only the two captured committed branch tips. Staged, unstaged,
 untracked, and already-conflicted index state do not affect it, including staged
-`.gitattributes`. It performs no fetch, network request, hook, merge driver,
-filter, or subprocess, and it does not change HEAD, refs, the index, worktree,
-or on-disk object database. A clean merge returns `[]`; missing prerequisites
+`.gitattributes`. The merge is done by the `git` on your `PATH`, in a temporary
+repository that is deleted afterwards. No other program runs: a `git` inside the
+repository is refused, and hooks, merge drivers, and filters that the repository
+configures are never started. It performs no fetch or network request, and it
+does not change HEAD, refs, the index, the worktree, or stored objects (Git may
+refresh the modification time of an object it would have written again). Without
+Git 2.38 or newer the merge is done in memory, which can take many seconds on
+branches that diverged long ago.
+
+A clean merge returns `[]`; missing prerequisites
 such as a repository, attached current branch, exact incoming local branch, or
-supported merge configuration return an error.
+supported merge configuration return an error. So does a submodule that both
+branches moved to different commits, because its own history would decide, and a
+conflict that Git reports without naming a path, because `[]` would mean clean.
 
 Render predicted paths as a Markdown list:
 

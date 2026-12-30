@@ -7,24 +7,45 @@
 //! differently for the same pair of commits.
 //!
 //! - `snapshot`: the captured inputs.
+//! - `settings`: the merge settings among them, read as data.
 //! - `object_stores`: where the repository's objects are, and how to name
 //!   those places to Git.
 //! - `private`: the temporary repository a Git child works in.
 //! - `command`: starting Git, with its environment, deadline and accounting.
-
-// The capture, history and prediction code that uses these parts is not
-// written yet. Remove this with the first caller of `ComparisonContext`.
-#![allow(dead_code)]
+//! - `version`: which Git may work in a partial clone.
+//! - `session`: the Git children for one pair of commits.
+//! - `history`: counts and merge bases.
+//! - `attributes`: whether a merge can be predicted, and the attributes for it.
+//! - `prediction`: the comparison itself, and what Git's merge said.
+//! - `live_fallback`: whether a live merge may do without Git.
 
 use std::sync::Arc;
 
+mod attributes;
 mod command;
+mod history;
+mod live_fallback;
 mod object_stores;
+mod prediction;
 mod private;
+mod session;
+mod settings;
 mod snapshot;
+mod version;
+
+#[cfg(test)]
+pub(super) mod test_support;
 
 use command::GitRunner;
 use snapshot::RepositorySnapshot;
+
+pub(crate) use attributes::{SelectedPrograms, reject_external_programs};
+#[cfg(test)]
+pub(crate) use history::merge_bases;
+pub(crate) use settings::MergeSettings;
+
+use super::types::GitRepo;
+use crate::Result;
 
 /// One branch measured against one target tip.
 ///
@@ -117,9 +138,35 @@ pub struct ComparisonContext {
 }
 
 impl ComparisonContext {
-    /// Every context is made here, from inputs that were captured completely:
-    /// a repository whose inputs cannot be read or represented has none.
-    pub(crate) fn from_snapshot(snapshot: RepositorySnapshot, policy: MergePolicy) -> Self {
+    /// Captures `repo`'s comparison inputs as they are now. Later changes to
+    /// its configuration, replacements, grafts, shallow boundary or alternates
+    /// do not reach this context.
+    ///
+    /// ## Errors
+    ///
+    /// When an input cannot be read completely or is not supported: a SHA-256
+    /// or reftable repository, a malformed record in one of these files, or an
+    /// environment variable such as `GIT_REPLACE_REF_BASE` that gives Git other
+    /// history or objects. An invalid merge setting is not among them. It only
+    /// prevents predictions.
+    pub fn capture(repo: &GitRepo, policy: MergePolicy) -> Result<Self> {
+        repo.with_gix(|repo| Self::capture_from(repo, policy))
+    }
+
+    pub(crate) fn capture_from(repo: &gix::Repository, policy: MergePolicy) -> Result<Self> {
+        Ok(Self::from_snapshot(RepositorySnapshot::capture(repo)?, policy))
+    }
+
+    /// Whether `other` captured the same inputs under the same policy, and runs
+    /// the same Git, so that every pair of commits compares alike in both.
+    /// Spawn observers do not matter.
+    pub fn same_inputs(&self, other: &Self) -> bool {
+        self.policy == other.policy
+            && (Arc::ptr_eq(&self.snapshot, &other.snapshot) || self.snapshot.same_inputs(&other.snapshot))
+            && self.runner.same_program(&other.runner)
+    }
+
+    fn from_snapshot(snapshot: RepositorySnapshot, policy: MergePolicy) -> Self {
         let runner = GitRunner::outside(snapshot.repository_roots());
         Self { snapshot: Arc::new(snapshot), policy, runner }
     }
@@ -138,6 +185,14 @@ const _: () = {
     const fn shared<T: Send + Sync>() {}
     shared::<ComparisonContext>();
 };
+
+#[cfg(test)]
+#[path = "isolation_tests.rs"]
+mod isolation_tests;
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod prediction_tests;
 
 #[cfg(test)]
 mod tests {

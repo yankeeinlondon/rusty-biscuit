@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
-use std::process::Stdio;
 
 use gix::ObjectId;
 
+use super::super::test_support::fixture_git;
 use super::*;
 use crate::performance::{counters, testing::measure};
 
@@ -29,16 +29,12 @@ fn started() -> Vec<String> {
 }
 
 fn runner(factory: impl Fn() -> Result<Command, ResolveError> + Send + Sync + 'static) -> GitRunner {
-    GitRunner {
-        program: Program::Injected(Arc::new(factory)),
-        deadline: Duration::from_secs(30),
-        observer: Some(record),
-    }
+    GitRunner::injected(factory, Duration::from_secs(30)).with_observer(record)
 }
 
 /// A command that runs only the ignored test `child`. What the runner appends
 /// after `--` is a filter that matches nothing.
-fn stand_in(child: &str) -> Command {
+pub(in super::super) fn stand_in(child: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([&format!("{CHILD_PREFIX}{child}"), "--exact", "--ignored", "--nocapture", "--"]);
     command
@@ -92,6 +88,15 @@ fn child_prints_its_environment() {
         println!("env:{name}={value}");
     }
     println!("env:cwd={}", std::env::current_dir().unwrap().display());
+}
+
+/// Writes its working directory to the file named by `report=<path>`.
+#[test]
+#[ignore = "stand-in for Git, started by the tests of the comparison"]
+fn child_reports_its_directory_and_hangs() {
+    let report = std::env::args().find_map(|arg| arg.strip_prefix("report=").map(PathBuf::from)).unwrap();
+    fs::write(report, std::env::current_dir().unwrap().to_str().unwrap()).unwrap();
+    child_hangs();
 }
 
 #[cfg(unix)]
@@ -191,6 +196,8 @@ const HOSTILE: &[(&str, &str)] = &[
     ("GIT_INDEX_FILE", "hostile"),
     ("GIT_COMMON_DIR", "hostile"),
     ("GIT_OBJECT_DIRECTORY", "hostile"),
+    ("GIT_GRAFT_FILE", "hostile"),
+    ("GIT_REFERENCE_BACKEND", "hostile"),
     ("GIT_REPLACE_REF_BASE", "hostile"),
     ("GIT_SHALLOW_FILE", "hostile"),
 ];
@@ -232,7 +239,7 @@ fn an_isolated_child_inherits_nothing() {
 fn a_live_child_keeps_the_callers_settings_but_no_repository_redirect() {
     let (private, checkout) = (private(), tempfile::tempdir().unwrap());
     let live = |work_tree| Workspace {
-        checkout: Checkout::Live { git_dir: checkout.path(), work_tree },
+        checkout: Checkout::Live { git_dir: checkout.path(), work_tree, index: None },
         ..isolated(&private)
     };
     let seen = environment(PERSONAL, &live(Some(checkout.path())));
@@ -246,7 +253,17 @@ fn a_live_child_keeps_the_callers_settings_but_no_repository_redirect() {
     assert_eq!((&*seen["GIT_DIR"], &*seen["GIT_WORK_TREE"]), (&*source, &*source));
     assert_eq!(seen["GIT_OBJECT_DIRECTORY"], private.objects().to_string_lossy());
     assert!(!seen.contains_key("GIT_COMMON_DIR") && !seen.contains_key("GIT_INDEX_FILE"));
+    assert_eq!(seen["GIT_SHALLOW_FILE"], private.shallow_file().to_string_lossy());
+    assert_eq!(seen["GIT_GRAFT_FILE"], private.graft_file().to_string_lossy());
     assert_eq!((seen["GIT_NO_LAZY_FETCH"].as_str(), seen["GIT_TERMINAL_PROMPT"].as_str()), ("1", "0"));
+
+    let index = checkout.path().join("index");
+    let git_dir = private.git_dir();
+    let stand_in = Checkout::Live { git_dir: &git_dir, work_tree: None, index: Some(&index) };
+    let seen = environment(PERSONAL, &Workspace { checkout: stand_in, ..isolated(&private) });
+    assert_eq!((&*seen["GIT_INDEX_FILE"], &*seen["GIT_CONFIG_NOSYSTEM"]), (&*index.to_string_lossy(), "1"));
+    assert_eq!(seen["GIT_CONFIG_GLOBAL"], private.empty_file().to_string_lossy());
+    assert_eq!(seen["GIT_CONFIG_PARAMETERS"], "'merge.x.driver=personal'");
 
     let bare = environment(HOSTILE, &live(None));
     assert!(!bare.contains_key("GIT_WORK_TREE"), "{bare:?}");
@@ -296,22 +313,6 @@ impl Source {
     }
 }
 
-fn fixture_git(dir: &Path, args: &[&str], stdin: &str) -> String {
-    let mut child = crate::programs::git_program::command()
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", dir.join("no-such-config"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "git {args:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
 fn real_git() -> GitRunner {
     GitRunner::outside(Vec::new()).with_observer(record)
 }
@@ -332,7 +333,7 @@ fn a_real_merge_writes_only_to_private_storage_and_runs_drivers_only_when_live()
     for live in [false, true] {
         let private = PrivateRepository::create(source.ours, source.theirs).unwrap();
         let checkout = if live {
-            Checkout::Live { git_dir: &git_dir, work_tree: Some(&source.root) }
+            Checkout::Live { git_dir: &git_dir, work_tree: Some(&source.root), index: None }
         } else {
             Checkout::Private
         };
@@ -369,27 +370,12 @@ fn an_isolated_git_reads_no_outside_configuration() {
 /// and everything the repository controls is off limits for choosing it.
 #[test]
 fn a_context_runs_git_through_its_own_runner() {
-    use super::super::{ComparisonContext, MergePolicy, snapshot::RepositorySnapshot};
+    use super::super::{MergePolicy, test_support::capture_at};
 
     let source = Source::new();
-    let repository = gix::open(&source.root).unwrap();
     let git_dir = source.root.join(".git");
-    let snapshot = RepositorySnapshot {
-        object_hash: repository.object_hash(),
-        config: repository.config_snapshot().plumbing().clone(),
-        repository: repository.into_sync(),
-        git_dir: git_dir.clone(),
-        common_dir: git_dir.clone(),
-        work_tree: Some(source.root.clone()),
-        object_stores: source.stores(),
-        replacements: BTreeMap::new(),
-        shallow: None,
-        grafts: None,
-        has_promisor: false,
-    };
-    assert_eq!(snapshot.repository_roots(), [git_dir.clone(), git_dir, source.root.clone()]);
-
-    let context = ComparisonContext::from_snapshot(snapshot, MergePolicy::CommittedOnly).with_spawn_observer(record);
+    let context = capture_at(&source.root, MergePolicy::CommittedOnly).unwrap().with_spawn_observer(record);
+    assert_eq!(context.snapshot.repository_roots(), [git_dir.clone(), git_dir, source.root.clone()]);
     let copy = context.clone();
     let private = PrivateRepository::create(source.ours, source.theirs).unwrap();
     let workspace = Workspace { source_stores: &context.snapshot.object_stores, ..isolated(&private) };
@@ -398,4 +384,19 @@ fn a_context_runs_git_through_its_own_runner() {
     assert_eq!(started(), ["cat-file -t HEAD"]);
     let Program::Resolve { resolved, .. } = &copy.runner.program else { unreachable!() };
     assert!(resolved.get().is_some_and(Result::is_ok), "the clone looks Git up again");
+}
+
+/// A stand-in cannot print a version alone, so it is never an accepted one.
+#[test]
+fn a_git_of_unknown_version_may_not_run_in_a_partial_clone() {
+    let private = private();
+    let unknown = runner(|| Ok(stand_in("child_is_verbose")));
+    for runner in [&unknown, &unknown.clone()] {
+        let error = runner.require_no_lazy_fetch(&private).unwrap_err();
+        assert!(matches!(error, GitRunError::LazyFetch(_)) && !error.is_missing(), "{error}");
+    }
+    assert_eq!(started(), ["version"], "asked once for a runner and its clones");
+
+    // Without Git there is nothing that could fetch.
+    runner(|| Err(ResolveError::Missing)).require_no_lazy_fetch(&private).unwrap();
 }

@@ -93,9 +93,9 @@ Darkmatter's `ctx.tailnet`/`ctx.gateway*` values and `ping()` functions (see
 - **`gix` (pinned `=0.90.0`).** All production git access is pure-Rust gix. The
   exact-version pin is deliberate — gix's API moves between minor releases.
   Feature selection is explicit (`default-features = false`) and each entry backs
-  a specific probe; `merge` in particular exists only for the worktree
-  merge-conflict check, which merges unmerged branches in-memory and never writes
-  to the repository.
+  a specific probe; `merge` in particular exists only for conflict
+  prediction on hosts without Git 2.38 or newer, which merges in memory and never
+  writes to the repository.
 - **`git2` (dev-dependency only).** Retained *only* for fixture operations gix
   has no write API for — worktree-snapshot commits, checkout, linked-worktree
   creation — plus a libgit2 differential-parity oracle. It must never become a

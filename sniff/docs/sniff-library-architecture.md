@@ -1008,18 +1008,38 @@ Sniff deliberately separates live index observation from branch-tip prediction:
   current local branch (`ours`). Missing repository or branch prerequisites are
   errors rather than clean results.
 
-Both prediction and `WorktreeEntry::has_conflicts` use the same commit-pair
-merge authority. The probe enables `gix` object-memory storage before merging,
-builds its temporary index and attribute stack from the captured `ours` tree,
-collects unresolved temporary-index stages, and leaves refs, the live index,
-worktree, and on-disk object database unchanged. Applicable external merge
-drivers, filters, and renormalization are rejected; no hook, subprocess, fetch,
-credential helper, or network operation is invoked. The required plumbing is
-re-exported by `gix`, so this boundary adds no direct dependency.
+Both prediction and `WorktreeInfo::has_conflicts` ask Git to do the merge, with
+`git merge-tree` (Git 2.38 or newer). Git works in a temporary repository that
+is deleted afterwards, so refs, the live index, the worktree and the stored
+objects do not change. One trace can remain: Git may refresh the modification
+time of a stored object that the merge would have written again.
 
-Rename detection is the expensive part of a prediction: it compares the content
+Only Git itself runs. Merge drivers, filters and hooks that the repository
+configures never do, and nothing is downloaded. The `git` that runs is the first
+one on `PATH`, unless it lies inside the repository; that is an error.
+
+If Git is missing or older than 2.38, Sniff merges in memory with the `gix`
+library instead. Any other failure of Git is an error, never a reason to try
+the second way. The two agree except where a directory was divided between two
+others while the other branch added a file to it: Git reports a conflict there
+that names no path, which is an error here, and the merge in memory keeps the
+file where it was added.
+
+Some repositories get an error instead of a prediction, because a guess could
+be wrong:
+
+| Situation | Example | Why |
+| --- | --- | --- |
+| A changed file uses a configured program | `*.lock merge=ours` with `merge.ours.driver` set | Only that program knows the result. This includes a driver configured under a built-in name, such as `merge.union.driver`: Git runs it instead of its own |
+| A merge setting is invalid | `merge.renames = maybe` | Git refuses to merge with it |
+| Both branches moved a submodule to different commits | `libs/parser` | The submodule's own history decides, and it is not read |
+| A commit that both branches share is missing | a damaged repository | The branches would look unrelated |
+| The branches have no common ancestor, or a shallow clone may hide it | `git clone --depth 1` | Git refuses the merge, or its result is unknown |
+
+Rename detection is the expensive part of a merge in memory: it compares the content
 of every deleted file with every added one, which took 12 seconds on a branch
-where `main` had added 7,488 files and deleted 50. The probe therefore runs it
+where `main` had added 7,488 files and deleted 50. Git took 0.06 seconds for the
+same merge. Without Git, detection therefore runs
 only when a rename could change the answer. That is the case when a path one
 side added or deleted was also changed by the other side, or lies above or below
 such a path. For example, if `main` renames `old.rs` to `new.rs`:
@@ -1029,9 +1049,107 @@ such a path. For example, if `main` renames `old.rs` to `new.rs`:
 - your branch never touched `old.rs` or `new.rs`: detection is skipped, because
   a rename and a separate delete and add merge to the same result
 
-A prediction that does need rename detection on long-diverged branches still
-pays its full cost. Branches with more than one merge base always detect
-renames.
+A prediction without Git that does need rename detection on long-diverged
+branches still pays its full cost. Branches with more than one merge base always
+detect renames.
+
+### Comparing Two Commits
+
+`ComparisonContext::compare` answers two questions about a branch and a target:
+how far they have diverged, and, on request, whether one would merge into the
+other.
+
+```rust
+use sniff::filesystem::git::{
+    ComparisonContext, GitRepo, MergeDirection, MergePolicy, Prediction,
+};
+
+let repo = GitRepo::discover(path)?.expect("a repository");
+let context = ComparisonContext::capture(&repo, MergePolicy::CommittedOnly)?;
+let result = context.compare(
+    branch_id,                  // full commit IDs
+    target_id,
+    MergeDirection::IntoTarget, // merge the branch into the target
+    Prediction::Requested,
+)?;
+if result.is_clean == Some(false) {
+    println!("{} ahead, {} behind, would conflict", result.ahead, result.behind);
+}
+```
+
+`is_clean` has three values, so test for the one you mean:
+
+| Value | Meaning |
+| --- | --- |
+| `Some(true)` | the merge would succeed, or one commit already contains the other |
+| `Some(false)` | the merge would conflict, or the histories are unrelated |
+| `None` | not requested, or not known; the counts are still valid |
+
+`None` covers every failed prediction. It also covers a merge without Git that
+would need the slow rename detection described above, because `compare` is made
+for lists of many branches. `merge_conflicts_with_branch_at` runs that detection
+instead, because its caller asked about one branch.
+
+The direction changes the merge, for example whose `.gitattributes` apply, but
+never the counts. No merge runs when one commit contains the other.
+
+### Capturing What a Branch Comparison Reads
+
+Two commits alone do not decide how two branches compare. Git also reads the
+configuration and up to three kinds of record that change what the history
+looks like:
+
+- **replacements** (`git replace`): one object stands in for another
+- **grafts** (`info/grafts`): a commit gets other parents
+- a **shallow boundary** (`git clone --depth`): history ends early
+
+`ComparisonContext::capture(&repo, policy)` reads all of that once. Every
+answer from one context then uses the same inputs, even if the repository
+changes in between:
+
+```rust
+use sniff::filesystem::git::{ComparisonContext, GitRepo, MergePolicy};
+
+let repo = GitRepo::discover(path)?.expect("a repository");
+let context = ComparisonContext::capture(&repo, MergePolicy::CommittedOnly)?;
+
+// For each commit on the first-parent line of `to` that `from` lacks,
+// newest first: how many parents it has.
+let rows = context.first_parent_rows(from_id, to_id)?;
+
+// Later: may results from `context` be reused?
+let unchanged = context.same_inputs(&ComparisonContext::capture(&repo, MergePolicy::CommittedOnly)?);
+```
+
+Commits are full hexadecimal IDs, never branch names, so a branch that moves
+meanwhile cannot change the question.
+
+`MergePolicy` says which programs may run besides Git. With `CommittedOnly`,
+none: Git works in a temporary repository that contains only validated
+settings. With `LiveDrivers`, Git works in the real checkout and may run the
+merge drivers configured there. If Git is missing under `LiveDrivers`, Sniff
+merges in memory only when nothing in the checkout could change the result: no
+driver or filter applies, and the attribute files on disk and in the index are
+those of the commit that is merged into.
+
+In a repository with ordinary history, Sniff counts commits itself. When a
+replacement, graft or shallow boundary is present, only Git's own answers are
+used, because the library Sniff reads repositories with does not follow all of
+these records the way Git does.
+
+A capture fails, with the file and line where there is one, rather than
+continue with incomplete inputs. The cases are:
+
+- a repository that uses SHA-256 or the `reftable` ref format
+- a malformed replacement, graft or shallow record
+- an environment variable that gives Git other history or objects, such as
+  `GIT_REPLACE_REF_BASE` or `GIT_OBJECT_DIRECTORY`
+- borrowed object stores (`objects/info/alternates`) that are missing, or that
+  are reached through a relative path written in *another* store's file; list
+  such a store by its absolute path
+
+An invalid merge setting does not fail the capture. It only prevents
+predictions, so commit counts stay available.
 
 ### Parallel Program Detection with Shared Executable Index
 

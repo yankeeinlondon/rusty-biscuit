@@ -189,6 +189,13 @@ pub const GIT_COMMIT_VISITS: &str = "git.commit_visits";
 /// their administrative metadata or the current repository handle.
 pub const GIT_WORKTREE_OPENS: &str = "git.worktree_opens";
 
+/// Merges asked of Git to predict conflicts, whatever came of them; none
+/// where there is no Git to ask.
+pub const GIT_MERGE_TREE_ATTEMPTS: &str = "git.merge_tree_attempts";
+
+/// Merges run in memory by `gix`, because Git could not be asked.
+pub const GIT_GIX_MERGES: &str = "git.gix_merges";
+
 /// Changed paths read from disk to fingerprint a working tree
 /// (`GitRepo::working_state`), one per path whatever its kind.
 pub const GIT_WORKING_STATE_PATHS_HASHED: &str = "git.working_state.paths_hashed";

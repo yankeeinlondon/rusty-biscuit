@@ -52,11 +52,6 @@ fn normalize_text(output: &str) -> String {
     strip_ansi(output).trim().to_string()
 }
 
-fn normalize_help_output(output: &str) -> String {
-    // Clap derives the usage binary from argv[0], which carries `.exe` on Windows.
-    normalize_text(output).replace("Usage: sniff.exe ", "Usage: sniff ")
-}
-
 fn normalize_topics_table(output: &str) -> String {
     let cleaned = normalize_text(output);
 
@@ -164,7 +159,7 @@ fn normalized_os_summary(output: &str) -> Value {
 fn help_output_snapshot() {
     insta::assert_snapshot!(
         "help_output",
-        normalize_help_output(&run_stdout(&["--help"]))
+        normalize_text(&run_stdout(&["--help"]))
     );
 }
 

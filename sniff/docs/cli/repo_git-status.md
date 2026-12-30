@@ -151,7 +151,8 @@ When `--refresh-remotes` is used (or when the library request sets `full_worktre
 #### Merge conflicts are reported only in JSON
 
 Predicting whether a worktree's branch would conflict with `main` means merging
-the two in memory, which can take seconds when they have diverged a long way.
+the two in temporary storage, which can take seconds without Git 2.38 or newer
+when they have diverged a long way.
 The text report does not show the result, so the prediction runs only with
 `--json`, where it is the worktree's `has_conflicts` value:
 

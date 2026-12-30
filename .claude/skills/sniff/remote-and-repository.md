@@ -109,10 +109,13 @@ block.
 ## Conflicts and branches
 
 `merge_conflicts_at` observes actual non-zero live-index stages.
-`merge_conflicts_with_branch_at` predicts a committed-tip merge in memory.
+`merge_conflicts_with_branch_at` predicts a committed-tip merge through
+`ComparisonContext::conflict_paths` (see [architecture.md](architecture.md)).
 Prediction uses exact local tips, captured attributes, and safe configuration;
 it never fetches, executes external drivers, runs hooks, or reads the live
-worktree state as merge input.
+worktree state as merge input. An invalid merge setting, a driver configured
+under a built-in name, a submodule both sides moved apart, or a conflict without
+a path is an error.
 
 Branch discovery uses locally known refs by default. Refresh requires explicit
 opt-in.

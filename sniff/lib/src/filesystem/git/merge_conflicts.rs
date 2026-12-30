@@ -1,4 +1,7 @@
-//! Hermetic committed-tip merge conflict prediction.
+//! The merge in memory that predicts conflicts where Git cannot, and the
+//! analysis of a merge's inputs that every prediction shares.
+//!
+//! `comparison` decides which of the two merges. It asks Git first.
 //!
 //! The pinned `gix` facade's `Repository::merge_commits()` cannot enforce this
 //! module's boundary because its resource cache consults the live index for
@@ -16,127 +19,202 @@
 //! scoped to the paths participating in the merge, so a merge touching no path
 //! at all is exempt and still returns `[]`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use gix::ObjectId;
 use gix::bstr::{BStr, BString, ByteSlice};
 
+use super::comparison::{
+    ComparisonContext, MergePolicy, MergeSettings, SelectedPrograms, reject_external_programs,
+};
+use crate::performance::{self, counters};
 use crate::{Result, SniffError};
 
-/// Merge `theirs` into `ours` without consulting or mutating live repository state.
+/// The paths that merging `theirs` into `ours` would leave in conflict, from
+/// committed content alone.
 pub(crate) fn merge_conflicts_between(
     repo: &gix::Repository,
-    ours: gix::ObjectId,
-    theirs: gix::ObjectId,
+    ours: ObjectId,
+    theirs: ObjectId,
 ) -> Result<Vec<PathBuf>> {
-    let probe = repo.clone().with_object_memory();
-    let ours_commit = probe
-        .find_commit(ours)
-        .map_err(|error| SniffError::git("merge_ours_commit", error))?;
-    let ours_tree = ours_commit
-        .tree_id()
-        .map_err(|error| SniffError::git("merge_ours_tree", error))?
-        .detach();
-    let theirs_commit = probe
-        .find_commit(theirs)
-        .map_err(|error| SniffError::git("merge_theirs_commit", error))?;
-    let theirs_tree = theirs_commit
-        .tree_id()
-        .map_err(|error| SniffError::git("merge_theirs_tree", error))?
-        .detach();
+    ComparisonContext::capture_from(repo, MergePolicy::CommittedOnly)?.conflict_paths(ours, theirs)
+}
 
-    let ours_index = probe
-        .index_from_tree(&ours_tree)
-        .map_err(|error| SniffError::git("merge_ours_index", error))?;
+/// What a merge found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MergeOutcome {
+    Clean,
+    /// The unresolved paths, from [`sorted_paths`]. Empty for a conflict that
+    /// leaves no unmerged index entry.
+    Conflicts(Vec<PathBuf>),
+}
 
-    let mut diff_cache = committed_diff_cache(&probe, &ours_index)?;
+/// A merge of two commits, inspected but not run. Everything it writes stays
+/// in memory.
+pub(crate) struct PreparedMerge {
+    probe: gix::Repository,
+    ours: ObjectId,
+    theirs: ObjectId,
+    ours_index: gix::index::File,
+    diff_cache: gix::diff::blob::Platform,
+    participating: Participating,
+}
 
-    // Rejection precedes the merge: the built-in approximation is only a valid
-    // prediction once no external driver or filter could have changed its
-    // outcome, and running it first would already have executed them.
-    let participating = participating_changes(
-        &probe,
-        ours,
-        theirs,
-        ours_tree,
-        theirs_tree,
-        &mut diff_cache,
-    )?;
-    reject_unsafe_configuration(&probe, &ours_index, &participating.paths)?;
-
-    let attribute_stack = committed_attribute_stack(&probe, &ours_index);
-    let filter =
-        gix::filter::plumbing::Pipeline::new(Default::default(), probe.object_hash(), Default::default());
-    let pipeline = gix::merge::blob::Pipeline::new(Default::default(), filter, Default::default());
-    let default_driver = probe.config_snapshot().string("merge.default");
-    let mut blob_merge = gix::merge::blob::Platform::new(
-        pipeline,
-        gix::merge::blob::pipeline::Mode::ToGit,
-        attribute_stack,
-        Vec::new(),
-        gix::merge::blob::platform::Options { default_driver },
-    );
-    let commit_graph = probe
-        .commit_graph_if_enabled()
-        .map_err(|error| SniffError::git("merge_commit_graph", error))?;
-    let mut graph = probe.revision_graph(commit_graph.as_ref());
-    let mut tree_options: gix::merge::plumbing::tree::Options = probe
-        .tree_merge_options()
-        .map_err(|error| SniffError::git("merge_options", error))?
-        .into();
-    tree_options.fail_on_conflict = None;
-    if !participating.renames_can_interact {
-        // Similarity scoring diffs every deleted file against every added one,
-        // which on long-diverged branches costs hundreds of times the merge.
-        tree_options.rewrites = None;
+impl PreparedMerge {
+    /// `bases` are all best common ancestors of the two commits, at least one.
+    pub(super) fn new(
+        repo: &gix::Repository,
+        ours: ObjectId,
+        theirs: ObjectId,
+        bases: &[ObjectId],
+    ) -> Result<Self> {
+        let probe = repo.clone().with_object_memory();
+        let ours_tree = commit_tree(&probe, ours)?;
+        let theirs_tree = commit_tree(&probe, theirs)?;
+        let ours_index = probe
+            .index_from_tree(&ours_tree)
+            .map_err(|error| SniffError::git("merge_ours_index", error))?;
+        let mut diff_cache = committed_diff_cache(&probe, &ours_index)?;
+        // A base that is one of the sides means one tip already contains the
+        // other: git takes a side wholesale and never merges any content. No
+        // path participates, however far the tips have diverged, so no driver,
+        // filter, or renormalization can apply.
+        let participating = if bases.contains(&ours) || bases.contains(&theirs) {
+            Participating::default()
+        } else {
+            participating_changes(&probe, ours_tree, theirs_tree, bases, &mut diff_cache)?
+        };
+        Ok(Self { probe, ours, theirs, ours_index, diff_cache, participating })
     }
-    let options = gix::merge::plumbing::commit::Options {
-        allow_missing_merge_base: false,
-        tree_merge: tree_options,
-        use_first_merge_base: false,
-    };
-    let labels = gix::merge::blob::builtin_driver::text::Labels {
-        ancestor: None,
-        current: Some(BStr::new(b"HEAD")),
-        other: Some(BStr::new(b"MERGE_HEAD")),
-    };
-    let outcome = gix::merge::plumbing::commit(
-        ours,
-        theirs,
-        labels,
-        &mut graph,
-        &mut diff_cache,
-        &mut blob_merge,
-        &probe,
-        &mut |id| id.to_string(),
-        options,
-    )
-    .map_err(|error| SniffError::git("merge", error))?;
 
-    let mut merged_tree = outcome.tree_merge.tree;
-    let merged_tree_id = merged_tree
-        .write(|tree| probe.write_object(tree).map(|id| id.detach()))
-        .map_err(|error| SniffError::git("merge_tree", error))?;
-    let mut index = probe
-        .index_from_tree(&merged_tree_id)
-        .map_err(|error| SniffError::git("merge_index", error))?;
-    gix::merge::tree::apply_index_entries(
-        &outcome.tree_merge.conflicts,
-        gix::merge::tree::TreatAsUnresolved::git(),
-        &mut index,
-        gix::merge::plumbing::tree::apply_index_entries::RemovalMode::Prune,
-    );
+    /// The destination's tree as an index.
+    pub(super) fn ours_index(&self) -> &gix::index::State {
+        &self.ours_index
+    }
 
-    let state: &gix::index::State = &index;
-    let mut paths = index
-        .entries()
-        .iter()
-        .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
-        .map(|entry| lossy_path(entry.path(state)))
-        .collect::<Vec<_>>();
-    paths.sort_by_key(|path| portable_path(path));
-    paths.dedup_by(|left, right| portable_path(left) == portable_path(right));
-    Ok(paths)
+    /// Every path that differs between a merge base and either side.
+    pub(super) fn participating_paths(&self) -> &BTreeSet<BString> {
+        &self.participating.paths
+    }
+
+    /// Whether the merge has to search for renames, which can cost hundreds of
+    /// times as much as the rest of it. Always for a virtual merge base.
+    pub(super) fn needs_rename_search(&self) -> bool {
+        self.participating.renames_can_interact
+    }
+
+    /// Reject what the built-in merge cannot model: external programs,
+    /// renormalization, and a merge of submodule histories.
+    ///
+    /// Must precede [`Self::merge`]: the built-in approximation is only a valid
+    /// prediction once no external driver or filter could have changed its
+    /// outcome. No participating path means the merge is trivial, and nothing
+    /// is rejected.
+    pub(super) fn reject_unsafe_configuration(
+        &self,
+        config: &gix::config::File,
+        settings: &MergeSettings,
+    ) -> Result<()> {
+        if let Some(path) = &self.participating.divergent_submodule {
+            return Err(submodule_error(path.as_bstr()));
+        }
+        let mut stack = committed_attribute_stack(&self.probe, &self.ours_index);
+        reject_external_programs(config, settings, &self.participating.paths, |paths| {
+            paths.iter().map(|path| selected_programs(&self.probe, &mut stack, path.as_bstr())).collect()
+        })
+    }
+
+    /// Runs the merge, with the full rename search when it is needed.
+    pub(super) fn merge(mut self) -> Result<MergeOutcome> {
+        performance::increment_counter(counters::GIT_GIX_MERGES, 1);
+        let probe = &self.probe;
+        let attribute_stack = committed_attribute_stack(probe, &self.ours_index);
+        let filter =
+            gix::filter::plumbing::Pipeline::new(Default::default(), probe.object_hash(), Default::default());
+        let pipeline = gix::merge::blob::Pipeline::new(Default::default(), filter, Default::default());
+        let default_driver = probe.config_snapshot().string("merge.default");
+        let mut blob_merge = gix::merge::blob::Platform::new(
+            pipeline,
+            gix::merge::blob::pipeline::Mode::ToGit,
+            attribute_stack,
+            Vec::new(),
+            gix::merge::blob::platform::Options { default_driver },
+        );
+        let commit_graph = probe
+            .commit_graph_if_enabled()
+            .map_err(|error| SniffError::git("merge_commit_graph", error))?;
+        let mut graph = probe.revision_graph(commit_graph.as_ref());
+        let mut tree_options: gix::merge::plumbing::tree::Options = probe
+            .tree_merge_options()
+            .map_err(|error| SniffError::git("merge_options", error))?
+            .into();
+        tree_options.fail_on_conflict = None;
+        if !self.participating.renames_can_interact {
+            // Similarity scoring diffs every deleted file against every added one,
+            // which on long-diverged branches costs hundreds of times the merge.
+            tree_options.rewrites = None;
+        }
+        let options = gix::merge::plumbing::commit::Options {
+            allow_missing_merge_base: false,
+            tree_merge: tree_options,
+            use_first_merge_base: false,
+        };
+        let labels = gix::merge::blob::builtin_driver::text::Labels {
+            ancestor: None,
+            current: Some(BStr::new(b"HEAD")),
+            other: Some(BStr::new(b"MERGE_HEAD")),
+        };
+        let outcome = gix::merge::plumbing::commit(
+            self.ours,
+            self.theirs,
+            labels,
+            &mut graph,
+            &mut self.diff_cache,
+            &mut blob_merge,
+            probe,
+            &mut |id| id.to_string(),
+            options,
+        )
+        .map_err(|error| SniffError::git("merge", error))?;
+
+        let unresolved = gix::merge::tree::TreatAsUnresolved::git();
+        let conflicted = outcome.tree_merge.has_unresolved_conflicts(unresolved);
+        let mut merged_tree = outcome.tree_merge.tree;
+        let merged_tree_id = merged_tree
+            .write(|tree| probe.write_object(tree).map(|id| id.detach()))
+            .map_err(|error| SniffError::git("merge_tree", error))?;
+        let mut index = probe
+            .index_from_tree(&merged_tree_id)
+            .map_err(|error| SniffError::git("merge_index", error))?;
+        gix::merge::tree::apply_index_entries(
+            &outcome.tree_merge.conflicts,
+            unresolved,
+            &mut index,
+            gix::merge::plumbing::tree::apply_index_entries::RemovalMode::Prune,
+        );
+
+        let state: &gix::index::State = &index;
+        let unmerged = index
+            .entries()
+            .iter()
+            .filter(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted);
+        let paths = sorted_paths(unmerged.map(|entry| entry.path(state)));
+        Ok(if conflicted || !paths.is_empty() { MergeOutcome::Conflicts(paths) } else { MergeOutcome::Clean })
+    }
+}
+
+fn commit_tree(repo: &gix::Repository, commit: ObjectId) -> Result<ObjectId> {
+    let commit = repo.find_commit(commit).map_err(|error| SniffError::git("merge_commit", error))?;
+    Ok(commit.tree_id().map_err(|error| SniffError::git("merge_tree", error))?.detach())
+}
+
+/// A submodule that both sides moved to different commits: only the
+/// submodule's own history, which no prediction reads, can tell whether one
+/// contains the other.
+pub(super) fn submodule_error(path: &BStr) -> SniffError {
+    let reason = format!("both sides moved the submodule '{path}' to different commits");
+    SniffError::git("merge", std::io::Error::other(reason))
 }
 
 fn committed_diff_cache(
@@ -170,11 +248,15 @@ fn committed_attribute_stack(
     repo: &gix::Repository,
     index: &gix::index::State,
 ) -> gix::worktree::Stack {
+    let mut collection = Default::default();
+    // The built-in `binary` macro turns the text merge off, so it has to be known.
+    let globals = gix::attrs::Search::new_globals(None::<PathBuf>, &mut Vec::new(), &mut collection)
+        .expect("no file is read");
     let attributes = gix::worktree::stack::state::Attributes::new(
-        Default::default(),
+        globals,
         None,
         gix::worktree::stack::state::attributes::Source::IdMapping,
-        Default::default(),
+        collection,
     );
     let state = gix::worktree::stack::State::AttributesStack(attributes);
     let ignore_case = repo
@@ -197,16 +279,58 @@ struct Participating {
     /// Whether detecting renames could change the outcome. `true` whenever
     /// that was not ruled out, as for a virtual merge base.
     renames_can_interact: bool,
+    /// See [`divergent_submodule`].
+    divergent_submodule: Option<BString>,
 }
 
 /// One side's changes since the merge base, by how they can meet the other's.
 #[derive(Debug, Default)]
-struct SideChanges {
+pub(super) struct SideChanges {
     /// Every changed path except modified directories, which only say that
     /// something below them changed.
     touched: BTreeSet<BString>,
     added: BTreeSet<BString>,
     deleted: BTreeSet<BString>,
+    pub(super) submodules: BTreeMap<BString, SubmoduleChange>,
+}
+
+/// The commits a submodule entry pins before and after a change; `None`
+/// where the path holds no submodule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SubmoduleChange {
+    pub(super) base: Option<ObjectId>,
+    pub(super) tip: Option<ObjectId>,
+}
+
+/// The first submodule whose merge would need its own history, given both
+/// sides' changes since each merge base.
+///
+/// With one base that takes three different pinned commits. Several bases are
+/// first merged with each other, so there any two that both sides had a part
+/// in are enough.
+pub(super) fn divergent_submodule(sides: &[(SideChanges, SideChanges)]) -> Option<BString> {
+    let all = || sides.iter().flat_map(|(ours, theirs)| [(true, ours), (false, theirs)]);
+    let paths: BTreeSet<&BString> = all().flat_map(|(_, side)| side.submodules.keys()).collect();
+    let diverges = |path: &BString| {
+        if let [(ours, theirs)] = sides {
+            let (Some(ours), Some(theirs)) = (ours.submodules.get(path), theirs.submodules.get(path)) else {
+                return false;
+            };
+            return ours.base.is_some() && ours.tip.is_some() && theirs.tip.is_some() && ours.tip != theirs.tip;
+        }
+        let mut changed = [false; 2];
+        let mut tips = [None; 2];
+        let mut pinned = BTreeSet::new();
+        for (is_ours, side) in all() {
+            if let Some(change) = side.submodules.get(path) {
+                changed[usize::from(is_ours)] = true;
+                tips[usize::from(is_ours)] = change.tip;
+                pinned.extend(change.base.into_iter().chain(change.tip));
+            }
+        }
+        changed == [true; 2] && tips[0] != tips[1] && pinned.len() > 1
+    };
+    paths.into_iter().find(|path| diverges(path)).cloned()
 }
 
 impl SideChanges {
@@ -249,66 +373,28 @@ fn overlaps(path: &BStr, paths: &BTreeSet<BString>) -> bool {
 /// apply to it, and whether an external driver conflicts is exactly what the
 /// built-in approximation cannot answer.
 ///
-/// When no merge base is reachable — unrelated histories, or a base lookup that
-/// fails outright — the sides are compared directly so the caller still receives
-/// the real merge error rather than one raised from here.
-///
 /// `diff_cache` must be the committed-tree cache: the diff platform otherwise
 /// builds its own from the live index, which this module must never read.
 fn participating_changes(
     repo: &gix::Repository,
-    ours: gix::ObjectId,
-    theirs: gix::ObjectId,
-    ours_tree: gix::ObjectId,
-    theirs_tree: gix::ObjectId,
+    ours_tree: ObjectId,
+    theirs_tree: ObjectId,
+    bases: &[ObjectId],
     diff_cache: &mut gix::diff::blob::Platform,
 ) -> Result<Participating> {
-    let bases = repo
-        .merge_bases_many(ours, &[theirs])
-        .map(|bases| {
-            bases
-                .into_iter()
-                .map(|base| base.detach())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    // A single merge base that is one of the sides means one tip already
-    // contains the other, so the merge is a fast-forward or a no-op: git
-    // resolves it by taking a side wholesale and never runs a three-way content
-    // merge. No path participates, however far the tips have diverged in
-    // content, so no driver, filter, or renormalization can apply.
-    if bases.len() == 1 && (bases[0] == ours || bases[0] == theirs) {
-        return Ok(Participating::default());
-    }
-
     let mut paths = BTreeSet::new();
-    if bases.is_empty() {
-        collect_tree_changes(repo, ours_tree, theirs_tree, diff_cache, &mut paths)?;
-        return Ok(Participating {
-            paths,
-            renames_can_interact: true,
-        });
-    }
-    let single_base = bases.len() == 1;
-    let mut renames_can_interact = !single_base;
+    let mut sides = Vec::new();
     for base in bases {
-        let base_tree = repo
-            .find_commit(base)
-            .map_err(|error| SniffError::git("merge_base_commit", error))?
-            .tree_id()
-            .map_err(|error| SniffError::git("merge_base_tree", error))?
-            .detach();
+        let base_tree = commit_tree(repo, *base)?;
         let ours = collect_tree_changes(repo, base_tree, ours_tree, diff_cache, &mut paths)?;
         let theirs = collect_tree_changes(repo, base_tree, theirs_tree, diff_cache, &mut paths)?;
-        if single_base {
-            renames_can_interact = ours.renames_can_meet(&theirs) || theirs.renames_can_meet(&ours);
-        }
+        sides.push((ours, theirs));
     }
-    Ok(Participating {
-        paths,
-        renames_can_interact,
-    })
+    let renames_can_interact = match sides.as_slice() {
+        [(ours, theirs)] => ours.renames_can_meet(theirs) || theirs.renames_can_meet(ours),
+        _ => true,
+    };
+    Ok(Participating { paths, renames_can_interact, divergent_submodule: divergent_submodule(&sides) })
 }
 
 fn collect_tree_changes(
@@ -336,6 +422,22 @@ fn collect_tree_changes(
         })
         .for_each_to_obtain_tree_with_cache(&to, diff_cache, |change| {
             let path = change.location().to_owned();
+            let pin = |mode: gix::object::tree::EntryMode, id: gix::Id<'_>| mode.is_commit().then(|| id.detach());
+            let submodule = match &change {
+                Change::Addition { entry_mode, id, .. } => {
+                    SubmoduleChange { base: None, tip: pin(*entry_mode, *id) }
+                }
+                Change::Deletion { entry_mode, id, .. } => {
+                    SubmoduleChange { base: pin(*entry_mode, *id), tip: None }
+                }
+                Change::Modification { previous_entry_mode, previous_id, entry_mode, id, .. } => {
+                    SubmoduleChange { base: pin(*previous_entry_mode, *previous_id), tip: pin(*entry_mode, *id) }
+                }
+                Change::Rewrite { .. } => SubmoduleChange { base: None, tip: None },
+            };
+            if submodule.base.is_some() || submodule.tip.is_some() {
+                side.submodules.insert(path.clone(), submodule);
+            }
             match &change {
                 Change::Addition { .. } => {
                     side.added.insert(path.clone());
@@ -360,91 +462,45 @@ fn collect_tree_changes(
     Ok(side)
 }
 
-/// Reject configuration whose external behavior the built-in merge cannot model.
-///
-/// No participating path means the merge is trivial — same-branch, ancestor,
-/// already-contained, or fast-forward — and nothing is accepted on faith, so
-/// even `merge.renormalize` is rejection-exempt: git takes a side wholesale and
-/// leaves no content for a driver, filter, or renormalization to act on.
-/// Rejecting here instead would fail the no-op merges that must return `[]`.
-fn reject_unsafe_configuration(
+/// The programs that the committed attributes select for `path`.
+fn selected_programs(
     repo: &gix::Repository,
-    ours_index: &gix::index::State,
-    paths: &BTreeSet<BString>,
-) -> Result<()> {
-    let Some(representative) = paths.first() else {
-        return Ok(());
+    stack: &mut gix::worktree::Stack,
+    path: &BStr,
+) -> Result<SelectedPrograms> {
+    use gix::filter::plumbing::attributes::StateRef;
+
+    let mut selected = gix::filter::plumbing::attributes::search::Outcome::default();
+    selected.initialize_with_selection(&Default::default(), ["merge", "filter"]);
+    stack
+        .at_entry(path, None, repo)
+        .map_err(|error| SniffError::git("merge_attributes", error))?
+        .matching_attributes(&mut selected);
+    let mut assignments = selected.iter_selected();
+    let merge = assignments.next().expect("selected merge attribute").assignment.state;
+    let filter = assignments.next().expect("selected filter attribute").assignment.state;
+    let name = |state| match state {
+        StateRef::Value(name) => Some(name.as_bstr().to_owned()),
+        _ => None,
     };
-
-    if repo
-        .config_snapshot()
-        .boolean("merge.renormalize")
-        .unwrap_or(false)
-    {
-        // Renormalization is repository-global rather than path-scoped, so it is
-        // reported against a representative participating path.
-        return Err(SniffError::UnsupportedMergeConfiguration {
-            setting: "merge.renormalize".to_string(),
-            path: lossy_path(representative.as_bstr()),
-        });
-    }
-
-    let default_merge_driver = repo
-        .config_snapshot()
-        .string("merge.default")
-        .map(|value| value.to_string());
-    let mut stack = committed_attribute_stack(repo, ours_index);
-    for path in paths {
-        let mut selected = gix::filter::plumbing::attributes::search::Outcome::default();
-        selected.initialize_with_selection(&Default::default(), ["merge", "filter"]);
-        stack
-            .at_entry(path.as_bstr(), None, repo)
-            .map_err(|error| SniffError::git("merge_attributes", error))?
-            .matching_attributes(&mut selected);
-        let mut assignments = selected.iter_selected();
-        let merge = assignments.next().expect("selected merge attribute");
-        let filter = assignments.next().expect("selected filter attribute");
-        let merge_name = match merge.assignment.state {
-            gix::filter::plumbing::attributes::StateRef::Value(name) => {
-                Some(name.as_bstr().to_str_lossy().into_owned())
-            }
-            gix::filter::plumbing::attributes::StateRef::Unspecified => {
-                default_merge_driver.clone()
-            }
-            _ => None,
-        };
-        if let Some(name) = merge_name.filter(|name| !is_builtin_merge_driver(name)) {
-            let setting = format!("merge.{name}.driver");
-            if repo.config_snapshot().string(setting.as_str()).is_some() {
-                return Err(SniffError::UnsupportedMergeConfiguration {
-                    setting,
-                    path: lossy_path(path.as_bstr()),
-                });
-            }
-        }
-
-        if let gix::filter::plumbing::attributes::StateRef::Value(name) = filter.assignment.state {
-            let name = name.as_bstr().to_str_lossy();
-            for suffix in ["process", "clean", "smudge"] {
-                let setting = format!("filter.{name}.{suffix}");
-                if repo.config_snapshot().string(setting.as_str()).is_some() {
-                    return Err(SniffError::UnsupportedMergeConfiguration {
-                        setting,
-                        path: lossy_path(path.as_bstr()),
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
+    Ok(SelectedPrograms {
+        uses_default_driver: matches!(merge, StateRef::Unspecified),
+        driver: name(merge),
+        filter: name(filter),
+    })
 }
 
-fn is_builtin_merge_driver(name: &str) -> bool {
-    matches!(name, "text" | "binary" | "union")
-}
-
-fn lossy_path(bytes: &BStr) -> PathBuf {
+pub(super) fn lossy_path(bytes: &BStr) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes.as_ref()).as_ref())
+}
+
+/// Repository paths as every prediction reports them: sorted by their
+/// portable spelling, without duplicates.
+pub(super) fn sorted_paths<'a>(paths: impl IntoIterator<Item = &'a BStr>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = paths.into_iter().map(lossy_path).collect();
+    paths.sort_by_key(|path| portable_path(path));
+    paths.dedup_by(|left, right| portable_path(left) == portable_path(right));
+    paths
 }
 
 fn portable_path(path: &Path) -> String {
@@ -468,6 +524,7 @@ mod tests {
             touched,
             added,
             deleted,
+            submodules: BTreeMap::new(),
         }
     }
 
@@ -494,5 +551,109 @@ mod tests {
         let other = side(&[], &[], &["file"]);
         assert!(!side(&["file"], &[], &[]).renames_can_meet(&other));
         assert!(!side(&[], &["file"], &[]).renames_can_meet(&other));
+    }
+
+    use crate::filesystem::git::comparison::merge_bases;
+    use crate::filesystem::git::comparison::test_support::{Change, Repo};
+
+    fn open(repo: &Repo) -> gix::Repository {
+        gix::open_opts(&repo.root, gix::open::Options::isolated()).unwrap()
+    }
+
+    fn prepare(repo: &gix::Repository, ours: ObjectId, theirs: ObjectId) -> PreparedMerge {
+        let bases = merge_bases(repo, ours, theirs).unwrap();
+        PreparedMerge::new(repo, ours, theirs, &bases).unwrap()
+    }
+
+    /// `needs_rename_search` is what a listing asks to avoid the search; the
+    /// merge itself always completes.
+    #[test]
+    fn a_rename_search_is_announced_exactly_when_the_merge_needs_it() {
+        use Change::{Delete, Write};
+        let text = "1\n2\n3\n4\n5\n6\n7\n8\n";
+        let edited = "1\n2\n3\n4\n5\n6\n7\nx\n";
+        let rename = [Delete("old"), Write("new", text)];
+        let repo = Repo::new();
+        let ids = repo.import(&[
+            ("base", &[], &[Write("old", text), Write("other", "0\n")]),
+            ("ours", &["base"], &rename),
+            ("apart", &["base"], &[Write("other", "1\n")]),
+            ("meets", &["base"], &[Write("old", edited)]),
+            // Two bases: `ours` and `apart` each merged into the other.
+            ("cross1", &["ours", "apart"], &[Write("other", "1\n")]),
+            ("cross2", &["apart", "ours"], &rename),
+        ]);
+        let gix = open(&repo);
+        for (ours, theirs, searches) in
+            [("ours", "apart", false), ("ours", "meets", true), ("cross1", "cross2", true), ("base", "meets", false)]
+        {
+            let prepared = prepare(&gix, ids[ours], ids[theirs]);
+            assert_eq!(prepared.needs_rename_search(), searches, "{ours} and {theirs}");
+            assert_eq!(prepared.merge().unwrap(), MergeOutcome::Clean, "{ours} and {theirs}");
+        }
+        // With the setting off, the same edit meets a deleted file.
+        repo.configure("[merge]\nrenames = false\n");
+        let outcome = prepare(&open(&repo), ids["ours"], ids["meets"]).merge().unwrap();
+        assert_eq!(outcome, MergeOutcome::Conflicts(vec!["old".into()]));
+    }
+
+    /// `binary` is a macro of Git's own for `-diff -merge -text`.
+    #[test]
+    fn built_in_drivers_follow_the_committed_attributes() {
+        use Change::Write;
+        let far_apart = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n{last}\n");
+        let (base, ours, theirs) = (far_apart("1", "8"), far_apart("x", "8"), far_apart("1", "y"));
+        let rules = "*.bin binary\n*.union merge=union\n";
+        let repo = Repo::new();
+        let files = |text| ["a.txt", "b.bin"].map(|path| Write(path, text));
+        let ids = repo.import(&[
+            ("base", &[], &[&files(&base)[..], &[Write(".gitattributes", rules), Write("c.union", "0\n")]].concat()),
+            ("ours", &["base"], &[&files(&ours)[..], &[Write("c.union", "1\n")]].concat()),
+            ("theirs", &["base"], &[&files(&theirs)[..], &[Write("c.union", "2\n")]].concat()),
+        ]);
+        let expected = MergeOutcome::Conflicts(vec!["b.bin".into()]);
+        assert_eq!(prepare(&open(&repo), ids["ours"], ids["theirs"]).merge().unwrap(), expected);
+        // Git takes the attributes from a checkout.
+        repo.git(&["checkout", "--quiet", "ours"]);
+        let canonical = repo.try_git(&["merge-tree", "--write-tree", "--name-only", "--no-messages", "ours", "theirs"]);
+        assert_eq!(String::from_utf8_lossy(&canonical.stdout).lines().skip(1).collect::<Vec<_>>(), ["b.bin"]);
+    }
+
+    #[test]
+    fn settings_the_merge_cannot_represent_are_errors() {
+        let repo = Repo::new();
+        let ids = repo.import(&[
+            ("base", &[], &[Change::Write("a", "0\n")]),
+            ("ours", &["base"], &[Change::Write("a", "1\n")]),
+            ("theirs", &["base"], &[Change::Write("a", "2\n")]),
+        ]);
+        let merge = || merge_conflicts_between(&open(&repo), ids["ours"], ids["theirs"]);
+        assert_eq!(merge().unwrap(), [PathBuf::from("a")]);
+        repo.configure("[merge]\nrenameLimit = -1\n");
+        let error = merge().unwrap_err();
+        assert!(matches!(error, SniffError::InvalidGitConfig { key: "merge.renameLimit", .. }), "{error}");
+        repo.configure("[merge]\nrenameLimit = 5\ndefault = custom\n[merge \"custom\"]\ndriver = false\n");
+        let error = merge().unwrap_err();
+        assert!(
+            matches!(&error, SniffError::UnsupportedMergeConfiguration { setting, .. } if setting == "merge.custom.driver"),
+            "{error}"
+        );
+    }
+
+    /// The commit both sides share exists only in the references to it.
+    #[test]
+    fn a_missing_shared_commit_does_not_make_histories_unrelated() {
+        let repo = Repo::new();
+        let ids = repo.import(&[("base", &[], &[]), ("ours", &["base"], &[]), ("theirs", &["base"], &[]), ("alone", &[], &[])]);
+        let gix = open(&repo);
+        assert_eq!(merge_bases(&gix, ids["ours"], ids["theirs"]).unwrap(), [ids["base"]]);
+        assert!(merge_bases(&gix, ids["ours"], ids["alone"]).unwrap().is_empty());
+        let error = merge_conflicts_between(&gix, ids["ours"], ids["alone"]).unwrap_err().to_string();
+        assert!(error.contains("no common ancestor"), "{error}");
+
+        let base = ids["base"].to_string();
+        std::fs::remove_file(repo.git_dir().join("objects").join(&base[..2]).join(&base[2..])).unwrap();
+        let error = merge_bases(&open(&repo), ids["ours"], ids["theirs"]).unwrap_err().to_string();
+        assert!(error.contains("merge bases"), "{error}");
     }
 }

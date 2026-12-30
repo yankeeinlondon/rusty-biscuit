@@ -310,7 +310,7 @@ fn ref_kind_order(kind: RefKind) -> u8 {
 /// gix equivalent of git2's `graph_ahead_behind`: `(commits reachable from
 /// `local` but not `upstream`, commits reachable from `upstream` but not
 /// `local`)`, computed with two hidden-tip revwalks.
-fn ahead_behind(
+pub(super) fn ahead_behind(
     repo: &gix::Repository,
     local: gix::ObjectId,
     upstream: gix::ObjectId,
@@ -1195,7 +1195,7 @@ pub(crate) fn get_worktrees_from_snapshot(
             };
 
             // R5: a merged branch cannot conflict, so skip the merge probe;
-            // only unmerged branches are merged in-memory to detect conflicts.
+            // only unmerged branches are merged, off to the side, to detect conflicts.
             let has_conflicts = if compute_full && predict_conflicts {
                 if merged {
                     false

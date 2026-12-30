@@ -1024,8 +1024,10 @@ fn shipped_schema_artifacts_parse_passively() {
 /// `$schema: ./file` path, with no unknown named type or constraint conflict,
 /// and lowers to JSON Schema. Rejected envelopes still resolve their bodies
 /// inline without a named-type error.
-#[test]
-fn loadable_shipped_schemas_resolve_and_lower() {
+///
+/// Runs over the artifacts `selected` picks, so that several tests can share
+/// the corpus: resolving Claudine's schemas takes most of the time.
+fn assert_resolve_and_lower(selected: impl Fn(&Artifact) -> bool) -> Tally {
     let root = repo_root();
     let groups = [
         (
@@ -1069,7 +1071,7 @@ fn loadable_shipped_schemas_resolve_and_lower() {
     let mut types_only_files = 0usize;
     let mut with_definitions = 0usize;
     let mut inline_bodies = 0usize;
-    for artifact in &artifacts {
+    for artifact in artifacts.iter().filter(|artifact| selected(artifact)) {
         let label = artifact.label();
         let dir = artifact.path.parent().expect("artifact directory");
         let reference = serde_json::json!(format!(
@@ -1187,17 +1189,49 @@ fn loadable_shipped_schemas_resolve_and_lower() {
             Class::Placeholder | Class::Draft { .. } => {}
         }
     }
-    assert!(resolved_files >= 5, "only {resolved_files} shipped schemas resolved");
+    Tally { resolved_files, types_only_files, with_definitions, inline_bodies }
+}
+
+/// How many artifacts and bodies of each kind [`assert_resolve_and_lower`] saw.
+#[derive(Debug)]
+struct Tally {
+    resolved_files: usize,
+    types_only_files: usize,
+    with_definitions: usize,
+    inline_bodies: usize,
+}
+
+fn is_claudine(artifact: &Artifact) -> bool {
+    artifact.dir.starts_with("claudine/")
+}
+
+fn is_claudine_sequence(artifact: &Artifact) -> bool {
+    artifact.label() == "claudine/registration/sequence.yaml"
+}
+
+#[test]
+fn shipped_schemas_resolve_and_lower() {
+    let tally = assert_resolve_and_lower(|artifact| !is_claudine(artifact));
+    assert!(tally.resolved_files >= 5, "too few shipped schemas resolved: {tally:?}");
     // The global catalog's partials are `types`-only libraries: refused as a
     // `$schema` target, each of their types imported instead.
-    assert!(types_only_files >= 5, "only {types_only_files} shipped `types`-only libraries");
+    assert!(tally.types_only_files >= 5, "too few `types`-only libraries: {tally:?}");
+    assert!(tally.inline_bodies >= 9, "too few bodies resolved inline: {tally:?}");
+}
+
+#[test]
+fn shipped_claudine_schemas_resolve_and_lower() {
+    let tally = assert_resolve_and_lower(|artifact| is_claudine(artifact) && !is_claudine_sequence(artifact));
+    assert!(tally.types_only_files >= 5, "too few `types`-only libraries: {tally:?}");
     // Claudine's lifecycle and sequence schemas store their repeated helpers
     // (as `types`-only libraries, through the imports of their types).
-    assert!(with_definitions >= 2, "only {with_definitions} shipped schemas store definitions");
-    assert!(
-        inline_bodies >= 9,
-        "only {inline_bodies} rejected-envelope bodies resolved inline"
-    );
+    assert!(tally.with_definitions >= 1, "no schema stores definitions: {tally:?}");
+}
+
+#[test]
+fn the_shipped_claudine_sequence_schema_resolves_and_lowers() {
+    let tally = assert_resolve_and_lower(is_claudine_sequence);
+    assert_eq!((tally.types_only_files, tally.with_definitions), (1, 1), "{tally:?}");
 }
 
 #[test]

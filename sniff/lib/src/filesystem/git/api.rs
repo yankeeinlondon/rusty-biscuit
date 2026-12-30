@@ -152,14 +152,23 @@ pub fn merge_conflicts_at(path: &Path) -> Result<Vec<PathBuf>> {
 
 /// Predicts unresolved paths when `incoming_branch` is merged into the current branch.
 ///
-/// Both sides are captured local commit tips. The analysis ignores the live
-/// index and worktree, performs no fetch or command execution, and keeps all
-/// synthesized objects in probe-local memory.
+/// Both sides are captured local commit tips. Git merges them in a temporary
+/// repository that is deleted afterwards. Without Git 2.38 or newer the merge
+/// happens in memory instead, which can take many seconds when it has to
+/// search for renames. Neither way reads the live index or worktree, fetches,
+/// or changes the repository, except that Git may refresh the modification
+/// time of an object that the merge would have written again.
+///
+/// Git is the only program that runs: the first one on `PATH` that is outside
+/// the repository.
 ///
 /// Unlike [`merge_conflicts_at`], this does not observe an in-progress operation
 /// or any staged, unstaged, untracked, or already-conflicted worktree state.
 /// Applicable external merge drivers, filters, and renormalization are rejected
-/// because command-free prediction cannot safely reproduce them.
+/// because only their commands know the result. A driver
+/// configured under a built-in name (`text`, `binary`, `union`) is external
+/// too: Git would run it. A submodule that both sides moved to different
+/// commits is rejected as well, because its own history would decide.
 ///
 /// `incoming_branch` accepts an exact local branch name with or without one
 /// leading `refs/heads/`. Tags, object IDs, remote-tracking refs, abbreviated
@@ -168,9 +177,11 @@ pub fn merge_conflicts_at(path: &Path) -> Result<Vec<PathBuf>> {
 /// ## Errors
 ///
 /// Returns an error outside a repository, for detached or unborn HEAD, for an
-/// invalid or missing local branch, for unrelated or corrupt histories, or
-/// when an applicable external merge driver/filter or renormalization setting
-/// prevents command-free prediction.
+/// invalid or missing local branch, for unrelated, corrupt or incomplete
+/// histories, when an applicable external merge driver/filter, renormalization
+/// setting or submodule rules out a prediction, and when Git fails or reports a
+/// conflict that has no path. A merge setting that Git itself rejects is
+/// [`SniffError::InvalidGitConfig`].
 pub fn merge_conflicts_with_branch_at(path: &Path, incoming_branch: &str) -> Result<Vec<PathBuf>> {
     let Some(repo) = open_gix(path)? else {
         return Err(crate::SniffError::NotARepository(path.to_path_buf()));
