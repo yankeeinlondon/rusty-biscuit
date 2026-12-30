@@ -108,9 +108,17 @@ disagrees with. The one exception is two branches with no common ancestor,
 which Git reports with exit 128, the same code as a damaged repository. `sniff`
 checks for a common ancestor to tell them apart.
 
-The fallback keeps the existing `gix` code, including its rename shortcut. It
-can still take seconds in the case described above; Q1 asks what listings should
-do then.
+The fallback keeps the existing `gix` code, which is quick unless a rename could
+matter, for example when one side edited a file the other deleted. Then it must
+search every rename, which took 12 s in the case measured above. What happens
+next depends on the caller:
+
+- **The comparison (D3) does not start that search and returns "unknown".**
+  `wt list` shows `?`, and `sniff repo git-status` shows `null` in JSON and the
+  "could not tell" line in text (D8). Listings stay fast; the cost is that these
+  few hosts sometimes get no answer until Git is upgraded.
+- **`predict_conflicts()` does the full search,** because its caller asked for
+  that one answer.
 
 ### D3. `sniff` owns the comparison and `worktree` calls it
 
@@ -205,7 +213,7 @@ version and no way for a wrong answer to outlive the run that produced it.
   them.
 
 The cost falls on listings with many worktrees, which start more processes each
-time, and on fallback hosts (see Q1).
+time.
 
 ### D7. JSON can say "not checked"
 
@@ -269,7 +277,7 @@ rule that only `--json` predicts.
 | same, with a custom merge driver | the command fails | that worktree has `"has_conflicts": null` |
 | same, worktrees not examined | `0` and `false` | `null` |
 | `sniff repo git-status` (text) | never mentions conflicts | a line when merging would conflict, or Git could not tell |
-| `wt list` with Git older than 2.38 | `?` | an answer from the fallback, except as decided in Q1 |
+| `wt list` with Git older than 2.38 | `?` | an answer from the fallback, or `?` when that needs a full rename search |
 | `wt list` | leaves a few objects in the repository | leaves none |
 | `wt list`, branches unchanged since the last run | reads saved comparisons | compares again |
 | `predict_conflicts()` | in-process merge | Git, with the same results and errors |
@@ -292,6 +300,8 @@ rule that only `--json` predicts.
    done, not elapsed time.
 3. Stand-in `git` programs cover each row of the D2 table: missing, exit 129,
    exit 128, and exit 1 with empty output. Only the first two reach `gix`.
+   There, when a rename could matter, the comparison returns "unknown" without
+   starting the merge, and `predict_conflicts()` returns the paths.
 4. A real Git older than 2.38 is confirmed once by hand to exit 129 for these
    arguments, and the result is recorded in the implementation log.
 5. A configured merge driver that writes a marker file never runs for
@@ -313,21 +323,3 @@ rule that only `--json` predicts.
    `sniff/docs/cli/repo_git-status.md`, `sniff/docs/dependencies.md` (which says
    all production Git access is `gix`), `worktree/docs/cli/list.md`, `worktree/docs/performance-testing.md`, Darkmatter's
    `predict_conflicts` documentation, and the `sniff` and `worktree` skills.
-
-## Open question
-
-### Q1. What should `wt list` do when the fallback would be slow?
-
-On a host without Git 2.38, the `gix` fallback is quick unless a rename could
-matter, for example when one side edited a file the other deleted. Then it
-searches every rename, which took 12 s in the case measured above. With no
-cache, `wt list` would pay that on every run, for each such branch.
-
-- **Option A (recommended): show `?` for that branch.** The listing stays fast,
-  and `?` already means "could not tell". The same applies to
-  `sniff repo git-status`, which reports `null` in JSON and the "could not
-  tell" line in text. `predict_conflicts()`
-  still does the full search, because its caller asked for that one answer.
-  Cost: these hosts sometimes get no answer until Git is upgraded.
-- **Option B: always do the full search.** Every branch gets an answer. Cost:
-  some listings take many seconds, every time.
