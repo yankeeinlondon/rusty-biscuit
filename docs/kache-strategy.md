@@ -209,7 +209,7 @@ On Linux, WSL2, and macOS the sweep needs Python 3.9 or later and
 scheduled job and `scripts/sweep.sh` do not, so run `just sweep` or
 `just _ensure-cargo-sweep` once on a new machine. Native Windows uses Windows
 PowerShell 5.1 and expects `cargo-sweep.exe` in `%USERPROFILE%\.cargo\bin`. The
-interactive preview shows scan progress and terminal styling. Redirected output
+interactive preview and cleanup show progress and use terminal styling. Redirected output
 stays plain, and `NO_COLOR=1` disables terminal colors.
 
 ### Which checkouts a sweep covers
@@ -564,31 +564,52 @@ and install and uninstall stop with that message without changing the task.
 
 ### Run a sweep
 
-`just sweep` applies the same passes the preview estimated, in the same order:
-the selected checkouts in turn, then one stale-target pass for the machine. A
-real run prints each pass as it goes and finishes with the free-space change
-it observed on each volume it touched:
+Run `just sweep` to apply the passes shown by `just sweep-status`. The report
+lists each target once with its users and the size of the artifacts removed.
+Read **Disk space** to see how much free space actually changed. For example,
+a sweep that removed 18 GiB of incremental caches might return 16 GiB to the
+filesystem.
 
 ```text
-Sweeping 1 checkout(s):
-  /tmp/sweep-proof/ws (explicit)
-[census]      0.0 GiB  /tmp/sweep-proof/ws/target
-[Artifacts older than 14 days] /tmp/sweep-proof/ws/target
-[Artifacts from removed toolchains] /tmp/sweep-proof/ws/target
-[capacity] 172.8 GiB free >= 100.0 GiB floor at /tmp/sweep-proof/ws/target -- applying unconditional cap
-[Cargo size cap (200 GB)] /tmp/sweep-proof/ws/target
-[volume] /tmp: 172.8 GiB free before, 172.8 GiB after (observed change +120.0 KiB)
-Passes applied:
-  Artifacts older than 14 days: /tmp/sweep-proof/ws/target (checkout /tmp/sweep-proof/ws)
-  ...
+Sweep results: build-linux
+
+Checkouts:
+  /home/me/project (primary)
+
+Targets:
+  /home/me/project/target  18.0 GiB
+    used by /home/me/project
+
+Disk space:
+  Volume                      Total  Free before   Free after         Change
+  /                       450.0 GiB     30.0 GiB     46.0 GiB      +16.0 GiB
+  /tmp                     64.0 GiB     57.0 GiB     57.0 GiB          0.0 B
+  Net space change                                                 +16.0 GiB
+
+Artifacts removed:
+  Incremental caches                       18.0 GiB
+
+No artifacts removed:
+  Artifacts older than 14 days
+  Artifacts from removed toolchains
+  Cargo size cap (120 GB)
+  Stale external targets
+
+Disk changes include other activity and can differ from reported artifact sizes.
 Sweep complete.
 ```
 
-The `[volume]` line is measured, not estimated. It includes anything else
-that wrote to or freed space on that volume while the sweep ran, and it
-excludes freed blocks that a snapshot still holds, so it can differ from the
-preview in either direction. On native Windows the log carries the same
-measurement as `volume <root> free_gib=… freed_gib=…`.
+**Net space change** adds up the measured changes across volumes. A negative
+value means other writes consumed more space than cleanup released. Compression,
+shared blocks and snapshots also affect the result. **Artifacts removed** groups
+completed passes using the sizes Cargo reported and the measured sizes of caches
+removed directly. On native Windows only the size cap runs.
+
+If a build interrupts cleanup, the report shows the work done before the pause.
+After the wait, the sweep discovers targets again and reports the next attempt
+separately. A failed pass names the target and may have removed some artifacts.
+Look under **Not assessed** for paths that could not be checked. Scheduled
+runs keep detailed per-pass logs for troubleshooting.
 
 A sweep checks for running build processes before each destructive step:
 `cargo`, `rustc`, `clippy-driver`, and `cargo-nextest` on Linux, WSL2, and
@@ -632,14 +653,13 @@ A run checks every selected worktree before its first pass, each target's
 users before each pass on that target, and every selected worktree again
 before it reports any outcome: a completed run, a build deferral, a failed
 pass, or a failed cargo-sweep install. A worktree that is gone or replaced is
-named (`[checkout] <path>: the selected checkout no longer exists`; on native
-Windows, `checkout lost <path>: …`) and the run ends incomplete with exit 1.
+named in the report or scheduled log and the run ends incomplete with exit 1.
 A target whose first listed user is that worktree is left in place, because
 the passes run Cargo from it; a target whose first listed user is still there
 is cleaned as usual.
 
-The outcome itself is still reported, so a deferral or failure keeps its own
-line and the passes it already applied. For example, a worktree removed while
+The scheduled log records a deferral or failure along with the passes already
+applied. For example, a worktree removed while
 an earlier target was being cleaned, followed by a build starting, logs on
 native Windows:
 
@@ -979,8 +999,9 @@ cargo sweep --maxsize 200GB  <project>
 cargo sweep --maxsize 120GB  <project>
 ```
 
-Plus a `[census]` line logging the 10 largest selected targets before sweeping, and,
-on macOS, `tmutil thinlocalsnapshots` afterwards so freed blocks actually return to the volume.
+Scheduled runs log the 10 largest targets before sweeping with `[census]`.
+On macOS, all runs use `tmutil thinlocalsnapshots` afterwards to release blocks
+held by local snapshots.
 
 The age pass runs before the toolchain pass on purpose. `cargo sweep` judges
 an artifact's age, and the size cap's oldest-first order, from the access times

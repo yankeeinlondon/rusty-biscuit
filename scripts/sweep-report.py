@@ -18,8 +18,8 @@ overlaps.
 Usage: sweep-report.py [--dry-run] [ROOT ...]
 Internal: --status (preview plus the registered schedule, read through
 sweep-schedule.py), --install-tools (execution installs cargo-sweep after the
-build check), --wait (execution waits for running builds instead of deferring;
-`just sweep` passes it, the schedulers do not).
+build check), --wait (manual runs wait for builds and show a grouped report;
+scheduled runs defer and keep the detailed history).
 
 Design: fixes/2026-11-01-fix-broken-sweep/spec.md (see "Required behavior").
 Python 3.9 and the standard library only: the macOS build host runs 3.9.
@@ -564,18 +564,25 @@ def read_dry_run(code, lines, target, criterion):
 
 
 def read_run(code, lines, target):
-    """The problem with a cargo-sweep cleanup, or None when it completed.
+    """Return the reported artifact bytes (None if unknown) and any cleanup error.
 
     cargo-sweep 0.8.0 can log a failed removal and still exit zero, so the
     diagnostics and the completion record decide as much as the exit code.
     """
-    problem, finished = None, False
+    problem, finished, removed = None, False, None
     for line in lines:
         if line.startswith("[ERROR]") or line.startswith("[WARN] Failed to remove:"):
             problem = problem or line
         elif line.startswith("[INFO] Cleaned "):
             finished = True
             match = re.search(r' from (".*")$', line)
+            amount = re.match(r"^\[INFO\] Cleaned (nothing|([0-9]+(?:\.[0-9]+)?) (B|[KMGTPEZY]i?B)) from ", line)
+            if amount and amount[1] == "nothing":
+                removed = 0
+            elif amount:
+                unit = amount[3]
+                factor = 1024 if "i" in unit else 1000
+                removed = round(float(amount[2]) * factor ** "BKMGTPEZY".index(unit[0]))
             try:
                 reported = json.loads(match.group(1)) if match else None
             except ValueError:
@@ -583,10 +590,10 @@ def read_run(code, lines, target):
             if reported is None or os.path.normpath(reported) != target.path:
                 problem = problem or f"cargo-sweep reported cleaning {reported or line} instead of the planned target"
     if code != 0:
-        return problem or f"cargo-sweep exited {code}"
+        problem = problem or f"cargo-sweep exited {code}"
     if not finished:
-        return problem or "cargo-sweep left no completion record"
-    return problem
+        problem = problem or "cargo-sweep left no completion record"
+    return removed, problem
 
 
 @dataclass
@@ -1130,15 +1137,27 @@ def drive(engine, settings, selection, scope):
 class Run:
     """Apply the passes, logging each one and the observed free-space change."""
 
-    def __init__(self, settings, selection, scope):
+    def __init__(self, settings, selection, scope, manual=False):
         self.settings = settings
         self.selection = selection
         self.scope = scope
         self.applied: List[Tuple[str, str, str]] = []
         self.issues: List[sweep_scope.Issue] = list(scope.issues)
         self.dropped = set()
-        self.lost = set()
+        self.lost = {}
+        self.manual = manual
+        self.disk = Allocation()
+        self.points = {}
+        self.removed = Counter()
+        self.by_target = Counter()
+        self.unknown = set()
+        self.orphans = []
+        self.left = []
         self.baselines: Dict[int, List] = {}
+
+    def log(self, message):
+        if not self.manual:
+            print(message, flush=True)
 
     def guard(self):
         if building():
@@ -1146,6 +1165,11 @@ class Run:
 
     def baseline(self, path):
         try:
+            if self.manual:
+                pool = self.disk.volume(path)
+                if pool not in self.points:
+                    self.points[pool] = mount_point(path)
+                return
             device = os.stat(path).st_dev
             if device in self.baselines:
                 return
@@ -1179,9 +1203,9 @@ class Run:
             return
         problem = sweep_scope.revalidate_checkout(checkout)
         if problem is not None:
-            self.lost.add(checkout.identity)
+            self.lost[checkout.identity] = problem
             self.issues.append(problem)
-            print(f"[checkout] {problem}", flush=True)
+            self.log(f"[checkout] {problem}")
 
     def confirm_checkouts(self):
         for root in self.selection.roots:
@@ -1197,16 +1221,21 @@ class Run:
         problem = sweep_scope.revalidate(target)
         if problem is not None:
             self.dropped.add(target.path)
-            self.lost.add(target.owner.identity)
+            self.lost[target.owner.identity] = problem
             self.issues.append(problem)
-            print(f"[skip] {target.path}: {problem.detail}; left in place", flush=True)
+            self.log(f"[skip] {target.path}: {problem.detail}; left in place")
             return False
         for user in target.users[1:]:
             self.confirm(user)
         return True
 
-    def done(self, target, label):
+    def done(self, target, label, size):
         self.applied.append((target.owner.path, target.path, label))
+        if size is None:
+            self.unknown.update((target.path, label))
+        else:
+            self.removed[label] += size
+            self.by_target[target.path] += size
 
     def remove_tree(self, paths, label, location, recheck=None):
         diagnostics = ""
@@ -1236,6 +1265,7 @@ class Run:
     def incremental(self, target):
         if not self.ready(target):
             return
+        removed = 0
         paths, complete = find_incremental(target.path)
         if paths:
             size_kib = allocated_kib(paths)
@@ -1245,31 +1275,37 @@ class Run:
                 return
             cap_kib = self.settings.incremental_max_gib * 1024 * 1024
             if size_kib > cap_kib:
-                print(f"[incremental] {size_kib / 1048576:.1f} GiB > {cap_kib / 1048576:.1f} GiB combined cap "
-                      f"-- removing incremental caches under {target.path}", flush=True)
+                self.log(f"[incremental] {size_kib / 1048576:.1f} GiB > {cap_kib / 1048576:.1f} GiB combined cap "
+                         f"-- removing incremental caches under {target.path}")
                 self.baseline(target.path)
-                self.remove_tree(paths, INCREMENTAL, target.path, lambda: self.ready(target))
+                if not self.remove_tree(paths, INCREMENTAL, target.path, lambda: self.ready(target)):
+                    return
+                removed = size_kib * 1024
         if not complete:
             # The caches found were measured and handled, but any behind an
             # unreadable directory were not, so the pass is not applied.
             detail = "not every directory could be searched for incremental caches"
-            print(f"[incremental] {target.path}: {detail}", flush=True)
+            self.log(f"[incremental] {target.path}: {detail}")
             self.issues.append(sweep_scope.Issue(target.path, "incremental-unassessed", detail))
             return
-        self.done(target, INCREMENTAL)
+        self.done(target, INCREMENTAL, removed)
 
     def cargo(self, target, label, criterion):
         self.guard()
         if not self.ready(target):
             return
         self.baseline(target.path)
-        print(f"[{label}] {target.path}", flush=True)
+        self.log(f"[{label}] {target.path}")
         arguments, cwd, env = cargo_invocation(target, criterion, preview=False)
-        code, lines = run_cargo_sweep(arguments, cwd, env, True)
-        problem = read_run(code, lines, target)
+        code, lines = run_cargo_sweep(arguments, cwd, env, not self.manual)
+        removed, problem = read_run(code, lines, target)
+        if self.manual:
+            for line in lines:
+                if problem or line.startswith("[WARN]"):
+                    print(line, file=sys.stderr, flush=True)
         if problem:
             raise Failed(label, target.path, problem)
-        self.done(target, label)
+        self.done(target, label, removed)
 
     def toolchain(self, target):
         # The pass's reads refresh fingerprint access times; put them back so
@@ -1287,7 +1323,7 @@ class Run:
                           f"the size cap was skipped, and the next age pass will see those artifacts as recently used")
                 self.dropped.add(target.path)
                 self.issues.append(sweep_scope.Issue(target.path, "fingerprint-times-unrestored", detail))
-                print(f"[{INSTALLED}] {target.path}: {detail}", flush=True)
+                self.log(f"[{INSTALLED}] {target.path}: {detail}")
 
     def choose_cap(self, target):
         # Bound target growth even on roomy volumes; reserve the tighter cap
@@ -1298,41 +1334,53 @@ class Run:
         try:
             free = volume_usage(target.path)[2]
         except OSError:
-            print(f"[capacity] {target.path}: free space unavailable -- applying maxsize backstop", flush=True)
+            self.log(f"[capacity] {target.path}: free space unavailable -- applying maxsize backstop")
             return self.settings.max_size
         if free >= floor:
-            print(f"[capacity] {display(free)} free >= {display(floor)} floor at {target.path} "
-                  f"-- applying unconditional cap", flush=True)
+            self.log(f"[capacity] {display(free)} free >= {display(floor)} floor at {target.path} "
+                     f"-- applying unconditional cap")
             return self.settings.hard_max_size
-        print(f"[capacity] {display(free)} free < {display(floor)} floor at {target.path} "
-              f"-- applying maxsize backstop", flush=True)
+        self.log(f"[capacity] {display(free)} free < {display(floor)} floor at {target.path} "
+                 f"-- applying maxsize backstop")
         return self.settings.max_size
 
     def stale_targets(self, scan):
         if self.scope.issues:
             # An unassessed checkout may configure a target the scan cannot protect.
-            print("[orphan] stale external targets not assessed because the checkout scope is incomplete",
-                  flush=True)
+            self.log("[orphan] stale external targets not assessed because the checkout scope is incomplete")
             return
+        if self.manual:
+            for location in scan.locations:
+                if os.path.isdir(location):
+                    self.baseline(location)
+        self.removed[ORPHANS] = 0
         for item in scan.candidates():
             size_kib = allocated_kib([item.resolved])
             size = "size unknown" if size_kib is None else f"{size_kib / 1048576:.1f} GiB"
-            print(f"[orphan] {size} untouched >{self.settings.orphan_days} days "
-                  f"-- removing {item.path}", flush=True)
+            self.log(f"[orphan] {size} untouched >{self.settings.orphan_days} days "
+                     f"-- removing {item.path}")
             self.baseline(item.resolved)
 
             def recheck(item=item):
                 problem, uncertain = scan.check(item)
                 if problem is not None:
-                    print(f"[orphan] {item.path} left in place: {problem or 'it is in use again'}", flush=True)
+                    self.left.append((item.path, problem or "it is in use again", uncertain))
+                    self.log(f"[orphan] {item.path} left in place: {problem or 'it is in use again'}")
                     if uncertain:
                         self.issues.append(sweep_scope.Issue(item.path, "orphan-unassessed", problem))
                 return problem is None
 
             if self.remove_tree([item.resolved], ORPHANS, item.path, recheck):
                 self.applied.append(("", item.path, ORPHANS))
+                size = None if size_kib is None else size_kib * 1024
+                self.orphans.append((item.path, size))
+                if size is None:
+                    self.unknown.add(ORPHANS)
+                else:
+                    self.removed[ORPHANS] += size
+        self.left.extend(scan.left)
         for path, reason, uncertain in scan.left:
-            print(f"[orphan] {path} left in place: {reason}", flush=True)
+            self.log(f"[orphan] {path} left in place: {reason}")
             if uncertain:
                 self.issues.append(sweep_scope.Issue(path, "orphan-unassessed", reason))
 
@@ -1431,11 +1479,18 @@ def execute_guarded(settings, selection, scope, install_tools, wait=False):
 
 def execute(settings, selection, scope, install_tools, wait=False):
     """Run the passes and return the exit code, or None when `wait` is set and a build interrupted them."""
-    run = Run(settings, selection, scope)
-    print(f"Sweeping {len(selection.roots)} checkout(s):")
-    for root in selection.roots:
-        print(f"  {describe_checkout(root)}")
-    print_scope(selection, scope)
+    run = Run(settings, selection, scope, manual=wait)
+    if wait:
+        for root in selection.roots:
+            run.baseline(root.resolved)
+        for target in scope.targets:
+            if target.present:
+                run.baseline(target.path)
+    else:
+        print(f"Sweeping {len(selection.roots)} checkout(s):")
+        for root in selection.roots:
+            print(f"  {describe_checkout(root)}")
+        print_scope(selection, scope)
     stopped = None
     try:
         run.guard()
@@ -1443,7 +1498,8 @@ def execute(settings, selection, scope, install_tools, wait=False):
             helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ensure-cargo-sweep.sh")
             if subprocess.run(["bash", helper], stdin=subprocess.DEVNULL).returncode != 0:
                 raise Unavailable()
-        census(scope)
+        if not wait:
+            census(scope)
         drive(run, settings, selection, scope)
         run.guard()
         thin_snapshots()
@@ -1454,14 +1510,18 @@ def execute(settings, selection, scope, install_tools, wait=False):
         # before any result is reported, so a checkout lost before an early
         # deferral or failure is still named and leaves the run incomplete.
         run.confirm_checkouts()
+    if wait:
+        draw_run(run, stopped)
+        if isinstance(stopped, Deferred):
+            return None
+        return int(bool(stopped or run.issues))
     if isinstance(stopped, Unavailable):
         print("sweep: cargo-sweep could not be installed", file=sys.stderr)
         run.print_unassessed("These parts were left unassessed:")
         return 1
     if stopped is not None:
         if isinstance(stopped, Deferred):
-            print("Sweep paused because a build started." if wait
-                  else "Sweep deferred because build processes are active.")
+            print("Sweep deferred because build processes are active.")
         else:
             print(f"Sweep failed during {stopped.label} on {stopped.location}: {stopped.detail}. "
                   f"That pass may be partially applied; no further cleanup ran.")
@@ -1469,8 +1529,6 @@ def execute(settings, selection, scope, install_tools, wait=False):
         run.report_volumes()
         # A build deferral is a successful exit only when nothing was left unassessed.
         unassessed = run.print_unassessed("These parts were left unassessed:")
-        if wait and isinstance(stopped, Deferred):
-            return None
         return 1 if unassessed or isinstance(stopped, Failed) else 0
     run.report_volumes()
     run.print_applied()
@@ -1493,7 +1551,14 @@ def census(scope):
         print(f"[census] {size / 1048576:8.1f} GiB  {path}", flush=True)
 
 
-def draw(preview, schedule=None, *, mode="plain"):
+def render_mode():
+    mode = os.environ.get("SWEEP_STATUS_RENDER")
+    if mode is None and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
+        mode = "bold" if os.environ.get("NO_COLOR") else "color"
+    return mode or "plain"
+
+
+def report_style(mode):
     def style(text, code):
         if mode == "bold":
             code = "1" if code.split(";")[0] == "1" else ""
@@ -1502,34 +1567,124 @@ def draw(preview, schedule=None, *, mode="plain"):
     def heading(text):
         return style(f"{text}:", "1;36")
 
-    selection, scope, disk = preview.selection, preview.scope, preview.disk
-    print(f"{heading('Sweep preview')} {style(socket.gethostname(), '1')}")
+    return style, heading
 
+
+def draw_scope(report, title, amount_for, style, heading):
+    selection, scope = report.selection, report.scope
+    print(f"{heading(title)} {style(socket.gethostname(), '1')}")
     print(f"\n{heading('Checkouts')}")
     for root in selection.roots:
-        lost = preview.lost.get(root.identity)
+        lost = report.lost.get(root.identity)
         print(f"  {describe_checkout(root)}" + (style(f": {lost.detail}", "33") if lost else ""))
     for skip in selection.skipped:
         print(f"  {style('Skipped', '33')} {skip.path}: {skip.reason}{f' ({skip.detail})' if skip.detail else ''}")
 
     print(f"\n{heading('Targets')}")
-    unassessed = {path for path, _ in preview.missing}
     for target in scope.targets:
-        if not target.present:
-            amount = "absent"
-        elif target.path in unassessed:
-            amount = style("incomplete", "33")
-        else:
-            amount = size_cell(sum(preview.by_target.get(target.path, Counter()).values()), estimated=True).strip()
+        amount = amount_for(target) if target.present else "absent"
         print(f"  {target.path}  {amount}")
-        users = ", ".join(user.path + (f" ({preview.lost[user.identity].code.rsplit('-', 1)[1]})"
-                                       if user.identity in preview.lost else "") for user in target.users)
+        users = ", ".join(user.path + (f" ({report.lost[user.identity].code.rsplit('-', 1)[1]})"
+                                       if user.identity in report.lost else "") for user in target.users)
         print(style(f"    used by {users}", "2"))
     for skip in scope.skipped:
         print(f"  {style('Skipped', '33')} {skip.path}: {skip.detail} (used by {', '.join(skip.users)})")
     if not scope.targets and not scope.skipped:
         print("  None")
 
+
+def draw_orphans(report, style, heading, *, estimated):
+    if report.orphans or report.left:
+        print(f"\n{heading(ORPHANS)}")
+        for path, size in report.orphans:
+            amount = size_cell(size, estimated=estimated).strip() if size is not None else "unknown"
+            print(f"  {path}  {amount}")
+        for path, reason, _ in report.left:
+            print(f"  {style('Kept', '33')} {path}: {reason}")
+
+
+def draw_run(run, stopped):
+    style, heading = report_style(render_mode())
+    counts = Counter(path for _, path, _ in run.applied)
+    passes_per_target = 1 + len(CRITERION_NAMES)  # Incremental cleanup plus each Cargo criterion.
+    failed = stopped.location if isinstance(stopped, Failed) else None
+
+    def amount_for(target):
+        path = target.path
+        if path == failed:
+            return style("failed", "1;33")
+        if path in run.dropped or counts[path] < passes_per_target:
+            return style("incomplete" if counts[path] or path in run.dropped else "not run", "33")
+        return "unknown" if path in run.unknown else size_cell(run.by_target[path]).strip()
+
+    draw_scope(run, "Sweep results", amount_for, style, heading)
+    print(f"\n{heading('Disk space')}")
+    print(style(f"  {'Volume':<20} {'Total':>12} {'Free before':>12} {'Free after':>12} {'Change':>14}", "1"))
+    net = 0
+    for pool, point in run.points.items():
+        volume = run.disk.volumes[pool]
+        try:
+            after = volume_usage(point)[2]
+        except OSError:
+            after = None
+        before = volume.free
+        if before is None or after is None:
+            run.issues.append(sweep_scope.Issue(point, "volume-unreadable", "free space could not be read"))
+            net = None
+            change = style("unknown".rjust(14), "33")
+        else:
+            delta = after - before
+            if net is not None:
+                net += delta
+            sign = "+" if delta > 0 else ""
+            change = style((sign + display(delta)).rjust(14), "1;32" if delta >= 0 else "33")
+        cells = " ".join(size_cell(n) if n is not None else "unknown".rjust(12) for n in (volume.total, before, after))
+        print(f"  {volume.label:<20} {cells} {change}")
+
+    if run.points and net is not None and not any(issue.code == "volume-unreadable" for issue in run.issues):
+        signed = ("+" if net > 0 else "") + display(net)
+        print(f"  {style('Net space change'.ljust(59), '1')} {style(signed.rjust(14), '1;32' if net >= 0 else '33')}")
+
+    print(f"\n{heading('Artifacts removed')}")
+    positive = {label: size for label, size in run.removed.items() if size and label not in run.unknown}
+    for label, size in positive.items():
+        print(f"  {label:<36} {size_cell(size).rstrip()}")
+    if not positive:
+        print("  None recorded")
+    print(f"\n{heading('No artifacts removed')}")
+    print("\n".join(f"  {label}" for label, size in run.removed.items()
+                    if not size and label not in run.unknown) or "  None")
+    draw_orphans(run, style, heading, estimated=False)
+    if run.unknown:
+        print(style("Some removal sizes were unavailable.", "33"))
+    if run.issues:
+        run.print_unassessed("\n" + heading("Not assessed"))
+    print()
+    print(style("Disk changes include other activity and can differ from reported artifact sizes.", "2"))
+    if isinstance(stopped, Deferred):
+        print(style("Sweep paused because a build started.", "1;33"))
+    elif isinstance(stopped, Failed):
+        print(style(f"Sweep failed during {stopped.label} on {failed}: {stopped.detail}. "
+                    "That pass may be partially applied; no further cleanup ran.", "1;33"))
+    elif isinstance(stopped, Unavailable):
+        print("sweep: cargo-sweep could not be installed", file=sys.stderr)
+    elif run.issues:
+        print(style("Sweep incomplete.", "1;33"))
+    else:
+        print(style("Sweep complete.", "1;32"))
+
+
+def draw(preview, schedule=None, *, mode="plain"):
+    style, heading = report_style(mode)
+    scope, disk = preview.scope, preview.disk
+    unassessed = {path for path, _ in preview.missing}
+
+    def amount_for(target):
+        if target.path in unassessed:
+            return style("incomplete", "33")
+        return size_cell(sum(preview.by_target.get(target.path, Counter()).values()), estimated=True).strip()
+
+    draw_scope(preview, "Sweep preview", amount_for, style, heading)
     print(f"\n{heading('Disk space')}")
     print(style(f"  {'Volume':<20} {'Total':>12} {'Used':>12} {'Free now':>12} {'Free after':>14}", "1"))
     totals = Counter()
@@ -1568,12 +1723,7 @@ def draw(preview, schedule=None, *, mode="plain"):
     zero = [label for label in preview.savings if label not in positive and label not in missing_labels]
     print("\n".join(f"  {label}" for label in zero) or "  None")
 
-    if preview.orphans or preview.left:
-        print(f"\n{heading(ORPHANS)}")
-        for path, size in preview.orphans:
-            print(f"  {path}  {size_cell(size, estimated=True).strip()}")
-        for path, reason, _ in preview.left:
-            print(f"  {style('Kept', '33')} {path}: {reason}")
+    draw_orphans(preview, style, heading, estimated=True)
 
     if preview.leftovers:
         print(f"\n{heading('Scratch not removed')}")
@@ -1665,11 +1815,8 @@ def main(argv=None):
 
     preview = Preview(settings, selection, scope)
     drive(preview, settings, selection, scope)
-    mode = os.environ.get("SWEEP_STATUS_RENDER")
-    if mode is None and sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb":
-        mode = "bold" if os.environ.get("NO_COLOR") else "color"
     schedule = schedule_report(settings) if options["status"] else None
-    draw(preview, schedule, mode=mode or "plain")
+    draw(preview, schedule, mode=render_mode())
     return 0 if preview.complete else 1
 
 

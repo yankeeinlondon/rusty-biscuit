@@ -29,8 +29,7 @@ try {
     if ($bundle.operation -eq 'status') {
         & (Join-Path $stage 'windows-sweep-preview.ps1') -Style $bundle.style -RepositoryAnchor $repo
     } else {
-        Write-Output "Sweeping $repo"
-        & (Join-Path $stage 'windows-cargo-sweep.ps1') -Operation run -Wait -RepositoryAnchor $repo
+        & (Join-Path $stage 'windows-cargo-sweep.ps1') -Operation run -Wait -Style $bundle.style -RepositoryAnchor $repo
     }
     $code = $LASTEXITCODE
 } finally {

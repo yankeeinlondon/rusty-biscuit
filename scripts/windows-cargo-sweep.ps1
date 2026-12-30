@@ -10,6 +10,7 @@ param(
     [string]$LogPath = "",
     [switch]$DryRun,
     [switch]$Wait,
+    [ValidateSet("plain", "bold", "color")] [string]$Style = "plain",
     [string]$RepositoryAnchor = ""
 )
 
@@ -89,10 +90,11 @@ try {
 }
 $opened = [bool]$log
 $script:SweepExitCode = 1
+$report = if ($Wait) { @{ Style = $Style; Plan = $null; Rendering = $false; Capturing = $false } }
 & {
     Invoke-SweepScheduledRun -Anchor $anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
-        -CargoSweepPath $CargoSweepPath -Wait:$Wait
-} *>&1 | Out-String -Stream | Copy-SweepRunOutput -Log $log
+        -CargoSweepPath $CargoSweepPath -Wait:$Wait -Report $report
+} *>&1 | Out-String -Stream | Copy-SweepRunOutput -Log $log -Report $report
 if ($log) {
     try {
         $log.Dispose()

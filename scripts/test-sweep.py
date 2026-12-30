@@ -269,13 +269,13 @@ class EstimateTests(unittest.TestCase):
     def test_cleanup_failures_are_detected_even_with_a_zero_exit(self):
         target = SimpleNamespace(path="/repo/target")
         done = '[INFO] Cleaned 1.00 KiB from "/repo/target"'
-        self.assertIsNone(report.read_run(0, [done], target))
-        self.assertIsNone(report.read_run(0, ['[INFO] Cleaned nothing from "/repo/target"'], target))
+        self.assertEqual(report.read_run(0, [done], target), (1024, None))
+        self.assertEqual(report.read_run(0, ['[INFO] Cleaned nothing from "/repo/target"'], target), (0, None))
         for lines, code in (([], 0), (['[WARN] Failed to remove: "/repo/target/x"', done], 0),
                             (["[ERROR] boom", done], 0), ([done], 1),
                             (['[INFO] Cleaned nothing from "/other/target"'], 0)):
             with self.subTest(lines=lines, code=code):
-                self.assertIsNotNone(report.read_run(code, lines, target))
+                self.assertIsNotNone(report.read_run(code, lines, target)[1])
 
     def test_settings_default_when_unset_or_empty_and_reject_invalid_values(self):
         defaults = report.load_settings({"HOME": "/home/u"})
@@ -3612,7 +3612,7 @@ class EngineTests(ScopeFixture):
                 cargo = FakeCargoSweep()
                 code, out, err = self.sweep(*argv, cargo=cargo, cwd=self.locked)
                 self.assertEqual(code, 0, out + err)
-                self.assertEqual(cargo.calls, expected)
+                self.assertEqual(cargo.calls, expected, out + err)
                 self.assertFalse(any("--recursive" in call[0] for call in cargo.calls))
         code, out, _ = self.sweep("--dry-run", cwd=self.primary)
         self.assertIn(f"  {shared}  ~0.0 B\n    used by {self.linked}, {self.locked}\n", out)
@@ -3806,8 +3806,8 @@ class EngineTests(ScopeFixture):
                 self.assertTrue(old.exists() and nested.exists())
             code, out, err = self.sweep(env=env)
             self.assertEqual(code, 0, out + err)
-            self.assertFalse(old.exists())
-            self.assertFalse(nested.exists())
+            self.assertFalse(old.exists(), out + err)
+            self.assertFalse(nested.exists(), out + err)
             self.assertTrue(all(path.exists() for path in (fresh, unrelated, outside)))
 
     def test_stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty(self):
@@ -3831,7 +3831,7 @@ class EngineTests(ScopeFixture):
         self.assertEqual(code, 1, out)
         section = out.split(f"{report.ORPHANS}:\n")[1]
         found = [line.split()[0] for line in section.splitlines() if line.startswith(f"  {self.cache}")]
-        self.assertEqual(found, [str(three), str(two)])
+        self.assertEqual(found, [str(three), str(two)], out)
         self.assertIn(f"Kept {wrap}: overlaps the protected path {wrap / 'inner'}", section)
         self.assertIn(f"Kept {inside}: overlaps the protected path {outer}", section)
         self.assertIn(f"Kept {guarded}: cannot confirm it is safe to remove", section)
@@ -4332,7 +4332,7 @@ class EngineTests(ScopeFixture):
         code, out, _ = self.waited(True, True, True)
         self.assertEqual(code, 0, out)
         self.assertTrue(out.startswith("Waiting for build processes to finish: cargo in /src/repo. "
-                                       "Press Ctrl-C to cancel.\nBuild processes finished; sweeping now.\nSweeping "),
+                                       "Press Ctrl-C to cancel.\nBuild processes finished; sweeping now.\nSweep results: "),
                         out)
         self.assertNotIn("deferred", out)
         self.assertTrue(out.endswith("Sweep complete.\n"), out)
@@ -4353,8 +4353,9 @@ class EngineTests(ScopeFixture):
             code, out, _ = self.sweep("--wait", cargo=cargo, building=lambda: state["active"])
         self.assertEqual(code, 0, out)
         first, second = out.split("Build processes finished; sweeping now.\n")
-        self.assertIn("Sweep paused because a build started.\nPasses applied:\n", first)
-        self.assertIn(f"Skipped target {checkout}: is the Git checkout at {checkout}", second)
+        self.assertIn("Sweep paused because a build started.", first)
+        self.assertIn(f"{checkout}  incomplete", first)
+        self.assertIn(f"Skipped {checkout}: is the Git checkout at {checkout}", second)
         self.assertTrue(second.endswith("Sweep complete.\n"), out)
 
     def test_a_cancelled_or_abandoned_wait_cleans_nothing(self):
@@ -4542,6 +4543,37 @@ class EngineTests(ScopeFixture):
         code, out, _ = self.sweep("--dry-run", str(self.primary), cwd=self.root)
         self.assertEqual(code, 0)
         self.assertIn(f"Kept {configured}: overlaps the protected path {configured}", out)
+
+    def test_manual_report_groups_completed_passes_and_measures_free_space(self):
+        target = self.primary / "target"
+        def reply(path):
+            return 0, [f'[INFO] Cleaned 1.50 MiB from {path}']
+
+        for mode in ("plain", "bold", "color"):
+            cargo = FakeCargoSweep({(str(target), "--time", False): reply})
+            usage = iter([report.GIB, report.GIB, report.GIB, 3 * report.GIB])
+            code, out, err = self.sweep("--wait", cargo=cargo, env={"SWEEP_STATUS_RENDER": mode},
+                                        usage=lambda path: (10 * report.GIB, 0, next(usage)))
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("Sweep results:", out)
+            self.assertIn(f"{target}  1.5 MiB", out)
+            self.assertRegex(out, r"Net space change.*\+2.0 GiB")
+            self.assertIn("No artifacts removed:", out)
+            self.assertEqual(out.count("Artifacts older than 14 days"), 1)
+            for raw in ("[INFO]", "[capacity]", "[census]", "Passes applied:", "Expected to reclaim"):
+                self.assertNotIn(raw, out)
+            self.assertEqual("\x1b[" in out, mode != "plain")
+            self.assertEqual("\x1b[1;36m" in out, mode == "color")
+
+    def test_manual_report_names_partial_failure_without_claiming_success(self):
+        target = str(self.primary / "target")
+        cargo = FakeCargoSweep({(target, "--installed", False): (1, ["[ERROR] tool failed"])})
+        code, out, err = self.sweep("--wait", cargo=cargo)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{target}  failed", out)
+        self.assertIn("Sweep failed during", out)
+        self.assertIn("tool failed", err)
+        self.assertNotIn("Sweep complete.", out)
 
     def test_status_renders_the_schedule_in_plain_bold_and_color(self):
         blocked = schedule.Registration("systemd", True, "unit", argv=["/gone/linux-cargo-sweep.sh", "run", "/gone"],

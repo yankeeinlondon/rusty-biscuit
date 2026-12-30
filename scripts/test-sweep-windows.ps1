@@ -916,6 +916,26 @@ function Invoke-PublicSweep($Fixture, [string]$Root, [string[]]$Extra) {
         "-LogPath", (Join-Path $Root "logs\sweep.log")) + $Extra)
 }
 
+Invoke-Case "manual reports use terminal styling while run history stays plain" {
+    param($Root)
+    $f = New-PolicyFixture $Root
+    $run = Invoke-PublicSweep $f $Root @("-Wait", "-Style", "color")
+    $text = [System.Text.Encoding]::UTF8.GetString($run.Stdout)
+    Assert-Equal 0 $run.ExitCode ($text + $run.Stderr)
+    Assert-Contains $text "$([char]27)[1;36mSweep results:"
+    Assert-Contains $text "Net space change"
+    Assert-Contains $text "1.5 GiB"
+    $history = [System.IO.File]::ReadAllText((Join-Path $Root "logs\sweep.log"))
+    Assert-Contains $history "sweep finished. Completed passes:"
+    if ($history.Contains([char]27) -or $history.Contains("Sweep results:")) { throw $history }
+    $again = Invoke-PublicSweep $f $Root @("-Wait")
+    $plain = [System.Text.Encoding]::UTF8.GetString($again.Stdout)
+    Assert-Equal 0 $again.ExitCode ($plain + $again.Stderr)
+    Assert-Contains $plain "No artifacts removed:"
+    Assert-Contains $plain "Cargo size cap (80 GB)"
+    if ($plain.Contains([char]27)) { throw $plain }
+}
+
 Invoke-Case "the public script limits a -RepoRoot dry run and writes no log" {
     param($Root)
     $f = New-PolicyFixture $Root
@@ -1920,7 +1940,12 @@ Invoke-Case "the remote loader cleans an older checkout with the shipped policy 
     $l = New-LoaderFixture $Root
     $run = Invoke-WithInput $script:LoaderCmd "/d /c $($l.Command)" (New-LoaderBundle $l "run") $l.Environment
     Assert-Equal 0 $run.ExitCode $run.Output
-    Assert-Contains $run.Output "Sweeping $($l.Checkout)"
+    Assert-Contains $run.Output "Sweep results:"
+    Assert-Contains $run.Output "  $($l.Checkout) (primary)"
+    Assert-Contains $run.Output "  $(Join-Path $l.Checkout 'target')  1.5 GiB"
+    Assert-Contains $run.Output "Free before"
+    Assert-Contains $run.Output "Sweep complete."
+    if ($run.Output -match 'sweep start roots=|Completed passes:|\[INFO\]') { throw $run.Output }
     Assert-Equal @("sweep|--maxsize|80GB|$($l.Checkout)>$($l.Checkout)>$(Join-Path $l.Checkout 'target')") (Get-FakeCalls) "run calls"
     Assert-Equal $false (Test-Path (Join-Path $l.Checkout "target\stale.bin"))
     Assert-Equal "throw 'the destination copy must not run'`n" ([System.IO.File]::ReadAllText($l.OldEntry)) "fallback checkout untouched"

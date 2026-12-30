@@ -8,6 +8,16 @@ directory order, the process table, git history depth, `/bin/sh`, or a Unicode
 glyph. WSL2 follows these Linux code paths; its archive-mode traps are in
 [wsl.md](wsl.md).
 
+## A temporary Git marker changes sweep fixture discovery
+
+On `build-ubu` the Linux agent sandbox mounts an empty read-only tmpfs at
+`/tmp/.git`. An overlapping command can briefly see the mount point even
+outside the sandbox. A sweep fixture under `/tmp` then appears to be inside
+a Git checkout and the stale-target pass keeps it. Check with
+`findmnt -T /tmp/.git`. Run `TMPDIR=/var/tmp python3 -B scripts/test-sweep.py`
+outside the sandbox to give the fixtures a stable parent. Leave the checkout
+protection in place.
+
 ## ARM Linux initialization requests an x86_64 toolchain
 
 - Cross reads workspace metadata even for `cross --version`; on ARM Linux that

@@ -19,9 +19,10 @@ case "${SWEEP_STATUS_RENDER:-}" in
         ;;
 esac
 
-if [[ "$operation" == status && "$host" != all && -t 1 && -t 2 &&
+if [[ ( "$operation" == status || "$operation" == run ) && "$host" != all && -t 1 && -t 2 &&
       "${TERM:-dumb}" != dumb && -z "${SWEEP_STATUS_RENDER+x}" ]]; then
     caption="Scanning sweep candidates"
+    if [[ "$operation" == run ]]; then caption="Sweeping Cargo artifacts"; fi
     if [[ -n "$host" ]]; then
         caption+=" on $host"
     fi
@@ -44,10 +45,17 @@ if [[ "$operation" == status && "$host" != all && -t 1 && -t 2 &&
     trap 'exit 130' INT
     trap 'exit 143' TERM
     result=0
-    report=$(SWEEP_STATUS_RENDER="$render" bash "${BASH_SOURCE[0]}" "$operation" "$host" 2>&1) || result=$?
+    # A build wait can last indefinitely. Stream its first message immediately
+    # and retire the spinner before the terminal starts displaying output.
+    SWEEP_STATUS_RENDER="$render" bash "${BASH_SOURCE[0]}" "$operation" "$host" 2>&1 | {
+        if IFS= read -r first; then
+            stop_spinner
+            printf '%s\n' "$first"
+            cat
+        fi
+    } || result=$?
     stop_spinner
     trap - EXIT INT TERM
-    [[ -z "$report" ]] || printf '%s\n' "$report"
     exit "$result"
 fi
 
@@ -163,7 +171,7 @@ case "$platform" in
                 -File scripts/windows-sweep-preview.ps1 -Style "$render"
         fi
         wait_flag=()
-        [[ "$operation" != run ]] || wait_flag=(-Wait)
+        [[ "$operation" != run ]] || wait_flag=(-Wait -Style "$render")
         exec powershell.exe -NoProfile -ExecutionPolicy Bypass \
             -File scripts/windows-cargo-sweep.ps1 -Operation "$operation" "${wait_flag[@]+"${wait_flag[@]}"}"
         ;;

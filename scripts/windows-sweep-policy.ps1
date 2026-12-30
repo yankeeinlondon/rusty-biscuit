@@ -393,6 +393,94 @@ function Measure-SweepOverlapCredit($Target, $Outcome, $Ledger) {
     return $result
 }
 
+function Write-SweepCheckouts($Selection, $Scope, $Lost) {
+    Write-Output ""
+    Write-Output (Heading "Checkouts")
+    foreach ($root in $selection.Roots) {
+        $notes = @($root.Origin)
+        if ($root.Locked) { $notes += "locked" }
+        if ($root.Detached) { $notes += "detached" }
+        $state = if ($lost.ContainsKey($root.Key)) { Style ": $($lost[$root.Key].Detail)" "33" } else { "" }
+        Write-Output "  $($root.Resolved) ($($notes -join ', '))$state"
+    }
+    $skips = @()
+    foreach ($skip in $selection.Skipped) {
+        $skips += "  $($skip.Path): $($skip.Reason)$(if ($skip.Detail) { ", $($skip.Detail)" })"
+    }
+    foreach ($skip in $scope.Skipped) {
+        $skips += "  $($skip.Path): $($skip.Reason), $($skip.Detail) (used by $(@($skip.Users) -join ', '))"
+    }
+    if ($skips.Count -gt 0) {
+        Write-Output ""
+        Write-Output (Heading "Left in place")
+        $skips | ForEach-Object { Write-Output $_ }
+    }
+}
+
+function Write-SweepResults($Report, [string]$Style) {
+    function Style([string]$Text, [string]$Code) { return Format-SweepStyle $Text $Code $Style }
+    function Heading([string]$Text) { return Style "$($Text):" "1;36" }
+
+    function Change([double]$Delta) {
+        $sign = if ($delta -gt 0) { "+" } elseif ($delta -lt 0) { "-" } else { "" }
+        $change = ($sign + (Format-SweepSize ([Math]::Abs($delta))).Trim()).PadLeft(14)
+        $code = if ($delta -lt 0) { "33" } else { "1;32" }
+        return Style $change $code
+    }
+
+    Write-Output ("{0} {1}" -f (Heading "Sweep results"), (Style $env:COMPUTERNAME "1"))
+    Write-SweepCheckouts $Report.Plan.Selection $Report.Plan.Scope $Report.Lost
+    Write-Output ""
+    Write-Output (Heading "Targets")
+    $total = 0.0
+    $completed = 0
+    foreach ($target in $Report.Plan.Scope.Targets) {
+        $amount = if (-not $target.Present) { "absent" }
+        elseif (-not $Report.Sizes.ContainsKey($target.Path)) { Style "not run" "33" }
+        elseif ($null -eq $Report.Sizes[$target.Path]) { Style "failed" "1;33" }
+        else {
+            $completed++
+            $total += $Report.Sizes[$target.Path]
+            (Format-SweepSize $Report.Sizes[$target.Path]).Trim()
+        }
+        Write-Output "  $($target.Path)  $amount"
+        Write-Output (Style "    used by $(Get-SweepUserText $target $Report.Lost)" "2")
+    }
+    if (-not $Report.Plan.Scope.Targets.Count) { Write-Output "  None" }
+    Write-Output ""
+    Write-Output (Heading "Disk space")
+    Write-Output (Style ("  {0,-20} {1,12} {2,12} {3,12} {4,14}" -f "Volume", "Total", "Free before", "Free after", "Change") "1")
+    $net = 0.0
+    foreach ($row in $Report.Volumes) {
+        $delta = [double]$row.After - [double]$row.Before.Free
+        $net += $delta
+        Write-Output ("  {0,-20} {1} {2} {3} {4}" -f $row.Before.Root, (Format-SweepSize $row.Before.Total),
+            (Format-SweepSize $row.Before.Free), (Format-SweepSize $row.After), (Change $delta))
+    }
+    if (-not $Report.Volumes.Count) { Write-Output "  None" }
+    elseif (-not $Report.Incomplete.Count) {
+        Write-Output ("  {0} {1}" -f (Style ("Net space change".PadRight(59)) "1"), (Change $net))
+    }
+    Write-Output ""
+    Write-Output (Heading "Artifacts removed")
+    if ($total -gt 0) {
+        Write-Output ("  {0,-36} {1}" -f $Report.Label, (Format-SweepSize $total).TrimEnd())
+    } else { Write-Output "  None recorded" }
+    Write-Output ""
+    Write-Output (Heading "No artifacts removed")
+    if ($completed -and $total -eq 0) { Write-Output "  $($Report.Label)" } else { Write-Output "  None" }
+    if ($Report.Incomplete.Count) {
+        Write-Output (Heading "Not assessed")
+        foreach ($issue in $Report.Incomplete) { Write-Output "  $issue" }
+    }
+    Write-Output ""
+    Write-Output (Style "Disk changes include other activity and can differ from reported artifact sizes." "2")
+    if ($Report.Failure) { Write-Output (Style "Sweep failed: $($Report.Failure)" "1;33") }
+    elseif ($Report.Paused) { Write-Output (Style "Sweep paused because a build started." "1;33") }
+    elseif ($Report.Incomplete.Count) { Write-Output (Style "Sweep incomplete." "1;33") }
+    else { Write-Output (Style "Sweep complete." "1;32") }
+}
+
 # Print the read-only preview and set $script:SweepExitCode: 0 when every
 # selected checkout and target was assessed, 1 when the estimate is incomplete
 # or discovery failed. Output is text only, so callers can stream or capture it.
@@ -520,28 +608,7 @@ function Invoke-SweepPreview {
         $incomplete.Add("$($issue.Location) ($($issue.Detail))")
     }
 
-    Write-Output ""
-    Write-Output (Heading "Checkouts")
-    foreach ($root in $selection.Roots) {
-        $notes = @($root.Origin)
-        if ($root.Locked) { $notes += "locked" }
-        if ($root.Detached) { $notes += "detached" }
-        $state = if ($lost.ContainsKey($root.Key)) { Style ": $($lost[$root.Key].Detail)" "33" } else { "" }
-        Write-Output "  $($root.Resolved) ($($notes -join ', '))$state"
-    }
-    $skips = @()
-    foreach ($skip in $selection.Skipped) {
-        $skips += "  $($skip.Path): $($skip.Reason)$(if ($skip.Detail) { ", $($skip.Detail)" })"
-    }
-    foreach ($skip in $scope.Skipped) {
-        $skips += "  $($skip.Path): $($skip.Reason), $($skip.Detail) (used by $(@($skip.Users) -join ', '))"
-    }
-    if ($skips.Count -gt 0) {
-        Write-Output ""
-        Write-Output (Heading "Left in place")
-        $skips | ForEach-Object { Write-Output $_ }
-    }
-
+    Write-SweepCheckouts $selection $scope $lost
     Write-Output ""
     Write-Output (Heading "Disk space")
     $format = "  {0,-20} {1,12} {2,12} {3,12} {4,14}"
@@ -641,7 +708,8 @@ function Invoke-SweepScheduledRun {
         [int]$MaxSizeGB = 80,
         [string]$CargoPath = "",
         [Parameter(Mandatory)] [string]$CargoSweepPath,
-        [switch]$Wait
+        [switch]$Wait,
+        [hashtable]$Report
     )
     $script:SweepExitCode = 1
     try {
@@ -669,13 +737,21 @@ function Invoke-SweepScheduledRun {
         while ($true) {
             $script:SweepDeferred = $false
             Invoke-SweepRun -Anchor $Anchor -RepoRoot $RepoRoot -MaxSizeGB $MaxSizeGB -CargoPath $CargoPath `
-                -CargoSweepPath $CargoSweepPath
+                -CargoSweepPath $CargoSweepPath -Report $Report
+            if ($Report -and $Report.Plan) {
+                $Report.Capturing = $false
+                $Report.Rendering = $true
+                Write-SweepResults $Report $Report.Style
+                $Report.Rendering = $false
+                $Report.Plan = $null
+            }
             if (-not ($Wait -and $script:SweepDeferred)) {
                 break
             }
             Wait-SweepBuild
         }
     } catch {
+        if ($Report) { $Report.Capturing = $false; $Report.Rendering = $false }
         # Passes that completed before the error are logged above as `sweep complete`.
         Write-Output "$(Get-SweepStamp) sweep failed: $(Get-SweepErrorText $_)."
         $script:SweepExitCode = 1
@@ -688,10 +764,11 @@ function Invoke-SweepScheduledRun {
 # reason kept in $script:SweepLogProblem and ends the logging, never the run,
 # so a log that stops accepting output cannot interrupt cleanup.
 function Copy-SweepRunOutput {
-    param([Parameter(ValueFromPipeline)] [string]$Line, $Log)
+    param([Parameter(ValueFromPipeline)] [string]$Line, $Log, [hashtable]$Report)
     process {
-        $Line
-        if ($Log -and -not $script:SweepLogProblem) {
+        # Keep the detailed history plain and the formatted report on the console.
+        if (-not $Report -or -not $Report.Capturing) { $Line }
+        if ($Log -and -not $script:SweepLogProblem -and (-not $Report -or -not $Report.Rendering)) {
             try {
                 $Log.WriteLine($Line)
             } catch {
@@ -712,7 +789,8 @@ function Invoke-SweepRun {
         [string]$RepoRoot = "",
         [int]$MaxSizeGB = 80,
         [Parameter(Mandatory)] [string]$CargoPath,
-        [Parameter(Mandatory)] [string]$CargoSweepPath
+        [Parameter(Mandatory)] [string]$CargoSweepPath,
+        [hashtable]$Report
     )
     function Stamp { return "[$(Get-Date -Format o)]" }
     $label = Get-SweepCapLabel $MaxSizeGB
@@ -725,6 +803,15 @@ function Invoke-SweepRun {
     }
     $selection = $plan.Selection
     $scope = $plan.Scope
+    if ($Report) {
+        $Report.Capturing = $true
+        $Report.Plan = $plan
+        $Report.Label = $label
+        $Report.Sizes = @{}
+        $Report.Volumes = @()
+        $Report.Failure = $null
+        $Report.Paused = $false
+    }
     $roots = @($selection.Roots | ForEach-Object { $_.Resolved }) -join "; "
     Write-Output "$(Stamp) sweep start roots=$roots max=${MaxSizeGB}GB"
     foreach ($skip in $selection.Skipped) {
@@ -741,6 +828,7 @@ function Invoke-SweepRun {
     # A checkout lost after discovery is named once; a target it shares with a
     # surviving owner is still cleaned.
     $lost = @{}
+    if ($Report) { $Report.Lost = $lost; $Report.Incomplete = $incomplete }
     function Confirm-Checkouts($Checkouts) {
         foreach ($issue in @(Confirm-SweepCheckouts $Checkouts $lost)) {
             $incomplete.Add("$($issue.Location): $($issue.Detail)")
@@ -795,7 +883,9 @@ function Invoke-SweepRun {
             foreach ($line in $outcome.Lines) {
                 Write-Output "    $line"
             }
+            if ($Report) { $Report.Sizes[$target.Path] = $outcome.Estimate }
             if ($outcome.Failed) {
+                if ($Report) { $Report.Sizes[$target.Path] = $null }
                 $failure = "$label on $($target.Path) failed and may have removed part of its artifacts: $($outcome.Reason)"
                 break
             }
@@ -805,22 +895,24 @@ function Invoke-SweepRun {
     } finally {
         Confirm-Checkouts $selection.Roots
     }
-    if ($deferredBy) {
-        Write-SweepDeferral -Busy $deferredBy -Completed $completed -Incomplete $incomplete
-        return
-    }
-
     foreach ($space in $baselines.Values) {
         try {
             $after = Get-SweepVolumeSpace $space.Root
+            if ($Report) { $Report.Volumes += @{ Before = $space; After = $after.Free } }
             $freed = [double]$after.Free - [double]$space.Free
             Write-Output "$(Stamp) volume $($space.Root) free_gib=$(Format-SweepGiB $after.Free) freed_gib=$(Format-SweepGiB $freed)"
         } catch {
             $incomplete.Add("$($space.Root): cannot read free space after cleanup: $($_.Exception.Message)")
         }
     }
+    if ($deferredBy) {
+        if ($Report) { $Report.Paused = $true }
+        Write-SweepDeferral -Busy $deferredBy -Completed $completed -Incomplete $incomplete
+        return
+    }
     $done = if ($completed.Count) { $completed -join "; " } else { "none" }
     if ($failure) {
+        if ($Report) { $Report.Failure = $failure }
         $unassessed = if ($incomplete.Count -gt 0) { ". Left unassessed: $($incomplete -join '; ')" } else { "" }
         Write-Output "$(Stamp) sweep failed: $failure. Completed passes: $done$unassessed"
         $script:SweepExitCode = 1
