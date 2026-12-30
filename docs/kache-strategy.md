@@ -235,12 +235,13 @@ Checkouts:
 - A registered path that now belongs to another repository, or that repeats
   an earlier worktree through another spelling (a symlink, for example), is
   skipped.
-- An independent clone is never in scope, even when it sits under
+- Discovery never selects an independent clone as a project, even under
   `CODING_DIR` or inside a worktree. That covers a second standalone clone of
   this repository, the cross-check clones, and checkouts such as
   `~/.cache/rb-p7/repo`. They are not registered worktrees, and the project
-  search inside a checkout does not descend into a nested Git checkout. Clean
-  or retire those yourself (`cross-check-refresh` retires cross-check clones).
+  search inside a checkout does not descend into a nested Git checkout.
+  Use `cross-check-refresh` to retire cross-check clones. A clone inside
+  a selected Cargo target is still disposable build output.
 - If Git cannot list the worktrees, or the directory you run from is not
   inside a Git repository, the sweep stops before it cleans anything and says
   why.
@@ -290,59 +291,15 @@ A configured target is listed as `Skipped`, with the reason, and left alone
 when it lies inside a checkout that is not selected (for example another
 worktree's `target/` when you named explicit roots), when it is itself a Git
 checkout, when it contains one of this repository's worktrees or a root you
-named, or when it contains any other Git checkout that a cleanup pass could
-harm (described below). The `Skipped` line names the checkout it found:
+named. For example, if you set `CARGO_TARGET_DIR` to the repository root,
+the sweep skips it and reports which checkout it protects.
 
-```text
-  Skipped ~/wt/rusty-biscuit/feat-a/target: contains the Git checkout at ~/wt/rusty-biscuit/feat-a/target/clone, which holds Cargo build output (used by ~/wt/rusty-biscuit/feat-a)
-```
-
-The passes do not stop at the profile directories you know (`target/debug`,
-`target/release`). `cargo-sweep` treats any directory that holds a
-`.fingerprint` directory as a build profile, and deletes whole the
-`<name>-<16 hex digits>` entries Cargo creates for each build unit: those in
-the profile's `build`, `deps`, `native` and `.fingerprint` directories, and
-any directly in the profile. On Linux and macOS the incremental-cache pass
-also deletes any `incremental` or `incremental.kache-auto` directory,
-wherever it lies inside the target. Everything inside such an entry goes with
-it. For example, a build script's output directory,
-`target/debug/build/<crate>-<hash>/out`, is deleted with its build unit.
-
-Cleanup may only delete what Cargo owns and recreates on the next build. A
-separate project cloned somewhere under `target/` is not that: its source
-edits and its own build cache would be lost. So the sweep searches the whole
-target, those profile subdirectories included, for directories holding a
-`.git` entry. It does not follow links, does not look inside a checkout it
-found, and checks each one:
-
-| Where the checkout is, and what it holds | What the sweep does |
-| --- | --- |
-| inside something a pass deletes whole (see above), or anywhere in a profile's `build`, `deps`, `native` or `.fingerprint` whatever its name, and whatever it holds, even if it was built with its output elsewhere | skips the whole target and lists it as `Skipped` |
-| elsewhere, holding a `.fingerprint`, `incremental`, or (Linux and macOS) `incremental.kache-auto` directory anywhere inside it | skips the whole target and lists it as `Skipped` |
-| elsewhere, sources only, for example `target/clone` or a test's fixture repository at `target/debug/.ci-build-wrappers/…/workspace` | sweeps the target as usual; no pass reaches the checkout |
-| a directory the sweep cannot read | lists the target under `Not assessed` and leaves it alone, because a checkout there cannot be ruled out |
-
-If the skipped path includes `debug/deps/wt-mixed-fixture-templates` or
-`debug/deps/wt-remove-fixture-templates`, older `wt` tests cached Git fixtures
-beside the test executable. Stop those tests and move both template directories
-out of `deps` in each affected target. For example, move them into a new
-`debug/old-wt-fixtures/` directory to preserve any newer templates already in
-`debug/`. Run `just sweep-status` again to check for other skipped paths.
-Current tests store their templates directly under the profile directory.
-
-For example, with a clone in a build script's output directory:
-
-```text
-  Skipped ~/wt/rusty-biscuit/feat-a/target: contains the Git checkout at ~/wt/rusty-biscuit/feat-a/target/debug/build/x-1a2b3c4d5e6f7a8b/out/clone, which a cleanup pass could delete (used by ~/wt/rusty-biscuit/feat-a)
-```
-
-Native Windows runs only the size pass, so there only `cargo-sweep`'s
-deletions count; a checkout in an `incremental` directory is skipped there
-only when it holds build output of its own.
-
-If any other part of the target cannot be read, the target is also listed
-under `Not assessed` and left alone. To bring a skipped target back into the
-sweep, delete or move the checkout it names.
+Everything inside an eligible Cargo target directory is disposable. A Git
+fixture such as `target/debug/deps/wt-mixed-fixture-templates/…/m/.git`
+does not block cleanup. The usual age, size, toolchain and incremental
+cache rules still apply. A fixture in a build script’s output directory
+goes away when its build unit is removed. Keep source you need outside
+Cargo output directories, including custom targets set with `CARGO_TARGET_DIR`.
 
 External targets that are in use are also
 protected from the [stale-target pass](#sweep-script), which only removes
@@ -408,7 +365,8 @@ Shared blocks and snapshots can reduce actual savings.
 ```
 
 - **Disk space** has one row per volume that a selected checkout, target, or
-  stale candidate touches, labeled by its mount point. On macOS, APFS volumes
+  stale-target search directory touches, labeled by its mount point. A separate
+  `/tmp` volume appears even when nothing there qualifies. On macOS, APFS volumes
   that share one container's free space share one row, labeled with the
   container. `Free after` is free space now plus the estimated reclaim on that
   volume, so several worktrees on one disk add up to one projection.
@@ -1118,7 +1076,7 @@ checkout's passes:
 rm -rf <dir>   # cargo CACHEDIR.TAG + nothing in its top levels newer than SWEEP_ORPHAN_DAYS
                #   (default: SWEEP_TIME_DAYS)
                # searched one or two levels below each SWEEP_ORPHAN_DIRS entry
-               #   (colon-separated; default: ${XDG_CACHE_HOME:-~/.cache})
+               #   default search path is ${XDG_CACHE_HOME:-~/.cache}:/tmp
 ```
 
 Passes 1–4 reach only the targets Cargo reports for the selected checkouts. A build invoked
@@ -1128,12 +1086,20 @@ nothing saw it. On the WSL host three such directories (`~/.cache/rb-wsl-target`
 `~/.cache/rusty-biscuit-claudine-linux-target`, `~/.cache/rusty-biscuit-claudine-linux-native-target`)
 reached **119 GiB** and took `/` to 92% full while `just sweep` reported success on every run.
 
+On Linux, WSL and macOS, `just sweep-status` and `just sweep` search both the
+user cache and `/tmp`. For example, `/tmp/bench-target` and `/tmp/bench/target`
+are within reach. In shared `/tmp`, the sweep only enters directories owned by
+the user running it and skips symbolic links. The default age is 14 days.
+To preview a shorter window for temporary targets alone, run
+`SWEEP_ORPHAN_DIRS=/tmp SWEEP_ORPHAN_DAYS=3 just sweep-status`. A nonempty
+`SWEEP_ORPHAN_DIRS` replaces the default list for this pass. It leaves the
+regular worktree passes unchanged.
+
 Candidates are identified by the `CACHEDIR.TAG` Cargo writes into every target dir (matched on
 its `created by cargo` line, so another tool's cache tag is not a candidate). A stale candidate
-that nothing in scope uses is not worth sweeping incrementally, so the whole directory goes. A
-candidate is kept, and listed with its reason, when it:
+that nothing in scope uses is removed as a whole. Recently touched directories are
+ignored. A stale candidate is kept and listed with its reason when it:
 
-- was touched within the age limit;
 - is inside a Git checkout or contains one, so a standing clone under `~/.cache` (such as
   `~/.cache/rb-p7/repo`) is never removed by this pass;
 - overlaps a selected or registered worktree, any target those worktrees resolve to (including

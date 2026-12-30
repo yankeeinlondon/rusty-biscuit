@@ -55,6 +55,7 @@ WAIT_REPORT_SECONDS = 60
 INCREMENTAL = "Incremental caches"
 INSTALLED = "Artifacts from removed toolchains"
 ORPHANS = "Stale external targets"
+SHARED_TMP = "/tmp"
 CRITERION_NAMES = {
     "--time": "remove_older_than",
     "--installed": "remove_not_built_with",
@@ -136,7 +137,7 @@ def load_settings(env):
         min_free_gib=integer("SWEEP_MIN_FREE_GIB", 100),
         incremental_max_gib=integer("SWEEP_INCREMENTAL_MAX_GIB", 15),
         orphan_days=integer("SWEEP_ORPHAN_DAYS", time_days, MAX_DAYS),
-        orphan_dirs=tuple(part for part in text("SWEEP_ORPHAN_DIRS", cache).split(":") if part),
+        orphan_dirs=tuple(part for part in text("SWEEP_ORPHAN_DIRS", f"{cache}:{SHARED_TMP}").split(":") if part),
     )
 
 
@@ -752,7 +753,7 @@ class OrphanScan:
         others = [checkout for checkout in selection.protected if checkout.identity not in selected]
         if others:
             extra = sweep_scope.collect_targets(sweep_scope.Selection(
-                roots=others, protected=selection.protected, skipped=[], explicit=False), search_contents=False)
+                roots=others, protected=selection.protected, skipped=[], explicit=False))
             paths += [target.path for target in extra.targets] + [skip.path for skip in extra.skipped]
             self.unresolved += [issue.location for issue in extra.issues]
         configured = os.environ.get("CARGO_TARGET_DIR")
@@ -815,10 +816,26 @@ class OrphanScan:
         A directory or marker within that depth that cannot be read is kept
         in `left` as uncertain: a stale target behind it cannot be ruled out.
         """
+        # /tmp is shared. Never enter another user's scratch directory, even
+        # if it is readable or contains a Cargo marker.
+        shared = location == os.path.realpath(SHARED_TMP)
+
         def directories(path):
             try:
+                result = []
                 with os.scandir(path) as listing:
-                    return sorted(entry.path for entry in listing if entry.is_dir(follow_symlinks=False))
+                    for entry in listing:
+                        try:
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            if shared and entry.stat(follow_symlinks=False).st_uid != os.geteuid():
+                                continue
+                        except FileNotFoundError:
+                            continue
+                        result.append(entry.path)
+                return sorted(result)
+            except FileNotFoundError:
+                return []
             except OSError as error:
                 self.left.append((path, f"cannot search for stale targets: {error}", True))
                 return None
@@ -1061,6 +1078,9 @@ class Preview:
         if self.scope.issues:
             self.missing.append(("checkout scope", ORPHANS))
             return
+        for location in scan.locations:
+            if os.path.isdir(location):
+                self.pool(location)
         for item in scan.candidates():
             roots, entries, readable = self.disk.scan([item.resolved])
             if not readable:
@@ -1630,8 +1650,7 @@ def main(argv=None):
                 return 130
             except OSError:
                 return 1
-        # Discovered again after every wait: a build can add worktrees, or
-        # leave a Git checkout inside a target, which must then be skipped.
+        # A build can register a new worktree inside a previously eligible target.
         try:
             selection = sweep_scope.select_roots(roots, launch_dir)
             scope = sweep_scope.collect_targets(selection)

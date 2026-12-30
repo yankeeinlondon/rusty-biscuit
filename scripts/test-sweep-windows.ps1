@@ -316,101 +316,7 @@ Invoke-Case "targets outside the selected checkouts are skipped and named" {
     Assert-Equal @("$external|False") @($scope.Targets | ForEach-Object { "$($_.Path)|$($_.Present)" })
 }
 
-Invoke-Case "a target containing an independent checkout is skipped in the shared plan" {
-    param($Root)
-    $f = New-ScopeFixture $Root
-    $target = Join-Path $f.Primary "target"
-    $clone = Join-Path $target "clone"
-    [void][System.IO.Directory]::CreateDirectory($clone)
-    Invoke-FixtureGit $clone init -q
-    Write-Fixture (Join-Path $clone "target\debug\incremental\crate-1\query-cache.bin") "cache"
-    # A source-only clone directly under a target, outside anything a pass
-    # removes whole, leaves that target in the plan.
-    $linkedTarget = Join-Path $f.Linked "target"
-    Write-Fixture (Join-Path $linkedTarget "debug\.fingerprint\x-1\lib-x") ""
-    $out = Join-Path $linkedTarget "vendored"
-    [void][System.IO.Directory]::CreateDirectory($out)
-    Invoke-FixtureGit $out init -q
-    $expected = "$target|contains-checkout|contains the Git checkout at $clone, which holds Cargo build output"
-    foreach ($repoRoot in @("", $f.Primary)) {
-        $plan = Get-SweepPlan -Anchor $f.Linked -RepoRoot $repoRoot -CargoPath $script:Cargo
-        Assert-Equal @() @($plan.Scope.Issues | ForEach-Object { "$($_.Location): $($_.Detail)" }) "issues for '$repoRoot'"
-        Assert-Equal @($expected) @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)|$($_.Detail)" })
-        $paths = @($plan.Scope.Targets | ForEach-Object { $_.Path })
-        if ($paths -contains $target) {
-            throw "the containing target was planned for '$repoRoot'"
-        }
-    }
-    $plan = Get-SweepPlan -Anchor $f.Linked -CargoPath $script:Cargo
-    Assert-Equal @($linkedTarget, (Join-Path $f.Locked "target")) @($plan.Scope.Targets | ForEach-Object { $_.Path })
-}
-
-Invoke-Case "a nested checkout keeps the target out only when it holds build output" {
-    param($Root)
-    $f = New-ScopeFixture $Root
-    $target = Join-Path $f.Primary "target"
-    Write-Fixture (Join-Path $target "debug\.fingerprint\x-1\lib-x") ""
-    # The shape `scripts/ci-build-tests.rs` leaves behind: sources, no Cargo output.
-    $workspace = Join-Path $target "debug\.ci-build-wrappers\fixture\abc\workspace"
-    [void][System.IO.Directory]::CreateDirectory($workspace)
-    Invoke-FixtureGit $workspace init -q
-    Write-Fixture (Join-Path $workspace "Cargo.toml") "[workspace]"
-    Write-Fixture (Join-Path $workspace "crate\src\lib.rs") ""
-    $plan = Get-SweepPlan -Anchor $f.Linked -CargoPath $script:Cargo
-    Assert-Equal @() @($plan.Scope.Issues | ForEach-Object { "$($_.Location): $($_.Detail)" })
-    Assert-Equal @() @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)" })
-    if (@($plan.Scope.Targets | ForEach-Object { $_.Path }) -notcontains $target) {
-        throw "the target holding a source-only checkout was not planned"
-    }
-
-    $clone = Join-Path $target "clone"
-    [void][System.IO.Directory]::CreateDirectory($clone)
-    Invoke-FixtureGit $clone init -q
-    Write-Fixture (Join-Path $clone "target\release\.fingerprint\x-1\lib-x") ""
-    $plan = Get-SweepPlan -Anchor $f.Linked -CargoPath $script:Cargo
-    Assert-Equal @("$target|contains-checkout|contains the Git checkout at $clone, which holds Cargo build output") @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)|$($_.Detail)" })
-    if (@($plan.Scope.Targets | ForEach-Object { $_.Path }) -contains $target) {
-        throw "the target holding a checkout with fingerprints was planned"
-    }
-}
-
-# The checkout search enters Cargo's profile subtrees, so a checkout with
-# output inside one is found there too; inside an entry cargo-sweep removes
-# whole it is reported as removable. OUT_DIR is checked through the explicit
-# plan (the default plan shares its admission check).
-Invoke-Case "a checkout with build output inside a profile subtree keeps the target out" {
-    param($Root)
-    $f = New-ScopeFixture $Root
-    $target = Join-Path $f.Primary "target"
-    Write-Fixture (Join-Path $target "debug\.fingerprint\x-1\lib-x") ""
-    $out = Join-Path $target "debug\build\x-1\out"
-    [void][System.IO.Directory]::CreateDirectory($out)
-    Invoke-FixtureGit $out init -q
-    Write-Fixture (Join-Path $out "target\debug\incremental\crate-1\query-cache.bin") "cache"
-    $plan = Get-SweepPlan -Anchor $f.Linked -RepoRoot $f.Primary -CargoPath $script:Cargo
-    Assert-Equal @("$target|contains-checkout|contains the Git checkout at $out, which a cleanup pass could delete") @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)|$($_.Detail)" })
-    if (@($plan.Scope.Targets | ForEach-Object { $_.Path }) -contains $target) {
-        throw "the target holding a checkout in OUT_DIR was planned"
-    }
-    Remove-Fixture $out
-    # cargo-sweep never removes `examples` or `incremental`; Windows runs no
-    # incremental pass, so only the output those checkouts hold counts there.
-    foreach ($case in @(@("deps", $true), @("examples", $false), @("incremental", $false), @(".fingerprint", $true))) {
-        $nested = Join-Path $target "debug\$($case[0])\clone"
-        [void][System.IO.Directory]::CreateDirectory($nested)
-        Invoke-FixtureGit $nested init -q
-        Write-Fixture (Join-Path $nested "target\release\.fingerprint\x-1\lib-x") ""
-        $found = [RustyBiscuit.Sweep.Native]::NestedCheckout($target)
-        Assert-Equal "$nested|$($case[1])" "$($found.Path)|$($found.Removable)" "checkout under $($case[0])"
-        Remove-Fixture $nested
-    }
-}
-
-# A real build script's OUT_DIR, built once: an independent clone there with
-# edited source and no output of its own goes with its build unit under the
-# size pass, so the target leaves the shared plan (explicit, default, and the
-# storage preflight's explicit plan); directly under the target it stays.
-Invoke-Case "a source-only clone in a real build script OUT_DIR keeps the target out of every plan" {
+Invoke-Case "Git fixtures in deps and OUT_DIR leave the target in default and explicit plans" {
     param($Root)
     $f = New-ScopeFixture $Root
     $target = Join-Path $f.Primary "target"
@@ -423,27 +329,16 @@ Invoke-Case "a source-only clone in a real build script OUT_DIR keeps the target
     Invoke-FixtureGit $clone init -q
     New-Crate $clone "vendored"
     Write-Fixture (Join-Path $clone "src\lib.rs") "pub fn edited() {}"
-    $found = [RustyBiscuit.Sweep.Native]::NestedCheckout($target)
-    Assert-Equal "$clone|True" "$($found.Path)|$($found.Removable)" "nested checkout"
-    $expected = "$target|contains-checkout|contains the Git checkout at $clone, which a cleanup pass could delete"
+    $fixture = Join-Path $target "debug\deps\wt-mixed-fixture-templates\123-0123456789abcdef\m"
+    [void][System.IO.Directory]::CreateDirectory($fixture)
+    Invoke-FixtureGit $fixture init -q
+    Write-Fixture (Join-Path $fixture "target\debug\.fingerprint\x-1\lib-x") ""
     foreach ($repoRoot in @($f.Primary, "")) {
         $plan = Get-SweepPlan -Anchor $f.Linked -RepoRoot $repoRoot -CargoPath $script:Cargo
         Assert-Equal @() @($plan.Scope.Issues | ForEach-Object { "$($_.Location): $($_.Detail)" }) "issues for '$repoRoot'"
-        Assert-Equal @($expected) @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)|$($_.Detail)" }) "skips for '$repoRoot'"
-        if (@($plan.Scope.Targets | ForEach-Object { $_.Path }) -contains $target) {
-            throw "the target holding a clone in OUT_DIR was planned for '$repoRoot'"
-        }
-    }
-    $direct = Join-Path $target "clone"
-    [System.IO.Directory]::Move($clone, $direct)
-    if ($null -ne [RustyBiscuit.Sweep.Native]::NestedCheckout($target)) {
-        throw "a source-only clone directly under the target was reported"
-    }
-    foreach ($repoRoot in @($f.Primary, "")) {
-        $plan = Get-SweepPlan -Anchor $f.Linked -RepoRoot $repoRoot -CargoPath $script:Cargo
-        Assert-Equal @() @($plan.Scope.Skipped | ForEach-Object { "$($_.Path)|$($_.Reason)" }) "control skips for '$repoRoot'"
+        Assert-Equal @() @($plan.Scope.Skipped | ForEach-Object { $_.Path }) "skips for '$repoRoot'"
         if (@($plan.Scope.Targets | ForEach-Object { $_.Path }) -notcontains $target) {
-            throw "the target holding a direct source-only clone was not planned for '$repoRoot'"
+            throw "the fixture blocked cleanup for '$repoRoot'"
         }
     }
 }

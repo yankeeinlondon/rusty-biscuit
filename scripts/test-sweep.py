@@ -283,7 +283,7 @@ class EstimateTests(unittest.TestCase):
                                                          "SWEEP_MAX_SIZE": "", "SWEEP_ORPHAN_DIRS": ""}))
         self.assertEqual((defaults.time_days, defaults.max_size, defaults.hard_max_size, defaults.min_free_gib,
                           defaults.incremental_max_gib, defaults.orphan_days, defaults.orphan_dirs),
-                         (14, "120GB", "200GB", 100, 15, 14, ("/home/u/.cache",)))
+                         (14, "120GB", "200GB", 100, 15, 14, ("/home/u/.cache", "/tmp")))
         custom = report.load_settings({"SWEEP_TIME_DAYS": "3", "SWEEP_ORPHAN_DIRS": "a::/b:",
                                        "XDG_CACHE_HOME": "/x"})
         self.assertEqual((custom.orphan_days, custom.orphan_dirs), (3, ("a", "/b")))
@@ -774,6 +774,8 @@ class ScheduleTests(unittest.TestCase):
         self.env = {"HOME": str(self.home), "XDG_DATA_HOME": str(self.home / "data"),
                     "XDG_STATE_HOME": str(self.home / "state"), "XDG_CACHE_HOME": str(self.home / "cache"),
                     "XDG_RUNTIME_DIR": str(self.home / "run"), "USER": "fixture"}
+        # Child processes run real sweeps. Never let them clean the host's /tmp.
+        self.runner_env = dict(os.environ, **self.env, SWEEP_ORPHAN_DIRS=str(self.home / "cache"))
         self.module = self.load(self.linked)
 
     def load(self, checkout):
@@ -803,7 +805,7 @@ class ScheduleTests(unittest.TestCase):
 
     def registered_run(self, argv, directory, environment):
         """Start the registered command from its registered directory, as the scheduler would."""
-        env = dict(os.environ, **self.env, **environment, PATH=f"{self.tools}:/usr/bin:/bin")
+        env = dict(self.runner_env, **environment, PATH=f"{self.tools}:/usr/bin:/bin")
         env.pop("CARGO_TARGET_DIR", None)
         result = subprocess.run(argv, cwd=directory, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1078,7 +1080,7 @@ class ScheduleTests(unittest.TestCase):
         self.write_runner_log("unfinished", path=log)
         (self.primary / ".git").rename(self.primary / "git-aside")
         try:
-            env = dict(os.environ, **self.env, **found.environment, PATH=f"{self.tools}:/usr/bin:/bin")
+            env = dict(self.runner_env, **found.environment, PATH=f"{self.tools}:/usr/bin:/bin")
             env.pop("CARGO_TARGET_DIR", None)
             done = subprocess.run(found.argv, cwd=found.directory, env=env, capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL)
@@ -1210,7 +1212,7 @@ class ScheduleTests(unittest.TestCase):
                 # The registered path, not the shell's, is the one status reads and tails.
                 stubs = self.stub_tools(cell) if stubs is None else stubs
                 (stubs / "busctl").write_text((stubs / "busctl").read_text().replace(str(log), str(cell)))
-                env = dict(os.environ, **self.env, SWEEP_LOG=str(self.home / "manual.log"),
+                env = dict(self.runner_env, SWEEP_LOG=str(self.home / "manual.log"),
                            PATH=f"{stubs}:/usr/bin:/bin")
                 done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
                                       env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1228,7 +1230,7 @@ class ScheduleTests(unittest.TestCase):
         cell = log
         (stubs / "busctl").write_text((stubs / "busctl").read_text().replace(str(log.parent / "log-is-a-directory"),
                                                                              str(log)))
-        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env = dict(self.runner_env, PATH=f"{stubs}:/usr/bin:/bin")
         cell.chmod(0o644)
         done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
                               env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1371,7 +1373,7 @@ class ScheduleTests(unittest.TestCase):
         (stubs / "crontab").write_text(f"#!/bin/sh\n[ \"$1\" = -l ] && exec cat {shlex.quote(str(crontab))}\nexit 1\n")
         for tool in ("systemctl", "crontab"):
             (stubs / tool).chmod(0o755)
-        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env = dict(self.runner_env, PATH=f"{stubs}:/usr/bin:/bin")
         env.pop("SWEEP_LOG", None)
         done = subprocess.run(["bash", runner, "status"], env=env, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL)
@@ -1558,7 +1560,7 @@ class ScheduleTests(unittest.TestCase):
     def test_the_linux_status_wrapper_names_an_unreadable_manager_environment(self):
         default = self.write_runner_log("complete", "complete")
         stubs = self.stub_tools(None, manager=None)
-        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env = dict(self.runner_env, PATH=f"{stubs}:/usr/bin:/bin")
         done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
                               env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
@@ -1608,7 +1610,7 @@ class ScheduleTests(unittest.TestCase):
         registered = self.write_runner_log("complete", "deferred", path=self.home / "registered.log")
         manual = self.write_runner_log("deferred", "complete", path=self.home / "manual.log")
         stubs = self.stub_tools(registered)
-        env = dict(os.environ, **self.env, SWEEP_LOG=str(manual), PATH=f"{stubs}:/usr/bin:/bin")
+        env = dict(self.runner_env, SWEEP_LOG=str(manual), PATH=f"{stubs}:/usr/bin:/bin")
         done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "status"],
                               env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
@@ -1755,7 +1757,7 @@ class ScheduleTests(unittest.TestCase):
         (stubs / "crontab").write_text(f"#!/bin/sh\n[ \"$1\" = -l ] && exec cat {shlex.quote(str(crontab))}\nexit 1\n")
         for tool in ("systemctl", "crontab"):
             (stubs / tool).chmod(0o755)
-        env = dict(os.environ, **self.env, PATH=f"{stubs}:/usr/bin:/bin")
+        env = dict(self.runner_env, PATH=f"{stubs}:/usr/bin:/bin")
         env.pop("SWEEP_LOG", None)
         done = subprocess.run(["bash", str(self.linked / "scripts" / "linux-cargo-sweep.sh"), "status"],
                               cwd=self.linked, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1820,7 +1822,7 @@ class ScheduleTests(unittest.TestCase):
     def test_a_linux_run_that_cannot_append_its_log_still_sweeps_and_exits_nonzero(self):
         log = self.home / "state" / "log-is-a-directory"
         log.mkdir(parents=True)
-        env = dict(os.environ, **self.env, SWEEP_LOG=str(log), PATH=f"{self.tools}:/usr/bin:/bin")
+        env = dict(self.runner_env, SWEEP_LOG=str(log), PATH=f"{self.tools}:/usr/bin:/bin")
         env.pop("CARGO_TARGET_DIR", None)
         done = subprocess.run(["bash", str(self.primary / "scripts" / "linux-cargo-sweep.sh"), "run"],
                               cwd=self.primary, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1854,7 +1856,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("50\\%", entry)
         # The entry as cron hands it to the shell runs the anchored policy.
         command = entry.split(None, 5)[5].replace("\\%", "%")
-        result = subprocess.run(["sh", "-c", command], env=dict(os.environ, **self.env,
+        result = subprocess.run(["sh", "-c", command], env=dict(self.runner_env,
                                 PATH=f"{self.tools}:/usr/bin:/bin"), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Sweeping 2 checkout(s):\n  {self.primary}", result.stdout)
@@ -3267,6 +3269,16 @@ class WorktreeScopeTests(ScopeFixture):
             scope.select_roots(launch_dir=outside)
         self.assertEqual(raised.exception.code, "outside-git")
 
+    def test_registered_worktree_in_deps_still_protects_the_target(self):
+        target = self.primary / "target"
+        nested = target / "debug" / "deps" / "registered"
+        git(self.primary, "worktree", "add", "-q", "--detach", str(nested))
+        selection = scope.select_explicit([str(self.primary)], self.root)
+        result = scope.collect_targets(selection)
+        self.assertEqual((result.targets, result.issues), ([], []))
+        self.assertEqual([(Path(item.path), item.reason) for item in result.skipped],
+                         [(target, "contains-checkout")])
+
     def test_targets_outside_the_selected_checkouts_are_skipped_and_named(self):
         selection = scope.select_explicit([str(self.linked)], self.root)
         for target, reason in ((self.primary / "out", "unselected-checkout"),
@@ -3761,6 +3773,43 @@ class EngineTests(ScopeFixture):
                 else:
                     self.assertIn(f"Sweep finished, but these parts were left unassessed:\n  {lost}\n", out)
 
+    def test_preview_shows_a_separate_tmp_volume_even_without_stale_targets(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        with patch.object(report, "SHARED_TMP", str(tmp)), OtherDevice(tmp), \
+                patch.object(report, "mount_point", lambda path: "/tmp" if str(path) == str(tmp) else "/"):
+            code, out, err = self.sweep("--dry-run", env={"SWEEP_ORPHAN_DIRS": "", "XDG_CACHE_HOME": str(self.cache)})
+        self.assertEqual(code, 0, out + err)
+        rows = out.split("Disk space:\n")[1].split("\n\n")[0].splitlines()[1:]
+        self.assertEqual([row.split()[0] for row in rows], ["/", "/tmp"])
+
+    def test_default_tmp_scan_only_removes_owned_stale_cargo_targets(self):
+        tmp = self.root / "tmp"
+        old = cargo_output(tmp / "claudine-p2-target")
+        nested = cargo_output(tmp / "session" / "target")
+        fresh = cargo_output(tmp / "recent")
+        unrelated = tmp / "mqtt-p7"
+        write(unrelated / "CACHEDIR.TAG", "# created by another tool")
+        outside = cargo_output(self.root / "outside")
+        (tmp / "alias").symlink_to(outside, target_is_directory=True)
+        self.age(old, nested, unrelated, outside)
+        env = {"SWEEP_ORPHAN_DIRS": "", "XDG_CACHE_HOME": str(self.cache)}
+        with patch.object(report, "SHARED_TMP", str(tmp)):
+            code, out, err = self.sweep("--dry-run", env=env)
+            self.assertEqual(code, 0, out + err)
+            for path in (old, nested):
+                self.assertIn(f"  {path}  ~", out)
+                self.assertTrue(path.exists())
+            with patch.object(report.os, "geteuid", return_value=os.geteuid() + 1):
+                code, out, err = self.sweep(env=env)
+                self.assertEqual(code, 0, out + err)
+                self.assertTrue(old.exists() and nested.exists())
+            code, out, err = self.sweep(env=env)
+            self.assertEqual(code, 0, out + err)
+            self.assertFalse(old.exists())
+            self.assertFalse(nested.exists())
+            self.assertTrue(all(path.exists() for path in (fresh, unrelated, outside)))
+
     def test_stale_targets_respect_the_depth_boundary_overlaps_and_uncertainty(self):
         write(self.cache / "CACHEDIR.TAG", "# created by cargo\n")     # depth 1: the search location itself
         two = cargo_output(self.cache / "two")                          # depth 2
@@ -4028,98 +4077,24 @@ class EngineTests(ScopeFixture):
             path.chmod(0o755)
         self.assertTrue(all(path.exists() for path in (hidden, unchecked, locked)))
 
-    def test_a_target_containing_an_independent_checkout_is_skipped_by_every_pass(self):
+    def test_git_fixtures_in_deps_allow_preview_and_cleanup(self):
         target = self.primary / "target"
-        clone = target / "clone"
-        clone.mkdir()
-        git(clone, "init", "-q")
-        cache = clone / "target" / "debug" / "incremental" / "crate-1" / "query-cache.bin"
+        write(target / "debug" / ".fingerprint" / "x-1" / "lib-x", "")
+        deps = target / "debug" / "deps"
+        for name in ("wt-mixed-fixture-templates", "wt-remove-fixture-templates"):
+            fixture = deps / name / "123-0123456789abcdef" / "m"
+            fixture.mkdir(parents=True)
+            git(fixture, "init", "-q")
+        write(fixture / "target" / "debug" / ".fingerprint" / "x-1" / "lib-x", "")
+        cache = target / "debug" / "incremental" / "crate-1" / "query-cache.bin"
         write(cache, "x" * 8192)
-        env = {"SWEEP_INCREMENTAL_MAX_GIB": "0"}
-        skipped = rf"Skipped (target )?{re.escape(f'{target}: contains the Git checkout at {clone}, which holds Cargo build output (used by {self.primary})')}"
-        for argv in (["--dry-run"], [], ["--dry-run", str(self.primary)]):
+        for argv in (["--dry-run"], ["--dry-run", str(self.primary)], []):
             with self.subTest(argv=argv):
                 cargo = FakeCargoSweep()
-                code, out, err = self.sweep(*argv, cargo=cargo, env=env, cwd=self.root if len(argv) > 1 else None)
+                code, out, err = self.sweep(*argv, cargo=cargo, env={"SWEEP_INCREMENTAL_MAX_GIB": "0"})
                 self.assertEqual(code, 0, out + err)
-                self.assertRegex(out, skipped)
-                self.assertTrue(cache.exists())
-                self.assertNotIn(str(target), [called for _, _, called in cargo.calls])
-                self.assertNotIn(f"incremental caches under {target}", out)
-
-    def test_a_checkout_with_build_output_anywhere_the_passes_reach_keeps_the_target_out(self):
-        target = self.primary / "target"
-        write(target / "debug" / ".fingerprint" / "x-1" / "lib-x", "")
-        env = {"SWEEP_INCREMENTAL_MAX_GIB": "0"}
-        # Inside a subtree a pass removes whole, the checkout itself is what
-        # would be deleted; elsewhere, only the output it holds.
-        delete, holds = "which a cleanup pass could delete", "which holds Cargo build output"
-        layouts = [(target / "debug" / parent / "clone", "incremental", harm)
-                   for parent, harm in ((Path("build") / "x-1" / "out", delete), ("deps", delete), ("examples", holds),
-                                        ("incremental", delete), (".fingerprint", delete))]
-        layouts.append((target / "clone", "incremental.kache-auto", holds))
-        for clone, cache_dir, harm in layouts:
-            clone.mkdir(parents=True)
-            git(clone, "init", "-q")
-            cache = clone / "target" / "debug" / cache_dir / "crate-1" / "query-cache.bin"
-            write(cache, "x" * 8192)
-            skipped = re.escape(f"{target}: contains the Git checkout at {clone}, {harm}")
-            for argv in (["--dry-run"], [], ["--dry-run", str(self.primary)]):
-                with self.subTest(clone=str(clone.relative_to(target)), cache=cache_dir, argv=argv):
-                    cargo = FakeCargoSweep()
-                    code, out, err = self.sweep(*argv, cargo=cargo, env=env,
-                                                cwd=self.root if len(argv) > 1 else None)
-                    self.assertEqual(code, 0, out + err)
-                    self.assertRegex(out, rf"Skipped (target )?{skipped}")
-                    self.assertTrue(cache.exists())
-                    self.assertNotIn(str(target), [called for _, _, called in cargo.calls])
-                    self.assertNotIn(f"incremental caches under {target}", out)
-            shutil.rmtree(clone)
-
-    def test_checkout_search_enters_cargo_artifact_subtrees_and_reports_unreadable_ones(self):
-        target = self.primary / "target"
-        # A build script's clone in its OUT_DIR goes with its unit, output or not.
-        write(target / "debug" / ".fingerprint" / "x-1" / "lib-x", "")
-        out = target / "debug" / "build" / "x-1" / "out"
-        out.mkdir(parents=True)
-        git(out, "init", "-q")
-        selection = scope.select_explicit([str(self.primary)], self.root)
-        result = scope.collect_targets(selection)
-        self.assertEqual((result.targets, result.issues), ([], []))
-        self.assertEqual([(skip.path, skip.reason, skip.detail) for skip in result.skipped],
-                         [(str(target), "contains-checkout",
-                           f"contains the Git checkout at {out}, which a cleanup pass could delete")])
-        shutil.rmtree(out)
-
-        denied = target / "tmp"
-        denied.mkdir()
-        denied.chmod(0)
-        self.addCleanup(denied.chmod, 0o755)
-        result = scope.collect_targets(selection)
-        self.assertEqual((result.targets, result.skipped), ([], []))
-        self.assertEqual([(i.location, i.code) for i in result.issues], [(str(target), "target-unreadable")])
-        self.assertIn("cannot search the target for nested Git checkouts", result.issues[0].detail)
-
-    def test_a_source_only_checkout_is_judged_by_what_the_passes_remove_whole(self):
-        # cargo-sweep 0.8 removes any `{name}-{16 hex}` entry of a profile and
-        # of its `build`, `deps`, `native` and `.fingerprint`; the Unix
-        # incremental pass removes both cache names anywhere.
-        target = self.primary / "target"
-        write(target / "debug" / ".fingerprint" / "x-0123456789abcdef" / "lib-x", "")
-        removable = ["debug/build/x-0123456789abcdef/out/clone", "debug/deps/clone", "debug/native/clone",
-                     "debug/.fingerprint/x-0123456789abcdef/clone", "debug/clone-0123456789abcdef.d",
-                     "debug/incremental/clone", "other/incremental.kache-auto/x/clone"]
-        kept = ["clone", "debug/clone", "debug/clone-0123456789abcdeg", "debug/examples/clone",
-                "other/build/x-0123456789abcdef/out/clone"]
-        for relative in removable + kept:
-            clone = target / relative
-            clone.mkdir(parents=True)
-            git(clone, "init", "-q")
-            write(clone / "src" / "lib.rs", "pub fn edited() {}\n")
-            with self.subTest(clone=relative):
-                expected = (str(clone), scope.REMOVABLE) if relative in removable else None
-                self.assertEqual(scope.nested_checkout(target), expected)
-            shutil.rmtree(clone)
+                self.assertIn(str(target), [called for _, _, called in cargo.calls])
+                self.assertEqual(cache.exists(), bool(argv), out)
 
     def test_a_target_holding_a_source_only_checkout_is_still_swept(self):
         target = self.primary / "target"
@@ -4139,30 +4114,6 @@ class EngineTests(ScopeFixture):
                 if argv:
                     self.assertIn(f"Targets:\n  {target}  ", out)
                 self.assertIn(str(target), [called for _, _, called in cargo.calls])
-
-    def test_a_nested_checkout_holding_only_fingerprints_keeps_the_target_out(self):
-        target = self.primary / "target"
-        clone = target / "clone"
-        clone.mkdir()
-        git(clone, "init", "-q")
-        write(clone / "target" / "release" / ".fingerprint" / "x-1" / "lib-x", "")
-        selection = scope.select_explicit([str(self.primary)], self.root)
-        result = scope.collect_targets(selection)
-        self.assertEqual((result.targets, result.issues), ([], []))
-        self.assertEqual([(skip.path, skip.reason, skip.detail) for skip in result.skipped],
-                         [(str(target), "contains-checkout",
-                           f"contains the Git checkout at {clone}, which holds Cargo build output")])
-
-        # Output that might sit beneath an unreadable directory leaves the target unassessed.
-        (clone / "target" / "release" / ".fingerprint").rename(clone / "target" / "release" / "moved")
-        denied = clone / "private"
-        denied.mkdir()
-        denied.chmod(0)
-        self.addCleanup(denied.chmod, 0o755)
-        result = scope.collect_targets(selection)
-        self.assertEqual((result.targets, result.skipped), ([], []))
-        self.assertEqual([(i.location, i.code) for i in result.issues], [(str(target), "target-unreadable")])
-
 
     def test_cleanup_finishes_and_fails_when_its_output_stops_accepting_writes(self):
         class FullOutput(io.StringIO):
@@ -4388,12 +4339,11 @@ class EngineTests(ScopeFixture):
 
     def test_a_build_starting_between_passes_is_waited_out_and_the_targets_found_again(self):
         state = {"active": False}
-        checkout = self.primary / "target" / "debug" / "incremental" / "clone"
+        checkout = self.primary / "target"
 
         def build_starts(arguments):
-            # Only the first pass is interrupted; the build leaves a Git checkout in the target.
-            if not checkout.exists():
-                checkout.mkdir(parents=True)
+            # Only the first pass is interrupted; the build turns the target itself into a checkout.
+            if not (checkout / ".git").exists():
                 git(checkout, "init", "-q")
                 state.update(active=True)
 
@@ -4404,7 +4354,7 @@ class EngineTests(ScopeFixture):
         self.assertEqual(code, 0, out)
         first, second = out.split("Build processes finished; sweeping now.\n")
         self.assertIn("Sweep paused because a build started.\nPasses applied:\n", first)
-        self.assertIn(f"Skipped target {self.primary / 'target'}: contains the Git checkout at {checkout}", second)
+        self.assertIn(f"Skipped target {checkout}: is the Git checkout at {checkout}", second)
         self.assertTrue(second.endswith("Sweep complete.\n"), out)
 
     def test_a_cancelled_or_abandoned_wait_cleans_nothing(self):
@@ -5027,7 +4977,6 @@ class RealOutDirCheckoutTests(unittest.TestCase):
     def place(self, directory):
         """Move the clone to `directory`; return its edited source file."""
         shutil.move(self.root / "source", directory)
-        self.assertEqual(scope.nested_checkout(directory), None)
         return directory / "src" / "lib.rs"
 
     def age(self):
@@ -5064,42 +5013,19 @@ class RealOutDirCheckoutTests(unittest.TestCase):
             os.chdir(previous)
         return code, out.getvalue(), received
 
-    def assert_kept_out(self, clone, edited, env):
-        detail = f"contains the Git checkout at {clone}, which a cleanup pass could delete"
-        selection = scope.select_explicit([str(self.project)], self.root)
-        result = scope.collect_targets(selection)
-        self.assertEqual((result.targets, result.issues), ([], []))
-        self.assertEqual([(skip.path, skip.detail) for skip in result.skipped],
-                         [(str(self.target), detail)])
-        for argv in (["--dry-run"], [], ["--dry-run", str(self.project)], [str(self.project)]):
-            with self.subTest(argv=argv):
-                code, out, received = self.sweep(*argv, env=env)
-                self.assertEqual(code, 0, out)
-                self.assertRegex(out, rf"Skipped (target )?{re.escape(f'{self.target}: {detail} (used by {self.project})')}")
-                self.assertEqual(received, [], out)
-                self.assertNotIn(f"incremental caches under {self.target}", out)
-                self.assertEqual(edited.read_text(), "pub fn edited() {}\n")
-                self.assertTrue(all(path.exists() for path in self.artifacts), out)
-
-    def test_a_clone_in_a_build_script_out_dir_is_withheld_from_every_cargo_pass(self):
-        clone = self.out_dir / "clone"
-        edited = self.place(clone)
-        fingerprints = list(self.target.glob("debug/.fingerprint/scripted-*/lib-scripted.json"))
-        self.assertTrue(fingerprints)
-        for path in fingerprints:
-            path.write_text(re.sub(r'"rustc":[0-9]+', '"rustc":1', path.read_text()))
+    def test_git_fixtures_inside_build_units_and_incremental_caches_are_disposable(self):
+        edited = self.place(self.out_dir / "clone")
+        caches = [self.target / "debug" / name / "clone" for name in scope.INCREMENTAL_CACHE_DIRS]
+        for clone in caches:
+            shutil.copytree(edited.parents[1], clone)
         self.age()
-        self.assert_kept_out(clone, edited, {"SWEEP_MAX_SIZE": "1B", "SWEEP_HARD_MAX_SIZE": "1B"})
-
-    def test_a_clone_in_either_incremental_cache_is_neither_credited_nor_deleted(self):
-        incremental = self.target / "debug" / "incremental"
-        self.assertTrue(any(incremental.iterdir()))
-        for parent in (incremental, self.target / "debug" / "incremental.kache-auto"):
-            with self.subTest(parent=parent.name):
-                clone = parent / "clone"
-                edited = self.place(clone)
-                self.assert_kept_out(clone, edited, {"SWEEP_INCREMENTAL_MAX_GIB": "0"})
-                shutil.move(clone, self.root / "source")
+        for argv in (["--dry-run", str(self.project)], []):
+            code, out, received = self.sweep(*argv, env={"SWEEP_INCREMENTAL_MAX_GIB": "0",
+                                                      "SWEEP_MAX_SIZE": "1B", "SWEEP_HARD_MAX_SIZE": "1B"})
+            self.assertEqual(code, 0, out)
+            self.assertIn(str(self.target), received)
+            for path in [edited, *caches]:
+                self.assertEqual(path.exists(), bool(argv), out)
 
     def test_a_clone_directly_under_the_target_is_swept_around(self):
         clone = self.target / "clone"

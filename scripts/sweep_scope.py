@@ -460,101 +460,11 @@ def _key(path):
 # target, including inside a checkout nested there.
 INCREMENTAL_CACHE_DIRS = ("incremental", "incremental.kache-auto")
 
-# cargo-sweep treats any directory holding `.fingerprint` as a profile, so a
-# checkout holding one of these has output the passes reach.
-_REACHABLE_OUTPUT = frozenset((".fingerprint", *INCREMENTAL_CACHE_DIRS))
-
-
-def _holds_build_output(checkout):
-    """Whether a directory named in `_REACHABLE_OUTPUT` lies anywhere below `checkout`.
-
-    Links and `.git` directories are not entered; an unreadable directory
-    raises `OSError`, because reachable output cannot then be ruled out.
-    """
-    pending = [checkout]
-    while pending:
-        with os.scandir(pending.pop()) as listing:
-            for entry in listing:
-                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
-                    continue
-                if entry.name in _REACHABLE_OUTPUT:
-                    return True
-                pending.append(entry.path)
-    return False
-
-
-# Profile subdirectories whose entries cargo-sweep removes whole. It removes
-# only hash-named entries there; every entry counts as removable so the rule
-# does not depend on its name parser beyond the profile itself.
-_PROFILE_ARTIFACT_DIRS = frozenset(("build", "deps", "native", ".fingerprint"))
-
-# Why `nested_checkout` reports a checkout.
-REMOVABLE = "removable"
-HOLDS_OUTPUT = "holds-output"
-
-
-def _sweep_removable_name(name):
-    """Whether cargo-sweep removes a profile entry called `name` whole.
-
-    Mirrors cargo-sweep 0.8's `hash_from_path_name`: the text before the first
-    `.` must end in `-` and sixteen hex digits, as Cargo's `{name}-{hash}`
-    units do.
-    """
-    stem = name.split(".", 1)[0]
-    _, dash, digest = stem.rpartition("-")
-    return bool(dash) and len(digest) == 16 and all(c in "0123456789abcdefABCDEF" for c in digest)
-
-
-def nested_checkout(target):
-    """The first Git checkout below `target`, in sorted path order, that cleanup could harm.
-
-    Returns `(checkout, why)`, or None when there is none. `why` is
-    `REMOVABLE` when the checkout lies inside something a pass deletes whole:
-    a directory named in `INCREMENTAL_CACHE_DIRS` anywhere, any entry of a
-    profile's `build`, `deps`, `native` or `.fingerprint`, or a hash-named
-    entry of the profile itself, where a profile is any directory holding
-    `.fingerprint`, as cargo-sweep finds them. A build script's `OUT_DIR`
-    (`build/<unit>-<hash>/out`) is such a place whatever the checkout holds.
-    Otherwise `why` is `HOLDS_OUTPUT` when the checkout holds build output of
-    its own (`_holds_build_output`). A source-only checkout outside those
-    subtrees, such as one directly under the target, is passed over with its
-    subtree.
-
-    Symlinks are not followed, and the search stops at each checkout. An
-    unreadable directory raises `OSError`, leaving the target unassessed.
-    """
-    # Each entry: a directory, whether a pass removes it whole, and whether
-    # it is a profile's artifact directory, every entry of which is removable.
-    pending = [(os.fspath(target), False, False)]
-    while pending:
-        directory, removable, artifacts = pending.pop()
-        with os.scandir(directory) as listing:
-            entries = sorted(listing, key=lambda entry: entry.name)
-        names = {entry.name for entry in entries}
-        if ".git" in names:
-            if removable:
-                return directory, REMOVABLE
-            if _holds_build_output(directory):
-                return directory, HOLDS_OUTPUT
-            continue
-        profile = ".fingerprint" in names
-        children = [(entry.path,
-                     removable or artifacts or entry.name in INCREMENTAL_CACHE_DIRS
-                     or (profile and _sweep_removable_name(entry.name)),
-                     profile and entry.name in _PROFILE_ARTIFACT_DIRS)
-                    for entry in entries if entry.is_dir(follow_symlinks=False)]
-        pending.extend(reversed(children))
-    return None
-
 
 class _Collector:
-    def __init__(self, selection, cargo, search_contents):
+    def __init__(self, selection, cargo):
         self.selection = selection
         self.cargo = cargo
-        self.search_contents = search_contents
-        # Each searched target's `nested_checkout` result, and the targets whose search failed.
-        self.nested: Dict[Identity, Optional[Tuple[str, str]]] = {}
-        self.unassessed = set()
         self.targets: Dict[object, Target] = {}
         self.skipped: Dict[str, TargetSkip] = {}
         self.issues: List[Issue] = []
@@ -652,23 +562,6 @@ class _Collector:
         if enclosing is not None and enclosing_identity not in self.selected:
             skip("unselected-checkout", f"is inside the unselected Git checkout at {enclosing}")
             return
-        if present and self.search_contents:
-            if identity not in self.nested:
-                try:
-                    self.nested[identity] = nested_checkout(resolved)
-                except OSError as error:
-                    self.nested[identity] = None
-                    self.issue(resolved, "target-unreadable",
-                               f"cannot search the target for nested Git checkouts: {error}")
-                    self.unassessed.add(identity)
-            if identity in self.unassessed:
-                return
-            if self.nested[identity] is not None:
-                checkout, why = self.nested[identity]
-                skip("contains-checkout", f"contains the Git checkout at {checkout}, "
-                     + ("which a cleanup pass could delete" if why == REMOVABLE else "which holds Cargo build output"))
-                return
-
         key = identity if present else ("absent", _key(resolved))
         target = self.targets.get(key)
         if target is None:
@@ -745,18 +638,16 @@ class _Collector:
                 self.add(found[0], found[1], root)
 
 
-def collect_targets(selection, *, cargo="cargo", search_contents=True):
+def collect_targets(selection, *, cargo="cargo"):
     """Resolve the Cargo output of every selected root, one record per physical target.
 
     Targets appear in first-owner order: the selection's root order, and within
     a root its own manifest before nested ones in sorted path order. A target
-    that is a checkout, contains a known checkout or any other checkout cleanup
-    could harm (see `nested_checkout`), or lies inside a checkout that is not selected is
-    reported in `skipped` and never cleaned. Each physical target is searched
-    once; `search_contents=False` skips that search for callers that only
-    protect the resolved paths.
+    that is a checkout, contains a registered checkout or selected root, or
+    lies inside an unselected checkout is skipped. Git fixtures within the
+    target are disposable build output.
     """
-    collector = _Collector(selection, cargo, search_contents)
+    collector = _Collector(selection, cargo)
     for root in selection.roots:
         collector.collect(root)
     return TargetScope(targets=list(collector.targets.values()), skipped=list(collector.skipped.values()),

@@ -28,9 +28,6 @@
 
 #![allow(dead_code)]
 
-#[path = "../fixture_cache/mod.rs"]
-mod fixture_cache;
-
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -894,7 +891,7 @@ fn branch_names(behind: usize, divergent: usize, fast_forward: usize) -> Vec<Str
 /// `unpack-objects`, `reset`, and a `worktree add` plus its `reset` child per
 /// branch); a copy starts one, `worktree repair`.
 ///
-/// It lives in the profile directory, keyed by the binary's path, size, and
+/// It lives beside the binary, keyed by the binary's path, size, and
 /// modification time, by the shape, and by the current
 /// [`TEMPLATE_LIFETIME`] window; a process that finds none builds one in a
 /// temporary directory and renames it into place (a racing process's copy is
@@ -911,7 +908,7 @@ fn mixed_template(behind: usize, divergent: usize, fast_forward: usize) -> PathB
     let mut key = std::collections::hash_map::DefaultHasher::new();
     (&exe, metadata.len(), metadata.modified().expect("mtime"), behind, divergent, fast_forward).hash(&mut key);
     let window = unix_now() / TEMPLATE_LIFETIME.as_secs();
-    let parent = fixture_cache::root(&exe).join("wt-mixed-fixture-templates");
+    let parent = exe.parent().expect("binary directory").join("wt-mixed-fixture-templates");
     let template = parent.join(format!("{window}-{:016x}", key.finish()));
     if template.is_dir() {
         return template;
