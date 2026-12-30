@@ -1,10 +1,13 @@
 ---
 kind: feature
 created: 2026-12-30
-status: draft-spec
+status: finalized-spec
 area: sniff
 owner: Ken Snyder <ken@ken.net>
-reviewed: false
+reviewed: true
+reviewed-by: codex/gpt-6.3-astra
+reviewed-on: "2026-12-30"
+needs-rulings: false
 clarified: false
 implemented: false
 ready: false
@@ -27,30 +30,32 @@ $schema:
             completed,
             on-hold,
             abandoned
-        )
-    reviewed: boolean
-    clarified: boolean
-    implemented: boolean
-    ready: boolean
-    review-iterations: number(integer)
+        ) -> an indicator of progress for this specification
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 ---
 
 # Predict Merge Conflicts with `git merge-tree`
 
-Move branch comparison and conflict prediction out of `worktree` and into
-`sniff`, and have `worktree` call it. `sniff` answers "would this branch
-conflict?" with Git's own merge, for itself, `wt`, and Darkmatter alike. The
-current in-process `gix` merge remains only for hosts without a Git that can do
-it.
+Make Sniff responsible for predicting whether two committed branches can
+merge. Use Git for divergent branches when available. Keep the existing
+in-process Rust implementation (`gix`) for missing or older Git installations.
+This lets Sniff, Darkmatter, and `wt list` share the expensive work while
+preserving which branch each caller wants to merge into.
 
 ## Today
 
-Two packages answer the same question in different ways:
+Two packages currently predict conflicts in different ways.
 
 | | `sniff` | `worktree` |
 | --- | --- | --- |
 | Method | in-process `gix` merge | runs `git merge-tree --write-tree` |
-| Used by | `has_conflicts` in `sniff repo git-status --json`; Darkmatter's `predict_conflicts()` | the comparison columns of `wt list` |
+| Used by | The conflict flag in `sniff repo git-status --json` and Darkmatter’s [predict_conflicts](darkmatter/lib/src/markdown/compose/expression/functions/git.rs) expression | the comparison columns of `wt list` |
 | Result | list of conflicting paths, or an error | clean, conflicts, or unknown |
 | Custom merge driver | refuses with an error | Git runs it |
 | Cached | no | yes, by commit pair |
@@ -58,7 +63,7 @@ Two packages answer the same question in different ways:
 The `gix` merge can be very slow. Before merging, it compares the content of
 every deleted file with every added file to find renames. Measured on
 2026-12-30 with Git 2.55.0, on a branch 58 commits ahead of and 304 behind
-`main`, where `main` had added 7,488 files and deleted 50:
+`main`, where `main` had added 7,488 files and deleted 50.
 
 | Operation | Time |
 | --- | --- |
@@ -68,128 +73,173 @@ every deleted file with every added file to find renames. Measured on
 | `git diff -M -l0`, a full rename search over the same changes | 0.75 s |
 
 `sniff` already skips rename detection when no rename can affect the result.
-That is all or nothing: a single file that one side deleted and the other edited
-brings the full search back. Git searches only for the renames that matter, so
-it does not have this case.
+A single file that one side deleted and the other edited
+brings the full search back. Git can narrow the search to relevant renames.
 
 ## Decisions
 
-### D1. Git is the primary method
+### Capture the commits and preserve merge direction
 
-`sniff` predicts by running `git merge-tree --write-tree` once for each pair of
-commits. It resolves branch names to commit IDs first and passes the IDs, so a
-branch that moves during the call cannot change what is compared.
+Sniff resolves both tips once from the caller's repository and existing ref
+snapshot where available. All counts, checks, and merges use those same full
+commit IDs, even if a branch moves during the request. The destination is
+“ours” and the incoming commit is “theirs”. Order matters for attributes,
+driver arguments, and the names Git assigns to displaced files.
 
-The two sides keep their current order: the current branch is "ours" and the
-incoming branch is "theirs".
-
-No merge is run when one side contains the other. That result is always clean.
-
-### D2. `gix` is the fallback for a missing or old Git
-
-`merge-tree --write-tree` arrived in Git **2.38.0**, so 2.38 itself qualifies.
-`sniff` does not run `git --version` first, which would cost a second process
-on every host. It learns from the attempt:
-
-| What happened | Meaning | Result |
+| Caller | Destination | Incoming |
 | --- | --- | --- |
-| exit 0 | merge completes | clean |
-| exit 1 with a tree ID on stdout | merge completes with conflicts | conflicts |
-| Git could not be started because it is not installed | no Git | fall back to `gix` |
-| exit 129 (Git's usage error) | Git older than 2.38 | fall back to `gix` |
-| anything else, including exit 1 with empty stdout | Git could not answer | see below |
+| Sniff worktree status | Linked worktree tip | Its base branch |
+| `wt list` row | Chosen target or fork parent | Listed branch |
+| `wt list` caption | Local tracking ref for the remote default branch | Local default branch |
+| Darkmatter expression | Caller’s current local branch | Named local branch |
 
-Exit 1 alone does not prove a conflict: Git 2.55 also returns it, with no
-output, for an ID that is not a commit.
+**Reader’s note.** The comment on Sniff’s [WorktreeInfo](sniff/lib/src/filesystem/git/types.rs)
+describes the reverse of the [actual call](sniff/lib/src/filesystem/git/remote_refresh.rs).
+Correct the comment and preserve the call. Keep Sniff’s [base selection](sniff/lib/src/filesystem/git/discovery.rs)
+from the main checkout’s branch, with its existing `main` and `master` fallbacks.
 
-A failure in the last row does **not** fall back. It normally means a damaged
-repository, where a second method would fail too or give an answer Git
-disagrees with. The one exception is two branches with no common ancestor,
-which Git reports with exit 128, the same code as a damaged repository. `sniff`
-checks for a common ancestor to tell them apart.
+### Share the comparison in Sniff
 
-The fallback keeps the existing `gix` code, which is quick unless a rename could
-matter, for example when one side edited a file the other deleted. Then it must
-search every rename, which took 12 s in the case measured above. What happens
-next depends on the caller:
+Move the result types [Comparison and MergeState](worktree/lib/src/listing.rs)
+from the `worktree` package into Sniff’s [Git module](sniff/lib/src/filesystem/git/mod.rs).
+Re-export them from their old location so the table renderer keeps the same
+interface. The library accepts the repository, branch and target IDs, merge
+direction, and an explicit policy for external programs. Keep counts independent
+of direction. Ahead counts commits only the branch can reach, behind counts
+commits only the target can reach, and merged means ahead is zero.
 
-- **The comparison (D3) does not start that search and returns "unknown".**
-  `wt list` shows `?`, and `sniff repo git-status` shows `null` in JSON and the
-  "could not tell" line in text (D8). Listings stay fast; the cost is that these
-  few hosts sometimes get no answer until Git is upgraded.
-- **`predict_conflicts()` does the full search,** because its caller asked for
-  that one answer.
+Reuse Sniff’s [ahead_behind](sniff/lib/src/filesystem/git/remote_refresh.rs)
+history walks for ordinary repositories, including when Git is missing.
+Those walks already honor replacement refs, but not a grafts file
+(`info/grafts`), which `git` still reads. Preserve Git’s history semantics for
+`wt` in a repository that has one, using the existing
+`git rev-list --left-right --count target...branch` there. The first number is
+behind. Never mix counts and a prediction
+from different histories. If the counts fail, preserve the unavailable
+comparison in `wt` and propagate Sniff’s existing history errors. A failed
+prediction alone keeps valid counts and yields unknown.
 
-### D3. `sniff` owns the comparison and `worktree` calls it
+When either count is zero, a requested prediction is clean. For a paths-only
+request, check ancestry without counting the entire history. Skip driver
+checks and both merge engines for equal tips, fast-forwards, and already
+contained branches. Preserve the cheap counts-only route when prediction
+is disabled. Never start a speculative merge alongside the counts.
 
-`sniff` gains an operation that compares two commits and returns:
+The `worktree` package keeps [target selection, parallel scheduling and caption logic](worktree/lib/src/worktree.rs),
+including the special first-parent count. Replace its duplicate comparison
+and merge code with calls to Sniff. The CLI only renders the resulting state. Keep the existing `?` for
+an unknown merge with valid counts.
 
-- commits ahead and behind
-- the merge outcome: clean, conflicts, or unknown
+### Decide when Git can answer
 
-`worktree` deletes its own version: the `merge-tree` and ahead/behind calls in
-`compare_live`, the exit-code handling in `merges_cleanly`, and its
-`Comparison` and `MergeState` types, which `sniff`'s replace. It keeps what is
-specific to `wt list`: choosing which branches to compare (default branch and
-fork parent), running the comparisons in parallel, and drawing the table.
-`wt list` output changes only where "Behavior changes" below says so.
+Try [Git’s two-commit merge](https://github.com/git/git/blob/v2.38.0/Documentation/git-merge-tree.txt)
+once per eligible divergent pair. Git 2.38.0 supports the required options.
+Avoid a routine version check. Use `git merge-tree --write-tree --name-only --no-messages -z`
+with the destination first. Read stdout as bytes. Require a complete,
+NUL-terminated hexadecimal tree ID of the repository’s object format.
+Parse remaining NUL-terminated names without splitting on whitespace or
+interpreting quoting. Never parse localized diagnostics as results.
 
-Unrelated histories are `conflicts`, because `git merge` refuses them. This is
-what `wt list` shows today.
+| Observation | Comparison | Explicit path request |
+| --- | --- | --- |
+| Exit 0 with valid tree and no paths | Clean | Empty list |
+| Exit 1 with valid tree and paths | Conflicts | Return the paths |
+| Exit 1 with valid tree but no paths | Conflicts | Error because no paths describe the conflict |
+| Git executable missing or usage exit 129 for the fixed invocation | Use bounded fallback below | Use full fallback below |
+| Proven unrelated histories | Conflicts, as Git refuses the merge | Error |
+| Other failure, including missing or malformed tree, truncated output, timeout, permission failure or signal | Unknown | Error |
 
-`merge_conflicts_with_branch_at` keeps its signature, its preconditions, and its
-result: sorted, deduplicated, repository-relative paths. It moves to the same
-method, reading the paths from `--name-only --no-messages -z`. When Git cannot
-answer, it stays an error and never becomes an empty list. Unrelated histories
-also stay an error here, since there are no paths to return.
+[Git’s output rules](https://git-scm.com/docs/git-merge-tree#_mistakes_to_avoid)
+allow conflicts without individual file entries. Only a clean result may
+produce an empty list. Exit 1 alone also occurs for a non-commit. Exit 128
+alone cannot distinguish unrelated histories from corruption. Use a successful
+local ancestry check that proves no common ancestor in complete history.
+A failed walk or a shallow boundary that prevents proof is inconclusive.
+Reuse known ancestry results, including all common bases for recursive merges.
 
-One detail needs translating. When a file on one side collides with a directory
-on the other, Git moves the file aside and names it after the side it came
-from. Given commit IDs, it produces `node~b558f6f6…`. Callers are promised
-`node~HEAD` and `node~MERGE_HEAD`, so `sniff` maps the ID back to those labels.
+For missing Git or exit 129, reuse Sniff’s [committed-tree merge](sniff/lib/src/filesystem/git/merge_conflicts.rs)
+and its test for whether renames can affect the result. Listings return
+unknown before starting a potentially expensive rename search, including
+when multiple merge bases make that search necessary. The explicit path
+request still performs the full search. Neither fallback runs external
+programs. Unsupported configuration gives unknown or a path-request error.
+No other Git failure triggers a second merge.
 
-### D4. A prediction never changes the repository
+### Preserve the public path result
 
-This promise exists today and is kept:
+Sniff’s [merge_conflicts_with_branch_at](sniff/lib/src/filesystem/git/api.rs)
+keeps its signature. Require a repository, attached current branch with a
+commit, and exact local incoming branch, optionally prefixed once with
+`refs/heads/`. Preserve rejection of tags, remote refs, IDs and revision
+expressions. Keep the existing path conversion, portable sort and deduplication.
+Darkmatter’s [predict_conflicts](darkmatter/lib/src/markdown/compose/expression/functions/git.rs)
+keeps its caller directory, null handling, empty-name validation and structured
+Git failure with branch, repository and Git error detail.
 
-- **Objects.** `merge-tree --write-tree` writes the merged result into the
-  repository. `sniff` sends those writes to a temporary directory
-  (`GIT_OBJECT_DIRECTORY`), reads the real objects through
-  `GIT_ALTERNATE_OBJECT_DIRECTORIES`, and deletes the directory afterward. A
-  trial with this setup left the repository's object count unchanged. This
-  also stops `wt list` from leaving stray objects behind, as it does now.
-- **Network.** In a partial clone, Git downloads missing objects on demand.
-  `sniff` sets `GIT_NO_LAZY_FETCH=1`, so a missing object gives "unknown"
-  instead of a download. Git versions that predate the variable ignore it; the
-  implementation must find out which those are and document the gap.
+Use private `HEAD` and `MERGE_HEAD` files containing the captured IDs in the
+temporary repository described below. Pass those names to Git for path
+requests. A file displaced by a directory then appears as `node~HEAD` or
+`node~MERGE_HEAD`. A real filename ending in `~<commit-id>` must survive
+unchanged. Rewriting arbitrary suffixes would corrupt that result.
 
-Git runs through `sniff::programs::git_program::command()`, so the Windows
-installation handling applies, and through the bounded process helpers.
+### Keep prediction local and isolate writes
 
-### D5. Custom merge drivers
+**Reader’s note.** Sniff and Darkmatter currently promise no subprocess and
+no on-disk merge objects. Switching to Git intentionally permits the Git
+executable and temporary storage. Retain the guarantees that only committed
+content affects the prediction and that evaluating Markdown cannot launch
+commands selected by repository configuration. Redirecting object writes
+alone does not enforce those guarantees.
 
-A repository can name an external program to merge certain files (a *merge
-driver*). `git merge-tree` runs that program. Two callers want opposite things:
+- For Sniff status and Darkmatter, run Git in a private temporary Git directory
+  with no checkout. Give it the source object format, private refs and index,
+  and read-only access to the common object store and its alternates. Supply
+  attributes from the captured destination tree even on older Git. Verify
+  built-in attribute behavior such as `merge=union`. A bare directory alone
+  does not establish which attributes Git reads, and loading the destination
+  into the private index does not either. `GIT_ATTR_SOURCE` works from Git 2.41.
+  For Git 2.38 to 2.40, a private work tree holding only the destination’s
+  `.gitattributes` files gives the same result.
+- Carry the source’s history overrides into the private directory: replacement
+  refs (`refs/replace/`), the `shallow` file, and any grafts file. Without them
+  Git sees a different history. In trials with a replaced commit and with a
+  shallow clone, the source repository refused the merge as unrelated while a
+  private directory without these files reported it clean.
+- Reuse Sniff’s [configuration check](sniff/lib/src/filesystem/git/merge_conflicts.rs)
+  before launching Git. Restrict it to participating paths, including changes
+  against every merge base. Preserve the existing error for applicable drivers,
+  filters and renormalization. A clean built-in merge cannot justify bypassing
+  this check. Configure the isolated process only with supported data settings
+  needed for equivalent merge behavior. Exclude ambient configuration,
+  hooks, command overrides and live index or worktree attributes. If the
+  captured semantics cannot be reproduced safely, return unknown or an error.
+- `wt list` explicitly permits the configured merge drivers as it does today.
+  Run in its repository context with captured IDs and temporary object storage.
+  This exception is specific to `wt`. Git’s own writes are isolated, but an
+  external program can write files or access the network independently.
+  Never promise isolation of arbitrary driver side effects.
+- Send synthesized objects to a unique temporary `GIT_OBJECT_DIRECTORY`.
+  Set `GIT_ALTERNATE_OBJECT_DIRECTORIES` on the child with absolute native paths
+  and Git’s list quoting rules, including separators inside names. Resolve
+  linked checkouts through their common object directory. Never modify the
+  parent environment. Remove private files after reaping the process tree
+  on success, failure, cancellation and timeout.
+- Disable prompts and lazy fetching for every comparison subprocess. Set
+  `GIT_NO_LAZY_FETCH=1`, which Git documents from 2.45. Older versions may
+  ignore it. For partial clones, ensure the child has no configured
+  source for downloading missing objects, or require positive support for
+  disabling lazy fetch before using the live repository. If neither is safe,
+  return unavailable without starting that command. Missing required objects
+  never trigger a download. Explicit refresh operations remain separate.
+- Start Git through Sniff’s [command builder](sniff/lib/src/programs/git_program.rs)
+  for Windows installation handling and its [bounded process helpers](sniff/lib/src/process.rs).
+  Drain both streams, enforce the existing resource limits, and keep child
+  output out of the caller’s stdout and stderr.
 
-- **`predict_conflicts()` must not run it.** Evaluating a Markdown document must
-  not start programs chosen by repository configuration. `sniff` already has a
-  check that finds a driver, filter, or `merge.renormalize` setting that applies
-  to the merged files. It runs **before** Git is started and returns the same
-  error as today.
-- **`wt list` runs it today,** and gets the answer a real `git merge` would give.
+### The comparison cache is removed
 
-The comparison API therefore takes this choice from its caller, with no default.
-`wt list` keeps running drivers. `sniff repo git-status --json` refuses them, as
-now, but reports "unknown" for that worktree instead of failing the whole
-command.
-
-The `gix` fallback can never run a driver, so there the result is "unknown".
-
-### D6. The comparison cache is removed
-
-`wt list` stores each comparison on disk by its pair of commit IDs. That cache
-is deleted, and `sniff` does not gain one. Measured on this repository with six
-worktrees, three runs each:
+`wt list` stores each comparison on disk by its pair of commit IDs. Remove that persistence from the listing. The table shows three runs per
+condition on this repository with six worktrees.
 
 | `wt list` | Branch comparisons | Working-tree status, running at the same time |
 | --- | --- | --- |
@@ -202,54 +252,93 @@ version and no way for a wrong answer to outlive the run that produced it.
 
 - **Within one run, results are still shared in memory.** `wt list` can compare
   the same branches twice, once before and once after it fetches. A pair whose
-  commits did not change is not compared again.
+  commits did not change is not compared again. Share one in-flight result
+  per ordered pair in the same repository and policy across the caption,
+  target and parent, including unknown or failed results. Concurrent requests
+  for different pairs must still run in parallel. A changed tip gets a new
+  comparison. Discard the map at the end of the listing.
 - **The caption's commit count goes with it.** When the default branch is behind
   `origin`, the cache also holds the number of commits on `origin`'s own line.
   That is one `git rev-list`, about 4 ms here, and is now run each time.
 - **Only the comparison cache goes.** The stored pull requests, fork records,
   and remote-head records are separate files and stay, along with the shared
-  helpers in `cache.rs` that write them.
+  helpers in the `worktree` package’s [cache module](worktree/lib/src/cache.rs)
+  that write them. Retain its first-parent count type. Document removal
+  of public disk-cache helpers and direct callers to the shared comparison.
 - **Existing cache files are left alone.** They are small, and nothing reads
   them.
 
 The cost falls on listings with many worktrees, which start more processes each
 time.
 
-### D7. JSON can say "not checked"
+### JSON can say "not checked"
 
-By default `sniff repo git-status --json` examines only the current worktree.
-For the others it reports `0` and `false`, which read as real answers: a
-worktree hundreds of commits behind shows `"behind": 0`. Every field that was
-not examined becomes `null`:
+Sniff’s [WorktreeInfo](sniff/lib/src/filesystem/git/types.rs) describes a
+linked checkout. Change these six Rust fields to `Option` and always serialize
+their keys. An unchecked value becomes `null`. Zero and false remain real
+answers. Preserve identity fields even for entries with no detail.
 
-| Field | `null` means |
+| Fields | When a value is available |
 | --- | --- |
-| `has_conflicts` | not checked, or Git could not tell |
-| `ahead`, `behind`, `merged` | not compared with the base branch |
-| `dirty`, `changed_files` | working tree not examined |
+| `ahead`, `behind`, `merged` | Both tips resolved and the comparison succeeded |
+| `has_conflicts` | Prediction requested and answered, including a proven clean shortcut |
+| `dirty`, `changed_files` | The linked checkout’s status was examined |
 
-`0` and `false` then always mean "checked". For example, a worktree that was not
-examined:
+For example, the following excerpt shows a checkout listed by name only.
 
 ```json
-"feat/pager": {
-  "branch": "feat/pager",
-  "ahead": null,
-  "behind": null,
-  "merged": null,
-  "has_conflicts": null,
-  "dirty": null,
-  "changed_files": null
+{
+  "feat/pager": {
+    "branch": "feat/pager",
+    "filepath": "/projects/pager",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "base_branch": "main",
+    "is_current": false,
+    "ahead": null,
+    "behind": null,
+    "merged": null,
+    "has_conflicts": null,
+    "dirty": null,
+    "changed_files": null
+  }
 }
 ```
 
-In Rust these fields of `WorktreeInfo` become `Option`. There are no outside
-users, so there is no compatibility period.
+This intentionally breaks Rust struct literals and consumers that require
+non-null values. Apply it wherever this type is serialized. Existing concrete
+values still deserialize as present. Document that a script must test
+`has_conflicts == false` explicitly before treating a merge as clean.
+Keep the separate aggregate and `sniff repo worktrees` projections unchanged.
 
-### D8. The text report mentions conflicts when there are any
+### Choose which worktrees to check
+
+Use Sniff’s [status preparation](sniff/lib/src/filesystem/git/status_report.rs)
+to distinguish disabled, current-only and all-detailed prediction requests.
+Keep existing [request defaults](sniff/lib/src/request.rs) for library callers
+and serialized plans. Other status and repository errors retain their current
+handling. A prediction failure alone does not fail a listing.
+
+| Report | Requested predictions |
+| --- | --- |
+| JSON, including `--compact` | Current linked checkout only by default, none from the main checkout |
+| JSON with `--refresh-remotes` | Every detailed linked checkout, even from the main checkout |
+| Text, including `--plain` and refreshed text | Only the current linked checkout when its details are shown |
+| Compact text or text from the main checkout | None |
+
+“Current” means the physical checkout where detection began. A package filter
+narrows history and changes only. A different `--branch` replaces history and clears
+working-tree changes while keeping the physical checkout as the merge destination. Neither narrows a committed merge.
+Keep the JSON worktree map independent of `--worktree`, which replaces the
+top-level history and working-tree status after detection. In text, suppress
+the prediction when that selector names a different checkout so a result
+cannot be attributed to the selected branch. Resolve both branch and
+directory-name selectors against existing metadata without a second scan.
+
+### The text report mentions conflicts when there are any
 
 `sniff repo git-status` runs the prediction for the current worktree and adds a
-line to its Worktrees section only when there is something to say:
+line to its Worktrees section for conflicts and unknown results. These examples
+use a base named `main`.
 
 | Outcome | Line |
 | --- | --- |
@@ -264,30 +353,33 @@ line to its Worktrees section only when there is something to say:
   - merging with main would conflict
 ```
 
-There is no flag. The prediction runs at the same time as the working-tree
-status walk, and is skipped where the line could not appear: with `--compact`,
-which omits the section, and in the main worktree. This replaces the current
-rule that only `--json` predicts.
+Add no flag. Overlap eligible prediction with the existing status walk,
+propagating the request’s performance collector to workers. Reuse captured
+results in the [Sniff CLI renderer](sniff/cli/src/output/filesystem/mod.rs).
+Use the existing biscuit-terminal prose list on stdout and escape the actual
+base name. Omit unavailable counts instead of displaying zero. With an
+unresolved tip, omit the merge line too. Reserve “could not tell” for a
+requested comparison of resolved tips. Keep JSON stdout a single value.
 
 ## Behavior changes
 
 | Command | Before | After |
 | --- | --- | --- |
-| `sniff repo git-status --json` | can take 12 s or more | one Git process per detailed worktree |
-| same, with a custom merge driver | the command fails | that worktree has `"has_conflicts": null` |
+| `sniff repo git-status --json` | can take 12 s or more | at most one merge-tree attempt per eligible divergent worktree |
+| same, with an applicable custom merge driver | the command fails | that worktree has `"has_conflicts": null` |
 | same, worktrees not examined | `0` and `false` | `null` |
 | `sniff repo git-status` (text) | never mentions conflicts | a line when merging would conflict, or Git could not tell |
 | `wt list` with Git older than 2.38 | `?` | an answer from the fallback, or `?` when that needs a full rename search |
-| `wt list` | leaves a few objects in the repository | leaves none |
+| `wt list` | Git writes merge objects into the repository | Git writes merge objects only to temporary storage |
 | `wt list`, branches unchanged since the last run | reads saved comparisons | compares again |
-| `predict_conflicts()` | in-process merge | Git, with the same results and errors |
+| `predict_conflicts()` | in-process merge | isolated Git process with the existing path and error contract |
 
 ## Out of scope
 
 - Improving rename detection in `gix` itself.
 - Moving `worktree`'s other Git calls (worktree management, refs, status,
   fast-forward) into `sniff`.
-- Conflicts already present in the working tree (`merge_conflicts_at`).
+- Conflicts already present in the working tree (Sniff’s [merge_conflicts_at](sniff/lib/src/filesystem/git/api.rs)).
 
 ## Acceptance criteria
 
@@ -298,28 +390,42 @@ rule that only `--json` predicts.
 2. A repository where one side edits a file the other deleted, among many added
    files, is predicted without running the `gix` merge. The test counts work
    done, not elapsed time.
-3. Stand-in `git` programs cover each row of the D2 table: missing, exit 129,
-   exit 128, and exit 1 with empty output. Only the first two reach `gix`.
-   There, when a rename could matter, the comparison returns "unknown" without
-   starting the merge, and `predict_conflicts()` returns the paths.
-4. A real Git older than 2.38 is confirmed once by hand to exit 129 for these
-   arguments, and the result is recorded in the implementation log.
-5. A configured merge driver that writes a marker file never runs for
-   `predict_conflicts()` or `sniff repo git-status`, and does run for `wt list`.
-6. A prediction leaves refs, index, working tree, and object files unchanged,
-   and leaves no temporary directory behind, including after a failure.
-7. `worktree` contains no merge prediction or ahead/behind code of its own for
-   the listing. One `wt list` run compares each pair of commits at most once,
-   even when it fetches partway through, and reads and writes no comparison
-   cache file. The tests and benchmarks of the cold and warm cache are removed
-   or rewritten to match, and `just test-perf` still meets its limits.
-8. JSON reports `null` for every field of a worktree that was not examined, and
-   `0` or `false` only for one that was. The text report shows the D8 line for
-   each outcome in its table, and runs no prediction with `--compact` or in the
-   main worktree.
-9. Everything passes on macOS, Linux, native Windows, and WSL2. The object
-   directory setup is checked on Windows, where the variable's separator is `;`.
-10. Updated in the same change: `sniff/docs/sniff-library-architecture.md`,
-   `sniff/docs/cli/repo_git-status.md`, `sniff/docs/dependencies.md` (which says
-   all production Git access is `gix`), `worktree/docs/cli/list.md`, `worktree/docs/performance-testing.md`, Darkmatter's
-   `predict_conflicts` documentation, and the `sniff` and `worktree` skills.
+3. Stand-in Git programs cover the result table, including malformed output,
+   conflicts without paths, permission errors and timeouts. Only missing Git
+   and usage exit 129 reach the fallback. Force each engine deterministically.
+   Verify the rename-heavy fallback skips the listing merge but returns paths
+   for Darkmatter. Distinguish unrelated, shallow and corrupt histories. With
+   a replacement ref, a grafts file or a shallow boundary, the private directory
+   must give the same outcome as Git run in the source repository.
+4. Confirm once with Git older than 2.38 that the fixed invocation exits 129.
+   Record the result in the implementation log. Exercise both directions,
+   filenames with whitespace, literal ID suffixes and moving branch tips.
+5. Use marker files to prove applicable drivers run only for `wt list` and
+   filters and hooks cannot run through restricted prediction. Cover staged
+   and unstaged attribute overrides, committed built-in drivers, unrelated
+   configuration and clean shortcuts. Check Darkmatter’s structured errors.
+6. Verify unchanged source refs, index, checkout and object files for clean,
+   conflicted and failed probes, including linked checkouts. Check temporary
+   cleanup after timeout and use a local partial-clone fixture to prove no
+   attempted fetch. Test external driver effects separately.
+7. Exercise simultaneous duplicate pairs and changed tips across a fetch.
+   Verify no comparison cache reads or writes and preserve unrelated stores.
+   Keep subprocess accounting visible across the library boundary. Replace
+   cache-hit assertions and the warm-faster-than-cold requirement with checks
+   for actual work, including no merge for contained tips. Keep existing
+   applicable time limits in `worktree`’s `just test-perf`, including network
+   and full-command cases. The measurements above suffice for the cache decision.
+8. Test the report matrix, including a selected sibling, a base other than `main`,
+   absent tips, disabled prediction, and one unknown among successful rows.
+   Check all six nullable fields, actual zeros and false values, valid JSON,
+   the three text outcomes and absence of work for suppressed predictions.
+9. Run functional tests on macOS, Linux, native Windows and WSL2. Cover
+   Windows drive letters and semicolon-separated object stores.
+10. Update Sniff’s [library architecture](sniff/docs/sniff-library-architecture.md),
+    [status guide](sniff/docs/cli/repo_git-status.md), [dependency notes](sniff/docs/dependencies.md),
+    Rust docs, fixtures and affected schemas. Update the `worktree` package’s
+    [listing guide](worktree/docs/cli/list.md) and [performance guide](worktree/docs/performance-testing.md),
+    Darkmatter’s [expression reference](darkmatter/docs/topics/darkmatter-expressions.md),
+    affected README overviews and repository skills. Remove stale promises
+    of exclusively in-process prediction and explain the nullable fields,
+    temporary storage, executable trust and driver policies.
