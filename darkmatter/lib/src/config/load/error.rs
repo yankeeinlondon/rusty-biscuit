@@ -464,19 +464,25 @@ impl ConfigRevision {
     }
 }
 
-impl fmt::Display for ConfigProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ConfigProblem {
+    fn write(&self, f: &mut impl fmt::Write, position: Option<(usize, usize)>, message: &str) -> fmt::Result {
         write!(f, "{}", self.file.display())?;
         if self.revision == ConfigRevision::RepositoryHead {
             f.write_str(" (HEAD)")?;
         }
-        if let (Some(line), Some(column)) = (self.line, self.column) {
+        if let Some((line, column)) = position {
             write!(f, ":{line}:{column}")?;
         }
         if !self.pointer.is_empty() {
             write!(f, " at `{}`", self.pointer)?;
         }
-        write!(f, ": {}", self.message)
+        write!(f, ": {message}")
+    }
+}
+
+impl fmt::Display for ConfigProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f, self.line.zip(self.column), &self.message)
     }
 }
 
@@ -600,6 +606,27 @@ impl ConfigError {
             ConfigErrorKind::Migration => CONFIG_MIGRATION_CODE,
             _ => CONFIG_INVALID_CODE,
         }
+    }
+
+    /// The [`Display`](fmt::Display) text without line and column numbers,
+    /// for a terminal; data output keeps the numbered text.
+    #[must_use]
+    pub fn without_positions(&self) -> String {
+        let mut text = String::new();
+        for problem in &self.problems {
+            if !text.is_empty() {
+                text.push_str("; ");
+            }
+            // Only a syntax problem's message quotes a parser; any other can
+            // quote the author's value.
+            let message = match &problem.reason {
+                ConfigReason::YamlSyntax { .. }
+                | ConfigReason::Target { failure: TargetFailure::YamlSyntax { .. }, .. } => crate::findings::without_positions(&problem.message),
+                _ => problem.message.as_str().into(),
+            };
+            problem.write(&mut text, None, &message).expect("a String accepts every write");
+        }
+        text
     }
 
     /// Every problem, in document order; never empty.

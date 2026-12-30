@@ -865,11 +865,11 @@ the file's root. A problem whose value a schema default supplied has no
 `detail.data_location`, because the file never held it. A property completed after a
 frontmatter `$( … )` command is placed the same way.
 
-The human-readable report shows both places. The problem's ` at L:C` names
-the expression, and one more line names the data:
+The human-readable report shows both places, without line numbers. An excerpt
+marks the expression in the document, and one more row names the data:
 
 ```text
-data: /work/data.yaml:4:8 (/1/age)
+data: data.yaml (/1/age)
 ```
 
 The record fields are in [Data Contracts](../cli/data-contracts.md#data-location).

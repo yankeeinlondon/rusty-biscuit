@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 use test_toolkit::{Backend, Level, LevelDecision, decide_harness};
 
 /// Gating decision for Level-2 WezTerm tests.
@@ -567,6 +567,241 @@ pub fn blank_raw_rows(lines: &[&str]) -> Vec<bool> {
             !painted && strip_ansi(line).trim().is_empty()
         })
         .collect()
+}
+
+/// Bound on one `md` run in a [`ReportPane`]; only a cold or loaded host comes near it.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// More rows than any report prints, so a tall report is never cut off.
+pub const SCROLLBACK_ROWS: u32 = 500;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CellStyle {
+    pub foreground: Option<Foreground>,
+    pub background: bool,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    /// Whether the cell is part of an OSC 8 hyperlink.
+    pub link: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Foreground {
+    Basic(u16),
+    Indexed(u16),
+    Rgb(u16, u16, u16),
+}
+
+impl Foreground {
+    /// Red in whichever form the terminal kept it: a truecolor capture holds
+    /// the theme's red-500, a downgraded one a palette entry.
+    pub fn is_red(self) -> bool {
+        match self {
+            Foreground::Basic(code) => code == 31 || code == 91,
+            Foreground::Indexed(index) => matches!(index, 1 | 9 | 160 | 196 | 197 | 203 | 204 | 209 | 210),
+            Foreground::Rgb(red, green, blue) => red > 150 && green < 100 && red > green * 2 && red > blue * 2,
+        }
+    }
+
+    pub fn is_blue(self) -> bool {
+        match self {
+            Foreground::Basic(code) => code == 34 || code == 94,
+            Foreground::Indexed(index) => matches!(index, 4 | 12 | 27 | 33 | 39 | 63 | 69),
+            Foreground::Rgb(red, green, blue) => blue > 150 && blue > red * 2 && blue > green,
+        }
+    }
+
+    /// Orange-500 degrades to yellow on a terminal with only basic colors.
+    pub fn is_orange(self) -> bool {
+        match self {
+            Foreground::Basic(code) => code == 33 || code == 93,
+            Foreground::Indexed(index) => matches!(index, 3 | 11 | 202 | 208 | 214),
+            Foreground::Rgb(red, green, blue) => (red, green, blue) == (255, 105, 0),
+        }
+    }
+}
+
+fn apply_sgr(style: &mut CellStyle, parameters: &str) {
+    let mut codes = parameters.split(';').map(|code| code.parse::<u16>().unwrap_or(0));
+    while let Some(code) = codes.next() {
+        match code {
+            // SGR does not end a hyperlink.
+            0 => *style = CellStyle { link: style.link, ..CellStyle::default() },
+            1 => style.bold = true,
+            2 => style.dim = true,
+            3 => style.italic = true,
+            4 | 21 => style.underline = true,
+            22 => (style.bold, style.dim) = (false, false),
+            23 => style.italic = false,
+            24 => style.underline = false,
+            30..=37 | 90..=97 => style.foreground = Some(Foreground::Basic(code)),
+            39 => style.foreground = None,
+            40..=47 | 100..=107 => style.background = true,
+            49 => style.background = false,
+            38 | 48 | 58 => {
+                let color = match codes.next() {
+                    Some(5) => codes.next().map(Foreground::Indexed),
+                    Some(2) => match (codes.next(), codes.next(), codes.next()) {
+                        (Some(red), Some(green), Some(blue)) => Some(Foreground::Rgb(red, green, blue)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match code {
+                    38 => style.foreground = color,
+                    48 => style.background = color.is_some(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One captured row's characters, each with the style it was drawn in.
+pub struct ScreenRow {
+    pub cells: Vec<(char, CellStyle)>,
+}
+
+impl ScreenRow {
+    pub fn text(&self) -> String {
+        self.cells.iter().map(|(character, _)| character).collect()
+    }
+
+    /// The column where `needle` starts.
+    pub fn column_of(&self, needle: &str) -> Option<usize> {
+        let text = self.text();
+        text.find(needle).map(|byte| text[..byte].chars().count())
+    }
+
+    /// The style of every character of `needle`, which must be on this row.
+    pub fn styles_of(&self, needle: &str) -> Vec<CellStyle> {
+        let start = self
+            .column_of(needle)
+            .unwrap_or_else(|| panic!("{needle:?} is not on row {:?}", self.text()));
+        self.cells[start..start + needle.chars().count()].iter().map(|(_, style)| *style).collect()
+    }
+}
+
+/// Replays a capture into rows. tmux writes only attribute changes and carries
+/// them across rows, so a cell's style is known only from the capture's start.
+pub fn screen_rows(raw: &str) -> Vec<ScreenRow> {
+    let mut style = CellStyle::default();
+    let mut rows = vec![ScreenRow { cells: Vec::new() }];
+    let mut characters = raw.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\u{1b}' => match characters.next() {
+                Some('[') => {
+                    let mut body = String::new();
+                    for next in characters.by_ref() {
+                        if next.is_ascii_alphabetic() || next == '~' {
+                            if next == 'm' {
+                                apply_sgr(&mut style, &body);
+                            }
+                            break;
+                        }
+                        body.push(next);
+                    }
+                }
+                Some(']') => {
+                    let mut body = String::new();
+                    while let Some(next) = characters.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' {
+                            characters.next();
+                            break;
+                        }
+                        body.push(next);
+                    }
+                    if let Some((_, uri)) = body.strip_prefix("8;").and_then(|link| link.split_once(';')) {
+                        style.link = !uri.is_empty();
+                    }
+                }
+                _ => {}
+            },
+            '\n' => rows.push(ScreenRow { cells: Vec::new() }),
+            '\r' => {}
+            other => rows.last_mut().expect("rows starts non-empty").cells.push((other, style)),
+        }
+    }
+    rows
+}
+
+/// A tmux pane of its own at `cols` columns, whose shell runs in `fixture`.
+///
+/// It is never the shared pane, because a resize would outlast the test there.
+pub struct ReportPane {
+    harness: TmuxHarness,
+    pub fixture: TempDir,
+    runs: usize,
+}
+
+impl ReportPane {
+    pub fn new(cols: u32, fixture: TempDir) -> Self {
+        let mut harness = TmuxHarness::new();
+        harness.spawn_shell().expect("spawn tmux shell");
+        harness.resize(cols, 60).expect("resize tmux pane");
+        assert_eq!(harness.pane_cols().expect("read pane width"), cols);
+        let mut pane = Self { harness, fixture, runs: 0 };
+        let directory = shell_path(pane.fixture.path());
+        // Every fixture exercises a pane whose caller has opted out of color.
+        pane.run(&format!("cd {directory} && unset FORCE_COLOR CLICOLOR_FORCE && export NO_COLOR=1"));
+        pane
+    }
+
+    /// Runs `md` with color allowed again, on a terminal stated to be
+    /// truecolor: the pane's own `COLORTERM` is whatever its tmux server was
+    /// started with.
+    pub fn md(&mut self, arguments: &str) -> Vec<ScreenRow> {
+        self.run(&format!("NO_COLOR='' COLORTERM=truecolor {} {arguments}", md_shim_word()))
+    }
+
+    /// The rows strictly between printed markers. The typed command never
+    /// spells a marker, since `printf` assembles it, and tmux's shell scrolls a
+    /// long command line sideways, so the echo cannot serve as an anchor.
+    pub fn run(&mut self, command: &str) -> Vec<ScreenRow> {
+        self.runs += 1;
+        let id = self.runs;
+        let (begin, end) = (format!("DM-BEGIN-{id}"), format!("DM-END-{id}"));
+        self.harness
+            .send_command_with_env(
+                &format!("printf '%s-%s\\n' DM-BEGIN {id}; {command}; printf '%s-%s\\n' DM-END {id}"),
+                &[],
+            )
+            .expect("send command to tmux");
+
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        loop {
+            let frame = self.harness.capture_scrollback(SCROLLBACK_ROWS).expect("capture tmux pane");
+            let mut rows = screen_rows(&frame.raw);
+            let line_of = |rows: &[ScreenRow], marker: &str| rows.iter().position(|row| row.text().trim() == marker);
+            if let (Some(first), Some(last)) = (line_of(&rows, &begin), line_of(&rows, &end)) {
+                assert!(first < last, "markers out of order:\n{}", frame.raw);
+                rows.truncate(last);
+                return rows.split_off(first + 1);
+            }
+            assert!(Instant::now() < deadline, "{command} did not finish:\n{}", frame.plain);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+}
+
+pub fn shown(rows: &[ScreenRow]) -> String {
+    rows.iter().map(|row| row.text().trim_end().to_string()).collect::<Vec<_>>().join("\n")
+}
+
+/// The one row holding `needle`.
+pub fn row_with<'rows>(rows: &'rows [ScreenRow], needle: &str) -> &'rows ScreenRow {
+    let mut matching = rows.iter().filter(|row| row.text().contains(needle));
+    match (matching.next(), matching.next()) {
+        (Some(row), None) => row,
+        (None, _) => panic!("no row holds {needle:?}:\n{}", shown(rows)),
+        (Some(_), Some(_)) => panic!("several rows hold {needle:?}:\n{}", shown(rows)),
+    }
 }
 
 /// Matches a completion sentinel row, whose raw spelling may lead with an

@@ -75,3 +75,29 @@ impl BlockError for CollectionFailure {
             .body_nodes(body)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use darkmatter::markdown::Markdown;
+    use darkmatter::markdown::compose::{ComposeOptions, ComposeRequest, RequestSnapshot};
+    use renderable::browser::BrowserRenderable;
+
+    use super::*;
+
+    /// The block's HTML is a fragment with no stylesheet, so its excerpt has
+    /// to bring the panel its syntax colors need.
+    #[test]
+    fn the_html_block_draws_its_excerpt_on_a_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, "---\nitems: 3\n---\n\n::map items as item\n{{ item }}\n::end-map\n").unwrap();
+        let options = ComposeOptions::default().with_source_file(path.clone());
+        let request = ComposeRequest::prepare(options, &RequestSnapshot::new(dir.path())).unwrap();
+        let error = match Markdown::try_from(path.as_path()).unwrap().compose_with(&request) {
+            Err(MarkdownError::Collection(error)) => *error,
+            other => panic!("a collection failure, not {other:?}"),
+        };
+        let html = CollectionFailure::new(error).status_block(&Terminal::new_optimistic(80)).render_html_fragment().render();
+        assert!(html.contains("<div class=\"code-block code-block--excerpt\" style=\"background-color: #"), "{html}");
+    }
+}

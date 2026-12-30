@@ -23,7 +23,9 @@
 //! ```
 
 use crate::markdown::highlighting::{CodeBlockMode, CodeHighlighter, ColorMode, ThemePair};
+use crate::markdown::output::code_block::mode_for_background;
 use crate::markdown::output::terminal::MermaidMode;
+use syntect::highlighting::Color;
 
 /// Options for HTML output with sensible defaults.
 ///
@@ -55,7 +57,7 @@ pub struct HtmlOptions {
     /// The browser code path resolves the code `ThemePair` against this mode
     /// (e.g. `Inverse` paints a light panel on a dark page). It feeds both the
     /// highlighted markup and the injected `.code-block` background rule
-    /// ([`code_block_background_hex`]) so the stylesheet and markup agree.
+    /// ([`code_panel_colors`]) so the stylesheet and markup agree.
     pub code_block_mode: CodeBlockMode,
     /// Global default for line numbering (can be overridden per code block).
     pub include_line_numbers: bool,
@@ -138,35 +140,48 @@ impl Default for HtmlOptions {
     }
 }
 
-/// Computes the `.code-block` panel background color (`#rrggbb`) for `options`.
+/// The colors a code panel's syntax colors were chosen for, as `#rrggbb`.
 ///
-/// The code `ThemePair` resolves against the page color mode using the
-/// configured [`code_block_mode`](HtmlOptions::code_block_mode) (by default
-/// `Same`: a dark page gets a dark code panel). The
-/// render-tree browser entry point reuses this so its injected `.code-block`
-/// rule matches the computed code-panel background, rather than re-deriving the
-/// theme/inversion math. Routes through
-/// [`ThemePair::resolve_for_surface`](crate::markdown::highlighting::themes::ThemePair::resolve_for_surface)
-/// so the same boundary resolver the public `CodeBlock` and `DarkmatterPage`
-/// use feeds this helper.
-pub(crate) fn code_block_background_hex(options: &HtmlOptions) -> String {
+/// A syntax run carries only its own foreground, so markup without these two
+/// is unreadable on a page of the opposite mode. Text outside every run, such
+/// as a line number, takes `foreground`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodePanelColors {
+    pub background: String,
+    pub foreground: String,
+}
+
+impl CodePanelColors {
+    /// The panel colors of the theme `highlighter` colors its code with.
+    pub(crate) fn of(highlighter: &CodeHighlighter) -> Self {
+        let settings = &highlighter.theme().settings;
+        let background = settings.background.unwrap_or(Color { r: 40, g: 44, b: 52, a: 255 });
+        let foreground = settings.foreground.unwrap_or(match mode_for_background(background) {
+            ColorMode::Light => Color::BLACK,
+            _ => Color::WHITE,
+        });
+        let hex = |color: Color| format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
+        Self { background: hex(background), foreground: hex(foreground) }
+    }
+
+    /// The `style` attribute, with its leading space, that gives one
+    /// `.code-block` element its panel where no stylesheet does.
+    pub(crate) fn style_attribute(&self) -> String {
+        format!(r#" style="background-color: {}; color: {};""#, self.background, self.foreground)
+    }
+}
+
+/// The colors of the `.code-block` panel for `options`.
+///
+/// Resolves the theme as the code renderer does, so a page's `.code-block`
+/// rule matches the markup it styles.
+pub(crate) fn code_panel_colors(options: &HtmlOptions) -> CodePanelColors {
     let resolved = options.code_theme.resolve_for_surface(
         crate::markdown::highlighting::Surface::Mode(options.color_mode),
         Some(options.code_theme),
         options.code_block_mode,
     );
-    let highlighter = CodeHighlighter::from_theme(resolved.theme, resolved.color_mode);
-    let bg = highlighter
-        .theme()
-        .settings
-        .background
-        .unwrap_or(syntect::highlighting::Color {
-            r: 40,
-            g: 44,
-            b: 52,
-            a: 255,
-        });
-    format!("#{:02x}{:02x}{:02x}", bg.r, bg.g, bg.b)
+    CodePanelColors::of(&CodeHighlighter::from_theme(resolved.theme, resolved.color_mode))
 }
 
 #[cfg(test)]

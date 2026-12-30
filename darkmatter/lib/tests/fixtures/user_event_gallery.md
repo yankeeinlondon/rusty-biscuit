@@ -3784,21 +3784,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Error: Configuration Cannot Be Parsed (config/malformed) 02:34:00 -07:00
 ┃
 ┃ The configuration file is not valid YAML. The YAML parser reported: `did not find
-┃ expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.
+┃ expected node content`. Fix the file so it is one YAML mapping.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> <strong>Error: Configuration Cannot Be Parsed</strong> <em>(config/malformed)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content`. Fix the file so it is one YAML mapping.</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ **Error: Configuration Cannot Be Parsed** _(config/malformed)_ 02:34:00 -07:00
-> The configuration file is not valid YAML. The YAML parser reported: \`did not find expected node content at line 1 column 14\`. Fix the file so it is one YAML mapping.
+> The configuration file is not valid YAML. The YAML parser reported: \`did not find expected node content\`. Fix the file so it is one YAML mapping.
 ````
 
 ### Plain hover
@@ -3806,7 +3806,7 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Configuration Cannot Be Parsed (config/malformed) 02:34:00 -07:00
 ┃
-┃ The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.
+┃ The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content`. Fix the file so it is one YAML mapping.
 ````
 
 ### JSON
@@ -4391,10 +4391,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Error: Malformed Data File: data/people.json (data/malformed) 02:34:00 -07:00
 ┃
 ┃ `load_data()` read `data/people.json` as json, and the file is not valid json. Correct
-┃ the file at the place the parser names, or read it with the `format` option that
-┃ matches its contents.
+┃ what the parser reports, or read it with the `format` option that matches its
+┃ contents.
 ┃
-┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
+┃ The json parser reported: `` expected `,` or `}` ``
 ┃
 ┃ report.md
 ````
@@ -4403,16 +4403,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> <strong>Error: Malformed Data File: data/people.json</strong> <em>(data/malformed)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}` at line 3 column 5</code></p><p>report.md</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct what the parser reports, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}`</code></p><p>report.md</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ **Error: Malformed Data File: data/people.json** _(data/malformed)_ 02:34:00 -07:00
-> `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
+> `load_data()` read `data/people.json` as json, and the file is not valid json. Correct what the parser reports, or read it with the `format` option that matches its contents.
 >
-> The json parser reported: ``expected `,` or `}` at line 3 column 5``
+> The json parser reported: `` expected `,` or `}` ``
 >
 > report.md
 ````
@@ -4422,9 +4422,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Malformed Data File: data/people.json (data/malformed) 02:34:00 -07:00
 ┃
-┃ `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
+┃ `load_data()` read `data/people.json` as json, and the file is not valid json. Correct what the parser reports, or read it with the `format` option that matches its contents.
 ┃
-┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
+┃ The json parser reported: `` expected `,` or `}` ``
 ┃
 ┃ report.md
 ````
@@ -4460,7 +4460,7 @@ The `err` view is the classified record shared by public handlers and machine re
     }
   },
   "title": "Malformed Data File: data/people.json",
-  "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
+  "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct what the parser reports, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
 }
 ````
 
@@ -4496,7 +4496,7 @@ The `err` view is the classified record shared by public handlers and machine re
       }
     },
     "title": "Malformed Data File: data/people.json",
-    "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
+    "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct what the parser reports, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
   }
 }
 ````
@@ -6495,7 +6495,7 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Error: Malformed Frontmatter (frontmatter/malformed) 02:34:00 -07:00
 ┃
 ┃ The frontmatter is not valid YAML, so none of its properties could be read. The YAML
-┃ parser reported: `mapping values are not allowed in this context at line 2 column 10`
+┃ parser reported: `mapping values are not allowed in this context`
 ┃
 ┃ A plain value that contains `: ` or ` #`, or starts with a character such as `@` or
 ┃ `*`, must be quoted.
@@ -6507,14 +6507,14 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> <strong>Error: Malformed Frontmatter</strong> <em>(frontmatter/malformed)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: <code>mapping values are not allowed in this context at line 2 column 10</code></p><p>A plain value that contains <code>: </code> or <code> #</code>, or starts with a character such as <code>@</code> or <code>*</code>, must be quoted.</p><p>notes.md</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: <code>mapping values are not allowed in this context</code></p><p>A plain value that contains <code>: </code> or <code> #</code>, or starts with a character such as <code>@</code> or <code>*</code>, must be quoted.</p><p>notes.md</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ **Error: Malformed Frontmatter** _(frontmatter/malformed)_ 02:34:00 -07:00
-> The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`
+> The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context`
 >
 > A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
 >
@@ -6526,7 +6526,7 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Malformed Frontmatter (frontmatter/malformed) 02:34:00 -07:00
 ┃
-┃ The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`
+┃ The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context`
 ┃
 ┃ A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
 ┃
@@ -18393,7 +18393,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> <strong>Warning: Undefined Variable: nmae</strong> <em>(interpolate/undefined-untyped)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md</p><div class="code-block code-block--excerpt"><pre><code class="language-markdown"><span style="color: #e3eaf2;">Hello {{ </span><mark class="excerpt-highlight"><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">n</span></mark><span style="color: #e3eaf2;">mae }}</span></code></pre></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md</p><div class="code-block code-block--excerpt" style="background-color: #111b27; color: #e3eaf2;"><pre><code class="language-markdown"><span style="color: #e3eaf2;">Hello {{ </span><mark class="excerpt-highlight"><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">n</span></mark><span style="color: #e3eaf2;">mae }}</span></code></pre></div>
 </blockquote></div>
 ````
 
@@ -18518,7 +18518,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> <strong>Warning: Undefined Variable: nmae</strong> <em>(interpolate/undefined-untyped)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md</p><div class="code-block code-block--excerpt"><pre><code class="language-markdown"><span style="color: #e3eaf2;">Hello {{ </span><mark class="excerpt-highlight"><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">n</span></mark><span style="color: #e3eaf2;">mae }}</span></code></pre></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md</p><div class="code-block code-block--excerpt" style="background-color: #111b27; color: #e3eaf2;"><pre><code class="language-markdown"><span style="color: #e3eaf2;">Hello {{ </span><mark class="excerpt-highlight"><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">n</span></mark><span style="color: #e3eaf2;">mae }}</span></code></pre></div>
 </blockquote></div>
 ````
 
@@ -20347,7 +20347,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> <strong>Error: Wrong Type for Parameter: /port</strong> <em>(parameters/invalid-type)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md</p><div class="code-block code-block--excerpt"><pre><code class="language-yaml"><span style="color: #6cb8e6;">title</span><span style="color: #e3eaf2;">: </span><span style="color: #91d076;">Release notes</span>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md</p><div class="code-block code-block--excerpt" style="background-color: #111b27; color: #e3eaf2;"><pre><code class="language-yaml"><span style="color: #6cb8e6;">title</span><span style="color: #e3eaf2;">: </span><span style="color: #91d076;">Release notes</span>
 <span style="color: #6cb8e6;">name</span><span style="color: #e3eaf2;">: </span><span style="color: #91d076;">api</span>
 <mark class="excerpt-highlight"><span style="color: #6cb8e6; background-color: #8e244d; font-weight: bold; text-decoration: underline;">port</span><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">: </span><span style="color: #91d076; background-color: #8e244d; font-weight: bold; text-decoration: underline;">eighty</span></mark>
 <span style="color: #6cb8e6;">retries</span><span style="color: #e3eaf2;">: </span><span style="color: #e6d37a;">3</span>
@@ -20632,7 +20632,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;overflow-wrap:break-word"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> <strong>Error: Lifecycle Action Failed: start[0].shell</strong> <em>(lifecycle/failed)</em> <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> lifecycle action could not complete. Check what the action needs, then run the document again.</p><p>The cause, <code>shell/failed</code>, says what went wrong underneath.</p><p>flow.md</p><div class="code-block code-block--excerpt"><pre><code class="language-yaml"><span style="color: #6cb8e6;">prompt</span><span style="color: #e3eaf2;">: </span><span style="color: #91d076;">Ship the release</span>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;overflow-wrap:break-word;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> lifecycle action could not complete. Check what the action needs, then run the document again.</p><p>The cause, <code>shell/failed</code>, says what went wrong underneath.</p><p>flow.md</p><div class="code-block code-block--excerpt" style="background-color: #111b27; color: #e3eaf2;"><pre><code class="language-yaml"><span style="color: #6cb8e6;">prompt</span><span style="color: #e3eaf2;">: </span><span style="color: #91d076;">Ship the release</span>
 <span style="color: #6cb8e6;">start</span><span style="color: #e3eaf2;">:</span>
 <span style="color: #e3eaf2;">  - </span><mark class="excerpt-highlight"><span style="color: #6cb8e6; background-color: #8e244d; font-weight: bold; text-decoration: underline;">shell</span><span style="color: #e3eaf2; background-color: #8e244d; font-weight: bold; text-decoration: underline;">: </span><span style="color: #91d076; background-color: #8e244d; font-weight: bold; text-decoration: underline;">verify --strict</span></mark>
 <span style="color: #e3eaf2;">---</span></code></pre></div>

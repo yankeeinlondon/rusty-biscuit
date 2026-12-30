@@ -39,7 +39,11 @@ use darkmatter::markdown::compose::RequestSnapshot;
 use serde_json::{Value, json};
 
 /// Deadline every request/notification helper gives one protocol message.
-pub const MESSAGE_BOUND: Duration = Duration::from_secs(10);
+///
+/// Only a stalled server reaches it. Preparing one host presentation takes
+/// several seconds in a debug build and has passed ten on a loaded machine;
+/// twenty still reports the stall before the runner's 30 s ceiling.
+pub const MESSAGE_BOUND: Duration = Duration::from_secs(20);
 
 /// Completion bound for the server worker during teardown.
 ///
@@ -49,10 +53,8 @@ pub const MESSAGE_BOUND: Duration = Duration::from_secs(10);
 /// outcome* proves the worker body has finished and makes the following
 /// `join()` a formality that cannot block meaningfully.
 ///
-/// Ten seconds is the same budget [`MESSAGE_BOUND`] gives a single in-flight
-/// protocol message: the slowest legitimate reason a worker has not returned is
-/// that it is finishing one already-accepted request or its startup disk walk,
-/// and neither is granted more than that anywhere else in the suite. It also
+/// The slowest legitimate reason a worker has not returned is that it is
+/// finishing one already-accepted request or its startup disk walk. The bound
 /// has to stay well under the runner's `terminate-after` ceiling
 /// (`.config/nextest.toml`: `slow-timeout = 5s × 6`), because a teardown that
 /// outlives the ceiling is killed before it can print the diagnostic that makes

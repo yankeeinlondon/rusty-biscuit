@@ -3,24 +3,22 @@
 //! prints it to a terminal.
 //!
 //! Each tmux test owns its session, because the narrow tests resize their pane
-//! and a pane a broker shares would keep that geometry. tmux's capture does not
-//! carry hyperlinks, so the one link check runs on WezTerm.
+//! and a pane a broker shares would keep that geometry. The one link check runs
+//! on WezTerm, whose identity makes `md` write hyperlinks; tmux's capture
+//! carries them too when the command runs with that identity.
 
 use crate::common;
 
-use biscuit_test_harness::{CLEAR_SCREEN, TerminalHarness, shell_path};
+use biscuit_test_harness::{CLEAR_SCREEN, shell_path};
 use biscuit_test_harness::tmux::TmuxHarness;
 use biscuit_test_harness::wezterm::WezTermHarness;
-use common::level2::{SHARED_HARNESS, TTY_COLOR_ENV, md_shim_word, run_with_sentinel, run_with_sentinel_env};
+use common::level2::{
+    CellStyle, Foreground, ReportPane, SCROLLBACK_ROWS, SHARED_HARNESS, ScreenRow, TTY_COLOR_ENV, md_shim_word, row_with,
+    run_with_sentinel, run_with_sentinel_env, shown,
+};
 use std::fs;
-use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 use test_toolkit::{Backend, Level, require_level};
-
-/// Bound on one `md` run; only a cold or loaded host comes near it.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-/// More rows than any report here prints, so a tall report is never cut off.
-const SCROLLBACK_ROWS: u32 = 500;
 
 /// The root document with a transcluded child, as in the Level 1 report tests.
 fn root_and_child_fixture() -> TempDir {
@@ -34,224 +32,6 @@ fn root_and_child_fixture() -> TempDir {
     )
     .expect("write root");
     dir
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct CellStyle {
-    foreground: Option<Foreground>,
-    background: bool,
-    bold: bool,
-    dim: bool,
-    italic: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Foreground {
-    Basic(u16),
-    Indexed(u16),
-    Rgb(u16, u16, u16),
-}
-
-impl Foreground {
-    /// Red in whichever form the terminal kept it: a truecolor capture holds
-    /// the theme's red-500, a downgraded one a palette entry.
-    fn is_red(self) -> bool {
-        match self {
-            Foreground::Basic(code) => code == 31 || code == 91,
-            Foreground::Indexed(index) => matches!(index, 1 | 9 | 160 | 196 | 197 | 203 | 204 | 209 | 210),
-            Foreground::Rgb(red, green, blue) => red > 150 && green < 100 && red > green * 2 && red > blue * 2,
-        }
-    }
-
-    fn is_blue(self) -> bool {
-        match self {
-            Foreground::Basic(code) => code == 34 || code == 94,
-            Foreground::Indexed(index) => matches!(index, 4 | 12 | 27 | 33 | 39 | 63 | 69),
-            Foreground::Rgb(red, green, blue) => blue > 150 && blue > red * 2 && blue > green,
-        }
-    }
-
-    /// Orange-500 degrades to yellow on a terminal with only basic colors.
-    fn is_orange(self) -> bool {
-        match self {
-            Foreground::Basic(code) => code == 33 || code == 93,
-            Foreground::Indexed(index) => matches!(index, 3 | 11 | 202 | 208 | 214),
-            Foreground::Rgb(red, green, blue) => (red, green, blue) == (255, 105, 0),
-        }
-    }
-}
-
-fn apply_sgr(style: &mut CellStyle, parameters: &str) {
-    let mut codes = parameters.split(';').map(|code| code.parse::<u16>().unwrap_or(0));
-    while let Some(code) = codes.next() {
-        match code {
-            0 => *style = CellStyle::default(),
-            1 => style.bold = true,
-            2 => style.dim = true,
-            3 => style.italic = true,
-            22 => (style.bold, style.dim) = (false, false),
-            23 => style.italic = false,
-            30..=37 | 90..=97 => style.foreground = Some(Foreground::Basic(code)),
-            39 => style.foreground = None,
-            40..=47 | 100..=107 => style.background = true,
-            49 => style.background = false,
-            38 | 48 | 58 => {
-                let color = match codes.next() {
-                    Some(5) => codes.next().map(Foreground::Indexed),
-                    Some(2) => match (codes.next(), codes.next(), codes.next()) {
-                        (Some(red), Some(green), Some(blue)) => Some(Foreground::Rgb(red, green, blue)),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match code {
-                    38 => style.foreground = color,
-                    48 => style.background = color.is_some(),
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// One captured row's characters, each with the style it was drawn in.
-struct ScreenRow {
-    cells: Vec<(char, CellStyle)>,
-}
-
-impl ScreenRow {
-    fn text(&self) -> String {
-        self.cells.iter().map(|(character, _)| character).collect()
-    }
-
-    /// The column where `needle` starts.
-    fn column_of(&self, needle: &str) -> Option<usize> {
-        let text = self.text();
-        text.find(needle).map(|byte| text[..byte].chars().count())
-    }
-
-    /// The style of every character of `needle`, which must be on this row.
-    fn styles_of(&self, needle: &str) -> Vec<CellStyle> {
-        let start = self
-            .column_of(needle)
-            .unwrap_or_else(|| panic!("{needle:?} is not on row {:?}", self.text()));
-        self.cells[start..start + needle.chars().count()].iter().map(|(_, style)| *style).collect()
-    }
-}
-
-/// Replays a capture into rows. tmux writes only attribute changes and carries
-/// them across rows, so a cell's style is known only from the capture's start.
-fn screen_rows(raw: &str) -> Vec<ScreenRow> {
-    let mut style = CellStyle::default();
-    let mut rows = vec![ScreenRow { cells: Vec::new() }];
-    let mut characters = raw.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\u{1b}' => match characters.next() {
-                Some('[') => {
-                    let mut body = String::new();
-                    for next in characters.by_ref() {
-                        if next.is_ascii_alphabetic() || next == '~' {
-                            if next == 'm' {
-                                apply_sgr(&mut style, &body);
-                            }
-                            break;
-                        }
-                        body.push(next);
-                    }
-                }
-                Some(']') => {
-                    while let Some(next) = characters.next() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                        if next == '\u{1b}' {
-                            characters.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\n' => rows.push(ScreenRow { cells: Vec::new() }),
-            '\r' => {}
-            other => rows.last_mut().expect("rows starts non-empty").cells.push((other, style)),
-        }
-    }
-    rows
-}
-
-/// A tmux pane at `cols` columns, in the fixture directory.
-struct ReportPane {
-    harness: TmuxHarness,
-    fixture: TempDir,
-    runs: usize,
-}
-
-impl ReportPane {
-    fn new(cols: u32) -> Self {
-        let fixture = root_and_child_fixture();
-        let mut harness = TmuxHarness::new();
-        harness.spawn_shell().expect("spawn tmux shell");
-        harness.resize(cols, 60).expect("resize tmux pane");
-        assert_eq!(harness.pane_cols().expect("read pane width"), cols);
-        let mut pane = Self { harness, fixture, runs: 0 };
-        let directory = shell_path(pane.fixture.path());
-        // Every fixture exercises a pane whose caller has opted out of color.
-        pane.run(&format!("cd {directory} && unset FORCE_COLOR CLICOLOR_FORCE && export NO_COLOR=1"));
-        pane
-    }
-
-    /// Runs `md` with color allowed again, on a terminal stated to be
-    /// truecolor: the pane's own `COLORTERM` is whatever its tmux server was
-    /// started with.
-    fn md(&mut self, arguments: &str) -> Vec<ScreenRow> {
-        self.run(&format!("NO_COLOR='' COLORTERM=truecolor {} {arguments}", md_shim_word()))
-    }
-
-    /// The rows strictly between printed markers. The typed command never
-    /// spells a marker, since `printf` assembles it, and tmux's shell scrolls a
-    /// long command line sideways, so the echo cannot serve as an anchor.
-    fn run(&mut self, command: &str) -> Vec<ScreenRow> {
-        self.runs += 1;
-        let id = self.runs;
-        let (begin, end) = (format!("DM-BEGIN-{id}"), format!("DM-END-{id}"));
-        self.harness
-            .send_command_with_env(
-                &format!("printf '%s-%s\\n' DM-BEGIN {id}; {command}; printf '%s-%s\\n' DM-END {id}"),
-                &[],
-            )
-            .expect("send command to tmux");
-
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
-        loop {
-            let frame = self.harness.capture_scrollback(SCROLLBACK_ROWS).expect("capture tmux pane");
-            let mut rows = screen_rows(&frame.raw);
-            let line_of = |rows: &[ScreenRow], marker: &str| rows.iter().position(|row| row.text().trim() == marker);
-            if let (Some(first), Some(last)) = (line_of(&rows, &begin), line_of(&rows, &end)) {
-                assert!(first < last, "markers out of order:\n{}", frame.raw);
-                rows.truncate(last);
-                return rows.split_off(first + 1);
-            }
-            assert!(Instant::now() < deadline, "{command} did not finish:\n{}", frame.plain);
-            std::thread::sleep(Duration::from_millis(40));
-        }
-    }
-}
-
-fn shown(rows: &[ScreenRow]) -> String {
-    rows.iter().map(|row| row.text().trim_end().to_string()).collect::<Vec<_>>().join("\n")
-}
-
-/// The one row holding `needle`.
-fn row_with<'rows>(rows: &'rows [ScreenRow], needle: &str) -> &'rows ScreenRow {
-    let mut matching = rows.iter().filter(|row| row.text().contains(needle));
-    match (matching.next(), matching.next()) {
-        (Some(row), None) => row,
-        (None, _) => panic!("no row holds {needle:?}:\n{}", shown(rows)),
-        (Some(_), Some(_)) => panic!("several rows hold {needle:?}:\n{}", shown(rows)),
-    }
 }
 
 /// The rows of the entry whose body holds `needle`: its `■` header, then
@@ -365,7 +145,7 @@ fn assert_entries_aligned(rows: &[ScreenRow]) {
 #[test]
 fn level2_validate_refs_shows_styled_groups_of_entries() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
-    let mut pane = ReportPane::new(120);
+    let mut pane = ReportPane::new(120, root_and_child_fixture());
 
     let rows = pane.md("validate refs docs/root.md");
 
@@ -402,7 +182,7 @@ fn assert_narrow_report(rows: &[ScreenRow], columns: u32) {
 fn level2_narrow_pane_fits_every_entry_row_and_keeps_each_location_whole() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     const COLUMNS: u32 = 30;
-    let mut pane = ReportPane::new(COLUMNS);
+    let mut pane = ReportPane::new(COLUMNS, root_and_child_fixture());
 
     let rows = pane.md("validate refs docs/root.md");
 
@@ -431,7 +211,7 @@ fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
     }
 
     const COLUMNS: u32 = 72;
-    let mut pane = ReportPane::new(COLUMNS);
+    let mut pane = ReportPane::new(COLUMNS, root_and_child_fixture());
     fs::write(
         pane.fixture.path().join("severities.md"),
         "---\nlink: \"[l](./nope.md)\"\n---\nsee {{ link }}\n\n[mail](mailto:a@example.com)\n\n[star](./gone*.md)\n",
@@ -460,7 +240,7 @@ fn level2_entry_color_follows_severity_and_a_hint_wraps_between_words() {
 #[test]
 fn level2_graph_validate_shows_the_same_styled_report_after_its_tree() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
-    let mut pane = ReportPane::new(120);
+    let mut pane = ReportPane::new(120, root_and_child_fixture());
 
     let rows = pane.md("graph docs/root.md --validate");
 
@@ -475,7 +255,7 @@ fn level2_graph_validate_shows_the_same_styled_report_after_its_tree() {
 #[test]
 fn level2_compose_refusal_styles_the_report_on_stderr_with_stdout_redirected() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
-    let mut pane = ReportPane::new(120);
+    let mut pane = ReportPane::new(120, root_and_child_fixture());
 
     let rows = pane.md("compose docs/root.md > composed.md");
 
@@ -490,7 +270,7 @@ fn level2_compose_refusal_styles_the_report_on_stderr_with_stdout_redirected() {
 fn level2_compose_refusal_fits_the_width_of_stderrs_pane() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     const COLUMNS: u32 = 30;
-    let mut pane = ReportPane::new(COLUMNS);
+    let mut pane = ReportPane::new(COLUMNS, root_and_child_fixture());
 
     let rows = pane.md("compose docs/root.md > composed.md");
 
@@ -502,7 +282,7 @@ fn level2_compose_refusal_fits_the_width_of_stderrs_pane() {
 #[test]
 fn level2_no_color_request_keeps_the_reference_report_plain() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
-    let mut pane = ReportPane::new(120);
+    let mut pane = ReportPane::new(120, root_and_child_fixture());
 
     let rows = pane.run(&format!("{} validate refs docs/root.md", md_shim_word()));
 

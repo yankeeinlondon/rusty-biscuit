@@ -685,7 +685,7 @@ fn code_block_html_output_matches_fenced_markdown_fence() {
     let process = CliProcessFixture::new();
     // SAME-SURFACE HTML-to-HTML parity (review-4 finding 2): both surfaces
     // render the same code to the HTML target through `render_html_code_block`,
-    // so the `.code-block` fragment must be byte-for-byte identical — not merely
+    // so the code markup inside `.code-block` must be byte-for-byte identical — not merely
     // both containing the wrapper and body, which cannot catch a real
     // theme/metadata divergence between the two paths. An explicit theme
     // (`--theme` here, `style.page.code.theme` on the fence) pins it on both
@@ -745,9 +745,10 @@ fn strip_html_tags(s: &str) -> String {
 /// `.code-block-title`) so direct-vs-fenced parity can be asserted on the
 /// stable code-panel markup, independent of any surrounding page wrapper or
 /// stylesheet. The code-block `<div>` has no nested `<div>` children (its body
-/// is a `<table>` or `<pre>`), so the first `</div>` after it is its close.
+/// is a `<table>` or `<pre>`), so the first `</div>` after it is its close. Its
+/// `style` attribute is left out: only a fragment without a stylesheet has one.
 fn extract_code_block_fragment(html: &str) -> String {
-    let block_marker = "<div class=\"code-block\">";
+    let block_marker = "<div class=\"code-block\"";
     let block_start = html
         .find(block_marker)
         .unwrap_or_else(|| panic!("code-block div not found in: {html}"));
@@ -759,5 +760,6 @@ fn extract_code_block_fragment(html: &str) -> String {
         .find("</div>")
         .unwrap_or_else(|| panic!("code-block close not found in: {html}"));
     let end = block_start + close_rel + "</div>".len();
-    html[start..end].to_string()
+    let opening_tag_end = block_start + html[block_start..].find('>').expect("a closed tag");
+    format!("{}{}", &html[start..block_start + block_marker.len()], &html[opening_tag_end..end])
 }

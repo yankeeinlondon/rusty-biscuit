@@ -63,7 +63,7 @@ fn malformed_frontmatter_stops_before_any_effect_located_in_its_file() {
     let fixture = CliProcessFixture::named("loader-frontmatter-malformed");
     let (doc, text, marker) = document(&fixture, "title: T\nitems: [a, b\n");
     let ran = compose(&fixture, &doc);
-    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "line"]);
+    assert_stopped(&ran, &doc, &text, &marker, &["doc.md", "while parsing a flow sequence"]);
 }
 
 #[test]

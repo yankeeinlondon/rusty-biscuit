@@ -1103,7 +1103,7 @@ impl DarkmatterPage {
     /// hook, which reproduces the
     /// [`render_html_code_block`](crate::markdown::output::code_block::render_html_code_block)
     /// output `CodeBlock` itself produces. A fenced ` ```rust ` block in `md`
-    /// therefore renders byte-for-byte equal to
+    /// therefore renders the same code markup as
     /// `CodeBlock::rust(...).render_html_fragment()` for the same code,
     /// language, and metadata.
     ///
@@ -1112,7 +1112,9 @@ impl DarkmatterPage {
     /// is the bare `<body>` contents alone, with no wrapper and no document
     /// scaffold. The design-token `:root` block and `.code-block` panel
     /// stylesheet a standalone document carries in `<head>` are produced only by
-    /// [`render_to_browser_document`](Self::render_to_browser_document).
+    /// [`render_to_browser_document`](Self::render_to_browser_document), so each
+    /// code block in this bare body carries its panel's background and text
+    /// color in its own `style` attribute.
     ///
     /// Feature-bearing content diverges, because this page path is
     /// feature-aware:
@@ -1143,7 +1145,7 @@ impl DarkmatterPage {
     /// ([`HeadRequired`](renderable::browser::feature::FeatureResolveError::HeadRequired)),
     /// which a body-only fragment cannot carry.
     pub fn render_to_browser(&self, md: &Markdown) -> Result<String, PageRenderError> {
-        let parts = self.build_browser_parts(md)?;
+        let mut parts = self.build_browser_parts(md, true)?;
 
         // A body-only render never emits document scaffolding. Undecorated,
         // feature-free content is the bare body; anything decorated or
@@ -1151,6 +1153,11 @@ impl DarkmatterPage {
         // valid element with no nested `<!DOCTYPE>`/`<html>`/`<head>`/`<body>`).
         if parts.is_bare(self) {
             return Ok(parts.body);
+        }
+        // The wrapper a requested feature forces embeds the panel stylesheet,
+        // and whether one is requested is known only after a render.
+        if parts.inline_code_panel {
+            parts = self.build_browser_parts(md, false)?;
         }
 
         // Body-only placement policy: serialize the resolved features for a
@@ -1208,7 +1215,7 @@ impl DarkmatterPage {
     /// this path never raises
     /// [`HeadRequired`](renderable::browser::feature::FeatureResolveError::HeadRequired).
     pub fn render_to_browser_document(&self, md: &Markdown) -> Result<String, PageRenderError> {
-        let parts = self.build_browser_parts(md)?;
+        let parts = self.build_browser_parts(md, false)?;
 
         // Undecorated, feature-free content already has a complete standalone
         // document from the render-tree renderer (design tokens + panel
@@ -1240,6 +1247,10 @@ impl DarkmatterPage {
     /// assets, the requested features, and their resolved inline assets, plus
     /// the resolved [`LayoutContext`].
     ///
+    /// With `may_be_bare`, a page that adds no frame of its own gets code
+    /// blocks that carry their panel colors, because its body may be returned
+    /// alone ([`BrowserRenderParts::is_bare`]).
+    ///
     /// ## Errors
     ///
     /// Returns [`PageRenderError::MarginsExceedTerminalWidth`] when margin +
@@ -1252,7 +1263,11 @@ impl DarkmatterPage {
     ///
     /// Returns [`PageRenderError::FeatureResolution`] when a requested browser
     /// feature cannot be resolved or placed on the body-only page fragment.
-    fn build_browser_parts(&self, md: &Markdown) -> Result<BrowserRenderParts, PageRenderError> {
+    fn build_browser_parts(
+        &self,
+        md: &Markdown,
+        may_be_bare: bool,
+    ) -> Result<BrowserRenderParts, PageRenderError> {
         let ctx = LayoutContext::from_page(
             self.terminal_width,
             self.page_margin.clone(),
@@ -1317,6 +1332,7 @@ impl DarkmatterPage {
             _ => renderable::tree::GraphicsMode::Rich,
         };
 
+        let inline_code_panel = may_be_bare && self.adds_no_browser_frame(&ctx);
         let rendered = crate::markdown::render_tree::entrypoints::render_tree_html_page_body(
             md,
             &html_options,
@@ -1325,6 +1341,7 @@ impl DarkmatterPage {
             feature_context.clone(),
             graphics_mode,
             self.browser_width,
+            inline_code_panel,
         )
         .map_err(|e| PageRenderError::Render(e.to_string()))?;
 
@@ -1351,7 +1368,13 @@ impl DarkmatterPage {
             features: rendered.output.features,
             resolved_features,
             ctx,
+            inline_code_panel,
         })
+    }
+
+    /// Whether the page itself gives a browser render nothing to wrap.
+    fn adds_no_browser_frame(&self, ctx: &LayoutContext) -> bool {
+        !ctx.needs_decoration() && self.stylesheet().is_none() && self.page_meta().is_none()
     }
 
     /// Render the given markdown document to MarkdownPlus through the page
@@ -1858,6 +1881,9 @@ struct BrowserRenderParts {
     head: String,
     /// Body-only fragment with no document scaffolding.
     body: String,
+    /// Whether the code blocks in these parts carry their own panel colors,
+    /// which only a bare body needs.
+    inline_code_panel: bool,
     /// Page-level `<style>`/`<script>` the body-only wrapper embeds inline
     /// (design-token `:root` block, `.code-block` panel stylesheet). The
     /// standalone path takes these from `head` instead, so it does not use this.
@@ -1889,10 +1915,7 @@ impl BrowserRenderParts {
     /// policy would not need (review-1 finding 2). A requested feature does force
     /// the wrapper into existence so its inline assets have somewhere to live.
     fn is_bare(&self, page: &DarkmatterPage) -> bool {
-        !self.ctx.needs_decoration()
-            && page.stylesheet().is_none()
-            && page.page_meta().is_none()
-            && self.features.is_empty()
+        page.adds_no_browser_frame(&self.ctx) && self.features.is_empty()
     }
 }
 

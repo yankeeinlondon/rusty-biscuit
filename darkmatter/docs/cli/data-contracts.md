@@ -1172,8 +1172,8 @@ Body
   wrapped scalar's element is the file's root, pointer `""`, and a CSV cell is
   found through its camelCase or explicit key.
 
-The human-readable report shows the same two places: the problem's ` at 4:10`
-and a line `data: /work/data.yaml:4:8 (/1/age)`. See
+The human-readable report shows the same two places without numbers: the
+marked line of the document and a row `data: data.yaml (/1/age)`. See
 [Typing data with the destination schema](../topics/loading-data.md#typing-data-with-the-destination-schema).
 
 ### File errors

@@ -364,6 +364,26 @@ and `http`/`https`/`mailto` links. The entry has no outer margins; the report in
 - **Tests.** A piped stderr never wraps; a `test-fixtures` build reads
   `MD_TEST_STDERR_COLUMNS` to pin its width in process tests.
 
+### No coordinates in human output
+
+Human error output prints no line, column, or byte or character offset; an
+excerpt marks the place. Data output, `err.*`, and DMLS keep them.
+
+- `findings::without_positions` is the one stripper. Call it on a parser's own
+  words only, at the point where they are printed for a person; it keeps text
+  the parser quotes. Never call it on author, provider, or command text, and
+  never inside `LogEntry`.
+- `PreparedTemplate::render_with_sources` evaluates a template's plan (what an
+  entry draws) over facts whose `parser_message`/`parser_error` were stripped;
+  `message` keeps the raw words. A template needs nothing for this, but must
+  not print a position fact itself.
+- An unclassified record's producer gives the human wording through
+  `DiagnosticDisplay::message`, which is never serialized.
+- `ConfigError::without_positions()` is its `Display` for a terminal. A `md`
+  failure that holds one inside other text goes through
+  `cli/src/output/report.rs::human_text`.
+- Legacy `BlockError` blocks still print their positions.
+
 ## Standard Structural Layout
 
 Errors with a file origin follow this layout (rendered from top to

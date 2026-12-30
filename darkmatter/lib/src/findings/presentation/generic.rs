@@ -110,7 +110,7 @@ impl FindingPresentation<'_> {
             return crate::user_events::presentation::LogEntry::new(occurrence, self.launch_dir.as_deref())
                 .render_tree().children().to_vec();
         }
-        let mut blocks = vec![row(diagnostic.severity, &diagnostic.message, links)];
+        let mut blocks = vec![row(diagnostic.severity, diagnostic.display.message.as_ref().unwrap_or(&diagnostic.message), links)];
         for detail in finding_details(self.launch_dir.as_deref(), diagnostic) {
             blocks.push(detail_block(vec![RenderNode::text(detail)], links));
         }

@@ -915,7 +915,7 @@ mod tests {
             "inline code spans should render as styled text instead of raw backtick-delimited Markdown"
         );
         assert!(
-            !plain.contains("Table could not be rendered"),
+            !plain.contains("Table could not"),
             "schema about tables should fit the report width"
         );
         assert!(

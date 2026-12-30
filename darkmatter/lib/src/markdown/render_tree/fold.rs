@@ -236,9 +236,8 @@ impl Fold<'_> {
     ///
     /// The summary is phrasing-only content and is folded inside a temporary
     /// paragraph so the result is a flat inline sequence. The body is folded
-    /// through a nested block-extension pass so disclosures can nest; if the
-    /// result contains only inline nodes they are wrapped in a paragraph so the
-    /// disclosed body is always block-level. Construction-time policy is applied
+    /// through a nested block-extension pass so disclosures can nest, and is
+    /// always block-level. Construction-time policy is applied
     /// when the fold runs in context-aware mode.
     fn lower_disclosure_to_node(
         &mut self,
@@ -306,33 +305,37 @@ impl Fold<'_> {
         children
     }
 
-    /// Folds a sequence of body events and returns block-level children.
+    /// Folds a disclosure body into block-level children.
     ///
-    /// A nested block-extension pass recognizes nested disclosures in the body.
-    /// When the folded result contains only inline nodes they are wrapped in a
-    /// paragraph so the disclosed body is always structurally block-level.
-    /// As for the summary, leading and trailing soft breaks of such a body
-    /// are the line endings around the directive lines, not content, and
-    /// are trimmed.
+    /// `::details` and `::end-disclosure` are lines of paragraphs, so the
+    /// collected events start inside one paragraph and end inside another (or
+    /// the same one). Restoring those two boundaries gives every paragraph of
+    /// the body its node. The line endings beside the directives are not
+    /// content, and a paragraph that held only its directive is dropped.
     fn lower_body_events(
         &mut self,
-        events: Vec<(Event<'_>, Range<usize>)>,
+        mut events: Vec<(Event<'_>, Range<usize>)>,
     ) -> Result<Vec<RenderNode>, MarkdownError> {
+        let (Some(start), Some(end)) = (
+            events.first().map(|(_, range)| range.start),
+            events.last().map(|(_, range)| range.end),
+        ) else {
+            return Ok(Vec::new());
+        };
+        events.insert(0, (Event::Start(Tag::Paragraph), start..start));
+        events.push((Event::End(TagEnd::Paragraph), end..end));
+
         let mut children = self.run_sub_fold(events)?;
-        if children.iter().all(|n| is_inline_kind(&n.kind)) {
-            let is_soft = |n: &RenderNode| matches!(n.kind, NodeKind::SoftBreak);
-            let start = children.iter().take_while(|n| is_soft(n)).count();
-            let end = children.len() - children.iter().rev().take_while(|n| is_soft(n)).count();
-            children = children.drain(start..end.max(start)).collect();
+        if let Some(NodeKind::Paragraph { children }) = children.first_mut().map(|node| &mut node.kind) {
+            let blank = children.iter().take_while(|node| is_line_padding(node)).count();
+            children.drain(..blank);
         }
-        if children.is_empty() {
-            return Ok(children);
+        if let Some(NodeKind::Paragraph { children }) = children.last_mut().map(|node| &mut node.kind) {
+            let blank = children.iter().rev().take_while(|node| is_line_padding(node)).count();
+            children.truncate(children.len() - blank);
         }
-        if children.iter().all(|n| is_inline_kind(&n.kind)) {
-            Ok(vec![RenderNode::paragraph(children)])
-        } else {
-            Ok(children)
-        }
+        children.retain(|node| !matches!(&node.kind, NodeKind::Paragraph { children } if children.is_empty()));
+        Ok(children)
     }
 
     /// Runs a temporary sub-fold over `events` through a nested
@@ -446,26 +449,13 @@ impl Fold<'_> {
     }
 }
 
-/// Returns `true` when `kind` is an inline (phrasing-level) render-tree node.
-fn is_inline_kind(kind: &NodeKind) -> bool {
-    !matches!(
-        kind,
-        NodeKind::Root { .. }
-            | NodeKind::Heading { .. }
-            | NodeKind::Section { .. }
-            | NodeKind::Paragraph { .. }
-            | NodeKind::BlockQuote { .. }
-            | NodeKind::List { .. }
-            | NodeKind::ListItem { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::ThematicBreak
-            | NodeKind::Table { .. }
-            | NodeKind::TableRow { .. }
-            | NodeKind::TableCell { .. }
-            | NodeKind::FootnoteDefinition { .. }
-            | NodeKind::Disclosure { .. }
-            | NodeKind::Html { block: true, .. }
-    )
+/// Whether `node` is only the line ending beside a disclosure directive.
+fn is_line_padding(node: &RenderNode) -> bool {
+    match &node.kind {
+        NodeKind::SoftBreak => true,
+        NodeKind::Text { value } => value.trim().is_empty(),
+        _ => false,
+    }
 }
 
 /// Splits `Event::Text` events at disclosure directive line boundaries.
@@ -1232,10 +1222,13 @@ impl Fold<'_> {
 
     /// Handles a `TaskListMarker`, setting `checked` on the enclosing list item.
     ///
-    /// A marker with no enclosing list-item frame is malformed: it is dropped
-    /// and a structural [`Diagnostic`] is recorded.
+    /// A loose item opens a paragraph before its marker, so the item may be one
+    /// frame out. A marker with no enclosing list-item frame is malformed: it is
+    /// dropped and a structural [`Diagnostic`] is recorded.
     fn task_marker(&mut self, checked: bool, range: Range<usize>) {
-        match self.stack.last_mut().map(|f| &mut f.tag) {
+        let mut frames = self.stack.iter_mut().rev().map(|frame| &mut frame.tag).peekable();
+        frames.next_if(|tag| matches!(tag, ContainerKind::Paragraph));
+        match frames.next() {
             Some(ContainerKind::Item { checked: slot }) => {
                 *slot = Some(checked);
             }
@@ -1606,6 +1599,21 @@ mod tests {
             NodeKind::ListItem { checked, .. } => assert_eq!(*checked, Some(false)),
             other => panic!("expected list item, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn loose_task_list_item_is_checked() {
+        let (doc, diags) = fold("- [ ] a\n\n  second\n\n- [x] b\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let states: Vec<_> = roots(&doc)[0]
+            .children()
+            .iter()
+            .map(|item| match &item.kind {
+                NodeKind::ListItem { checked, .. } => *checked,
+                other => panic!("expected list item, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(states, [Some(false), Some(true)]);
     }
 
     #[test]

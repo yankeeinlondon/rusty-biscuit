@@ -590,11 +590,12 @@ run only.
 A user or repository file that does not load stops each command that reads the
 configuration (`md compose`, `md graph`, `md validate refs`) with exit status 1
 and a located error: `config/invalid-value` (or `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`) with the
-file, line, and column. A command that reads no configuration still runs.
+file and the setting. The line and column are only in a data output's
+`location`. A command that reads no configuration still runs.
 
 ```text
 $ md compose doc.md
-Error: /home/me/.darkmatter.yaml:2:1 at `/not-a-setting`: `not-a-setting` is not a configuration setting
+Error: /home/me/.darkmatter.yaml at `/not-a-setting`: `not-a-setting` is not a configuration setting
 ```
 
 In the `--output json` record, the configuration file is the event's

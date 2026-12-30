@@ -11,6 +11,7 @@ mod common;
 
 mod harness_integrity;
 mod level2_code_block_styling;
+mod level2_container_rows;
 mod level2_disclosure_blocks;
 mod level2_errors;
 mod level2_frontmatter_images;

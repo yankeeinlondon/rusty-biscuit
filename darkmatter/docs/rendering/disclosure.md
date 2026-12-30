@@ -20,6 +20,9 @@ Body content — any block-level Markdown, including nested disclosure blocks.
   to the content: a summary or a one-paragraph body neither starts nor ends
   with a soft break, so `Hidden body text.` between `::details` and
   `::end-disclosure` renders as exactly that paragraph on every target.
+- Text next to a directive line is one paragraph, also when the body goes on
+  with a list or another block: inline code or a link inside it does not split
+  it.
 
 Each directive must appear at the start of a line and be followed by ASCII whitespace or end-of-line. Near-miss text such as `::disclosurex` is treated as literal prose.
 

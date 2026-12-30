@@ -424,9 +424,12 @@ impl BrowserRenderable for CodeBlock {
     /// Renders the code block as a `<pre><code class="language-…">…</code></pre>`
     /// HTML fragment through darkmatter's [`TerminalCodeRenderer`], the same
     /// `render_html_code_block` path Markdown fences use, so a
-    /// [`CodeBlock::yaml(...)]` produces output byte-for-byte equal to a
-    /// Markdown ` ```yaml ` fence for the same code, language, and
-    /// metadata.
+    /// [`CodeBlock::yaml(...)]` produces the same highlighted code as a
+    /// Markdown ` ```yaml ` fence for the same code, language, and metadata.
+    ///
+    /// No stylesheet accompanies a fragment, so its `.code-block` element
+    /// carries the panel's background and text color in a `style` attribute. In
+    /// a full page those colors come from the page's `.code-block` rule instead.
     #[allow(deprecated)]
     fn render_html_fragment(&self) -> BrowserFragment<Ready> {
         let node = <Self as TreeRenderable>::render_tree(self);
@@ -1277,9 +1280,10 @@ mod tests {
     /// stable code-panel markup, independent of any surrounding page wrapper or
     /// stylesheet. The code-block `<div>` has no nested `<div>` children (its
     /// body is a `<table>` or `<pre>`), so the first `</div>` after it is its
-    /// close.
+    /// close. Its `style` attribute is left out: only a fragment without a
+    /// stylesheet has one.
     fn extract_code_block_fragment(html: &str) -> String {
-        let block_marker = "<div class=\"code-block\">";
+        let block_marker = "<div class=\"code-block\"";
         let block_start = html
             .find(block_marker)
             .unwrap_or_else(|| panic!("code-block div not found in: {html}"));
@@ -1291,6 +1295,7 @@ mod tests {
             .find("</div>")
             .unwrap_or_else(|| panic!("code-block close not found in: {html}"));
         let end = block_start + close_rel + "</div>".len();
-        html[start..end].to_string()
+        let opening_tag_end = block_start + html[block_start..].find('>').expect("a closed tag");
+        format!("{}{}", &html[start..block_start + block_marker.len()], &html[opening_tag_end..end])
     }
 }

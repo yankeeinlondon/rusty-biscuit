@@ -470,6 +470,9 @@ mod user_event_document_producers;
 #[cfg(feature = "effects-instrumentation")]
 mod user_event_presentation;
 
+mod shown_positions;
+mod html_code_panels;
+
 mod user_event_gallery;
 
 mod document_user_events;

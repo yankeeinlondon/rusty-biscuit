@@ -198,6 +198,34 @@ fn the_portable_reference_report_keeps_heading_fragments() {
     }
 }
 
+/// No `md` report or code output links a stylesheet for its code, so every
+/// code block brings the panel its syntax colors were chosen for.
+#[test]
+fn html_code_outside_a_rendered_document_carries_its_panel() {
+    let fixture = CliProcessFixture::named("diagnostic-locations-panels");
+    fixture.write_file("cwd/refs.md", "# Notes\n\nSee [guide](./missing.md) before running this tool.\n\nThe end.\n");
+    // The marked item leaves its list marker as unmarked context.
+    fixture.write_file("cwd/items.yaml", "$schema:\n  tags: number[]\ntags:\n  - 1\n  - x\n");
+    fixture.write_file("cwd/detect.md", "---\ntitle: x\n---\nBody\n");
+
+    for (args, status, panels) in [
+        (&["validate", "refs", "refs.md"][..], 1, 1),
+        (&["graph", "refs.md"], 0, 1),
+        (&["graph", "refs.md", "--validate"], 1, 2),
+        (&["schema", "validate", "items.yaml"], 1, 1),
+        (&["schema", "detect", "detect.md"], 0, 1),
+        (&["code-block", "a: 1", "--language", "yaml"], 0, 1),
+    ] {
+        let run = run(&fixture, &[args, &["--output", "html"]].concat());
+        assert_eq!(run.status, Some(status), "{args:?}: {}", run.stderr);
+        let tags: Vec<&str> = run.stdout.split("<div class=\"code-block").skip(1).filter_map(|rest| rest.split('>').next()).collect();
+        assert_eq!(tags.len(), panels, "{args:?}: {}", run.stdout);
+        for tag in tags {
+            assert!(tag.contains(" style=\"background-color: #") && tag.contains("; color: #"), "{args:?}: {tag}");
+        }
+    }
+}
+
 /// Reads one data output into JSON, whatever its spelling.
 fn data(target: &str, text: &str) -> serde_json::Value {
     match target {

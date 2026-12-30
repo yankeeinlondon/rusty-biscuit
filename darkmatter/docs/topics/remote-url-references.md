@@ -86,7 +86,7 @@ When the `permissions` block is invalid (any part of it: a bad `network`
 value such as `sometimes` or `123`, an invalid `file-read` or
 `shell-commands` entry, or a reference to a missing file), no URL is
 fetched, not even one whose host the run names with `--allow host=HOST`.
-The read fails with a message that names the configuration file, line, and
+The read fails with a message that names the configuration file and
 setting, and no request is sent. Only a valid `deny` or `ask` (or an absent
 or `null` setting, which takes the default `deny`) lets a run's host
 through.
@@ -95,7 +95,7 @@ through.
 # ~/.darkmatter.yaml says `permissions: {network: sometimes}`
 md compose doc.md --allow host=example.com
 # fails: remote read denied for host 'example.com': … the configuration is
-# invalid: ~/.darkmatter.yaml:2:12 at `/permissions/network`: …
+# invalid: ~/.darkmatter.yaml at `/permissions/network`: …
 ```
 
 Library callers configure `ComposeOptions::with_remote_read_config(...)` for

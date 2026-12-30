@@ -204,7 +204,7 @@ pub(crate) fn render_tree_html_with_context(
     // consumes: a malformed code-block directive is a hard error, not a silent
     // degrade. Runs on the single fold — no second traversal of the source.
     validate_code_directives(&doc.root)?;
-    let (browser_opts, code_renderer) = browser_options_from_html_options(options);
+    let (browser_opts, code_renderer) = browser_options_from_html_options(options, false);
     let mut rendered = render_browser_document_html(&doc, &browser_opts)?;
     if let Some(font) = code_renderer.take_page_font() {
         rendered.output = place_page_font(&rendered.output, &font);
@@ -275,6 +275,8 @@ pub(crate) struct BrowserPageRender {
 /// `<body>` inner HTML with no document scaffold, ready to embed inside the
 /// page wrapper. [`BrowserPageRender::document`] carries the standalone
 /// full-document form for the no-wrapper path where the page frame adds nothing.
+/// `inline_code_panel` is for a caller that will return that body with no
+/// stylesheet: its code blocks then carry their panel colors themselves.
 ///
 /// ## Errors
 ///
@@ -282,6 +284,7 @@ pub(crate) struct BrowserPageRender {
 /// for a malformed fenced code-block directive, or
 /// [`MarkdownError::RenderTree`](crate::markdown::MarkdownError::RenderTree)
 /// wrapping a fatal browser render error.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tree_html_page_body(
     md: &Markdown,
     options: &HtmlOptions,
@@ -290,11 +293,12 @@ pub(crate) fn render_tree_html_page_body(
     feature_context: FeatureContext,
     graphics_mode: GraphicsMode,
     prose_width: Width,
+    inline_code_panel: bool,
 ) -> crate::markdown::MarkdownResult<PipelineResult<BrowserPageRender>> {
     let (doc, fold_diagnostics) = to_render_document_with_context(md, build_ctx)?;
     validate_code_directives(&doc.root)?;
 
-    let (mut browser_opts, code_renderer) = browser_options_from_html_options(options);
+    let (mut browser_opts, code_renderer) = browser_options_from_html_options(options, inline_code_panel);
     // Darkmatter's full-page browser default is interactive Mermaid; explicit
     // Image / Text choices keep their static-SVG / code opt-in shapes.
     browser_opts.mermaid_mode = match options.mermaid_mode {
@@ -557,7 +561,7 @@ pub fn render_tree_markdown_dialect(
 ///
 /// When `opts.include_styles` is set, the page hook
 /// ([`BrowserRenderOptions::page`]) carries a [`renderable::stylesheet::Stylesheet`]
-/// with the `.code-block` panel-background rule (see
+/// with the `.code-block` panel rule (see
 /// [`code_block_stylesheet`]). The render tree's full-page renderer emits the
 /// design-token `:root` stylesheet but no `.code-block` rule, so without this
 /// the syntax-highlighted `<div class="code-block">` would have no background.
@@ -576,9 +580,15 @@ pub fn render_tree_markdown_dialect(
 /// orthogonal, default-off browser opt-in and is not reachable from the legacy
 /// enum.
 ///
+/// `inline_code_panel` makes each code block carry its panel colors itself, for
+/// a body returned without the page's stylesheet.
+///
 /// Also returns the installed code renderer, which collects the page's
 /// embedded Mermaid font ([`TerminalCodeRenderer::take_page_font`]).
-fn browser_options_from_html_options(opts: &HtmlOptions) -> (BrowserRenderOptions, Rc<TerminalCodeRenderer>) {
+fn browser_options_from_html_options(
+    opts: &HtmlOptions,
+    inline_code_panel: bool,
+) -> (BrowserRenderOptions, Rc<TerminalCodeRenderer>) {
     use renderable::browser::PageOptions;
     use renderable::tree::BrowserMermaidMode;
 
@@ -597,7 +607,9 @@ fn browser_options_from_html_options(opts: &HtmlOptions) -> (BrowserRenderOption
         ..PageOptions::default()
     });
 
-    let code_renderer = Rc::new(TerminalCodeRenderer::new().with_html_options(opts.clone()));
+    let code_renderer = Rc::new(
+        TerminalCodeRenderer::new().with_html_options(opts.clone()).with_inline_panel(inline_code_panel),
+    );
     let browser_opts = BrowserRenderOptions {
         strictness: RenderStrictness::Warn,
         // The embedded-font placeholder relies on this: no author HTML reaches
@@ -616,22 +628,26 @@ fn browser_options_from_html_options(opts: &HtmlOptions) -> (BrowserRenderOption
     (browser_opts, code_renderer)
 }
 
-/// Builds the `.code-block` panel-background stylesheet for the browser path.
+/// Builds the `.code-block` panel stylesheet for the browser path.
 ///
-/// The background color resolves through
-/// [`code_block_background_hex`](crate::markdown::output::html::code_block_background_hex),
+/// The colors resolve through
+/// [`code_panel_colors`](crate::markdown::output::html::code_panel_colors),
 /// which applies the same `CodeHighlighter` / code-block-mode path the code
-/// renderer uses, so the injected `.code-block` rule and the highlighted code
-/// markup agree on the value. Only the load-bearing `.code-block` background rule is injected;
-/// the remaining cosmetic rules (`.code-block-title`, gutter, `pre`/`code`, …)
-/// are emitted inline by the code-renderer hook's own markup.
+/// renderer uses, so the rule and the highlighted markup agree. The foreground
+/// is for text no syntax run colors, such as line numbers. This is the only
+/// code-block rule a page gets: `.code-block-title`, the line-number gutter,
+/// and highlighted rows are class names with no style of their own.
 fn code_block_stylesheet(opts: &HtmlOptions) -> renderable::stylesheet::Stylesheet {
     use renderable::stylesheet::{CssColor, CssColorProp, CssRule, CssStyle, Stylesheet};
 
-    let hex = crate::markdown::output::html::code_block_background_hex(opts);
+    let colors = crate::markdown::output::html::code_panel_colors(opts);
     let mut sheet = Stylesheet::new();
-    if let Ok(color) = CssColor::hex(&hex) {
-        let style = CssStyle::new().add(CssColorProp::BackgroundColor, color);
+    if let (Ok(background), Ok(foreground)) =
+        (CssColor::hex(&colors.background), CssColor::hex(&colors.foreground))
+    {
+        let style = CssStyle::new()
+            .add(CssColorProp::BackgroundColor, background)
+            .add(CssColorProp::Color, foreground);
         sheet.push(CssRule::new(".code-block", style));
     }
     sheet
@@ -1458,7 +1474,7 @@ mod tests {
     /// even when the rendered-bytes tests above don't run.
     #[test]
     fn render_browser_options_mapping_defaults_raw_html_to_escape() {
-        let opts = browser_options_from_html_options(&HtmlOptions::default()).0;
+        let opts = browser_options_from_html_options(&HtmlOptions::default(), false).0;
         assert_eq!(opts.raw_html, RawHtmlPolicy::Escape);
     }
 
@@ -1510,7 +1526,7 @@ mod tests {
             hr_css_variables: vars,
             ..HtmlOptions::default()
         };
-        let browser = browser_options_from_html_options(&opts).0;
+        let browser = browser_options_from_html_options(&opts, false).0;
         let page = browser
             .page
             .expect("a page must be built to carry the HR override");
@@ -1693,7 +1709,7 @@ mod tests {
             mermaid_mode: crate::markdown::output::terminal::MermaidMode::Off,
             ..Default::default()
         };
-        let browser_opts = browser_options_from_html_options(&opts).0;
+        let browser_opts = browser_options_from_html_options(&opts, false).0;
         assert_eq!(browser_opts.mermaid_mode, BrowserMermaidMode::Code);
     }
 
@@ -1709,7 +1725,7 @@ mod tests {
             mermaid_mode: crate::markdown::output::terminal::MermaidMode::Image,
             ..Default::default()
         };
-        let browser_opts = browser_options_from_html_options(&opts).0;
+        let browser_opts = browser_options_from_html_options(&opts, false).0;
         assert_eq!(browser_opts.mermaid_mode, BrowserMermaidMode::StaticSvg);
     }
 

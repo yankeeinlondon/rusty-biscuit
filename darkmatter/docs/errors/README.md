@@ -134,7 +134,7 @@ wrap at spaces, up to 120 columns or the width of the entry.
 | a color terminal | a rose background, bold and underlined, inside the highlighted code |
 | `plain`, a pipe, or `NO_COLOR` | `^^^` under the text, repeated under every row it wraps onto |
 | `--output markdown` | not marked: a fenced code block with the source lines as written, so you can copy it |
-| `--output html` | a `<mark class="excerpt-highlight">` element inside the code block |
+| `--output html` | a `<mark class="excerpt-highlight">` element inside the code block, which carries its own dark panel colors so it is readable on any page |
 
 For example, at `--width 30` the problem text wraps to its own row and its marks
 go with it:
@@ -304,7 +304,10 @@ Each `…` stands for the rest of that entry or row, left out here.
 A data output (`--output json`, `json5`, `yaml`, `toml`) never shows an
 entry: it writes one value to stdout, with each finding as a record in its
 `diagnostics`, and leaves stderr empty. The record's `location` keeps the line and column (see
-[Data contracts](../cli/data-contracts.md#diagnostics)). `--output markdown`,
+[Data contracts](../cli/data-contracts.md#diagnostics)). An entry never prints them, not
+even inside a parser's quoted words: the record's `message` says
+`did not find expected key at line 3 column 1`, and the entry says
+`did not find expected key`. `--output markdown`,
 `markdown-plus`, and `html` keep the reference report as a table.
 
 Each stream is judged on its own: entries on stderr follow stderr's width,

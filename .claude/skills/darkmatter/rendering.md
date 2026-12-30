@@ -112,6 +112,15 @@ clean fence. The renderer wraps its own rows at `min(120, width)`, so give the
 node a `Layout` with `word_wrap: WrapProse`: any policy but `None` tells the
 terminal writer not to cut the rows again. Tests: `code_excerpt/tests.rs`.
 
+HTML code always carries its theme's surface (`output/html.rs::CodePanelColors`,
+background plus foreground). A page supplies it once, as the `.code-block` rule
+from `entrypoints.rs::code_block_stylesheet`; every hook with no page options
+(`highlighted_page`, `entry_code_renderer`, `CodeBlock`) writes it inline on the
+`.code-block` div. `with_html_options` turns the inline form off, and the bare
+body of an undecorated `DarkmatterPage::render_to_browser` turns it back on
+(`with_inline_panel`). A new HTML route needs one of the two, never both. Tests:
+`lib/tests/l1/html_code_panels.rs`, `lib/tests/browser/code_panels.rs`.
+
 The CLI command is:
 
 ```text

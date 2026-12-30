@@ -1125,7 +1125,8 @@ impl Writer<'_> {
     }
 
     /// Renders a list item as `<li>`. A task item (`checked` is `Some`) gets a
-    /// leading disabled `<input type=checkbox>` and the `task-list-item` class.
+    /// leading disabled `<input type=checkbox>` and the `task-list-item` class;
+    /// in a loose item the box goes inside the first paragraph, beside its text.
     fn render_list_item(
         &mut self,
         node: &RenderNode,
@@ -1141,8 +1142,22 @@ impl Writer<'_> {
         for attr in node_attributes(&attrs, false) {
             fragment = fragment.add_attribute(attr);
         }
+        let mut children = children;
         if let Some(checked) = checked {
-            fragment = fragment.add_component(checkbox(checked));
+            if let Some((first, inline, rest)) = split_leading_paragraph(children) {
+                let mut paragraph = BrowserFragment::new().define_as_block_tag(paragraph_tag(&first.attrs), "");
+                for attr in node_attributes(&first.attrs, false) {
+                    paragraph = paragraph.add_attribute(attr);
+                }
+                paragraph = paragraph.add_component(checkbox(checked));
+                for child in inline {
+                    paragraph = paragraph.add_component(self.render(child)?);
+                }
+                fragment = fragment.add_component(paragraph.finalize());
+                children = rest;
+            } else {
+                fragment = fragment.add_component(checkbox(checked));
+            }
         }
         for child in children {
             fragment = fragment.add_component(self.render(child)?);
@@ -2107,8 +2122,20 @@ impl StreamWriter<'_> {
             attrs.classes.push("task-list-item".to_string());
         }
         self.open_block(&BlockTag::Li, &node_attributes(&attrs, false));
+        let mut children = children;
         if let Some(checked) = checked {
-            self.write_checkbox(checked);
+            if let Some((first, inline, rest)) = split_leading_paragraph(children) {
+                let tag = paragraph_tag(&first.attrs);
+                self.open_block(&tag, &node_attributes(&first.attrs, false));
+                self.write_checkbox(checked);
+                for child in inline {
+                    self.write(child)?;
+                }
+                self.close_block(&tag);
+                children = rest;
+            } else {
+                self.write_checkbox(checked);
+            }
         }
         for child in children {
             self.write(child)?;
@@ -3479,6 +3506,17 @@ fn text_fragment(value: &str) -> BrowserFragment<Ready> {
         .finalize()
 }
 
+/// Splits a loose item's leading paragraph from its later blocks: the
+/// paragraph, its inline children, and the rest. `None` when the item opens
+/// with anything else, a progress widget included.
+fn split_leading_paragraph(children: &[RenderNode]) -> Option<(&RenderNode, &[RenderNode], &[RenderNode])> {
+    let (first, rest) = children.split_first()?;
+    match &first.kind {
+        NodeKind::Paragraph { children } if first.attrs.progress_hints_ref().is_none() => Some((first, children, rest)),
+        _ => None,
+    }
+}
+
 /// Builds a disabled `<input type=checkbox>` reflecting a task item's state.
 fn checkbox(checked: bool) -> BrowserFragment<Ready> {
     BrowserFragment::new()
@@ -3640,6 +3678,20 @@ mod tests {
         assert!(out.contains(r#"type="checkbox""#), "{out}");
         assert!(out.contains("disabled"), "{out}");
         assert!(out.contains("checked"), "{out}");
+    }
+
+    #[test]
+    fn a_loose_task_item_holds_its_checkbox_in_the_first_paragraph() {
+        let paragraph = |text: &str| RenderNode::paragraph(vec![RenderNode::text(text)]);
+        let item = RenderNode::list(
+            false,
+            None,
+            vec![RenderNode::list_item(Some(false), vec![paragraph("a"), paragraph("b")])],
+        );
+        assert_eq!(
+            html(&item),
+            r#"<ul><li class="task-list-item"><p><input type="checkbox" disabled>a</p><p>b</p></li></ul>"#
+        );
     }
 
     #[test]
@@ -4802,6 +4854,13 @@ mod tests {
                     RenderNode::list_item(None, vec![RenderNode::text("a")]),
                     RenderNode::list_item(Some(true), vec![RenderNode::text("done")]),
                     RenderNode::list_item(Some(false), vec![RenderNode::text("todo")]),
+                    RenderNode::list_item(
+                        Some(false),
+                        vec![
+                            RenderNode::paragraph(vec![RenderNode::text("loose")]),
+                            RenderNode::paragraph(vec![RenderNode::text("more")]),
+                        ],
+                    ),
                 ],
             ),
             RenderNode::list(

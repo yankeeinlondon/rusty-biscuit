@@ -10,7 +10,7 @@ use crate::markdown::{
     dsl::CodeBlockMeta,
     highlighting::{CodeHighlighter, ColorMode},
     language_grammar::LanguageGrammar,
-    output::html::HtmlOptions,
+    output::html::{CodePanelColors, HtmlOptions},
     output::terminal::TerminalOptions,
 };
 use std::fmt::Write as _;
@@ -218,6 +218,8 @@ pub(crate) fn render_terminal_code_block(
 /// * `meta` - Code block DSL metadata
 /// * `highlighter` - Code highlighter with loaded syntax set and theme
 /// * `options` - HTML rendering options
+/// * `inline_panel` - Panel colors to write on the wrapper, for markup that no
+///   `.code-block` stylesheet accompanies
 ///
 /// ## Returns
 ///
@@ -228,6 +230,7 @@ pub(crate) fn render_html_code_block(
     meta: &CodeBlockMeta,
     highlighter: &CodeHighlighter,
     options: &HtmlOptions,
+    inline_panel: Option<&CodePanelColors>,
 ) -> MarkdownResult<String> {
     let mut output = String::new();
 
@@ -250,8 +253,8 @@ pub(crate) fn render_html_code_block(
         .unwrap_or_else(|_| syntax_set.find_syntax_plain_text());
 
     // Start code block container
-    output.push_str(r#"<div class="code-block">"#);
-    output.push('\n');
+    let panel = inline_panel.map(CodePanelColors::style_attribute).unwrap_or_default();
+    let _ = writeln!(output, r#"<div class="code-block"{panel}>"#);
 
     // Create highlighter for this code block
     let mut hl = HighlightLines::new(syntax, highlighter.theme());
@@ -570,7 +573,7 @@ mod tests {
         let meta = CodeBlockMeta::default();
 
         let code = "foo: 1\nbar: <script>";
-        let result = render_html_code_block(code, &LanguageGrammar::yaml(), &meta, &highlighter, &options);
+        let result = render_html_code_block(code, &LanguageGrammar::yaml(), &meta, &highlighter, &options, None);
 
         assert!(result.is_ok());
         let html = result.unwrap();
@@ -794,6 +797,7 @@ mod tests {
             &meta,
             &highlighter,
             &HtmlOptions::default(),
+            None,
         )
         .unwrap()
     }

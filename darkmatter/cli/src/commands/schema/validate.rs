@@ -457,7 +457,7 @@ fn validate_all(
             // Only a formatted run prompts, so only it can leave an "always
             // allow" that could not be saved.
             for warning in session.take_not_saved_warnings() {
-                crate::output::stderr_warning(&warning.message);
+                crate::output::stderr_warning(&darkmatter::findings::without_positions(&warning.message));
             }
             if verbose > 1
                 && let Some(timings) = &timings

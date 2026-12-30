@@ -536,7 +536,12 @@ fn assert_parity(envelope: &Value, stderr: &str, fixture: &CliProcessFixture) {
         assert_eq!(entry[0].trim_start(), format!("■ {}: {} ({code})", if severity == "warn" { "Warning".to_string() } else { capitalized(severity) }, record["title"].as_str().unwrap()), "{stderr}");
         let body = squashed(&entry[1..].join("\n"));
         let message = record["message"].as_str().expect("a message");
-        assert!(body.contains(&squashed(&message_plain(message))), "message {message:?} in:\n{stderr}");
+        // A person reads the parser's words without its line and column.
+        let mut shown = message_plain(message);
+        if let Some(words) = record["detail"]["parser_message"].as_str() {
+            shown = shown.replace(words, &darkmatter::findings::without_positions(words));
+        }
+        assert!(body.contains(&squashed(&shown)), "message {message:?} in:\n{stderr}");
         let source = &record["location"];
         let location = display_path(fixture, source["file"].as_str().expect("a source file"));
         let row = format!("┃ {location}");

@@ -302,7 +302,12 @@ fn html_nests_whole_syntax_runs_inside_the_mark() {
     let line = "key: \"a < b\"\t# note";
     let hint = CodeExcerptLineHint { marked: true, highlight: Some(1..9), caret: None };
     let output = html("yaml", &format!("top: 1\n{line}"), &[context(), hint]);
-    assert!(output.starts_with(r#"<div class="code-block code-block--excerpt"><pre><code class="language-yaml">"#), "{output}");
+    assert!(
+        output.starts_with(
+            r#"<div class="code-block code-block--excerpt" style="background-color: #282c34; color: #dcdfe4;"><pre><code class="language-yaml">"#
+        ),
+        "{output}"
+    );
     assert_eq!(output.matches(r#"<mark class="excerpt-highlight">"#).count(), 1);
     assert!(!output.contains('▶') && !output.contains("ln-gutter"), "{output}");
     // Tags close in the order they opened.

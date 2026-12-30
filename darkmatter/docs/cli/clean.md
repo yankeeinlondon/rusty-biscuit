@@ -314,8 +314,8 @@ with no `::end-block`:
 ```text
 markdown cleanup
 - clean.fidelity-fallback. cleanup left the document unchanged because of a
-  malformed directive region at line 4, column 1: ::block when="x" is never
-  closed by an ::end-block
+  malformed directive region: `::block when="x"` is never closed by an
+  `::end-block`
 ```
 
 Fix the directive and run `md clean` again. A refusal on a well-formed

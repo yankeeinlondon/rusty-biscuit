@@ -92,7 +92,7 @@ impl DocumentRequest<'_> {
     fn report_not_saved(&self) {
         if let Some(session) = self.slot_session.get() {
             for warning in session.take_not_saved_warnings() {
-                crate::output::stderr_warning(&warning.message);
+                crate::output::stderr_warning(&darkmatter::findings::without_positions(&warning.message));
             }
         }
     }
@@ -501,7 +501,7 @@ fn report_section<'a>(
         list.add(Prose::new(format!(
             "<b>{}</b>. {}",
             escape_prose(entry.code.as_str()),
-            escape_prose(&entry.message)
+            escape_prose(&darkmatter::findings::without_positions(&entry.message))
         )));
     }
     if reported == 0 {

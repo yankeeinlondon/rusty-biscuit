@@ -22,6 +22,7 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::Color;
 
 use super::code_block::mode_for_background;
+use super::html::CodePanelColors;
 use crate::findings::presentation::visible_char;
 use crate::markdown::{
     MarkdownError, MarkdownResult,
@@ -363,16 +364,19 @@ pub(crate) fn render_terminal_excerpt(
 /// whole syntax runs, so the two never overlap.
 ///
 /// The span's colors are inline: a fragment has no stylesheet, and a browser's
-/// own yellow `<mark>` would leave dark-theme text unreadable.
+/// own yellow `<mark>` would leave dark-theme text unreadable. `inline_panel`
+/// does the same for the panel around it.
 pub(crate) fn render_html_excerpt(
     code: &str,
     language: &LanguageGrammar,
     highlighter: &CodeHighlighter,
     hint: &CodeExcerptHint,
+    inline_panel: Option<&CodePanelColors>,
 ) -> MarkdownResult<String> {
     const MARK: &str = r#"<mark class="excerpt-highlight">"#;
     let paint = SpanPaint::for_panel(highlighter, ColorDepth::TrueColor);
-    let mut output = String::from("<div class=\"code-block code-block--excerpt\"><pre><code");
+    let panel = inline_panel.map(CodePanelColors::style_attribute).unwrap_or_default();
+    let mut output = format!(r#"<div class="code-block code-block--excerpt"{panel}><pre><code"#);
     let label = language.to_string();
     if !label.is_empty() {
         let _ = write!(output, r#" class="language-{}""#, html_escape::encode_double_quoted_attribute(&label));

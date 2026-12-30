@@ -423,6 +423,43 @@ impl PreparedTemplate {
     /// quoting the primary site's captured authored value (`""` without one).
     pub fn render_with_sources(&self, facts: &Value, sources: &CapturedSources) -> Result<PreparedMessage, TemplateError> {
         self.validate_facts(facts)?;
+        let mut prepared = self.evaluate(facts, sources)?;
+        // Only the plan is drawn for a person; `message` is data. A value can
+        // no longer be told from the template's words once it is prose, so the
+        // body is evaluated again over the facts a person is shown.
+        if let Some(shown) = self.shown_facts(facts) {
+            prepared.plan = self.evaluate(&shown, sources)?.plan;
+        }
+        Ok(prepared)
+    }
+
+    /// `facts` as a person reads them, with no source coordinate in a parser's
+    /// message or in a place this body prints; `None` when nothing changes.
+    fn shown_facts(&self, facts: &Value) -> Option<Value> {
+        let detail = facts.get("detail")?;
+        let mut changes: Vec<(&str, Value)> = Vec::new();
+        for key in ["parser_message", "parser_error"] {
+            if let Some(written) = detail.get(key).and_then(Value::as_str)
+                && let std::borrow::Cow::Owned(shown) = crate::findings::without_positions(written)
+            {
+                changes.push((key, shown.into()));
+            }
+        }
+        if let Some(property) = detail.get("property").and_then(Value::as_str).and_then(without_body_line) {
+            changes.push(("property", property.into()));
+        }
+        // Null, so the clause the template guards with `is_number()` is left out.
+        let offset = self.body.contains("byte_offset") && detail.pointer("/data_location/byte_offset").is_some_and(Value::is_number);
+        if changes.is_empty() && !offset {
+            return None;
+        }
+        let mut shown = facts.clone();
+        for (key, value) in changes { shown["detail"][key] = value; }
+        if offset { shown["detail"]["data_location"]["byte_offset"] = Value::Null; }
+        Some(shown)
+    }
+
+    fn evaluate(&self, facts: &Value, sources: &CapturedSources) -> Result<PreparedMessage, TemplateError> {
         let quoted = sources.primary.as_deref().and_then(super::source::CapturedSite::value_text).unwrap_or("");
         let lookup = FactsLookup { facts, item: None };
         let title = substitute(&self.title, &self.title_slots, &lookup, quoted, "title")?;
@@ -456,6 +493,13 @@ impl PreparedTemplate {
             .map_err(|e| TemplateError::schema("body", e))?.output;
         Ok(PreparedMessage { title, message, document, plan: PresentationPlan { blocks } })
     }
+}
+
+/// `body:12.when`, how a host names a place in the body, as `body.when`.
+fn without_body_line(property: &str) -> Option<String> {
+    let rest = property.strip_prefix("body:")?;
+    let after = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    (after.len() < rest.len() && (after.is_empty() || after.starts_with('.'))).then(|| format!("body{after}"))
 }
 
 /// Reads a caller-supplied template's own declaration, into an entry only that

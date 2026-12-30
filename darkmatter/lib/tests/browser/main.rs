@@ -7,3 +7,4 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod browser_render;
+mod code_panels;

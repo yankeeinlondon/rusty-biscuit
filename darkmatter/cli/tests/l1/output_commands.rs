@@ -1540,7 +1540,7 @@ fn schema_about_honors_a_width_narrower_than_a_page() {
         assert!(line.chars().count() <= 30, "{line:?}");
     }
     // A table too narrow for its columns keeps its rows.
-    assert!(!text.contains("could not be rendered"), "{text}");
+    assert!(!text.contains("Table could not"), "{text}");
     assert!(text.contains("Constraints:"), "{text}");
     assert!(!text.contains('\u{1b}'), "{text}");
 }

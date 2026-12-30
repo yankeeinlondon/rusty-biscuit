@@ -1080,7 +1080,8 @@ wrong, so a handler matches the token instead of the message text:
 | `output/*`, `changes/*` | `completion_schema`, `agent_frontmatter_rejected`, `body_empty`, `body_unchanged`, `output_missing`, `changes_unexpected` | `problems[]`, `cause`, `provider`, `model`, `exit_code`, `provider_message` |
 
 Free text appears only as a named quotation: `parser_message` (a parser's
-words), `provider_message` (what the agent CLI reported), `validator_message`
+words, with the line and column it wrote; a log entry leaves those out),
+`provider_message` (what the agent CLI reported), `validator_message`
 (a schema rule with no typed operand), or `description`. An empty body and an
 unchanged body are separate codes, `output/empty` and `output/unchanged`, and a
 completion-schema failure lists its problems in order under `problems[]`, each

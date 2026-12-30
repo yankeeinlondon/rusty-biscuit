@@ -204,9 +204,11 @@ fn level2_page_no_double_blank_rows_between_code_blocks() {
     };
 
     let mut consecutive_blanks = 0;
+    let mut separated = false;
     for idx in first..=last {
         if is_blank(idx) {
             consecutive_blanks += 1;
+            separated = true;
             assert!(
                 consecutive_blanks < 2,
                 "found a run of >= 2 consecutive blank rows between code blocks (row {idx}); \
@@ -217,4 +219,5 @@ fn level2_page_no_double_blank_rows_between_code_blocks() {
             consecutive_blanks = 0;
         }
     }
+    assert!(separated, "the panels touch: no blank row between them. plain:\n{}", frame.plain);
 }

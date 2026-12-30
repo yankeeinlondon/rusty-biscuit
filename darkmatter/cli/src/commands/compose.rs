@@ -1137,6 +1137,7 @@ fn shell_compose_error(e: darkmatter::markdown::MarkdownError) -> color_eyre::ey
                 suggested_rules,
                 ..
             } => approval_required_report(&command, save_target.as_deref().map(std::path::PathBuf::as_path), exclusion.as_deref(), &suggested_rules),
+            ShellExpansionError::Config(error) => configuration_refusal(&error),
             other => eyre!("{other}"),
         },
         other => other.into(),
@@ -1697,8 +1698,14 @@ fn preflight_approval_message(err: darkmatter::markdown::compose::ShellExpansion
             suggested_rules,
             ..
         } => approval_required_report(&command, save_target.as_deref().map(std::path::PathBuf::as_path), exclusion.as_deref(), &suggested_rules),
+        ShellExpansionError::Config(error) => configuration_refusal(&error),
         other => eyre!("{other}"),
     }
+}
+
+/// The refusal as a person reads it; its records keep the line and column.
+fn configuration_refusal(error: &darkmatter::config::load::ConfigError) -> color_eyre::eyre::Report {
+    eyre!("shell commands cannot run: {}", error.without_positions())
 }
 
 // ── Compose performance report ────────────────────────────────────────

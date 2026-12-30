@@ -881,7 +881,7 @@ fn a_width_too_narrow_for_the_reference_keeps_every_entry() {
 
     for columns in [20, 30, 40, 60] {
         let text = plain_at(&fixture.view(&path), columns);
-        assert!(!text.contains("could not be rendered"), "{columns}: {text}");
+        assert!(!text.contains("Table could not"), "{columns}: {text}");
         assert_eq!(entry_headers(&text).len(), 2, "{columns}: {text}");
         assert_eq!(text.matches("┃ doc.md\n").count(), 2, "{columns}: {text}");
         assert!(text.contains("./gone.md"), "{columns}: {text}");

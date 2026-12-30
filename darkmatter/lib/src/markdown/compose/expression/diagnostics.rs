@@ -484,6 +484,9 @@ impl Diagnostic {
 /// problem.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticDisplay {
+    /// What a person reads in place of a message whose line and column
+    /// numbers data output keeps.
+    pub message: Option<String>,
     /// The authored line at the record's location.
     pub excerpt: Option<DiagnosticExcerpt>,
     /// A captured anonymous input can prove a position without a file identity.

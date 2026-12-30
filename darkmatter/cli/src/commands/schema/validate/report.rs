@@ -14,7 +14,7 @@ use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::errors::BlockError;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::escape_codes::strip_escape_codes;
-use darkmatter::findings::{Diagnostic, SourceExcerpt, portable_file_destination, terminal_file_uri};
+use darkmatter::findings::{Diagnostic, SourceExcerpt, portable_file_destination, terminal_file_uri, without_positions};
 use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, LifecycleCallRefusal};
 use renderable::tree::{Document, RenderNode, TreeRenderable as _};
 use renderable::{OutputOptions, TerminalProfile, Width};
@@ -443,45 +443,6 @@ fn portable_list(rows: Vec<Row>) -> RenderNode {
     RenderNode::list(false, None, items)
 }
 
-/// A YAML parser's `message` without the ` at line L column C` it writes
-/// after a clause: the excerpt shows the place. Quoted text is the author's
-/// and is kept as written.
-fn without_positions(message: &str) -> String {
-    let mut kept = String::with_capacity(message.len());
-    for (index, part) in message.split('"').enumerate() {
-        if index > 0 {
-            kept.push('"');
-        }
-        let mut rest = part;
-        while index % 2 == 0
-            && let Some(at) = rest.find(" at line ")
-        {
-            kept.push_str(&rest[..at]);
-            let after = &rest[at + " at line ".len()..];
-            rest = position_end(after).map_or_else(
-                || {
-                    kept.push_str(" at line ");
-                    after
-                },
-                |end| &after[end..],
-            );
-        }
-        kept.push_str(rest);
-    }
-    kept
-}
-
-/// Where `L`, `L column C`, or `L, column C` at the start of `text` ends.
-fn position_end(text: &str) -> Option<usize> {
-    let number = |text: &str| Some(text.bytes().take_while(u8::is_ascii_digit).count()).filter(|digits| *digits > 0);
-    let line = number(text)?;
-    let column = [" column ", ", column "].into_iter().find_map(|word| {
-        let rest = text[line..].strip_prefix(word)?;
-        Some(line + word.len() + number(rest)?)
-    });
-    Some(column.unwrap_or(line))
-}
-
 /// The property name already leads the row, so a message that starts with it
 /// (`"name" is a required property`) drops it.
 fn trim_redundant_property_prefix<'a>(message: &'a str, property: Option<&str>) -> &'a str {
@@ -499,19 +460,6 @@ fn strip_pointer_prefix(pointer: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_parser_message_loses_every_position_and_keeps_quoted_text() {
-        for (written, shown) in [
-            ("did not find `]` at line 2 column 1, while parsing a sequence at line 1 column 4", "did not find `]`, while parsing a sequence"),
-            ("not valid YAML at line 12, column 3", "not valid YAML"),
-            ("stopped at line 7", "stopped"),
-            ("duplicate entry with key \"x at line 1 column 2\" at line 3 column 4", "duplicate entry with key \"x at line 1 column 2\""),
-            ("looked at line endings", "looked at line endings"),
-        ] {
-            assert_eq!(without_positions(written), shown);
-        }
-    }
 
     /// A duplicate key's report: an excerpt under its row and a related one.
     fn duplicate(file: &Path) -> FileResult {

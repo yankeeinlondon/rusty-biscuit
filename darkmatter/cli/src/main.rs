@@ -8,7 +8,7 @@ use darkmatter::markdown::errors::as_block_error as as_darkmatter_block_error;
 use darkmatter_cli::Cli;
 use darkmatter::markdown::compose::RequestSnapshot;
 use darkmatter_cli::commands::{ReportedExit, run_subcommand, validate_subcommand_usage};
-use darkmatter_cli::output::report::{document_failure_records, failure_document};
+use darkmatter_cli::output::report::{document_failure_records, failure_document, human_text};
 use darkmatter_cli::output::{emit_document_entries, stderr_terminal, stderr_text};
 use darkmatter_cli::request::{MdRequest, with_magic_roots};
 use tracing_subscriber::{filter::EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -104,13 +104,14 @@ fn main() {
 /// The legacy Display-chain report: the top error, then each cause not
 /// already contained in an earlier message on its own indented row.
 fn error_chain_prose(e: &color_eyre::Report) -> Prose {
-    let top = e.to_string();
+    let shown = human_text(e);
+    let top = shown(e.to_string());
     let mut seen = top.clone();
     let causes: Vec<String> = e
         .chain()
         .skip(1)
         .filter_map(|c| {
-            let msg = c.to_string();
+            let msg = shown(c.to_string());
             if seen.contains(&msg) {
                 None
             } else {

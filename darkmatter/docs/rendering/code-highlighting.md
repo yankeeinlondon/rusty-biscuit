@@ -123,8 +123,8 @@ HTML/browser code blocks choose their variant exactly as the terminal does. The
 terminal detects the live light/dark mode; for HTML the `HtmlOptions::color_mode` is the
 caller-declared page mode. In both cases the *code* theme resolves against the
 mode produced by `CodeBlockMode::resolve(page_mode)`, so by default a dark page
-emits a dark code panel, and a Markdown ` ```yaml ` fence renders
-byte-identically to a `YamlBlock`.
+emits a dark code panel, and a Markdown ` ```yaml ` fence gets the same
+highlighted markup as a `YamlBlock`.
 
 The browser path renders the highlighted markup from the page's resolved
 `HtmlOptions` — the same options that build the injected `.code-block` panel
@@ -133,6 +133,41 @@ background — so markup and stylesheet always agree on theme and variant.
 `DarkmatterPage::with_code_block_mode` therefore apply to **both** terminal and
 browser. A `CodeBlock::with_theme(theme)` / `md code-block --theme` override
 wins over the page/context theme on both surfaces.
+
+### Where the panel colors come from
+
+Highlighted code sets a text color on every token, but those colors are only
+readable on the theme's own background: a dark theme's pale text disappears on a
+white page. So HTML code always comes with its panel, a background color and a
+text color for anything the highlighter does not color, such as line numbers.
+Which form it takes depends on whether the HTML has a stylesheet:
+
+| HTML | Panel colors |
+|------|--------------|
+| A full document (`md --output html`, `render_to_browser_document`, `Markdown::as_html`), or the wrapped fragment of a page with margins, a background, or browser features | one `.code-block` rule in a `<style>` element |
+| A fragment with no stylesheet: `CodeBlock`, `YamlBlock`, a log entry, `render_to_browser` for an undecorated page | a `style` attribute on each code block |
+| A report or code output from a command: `md validate refs`, `md graph`, `md schema validate`, `md schema detect`, `md code-block` | a `style` attribute on each code block |
+
+```html
+<!-- in a full document -->
+<style>.code-block{background-color: #282c34; color: #dcdfe4;}</style>
+<div class="code-block">…</div>
+
+<!-- in a fragment or a report -->
+<div class="code-block" style="background-color: #282c34; color: #dcdfe4;">…</div>
+```
+
+Your own stylesheet can restyle `.code-block` in a full document. An inline
+`style` attribute wins over a stylesheet, so in a fragment or report use
+`!important`.
+
+Fragments and reports cannot know whether the reader's page is light or dark, so
+they use the dark variant of their theme: the one you choose (`md code-block
+--theme`, `CodeBlock::with_theme`), else `CODE_THEME` or `THEME`, else the
+default. The panel keeps them readable on either kind of page.
+
+`HtmlOptions::include_styles = false` turns the `.code-block` rule off and adds
+nothing in its place: a caller that sets it supplies the panel colors.
 
 ## Where this lives
 

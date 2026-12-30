@@ -51,7 +51,7 @@ This `::map` or `::filter` region cannot be read as written.
 ::end-block
 
 ::block when="err.detail.reason == 'ast_parse'"
-The Markdown parser could not read this document into a syntax tree. Correct the Markdown at the place the parser names.
+The Markdown parser could not read this document into a syntax tree. Correct the Markdown its message describes.
 ::end-block
 
 ::block when="err.detail.reason == 'inline_prompt_directive'"

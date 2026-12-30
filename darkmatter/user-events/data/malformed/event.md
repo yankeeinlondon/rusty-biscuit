@@ -55,7 +55,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'syntax'"
-`load_data()` read `{{ err.detail.file }}` as {{ err.detail.format }}, and the file is not valid {{ err.detail.format }}. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
+`load_data()` read `{{ err.detail.file }}` as {{ err.detail.format }}, and the file is not valid {{ err.detail.format }}. Correct what the parser reports, or read it with the `format` option that matches its contents.
 
 The {{ err.detail.format }} parser reported: `{{ err.detail.parser_error }}`
 ::end-block

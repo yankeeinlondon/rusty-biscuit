@@ -4,15 +4,17 @@
 //! source through the Terminal, Markdown, MarkdownPlus, Browser, and JSON
 //! targets, including nested disclosures.
 
+use biscuit_terminal::render_tree::{TerminalRenderOptions, render_terminal_node};
 use biscuit_terminal::terminal::Terminal;
 use darkmatter::layout::DarkmatterPage;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::output::{ColorDepth, HtmlOptions, TerminalOptions};
-use darkmatter::markdown::render_tree::{render_tree_markdown, render_tree_markdown_dialect};
+use darkmatter::markdown::render_tree::{fold_markdown_spanned_with_frontmatter, render_tree_markdown, render_tree_markdown_dialect};
 use darkmatter::style::{
     apply_color_style, apply_disclosure_style, from_frontmatter,
 };
-use renderable::tree::MarkdownDialect;
+use renderable::output::{OutputOptions, TerminalProfile, Width};
+use renderable::tree::{MarkdownDialect, RenderStrictness, SourceDescriptor};
 
 /// Truecolor SGR foreground for Tailwind `red-500` (`#fb2c36`).
 const RED_500_FG: &str = "\u{1b}[38;2;251;44;54m";
@@ -67,6 +69,56 @@ fn fold_produces_disclosure_node() {
         "body must contain 'Keep your'"
     );
     assert!(body_text.contains("hands"), "body must contain 'hands'");
+}
+
+/// The body's paragraphs are blocks of their own wherever the directives sit
+/// beside them, so no inline span is split off and no gap is lost.
+#[test]
+fn a_body_paragraph_beside_a_directive_line_stays_one_block() {
+    let cases = [
+        (
+            "- item\n\nrun `a b` and [the link](https://e.io) end",
+            "Sum\n\n- item\n\nrun `a b` and the link end",
+            "<ul><li>item</li></ul><p>run <code>a b</code> and <a href=\"https://e.io\">the link</a> end</p>",
+        ),
+        ("para *one*\n\npara `two` end", "Sum\n\npara one\n\npara `two` end", "<p>para <em>one</em></p><p>para <code>two</code> end</p>"),
+        ("para *one*\n\n- item\n", "Sum\n\npara one\n\n- item", "<p>para <em>one</em></p><ul><li>item</li></ul>"),
+        ("only *one*", "Sum\n\nonly one", "<p>only <em>one</em></p>"),
+    ];
+    for (body, plain, html) in cases {
+        let md = Markdown::new(format!("::disclosure\nSum\n::details\n{body}\n::end-disclosure\n"));
+        let source = SourceDescriptor::Virtual { name: "body".into() };
+        let (document, diagnostics) = fold_markdown_spanned_with_frontmatter(source, &md).expect("fold");
+        assert!(diagnostics.is_empty(), "{body:?}: {diagnostics:?}");
+        let options = TerminalRenderOptions::from_output_options(
+            &OutputOptions::new(Width::Columns(60), TerminalProfile::plain()),
+            RenderStrictness::Strict,
+        );
+        assert_eq!(render_terminal_node(&document.root, &options).expect("terminal").output, plain, "{body:?}");
+        let page = md.as_html(HtmlOptions::default()).expect("html");
+        assert!(page.contains(&format!("<details><summary>Sum</summary>{html}</details>")), "{body:?}: {page}");
+    }
+}
+
+#[test]
+fn a_loose_task_item_keeps_its_checkbox_on_every_target() {
+    let md = Markdown::new("- [ ] a\n\n  second\n\n- [x] b\n".to_string());
+    let document = md.as_document().expect("fold");
+    let options = TerminalRenderOptions::from_output_options(
+        &OutputOptions::new(Width::Columns(60), TerminalProfile::plain()),
+        RenderStrictness::Strict,
+    );
+    assert_eq!(render_terminal_node(&document.root, &options).expect("terminal").output, "- [ ] a\n  second\n- [x] b");
+    let markdown = render_tree_markdown(&md).expect("markdown").output;
+    assert_eq!(markdown.trim_end(), "- [ ] a\n\n  second\n- [x] b");
+    let page = md.as_html(HtmlOptions::default()).expect("html");
+    assert!(
+        page.contains(
+            "<li class=\"task-list-item\"><p><input type=\"checkbox\" disabled>a</p><p>second</p></li>\
+             <li class=\"task-list-item\"><p><input type=\"checkbox\" disabled checked>b</p></li>"
+        ),
+        "{page}"
+    );
 }
 
 #[test]

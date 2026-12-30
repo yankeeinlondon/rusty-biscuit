@@ -147,6 +147,7 @@ mod schema_triggers;
 mod schema_union_matrix;
 mod schema_union_matrix_cells;
 mod schema_union_pipeline;
+mod shown_positions;
 mod schema_validate;
 mod required_property_schema_validate;
 mod schema_validate_timings;

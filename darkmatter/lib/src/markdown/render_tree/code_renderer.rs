@@ -34,7 +34,7 @@ use crate::markdown::{
     language_grammar::LanguageGrammar,
     output::code_block::{mode_for_background, render_html_code_block, render_terminal_code_block},
     output::code_excerpt::{self, CodeExcerptHint},
-    output::html::HtmlOptions,
+    output::html::{CodePanelColors, HtmlOptions},
     output::terminal::{
         ColorDepth, DimMode, HyperlinkMode, ItalicMode, MermaidMode, TerminalImageMode,
         TerminalOptions, format_header_row,
@@ -83,9 +83,12 @@ pub struct TerminalCodeRenderer {
     /// toggle from here so the highlighted markup uses the same mode/theme
     /// policy as the page frame and the injected `.code-block` stylesheet
     /// (review-1 finding 2). `None` falls back to [`HtmlOptions::default`] —
-    /// the direct `CodeBlock` browser path, which emits no page stylesheet to
-    /// disagree with.
+    /// the direct `CodeBlock` browser path, which has no page stylesheet.
     html_options: Option<HtmlOptions>,
+    /// Whether each browser code block carries its panel colors itself,
+    /// because no `.code-block` stylesheet accompanies the markup. A page
+    /// leaves this off: an inline style would defeat the author's stylesheet.
+    inline_panel: bool,
     /// `CODE_THEME` / `THEME` read once when this renderer is constructed —
     /// the render-scoped environment snapshot (finding 23). Every entry point
     /// builds one renderer per render invocation (both `entrypoints` options
@@ -175,6 +178,7 @@ impl TerminalCodeRenderer {
             code_block_mode,
             theme_override: None,
             html_options: None,
+            inline_panel: true,
             env_code_theme: code_theme_from_env(),
             terminal_surface: RefCell::new(None),
             browser_surface: OnceCell::new(),
@@ -196,10 +200,22 @@ impl TerminalCodeRenderer {
     /// Carries the page-resolved [`HtmlOptions`] so the browser hook renders
     /// the highlighted markup with the page's `code_theme`, `color_mode`, and
     /// `code_block_mode` rather than `HtmlOptions::default()`.
+    ///
+    /// The page then owns the `.code-block` panel colors, so code blocks stop
+    /// carrying them inline.
     #[must_use]
     pub fn with_html_options(mut self, options: HtmlOptions) -> Self {
         self.html_options = Some(options);
+        self.inline_panel = false;
         self.invalidate_surfaces();
+        self
+    }
+
+    /// Sets whether browser code blocks carry their panel colors inline, for
+    /// page markup that is returned without the page's stylesheet.
+    #[must_use]
+    pub(crate) fn with_inline_panel(mut self, inline_panel: bool) -> Self {
+        self.inline_panel = inline_panel;
         self
     }
 
@@ -689,8 +705,10 @@ impl CodeRenderer for TerminalCodeRenderer {
         let surface = self.browser_surface();
         let highlighter = CodeHighlighter::from_theme(surface.theme, surface.panel_mode);
         let grammar = LanguageGrammar::from_token_or_plain_text(lang.unwrap_or(""));
+        let panel = self.inline_panel.then(|| CodePanelColors::of(&highlighter));
         if let Some(hint) = excerpt_hint(attrs) {
-            let html = code_excerpt::render_html_excerpt(value, &grammar, &highlighter, &hint).ok()?;
+            let html =
+                code_excerpt::render_html_excerpt(value, &grammar, &highlighter, &hint, panel.as_ref()).ok()?;
             return Some(BrowserFragment::new().define_as_raw_html(html).finalize());
         }
         let code_meta = build_node_code_meta(lang.unwrap_or(""), meta, attrs);
@@ -699,7 +717,7 @@ impl CodeRenderer for TerminalCodeRenderer {
         // directive so the HTML reproduces the legacy renderer's title block,
         // line-number table, and highlighted-line markup.
         let html =
-            render_html_code_block(value, &grammar, &code_meta, &highlighter, &surface.options)
+            render_html_code_block(value, &grammar, &code_meta, &highlighter, &surface.options, panel.as_ref())
                 .ok()?;
         Some(BrowserFragment::new().define_as_raw_html(html).finalize())
     }
@@ -1559,12 +1577,14 @@ last: 4
         let meta = build_code_meta("rust", None);
         let rust_grammar = LanguageGrammar::rust();
         let block_in = |mode| {
+            let highlighter = CodeHighlighter::new(opts.code_theme, mode);
             render_html_code_block(
                 code,
                 &rust_grammar,
                 &meta,
-                &CodeHighlighter::new(opts.code_theme, mode),
+                &highlighter,
                 &opts,
+                Some(&CodePanelColors::of(&highlighter)),
             )
             .expect("highlighted block")
         };

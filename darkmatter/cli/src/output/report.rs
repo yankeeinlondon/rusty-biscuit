@@ -320,6 +320,34 @@ impl std::fmt::Display for ReportedExit {
 
 impl std::error::Error for ReportedExit {}
 
+/// Rewrites a text built from `error`'s chain for a person. A configuration
+/// failure's own text names a line and column, which its records keep for data
+/// output, and a wrapper repeats that text.
+pub fn human_text(error: &Report) -> impl Fn(String) -> String + use<> {
+    let numbered: Vec<_> = error.chain().filter_map(configuration_text).collect();
+    move |text| numbered.iter().fold(text, |text, (numbered, shown)| text.replace(numbered, shown))
+}
+
+/// A configuration failure's text beside the same text without its line and
+/// column numbers; `None` for any other cause.
+fn configuration_text(cause: &(dyn std::error::Error + 'static)) -> Option<(String, String)> {
+    use darkmatter::config::{init::InitError, load::ConfigError};
+    use darkmatter::yaml_edit::YamlEditError;
+    let config = match cause.downcast_ref::<InitError>() {
+        Some(InitError::Invalid(error)) => Some(error),
+        _ => cause.downcast_ref::<ConfigError>(),
+    };
+    if let Some(error) = config {
+        return Some((error.to_string(), error.without_positions()));
+    }
+    let edit = cause.downcast_ref::<YamlEditError>().or_else(|| cause.downcast_ref::<Box<YamlEditError>>().map(AsRef::as_ref))?;
+    let reason = match edit.kind {
+        darkmatter::yaml_edit::YamlEditErrorKind::Parse => darkmatter::findings::without_positions(&edit.reason).into_owned(),
+        _ => edit.reason.clone(),
+    };
+    Some((edit.to_string(), reason))
+}
+
 /// A failure whose human message the CLI words itself, carrying the shared
 /// diagnostics of the typed error it replaced.
 #[derive(Debug)]
@@ -343,21 +371,21 @@ pub struct ClassifiedFailure {
 impl ClassifiedFailure {
     /// `message`, classified by the replaced error's `diagnostics`.
     pub fn report(message: Report, diagnostics: Vec<Diagnostic>) -> Report {
-        Self { message: message.to_string(), diagnostics, located: false, cause: None, document: false }.into()
+        Self { message: human_text(&message)(message.to_string()), diagnostics, located: false, cause: None, document: false }.into()
     }
 
     /// [`Self::report`] for records about something other than the run's
     /// document, such as a `--style` file or a style setter: a record without
     /// a `source` keeps none.
     pub fn located(message: Report, diagnostics: Vec<Diagnostic>) -> Report {
-        Self { message: message.to_string(), diagnostics, located: true, cause: None, document: false }.into()
+        Self { message: human_text(&message)(message.to_string()), diagnostics, located: true, cause: None, document: false }.into()
     }
 
     /// `error`, whose records ([`failure_diagnostics`]) are made
     /// [`located`](Self::located); its chain stays reachable.
     pub fn located_from(error: Report) -> Report {
         let diagnostics = failure_diagnostics(&error);
-        Self { message: error.to_string(), diagnostics, located: true, cause: Some(error), document: false }.into()
+        Self { message: human_text(&error)(error.to_string()), diagnostics, located: true, cause: Some(error), document: false }.into()
     }
 }
 

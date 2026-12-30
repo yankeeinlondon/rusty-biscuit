@@ -209,7 +209,7 @@ impl DiagnosticEntry {
         Self {
             severity: diagnostic.severity,
             code: diagnostic.code.to_string(),
-            message: visible_rows(&diagnostic.message).join("\n"),
+            message: visible_rows(diagnostic.display.message.as_ref().unwrap_or(&diagnostic.message)).join("\n"),
             evidence,
             descriptions: diagnostic.display.descriptions.iter().flat_map(|text| visible_rows(text)).collect(),
             location: primary,
@@ -333,8 +333,10 @@ pub(crate) fn plain_terminal() -> Terminal {
     Terminal::from_output_options(&OutputOptions::new(Width::Unlimited, TerminalProfile::plain()))
 }
 
-/// The hook that draws an entry's source as highlighted code, in the reader's
-/// own light or dark mode.
+/// The hook that draws an entry's source as highlighted code. A terminal gets
+/// the reader's own light or dark mode. HTML cannot know it, so it always gets
+/// the dark variant of the `CODE_THEME`/`THEME` theme, and each block carries
+/// its own panel colors.
 // The adapter is the only type the hook accepts today.
 #[allow(deprecated)]
 pub(super) fn entry_code_renderer() -> Rc<dyn CodeRenderer> {

@@ -151,7 +151,7 @@ fn a_user_file_that_does_not_load_stops_a_command_that_reads_it() {
 
     assert_eq!(formatted.status.code(), Some(1));
     let stderr = stderr_of(&formatted);
-    assert!(stderr.contains(&format!("{}:2:", config.display())), "file and line: {stderr}");
+    assert!(stderr.contains(&format!("{} at `", config.display())), "file and setting, with no line: {stderr}");
     assert!(formatted.stdout.is_empty(), "nothing was composed");
     assert_eq!(data.status.code(), Some(1));
     let value = data_value(&data, include_str!("../../schemas/output/compose.yaml"));
