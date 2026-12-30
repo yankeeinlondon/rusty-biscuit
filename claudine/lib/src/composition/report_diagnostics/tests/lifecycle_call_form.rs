@@ -51,6 +51,8 @@ fn position(text: &str, offset: usize) -> (usize, usize) {
 fn a_surplus_operand_is_located_at_the_operand_in_every_scalar_style() {
     for text in [
         "---\nstart:\n  - proxy('./a.md', 1)\n---\nBody\n",
+        // Characters, not bytes, count toward the column.
+        "---\nstart:\n  - proxy('./é\u{1F600}.md', 1)\n---\nBody\n",
         "---\nstart:\n  - \"proxy('./a.md', 1)\"\n---\nBody\n",
         "---\nstart:\n  - 'proxy(''./a.md'', 1)'\n---\nBody\n",
         "---\nstart:\n  - |-\n    proxy(\n      './a.md',\n      1)\n---\nBody\n",

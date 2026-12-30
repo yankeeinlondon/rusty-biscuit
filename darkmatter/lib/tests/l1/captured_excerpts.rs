@@ -153,6 +153,15 @@ fn tabs_and_wide_characters_stay_as_authored_with_a_byte_caret() {
     assert_eq!(shown, vec![("\tcafé {{ é( }}".to_string(), true, Some("\tcafé ".len()))]);
 }
 
+/// A marked range may end inside no character: its last one can be wide.
+#[test]
+fn a_value_ending_in_a_multibyte_character_is_marked_whole() {
+    for (source, line) in [("---\np: é\n---\n", "p: é"), ("---\np: \u{1F600}\n---\n", "p: \u{1F600}")] {
+        assert_eq!(rows(&frontmatter(source, "p"), 0), vec![row(line, true)]);
+    }
+    assert_eq!(rows(&frontmatter("---\np: |\n  a\n  é\nq: 1\n---\n", "p"), 0).len(), 3);
+}
+
 #[test]
 fn a_blank_marked_line_stays_and_blank_context_is_trimmed() {
     let source: Arc<str> = Arc::from("a: 1\n\nkey: |\n  x\n\n  y\n\nz: 2\n");

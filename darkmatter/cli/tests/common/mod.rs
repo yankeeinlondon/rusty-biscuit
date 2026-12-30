@@ -72,6 +72,34 @@ pub fn shown_sites(stderr: &str, file: &str, source: &str) -> Vec<(usize, usize)
     sites
 }
 
+/// Asserts that an `md schema validate` report marks `source`'s line `line`
+/// with a caret run that covers the 1-based character `column`, and that no
+/// row writes a position as text.
+pub fn assert_report_marks(report: &str, source: &str, line: usize, column: usize) {
+    let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(report).replace("\r\n", "\n");
+    let authored = source.lines().nth(line - 1).unwrap_or_default().trim_end();
+    let rows: Vec<&str> = plain.lines().collect();
+    let marked = rows.iter().enumerate().any(|(at, row)| {
+        let Some(indent) = row.chars().position(|ch| ch == '▶').filter(|_| row.trim_start().starts_with('▶')) else { return false };
+        let text: String = row.chars().skip(indent + 2).collect();
+        let under: Vec<char> = rows.get(at + 1).map(|under| under.chars().collect()).unwrap_or_default();
+        text.trim_end() == authored
+            && under.iter().all(|ch| matches!(ch, ' ' | '^'))
+            && under.get(indent + 1 + column) == Some(&'^')
+    });
+    assert!(marked, "line {line} ({authored:?}) is marked at column {column}:\n{plain}");
+    assert_no_written_position(&plain);
+}
+
+/// Asserts that no row of a human report spells a line and column.
+pub fn assert_no_written_position(report: &str) {
+    for (at, _) in report.match_indices("line ") {
+        let number = report[at + "line ".len()..].starts_with(|ch: char| ch.is_ascii_digit());
+        assert!(!number, "a position written as text:\n{report}");
+    }
+    assert!(!report.contains("(at "), "a position written as text:\n{report}");
+}
+
 /// The per-file records of one `md schema validate --output json` report.
 pub fn schema_validate_records(stdout: &[u8]) -> Vec<serde_json::Value> {
     let text = String::from_utf8_lossy(stdout);

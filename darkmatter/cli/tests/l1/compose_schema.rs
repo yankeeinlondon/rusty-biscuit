@@ -144,8 +144,11 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
     // Shell expansion must not have run — the rendered block must not contain
     // any `dirname` message and the sentinel file must not exist. The
     // entry's source excerpt quotes the authored command itself.
+    // Whitespace is dropped because a long temporary path wraps that line.
+    let packed = |text: &str| text.split_whitespace().collect::<String>();
+    let quoted = packed(&format!("$(touch {sentinel_arg} && dirname"));
     assert!(
-        !stderr.lines().any(|line| line.contains("dirname") && !line.contains("$(touch")) && !stdout.contains("dirname"),
+        !packed(&common::unwrapped(&stderr)).replace(&quoted, "").contains("dirname") && !stdout.contains("dirname"),
         "expected shell expansion to never run, but `dirname` leaked into output:\nstderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(

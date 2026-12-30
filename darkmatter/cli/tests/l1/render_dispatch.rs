@@ -196,6 +196,25 @@ fn a_style_file_failure_names_the_style_file_never_the_document() {
     assert!(record["location"]["file"].as_str().is_some_and(|file| file.ends_with("bad.yaml")), "{record:#}");
 }
 
+/// `bad.yaml` parses, but holds a value its schema refuses. The event names the
+/// style file as the value's supplier, and its own template writes the message.
+#[test]
+fn a_refused_style_file_value_is_explained_and_attributed_to_the_file() {
+    let fixture = fixture("dispatch-file-refused-value", DOCUMENT);
+    for (body, code, property) in [
+        ("max-width: abc\n", "parameters/invalid-value", "style.page.max-width"),
+        ("page:\n  meta: 4\n", "parameters/invalid-type", "style.page.meta"),
+    ] {
+        fixture.write_file("cwd/bad.yaml", body);
+        let value = one_value(&run(&fixture, &["doc.md", "--style", "bad.yaml", "--output", "json"]));
+        let record = &records(&value)[0];
+        assert_eq!(record["code"], code, "{record:#}");
+        assert_eq!((record["detail"]["via"].as_str(), record["detail"]["property"].as_str()), (Some("file"), Some(property)), "{record:#}");
+        let message = record["message"].as_str().unwrap_or_default();
+        assert!(message.contains(property) && message.contains("The value comes from a style file."), "{record:#}");
+    }
+}
+
 #[test]
 fn a_style_file_warning_is_reported_on_every_target_and_names_its_file() {
     let fixture = fixture("dispatch-file-warning", DOCUMENT);

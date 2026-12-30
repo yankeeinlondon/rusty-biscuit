@@ -480,7 +480,7 @@ pub fn run_compose(
                 match combined {
                     Some(combined) => combined.deliver(None, &launch_dir),
                     None => {
-                        eprint!("{}", render_reference_report(&report, &launch_dir));
+                        emit_reference_report(&report, &launch_dir);
                         entries.references(&report);
                     }
                 }
@@ -638,7 +638,7 @@ pub fn run_compose(
             Some(combined) => {
                 if sink.is_none() && let Some(report) = &deferred_report {
                     // The combined stop already lists the reference warnings.
-                    eprint!("{}", render_reference_report(report, &launch_dir));
+                    emit_reference_report(report, &launch_dir);
                 }
                 combined.deliver(sink, &launch_dir);
                 ReportedExit(1).into()
@@ -1038,6 +1038,15 @@ pub(crate) fn render_reference_report(
     rendered
 }
 
+/// Writes [`render_reference_report`] to stderr after a blank line, as every
+/// batch of findings is; nothing for an empty one.
+pub(crate) fn emit_reference_report(report: &ReferenceValidationReport, launch_dir: &Path) {
+    let rendered = render_reference_report(report, launch_dir);
+    if !rendered.is_empty() {
+        eprint!("\n{rendered}");
+    }
+}
+
 /// Gives each recovered inclusion its existing diagnostic remedy in the
 /// plain reference report. A refusal and the standalone reference views
 /// retain their existing detail rows.
@@ -1307,10 +1316,7 @@ pub(crate) fn report_compose_diagnostics(
 /// if composition stops later.
 pub(crate) fn report_deferred_references(deferred_report: Option<&ReferenceValidationReport>, entries: &StderrEntries) {
     if let Some(report) = deferred_report {
-        let formatted = render_reference_report(report, &entries.launch_dir);
-        if !formatted.is_empty() {
-            eprint!("\n{formatted}");
-        }
+        emit_reference_report(report, &entries.launch_dir);
         entries.references(report);
     }
 }
@@ -1371,7 +1377,7 @@ impl StderrEntries {
         }
         let (_, terminal, timestamps) = self.terminals();
         let text = crate::output::document_entries_text_with_timestamps(records, Some(&self.launch_dir), terminal, *timestamps);
-        eprintln!("{}", crate::output::stderr_text(text));
+        eprintln!("\n{}", crate::output::stderr_text(text));
     }
 
     /// Shows the records of `records` no earlier batch showed; nothing for

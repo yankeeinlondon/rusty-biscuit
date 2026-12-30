@@ -567,16 +567,17 @@ fn schema_validate_and_compose_refuse_malformed_operands_alike_without_launch() 
             "gui.md",
             "---\ncomposed:\n  - edit:\n      file: notes.md\n      gui: 5\n---\nbody\n",
             "composed/0/edit/gui",
-            "line 5, column 12",
+            (5, 12),
             "composed[0].edit.gui",
         ),
-        ("empty.md", "---\ncomposed:\n  - edit: []\n---\nbody\n", "composed/0/edit", "line 3, column 11", "composed[0].edit"),
+        ("empty.md", "---\ncomposed:\n  - edit: []\n---\nbody\n", "composed/0/edit", (3, 11), "composed[0].edit"),
     ] {
         let document = run.fixture.write_file(format!("cwd/{name}"), text);
         let checked = validate(&document);
         let report = format!("{}{}", stdout(&checked), stderr(&checked));
         assert_eq!(checked.status.code(), Some(1), "{name}: {report}");
-        assert!(report.contains(pointer) && report.contains(position), "{name}: {report}");
+        assert!(report.contains(pointer), "{name}: {report}");
+        super::common::assert_report_marks(&report, text, position.0, position.1);
 
         let composed = run.compose(&document, &[]);
         assert_eq!(composed.status.code(), Some(1), "{name}: {}", stderr(&composed));

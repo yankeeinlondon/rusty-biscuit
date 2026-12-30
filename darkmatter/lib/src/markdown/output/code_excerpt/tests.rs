@@ -243,7 +243,7 @@ fn span_foregrounds(output: &str, background: &str) -> Vec<(u8, u8, u8)> {
         .map(|piece| piece.split("\x1b[22;24m").next().unwrap())
         .flat_map(|piece| piece.split("\x1b[38;2;").skip(1))
         .map(|run| {
-            let rgb: Vec<u8> = run.split('m').next().unwrap().split(';').map(|part| part.parse().unwrap()).collect();
+            let rgb: Vec<u8> = run.split('m').next().unwrap().split(';').map(|part| part.parse::<u8>().unwrap()).collect();
             (rgb[0], rgb[1], rgb[2])
         })
         .collect()

@@ -94,7 +94,7 @@ fn graph_value(
     {
         children.extend(view.as_prose().root.children().iter().cloned());
     }
-    let value = CommandValue::new(data, prose).with_terminal(move |options| {
+    let value = CommandValue::new(data, prose).with_highlighted_code().with_terminal(move |options| {
         let mut text = tree.render(&Terminal::from_output_options(options));
         if let Some(view) = &view {
             if !text.ends_with('\n') {

@@ -55,7 +55,8 @@ event:
     let output = String::from_utf8(invalid.stdout).unwrap();
     assert!(output.contains("wrong-detail.md"), "{output}");
     assert!(output.contains("event/detail"), "{output}");
-    assert!(output.contains("line 15"), "the rejected authored value is on line 15: {output}");
+    let (_, wrong_detail, ..) = &cases[1];
+    common::assert_report_marks(&output, &format!("---\n{wrong_detail}---\n"), 15, 11);
 }
 
 #[test]

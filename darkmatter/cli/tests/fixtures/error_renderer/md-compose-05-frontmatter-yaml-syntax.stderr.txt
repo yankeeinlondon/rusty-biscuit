@@ -1,3 +1,4 @@
+
 ■ Error: Malformed Frontmatter (frontmatter/malformed)
 ┃
 ┃ The frontmatter is not valid YAML, so none of its properties could be read.

@@ -35,6 +35,7 @@ pub struct CommandValue<D> {
     terminal: Option<TerminalFold>,
     markdown: Option<String>,
     html: Option<String>,
+    highlighted: bool,
 }
 
 impl<D> CommandValue<D> {
@@ -42,7 +43,7 @@ impl<D> CommandValue<D> {
     /// formatted target.
     #[must_use]
     pub fn new(data: D, prose: Document) -> Self {
-        Self { data, prose, terminal: None, markdown: None, html: None }
+        Self { data, prose, terminal: None, markdown: None, html: None, highlighted: false }
     }
 
     /// Overrides `terminal` and `plain`. `fold` receives the plain profile for
@@ -64,6 +65,14 @@ impl<D> CommandValue<D> {
     #[must_use]
     pub fn with_html(mut self, text: String) -> Self {
         self.html = Some(text);
+        self
+    }
+
+    /// Draws the code blocks of an `html` page as highlighted source, which a
+    /// prose document holding a finding's excerpt needs to show its mark.
+    #[must_use]
+    pub fn with_highlighted_code(mut self) -> Self {
+        self.highlighted = true;
         self
     }
 }
@@ -91,8 +100,10 @@ impl<D: Serialize + Clone> CommandOutput for CommandValue<D> {
         self.markdown.clone()
     }
 
-    fn render_html(&self, _options: &OutputOptions) -> Option<String> {
-        self.html.clone()
+    fn render_html(&self, options: &OutputOptions) -> Option<String> {
+        self.html.clone().or_else(|| {
+            self.highlighted.then(|| crate::findings::presentation::highlighted_page(&self.prose, options)).flatten()
+        })
     }
 }
 

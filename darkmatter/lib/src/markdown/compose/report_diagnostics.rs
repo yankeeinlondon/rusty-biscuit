@@ -2263,6 +2263,49 @@ fn missing_property_site(
         .or_else(|| (!problem.path.is_empty()).then(|| authored_property_site(file, text, &problem.path)).flatten())
 }
 
+/// Where a report shows `problem`, a schema problem of the document whose
+/// loaded source is `text`: a whole YAML document when `whole_yaml`, else a
+/// Markdown document's frontmatter.
+///
+/// A property written on one line is marked whole. Anything longer is shown
+/// as the problem's own line, at its column. A missing property is placed at
+/// the declaration or parent that lacks it, never at the mapping's first
+/// line, which is where the validator puts it. `None` when nothing authored
+/// proves a place.
+pub fn schema_problem_site(
+    file: &Path,
+    text: &std::sync::Arc<str>,
+    problem: &simplified_schema::ValidationProblem,
+    whole_yaml: bool,
+) -> Option<std::sync::Arc<crate::user_events::source::CapturedSite>> {
+    use crate::user_events::source::CapturedSite;
+    let file = Some(file.to_path_buf());
+    let property = |pointer: &str| {
+        if !whole_yaml {
+            return authored_property_site(file.clone(), Some(text), pointer);
+        }
+        let segments = simplified_schema::JsonPointer::parse(pointer).segments().to_vec();
+        let path = simplified_schema::PropertyPath::from_segments(segments).ok()?;
+        CapturedSite::data_property(file.clone(), std::sync::Arc::clone(text), &path).map(std::sync::Arc::new)
+    };
+    let one_line = |site: &std::sync::Arc<CapturedSite>| !text[site.marked()].contains('\n');
+    let line_site = |line: usize, caret: Option<usize>| {
+        DiagnosticExcerpt::anchored_line(file.clone(), text, line, None, caret)?.site().cloned()
+    };
+    if problem.kind == simplified_schema::ValidationProblemKind::Missing {
+        let site = match whole_yaml {
+            true => (!problem.path.is_empty()).then(|| property(&problem.path)).flatten(),
+            false => missing_property_site(file.clone(), Some(text), problem),
+        }?;
+        return if one_line(&site) { Some(site) } else { line_site(site.line(), None) };
+    }
+    let line = problem.line? as usize;
+    property(&property_pointer(problem))
+        .filter(|site| site.line() == line && one_line(site))
+        // A problem's column counts bytes of its line.
+        .or_else(|| line_site(line, problem.column.map(|column| (column as usize).saturating_sub(1))))
+}
+
 /// The frontmatter property at the RFC 6901 `pointer`, cut from `text`, the
 /// document's loaded source; `None` when no text was loaded or the pointer
 /// names nothing authored there.

@@ -350,23 +350,24 @@ fn schema_validate_unparseable_frontmatter_exits_1() {
 }
 
 #[test]
-fn schema_validate_pretty_reports_line_and_column_for_type_mismatch() {
+fn schema_validate_pretty_marks_the_value_of_a_type_mismatch() {
     let process = CliProcessFixture::new();
     let tmp = process.cwd();
+    let text = "---\n$schema:\n  rating: number\nrating: nope\n---\nBody\n";
     // The `nope` value starts on document line 4, byte column 9.
     let doc = write_file(
         tmp,
         "draft.md",
-        "---\n$schema:\n  rating: number\nrating: nope\n---\nBody\n",
+        text,
     );
 
-    process
+    let assert = process
         .command()
         .args(["schema", "validate"])
         .arg(&doc)
         .assert()
-        .code(1)
-        .stdout(predicate::str::contains("(at line 4, column 9)"));
+        .code(1);
+    super::common::assert_report_marks(&String::from_utf8_lossy(&assert.get_output().stdout), text, 4, 9);
 }
 
 #[test]
@@ -1896,7 +1897,7 @@ fn schema_validate_attributes_a_missing_eager_default_target_to_the_default() {
         .stdout(
             predicate::str::contains("schema default at schema location `/properties/doc/default`")
                 .and(predicate::str::contains("hint: Repair the schema default"))
-                .and(predicate::str::contains("(at line").not()),
+                .and(predicate::str::contains("▶").not()),
         );
 
     write_file(process.cwd(), "note.md", "note\n");

@@ -136,7 +136,7 @@ fn a_self_recursive_failure_seven_levels_deep_reports_its_path_and_position() {
     let stdout = biscuit_test_harness::strip_ansi(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains(pointer.trim_start_matches('/')), "{stdout}");
-    assert!(stdout.contains(&format!("(at line {line}, column {column})")), "{stdout}");
+    super::common::assert_report_marks(&stdout, &text, line as usize, column as usize);
 }
 
 /// `node` in `a.yaml` and `leaf` in `b.yaml` reference each other; the document

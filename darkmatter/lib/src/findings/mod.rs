@@ -37,7 +37,8 @@ pub use construct::{AuthoredConstruct, HostConstruct};
 pub use identity::{
     Cause, EnclosingSlot, FindingIdentity, FindingKey, Occurrence, SectionKey, Slot, number_occurrences, number_rendered,
 };
-pub use presentation::{DiagnosticEntry, FindingPresentation, ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
+pub use presentation::{portable_file_destination, terminal_file_uri};
+pub use presentation::{DiagnosticEntry, FindingPresentation, ReferencePresentation, ReferenceRecords, ReferenceReportVisibility, SourceExcerpt};
 pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry, launch_relative};
 pub(crate) use report::finding_details;
 pub use sink::{FindingId, FindingSink, Subject, SubjectId};

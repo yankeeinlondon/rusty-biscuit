@@ -30,6 +30,10 @@ fn run_md_compose_named(
     file_name: &str,
     file_body: &str,
 ) -> Option<(CapturedFrame, std::path::PathBuf)> {
+    run_md_named("compose", file_name, file_body)
+}
+
+fn run_md_named(command: &str, file_name: &str, file_body: &str) -> Option<(CapturedFrame, std::path::PathBuf)> {
     match decide_harness!(Level::L2, WezTermHarness::available(), Backend::WezTerm) {
         LevelDecision::Run => {}
         LevelDecision::Skip(msg) => {
@@ -52,7 +56,7 @@ fn run_md_compose_named(
     // into this capture.
     run_with_sentinel(harness, "clear");
 
-    let cmd = format!("{} compose {}", md_shim_word(), shell_path(&file_path));
+    let cmd = format!("{} {command} {}", md_shim_word(), shell_path(&file_path));
     let frame = run_with_sentinel(harness, &cmd);
     // Keep tempdir alive past capture by returning canonical path to caller.
     drop(dir);
@@ -150,18 +154,18 @@ const MISSING_REQUIRED_SCHEMA: &str = "---\n$schema:\n  spec: 'string(min(1); re
 // Only the property declares a description.
 const MISSING_DESCRIBED_PROPERTY: &str = "---\n$schema:\n  title: 'string(required) -> The headline shown in listing pages'\n---\nBody\n";
 
-fn assert_source_link(frame: &CapturedFrame, canonical: &std::path::Path, location: &str) {
+/// The entry's file row: `name` with no position, linked to the bare file URI.
+fn assert_source_link(frame: &CapturedFrame, canonical: &std::path::Path, name: &str) {
     let canonical_url = String::from(url::Url::from_file_path(canonical).expect("absolute file URL"));
     let aliased_url = canonical_url.replacen("file:///private", "file://", 1);
-    assert!(
-        frame.raw.lines().any(|line| {
-            line.contains(location)
-                && line.contains("\x1b]8;")
-                && (line.contains(&canonical_url) || line.contains(&aliased_url))
-        }),
-        "expected an OSC 8 link for {location} on its own row; raw:\n{}",
-        frame.raw
-    );
+    let row = frame.raw.lines().find(|line| strip_ansi(line).trim_start_matches('┃').trim().ends_with(&format!("/{name}")))
+        .unwrap_or_else(|| panic!("no row names {name} alone; plain:\n{}", frame.plain));
+    let targets: Vec<&str> = row.split("\x1b]8;").skip(1)
+        .filter_map(|link| link.split(['\x1b', '\x07']).next()?.split_once(';').map(|(_, uri)| uri))
+        .filter(|uri| !uri.is_empty())
+        .collect();
+    assert!(!targets.is_empty(), "{name} is linked: {row:?}");
+    assert!(targets.iter().all(|uri| *uri == canonical_url || *uri == aliased_url), "the bare file URI: {targets:?}");
 }
 
 /// Skip arguments of extended colors so the truecolor selector cannot count as dimming.
@@ -184,9 +188,33 @@ fn row_has_sgr(row: &str, wanted: &str) -> bool {
     })
 }
 
-/// An excerpt has no line-number gutter: a line number survives only in the location link.
+/// An excerpt has no line-number gutter.
 fn assert_no_numbered_gutter(frame: &CapturedFrame) {
     assert!(!frame.plain.contains('│'), "an excerpt must not draw a numbered gutter: {}", frame.plain);
+}
+
+/// `rows` in order as one highlighted excerpt: `▶` marks the authored line,
+/// whose marked range is painted apart from its neighbors, and no caret row
+/// is drawn.
+fn assert_highlighted_excerpt(frame: &CapturedFrame, rows: &[&str]) {
+    let shown: Vec<String> = frame.plain.lines().map(|line| line.trim_end().to_string()).collect();
+    let expected: Vec<String> = rows.iter().map(|row| format!("┃  {row}")).collect();
+    assert!(shown.windows(expected.len()).any(|window| window == expected.as_slice()), "missing {expected:#?}:\n{}", frame.plain);
+    assert!(!shown.iter().any(|row| row.starts_with('┃') && row.contains('^')), "no caret row: {}", frame.plain);
+    let backgrounds = |needle: &str| {
+        let row = frame.raw.lines().find(|line| strip_ansi(line).trim_end() == format!("┃  {needle}")).expect("the row's cells");
+        row.split("\x1b[").filter_map(|sequence| sequence.split_once('m')).flat_map(|(codes, _)| {
+            let start = codes.find("48:").or_else(|| codes.find("48;"));
+            start.map(|at| codes[at..].to_string())
+        }).collect::<std::collections::BTreeSet<_>>()
+    };
+    let marked = rows.iter().find(|row| row.starts_with('▶')).expect("a marked row");
+    let painted = backgrounds(marked);
+    assert!(!painted.is_empty(), "the marked row is painted: {}", frame.raw);
+    // A wrapped line carries its mark onto the next row, so only the outer
+    // neighbor is sure to be unmarked.
+    let neighbor = if rows[0].starts_with('▶') { rows[rows.len() - 1] } else { rows[0] };
+    assert!(painted.iter().any(|background| !backgrounds(neighbor).contains(background)), "the mark stands out from {neighbor:?}: {}", frame.raw);
 }
 
 /// The description must own its row: the excerpt can show the same words on the line that declares them.
@@ -207,7 +235,7 @@ fn level2_error_header_contains_osc8_hyperlink() {
     };
 
     assert!(frame.plain.contains("(directive/unclosed)"), "{}", frame.plain);
-    assert_source_link(&frame, &canonical, "unterminated.md:1:1");
+    assert_source_link(&frame, &canonical, "unterminated.md");
 }
 
 #[test]
@@ -217,18 +245,15 @@ fn level2_schema_validation_block_renders_styled_link_and_bullet() {
         return;
     };
 
-    assert_source_link(&frame, &canonical, "planner-schema.md:4:7");
+    assert_source_link(&frame, &canonical, "planner-schema.md");
     for text in [
         "■ Error: Invalid Value for Parameter: /spec",
         "(parameters/invalid-value)",
         "is shorter than 1 character",
-        "┃     spec: 'string(min(1); required)'",
-        "┃ ▶ spec: \"\"",
-        "┃   description: Planner prompt schema",
-        "┃   ---",
     ] {
         assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
     }
+    assert_highlighted_excerpt(&frame, &["    spec: 'string(min(1); required)'", "▶ spec: \"\"", "  description: Planner prompt schema", "  ---"]);
     assert_no_numbered_gutter(&frame);
     assert_styled_description(&frame, "Planner prompt schema");
 }
@@ -240,16 +265,14 @@ fn level2_schema_validation_block_renders_per_problem_description() {
         return;
     };
 
-    assert_source_link(&frame, &canonical, "post-schema.md:3");
+    assert_source_link(&frame, &canonical, "post-schema.md");
     for text in [
         "■ Error: Missing Parameter: /title (parameters/missing)",
         "The schema requires /title, but no value was given for it.",
-        "┃   $schema:",
-        "┃ ▶   title: 'string(required) -> The headline shown in listing pages'",
-        "┃   ---",
     ] {
         assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
     }
+    assert_highlighted_excerpt(&frame, &["  $schema:", "▶   title: 'string(required) -> The headline shown in listing pages'", "  ---"]);
     assert_no_numbered_gutter(&frame);
     assert_styled_description(&frame, "The headline shown in listing pages");
 }
@@ -305,7 +328,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link() {
         return;
     };
 
-    assert_invalid_path_excerpt(&frame, &canonical, "invalid-ref.md:4:13");
+    assert_invalid_path_excerpt(&frame, &canonical, "invalid-ref.md");
 }
 
 /// Level-2 capture proving a document with both a `$schema:` block and a
@@ -322,7 +345,7 @@ fn level2_invalid_file_reference_with_schema_reports_file_path() {
         return;
     };
 
-    assert_invalid_path_excerpt(&frame, &canonical, "schema-ref.md:7:13");
+    assert_invalid_path_excerpt(&frame, &canonical, "schema-ref.md");
     // The excerpt may show schema lines as neighbors, so a competing schema
     // error is recognized by its classification.
     for family in ["(parameters/", "(schema/"] {
@@ -335,13 +358,14 @@ fn assert_invalid_path_excerpt(frame: &CapturedFrame, canonical: &std::path::Pat
         "(transclude/missing-file)",
         "No file exists at",
         "does-not-exist-spec.md",
-        "┃   spec: \"does-not-exist-spec.md\"",
-        "┃ ▶ iteration: \"{{ frontmatter(spec, 'review_iterations')",
-        "┃               ^",
-        "┃   ---",
     ] {
         assert!(frame.plain.contains(expected), "missing {expected:?}: {}", frame.plain);
     }
+    // The long marked line wraps inside its painted block.
+    assert_highlighted_excerpt(
+        frame,
+        &["  spec: \"does-not-exist-spec.md\"", "▶ iteration: \"{{ frontmatter(spec, 'review_iterations') ? frontmatter(spec,", "  'review_iterations') : 1 }}\"", "  ---"],
+    );
     assert_no_numbered_gutter(frame);
     assert_source_link(frame, canonical, location);
 }
@@ -412,18 +436,30 @@ fn level2_error_excerpt_marks_authored_line_without_gutter() {
     };
 
     assert!(frame.plain.contains("(directive/unclosed)"), "{}", frame.plain);
-    for text in ["┃ ▶ ::block when=\"true\"", "┃   ^", "┃   body", "Add ::end-block where the block should end."] {
-        assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
-    }
+    assert!(common::unwrapped(&frame.plain).contains("Add ::end-block where the block should end."), "{}", frame.plain);
+    assert_highlighted_excerpt(&frame, &["▶ ::block when=\"true\"", "  body"]);
     assert_no_numbered_gutter(&frame);
 
     let raw_row = |needle: &str| {
         frame.raw.lines().find(|line| line.contains(needle)).unwrap_or_else(|| panic!("missing {needle:?}: {}", frame.raw))
     };
-    // The dimmed code span proves styling reached the pane, so the undimmed
-    // authored row is a rendering choice and not a colorless capture.
-    let remedy = raw_row("Add ");
-    assert!(row_has_sgr(remedy, "2"), "expected a dimmed code span in the message: {remedy:?}");
     let marked = raw_row("▶");
     assert!(!row_has_sgr(marked, "2"), "expected the authored line at full intensity: {marked:?}");
+}
+
+/// `md render`'s own warning and a composition error are the same entry, and
+/// each command separates it from the command line with one blank row.
+#[test]
+#[serial(level2_terminal)]
+fn level2_render_style_warning_links_the_bare_file_and_highlights_the_key() {
+    let Some((frame, canonical)) = run_md_named("render", "styled.md", "---\nstyle:\n  magin: 3\n---\nBody\n") else {
+        return;
+    };
+
+    assert!(frame.plain.contains("■ Warning: Unknown Style Key: style.magin (style/unknown)"), "{}", frame.plain);
+    assert_source_link(&frame, &canonical, "styled.md");
+    assert_highlighted_excerpt(&frame, &["  style:", "▶   magin: 3", "  ---"]);
+    let rows: Vec<&str> = frame.plain.lines().map(str::trim_end).collect();
+    let header = rows.iter().position(|row| row.starts_with("■ ")).expect("the entry");
+    assert!(rows[header - 1].is_empty() && !rows[header - 2].is_empty(), "one blank row before the entry: {}", frame.plain);
 }

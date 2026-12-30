@@ -95,7 +95,7 @@ fn lifecycle_call_form_schema_validate_reports_a_refused_call_at_its_operand() {
     assert_eq!(text.status.code(), Some(1));
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("[expression/arguments/invalid-type]"), "{text}");
-    assert!(text.contains("(at line 3, column 33)"), "{text}");
+    common::assert_report_marks(&text, "---\ncomposed:\n  - merge_frontmatter('./x.md', 5)\n---\nBody\n", 3, 33);
 }
 
 /// Every refused call scalar gets its own classified row, across events and

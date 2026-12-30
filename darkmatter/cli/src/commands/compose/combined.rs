@@ -85,7 +85,7 @@ impl CombinedReport {
     pub(crate) fn deliver(&self, sink: Option<&ReportSink>, launch_dir: &Path) {
         match sink {
             Some(sink) => sink.document_diagnostics(self.report.diagnostics().into_iter().cloned().collect()),
-            None => eprint!("{}", self.render(launch_dir)),
+            None => eprint!("\n{}", self.render(launch_dir)),
         }
     }
 

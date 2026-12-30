@@ -62,14 +62,14 @@ fn a_kind_definition_failure_exits_1_located_on_the_value() {
     let process = CliProcessFixture::new();
     let doc = write(&process, "types.yaml", "kind: schema\ntypes: 42\n");
 
-    process
+    let assert = process
         .command()
         .args(["schema", "validate"])
         .arg(&doc)
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("failed schema validation"))
-        .stdout(predicate::str::contains("line 2, column 8"));
+        .stdout(predicate::str::contains("failed schema validation"));
+    common::assert_report_marks(&stdout_of(assert.get_output()), "kind: schema\ntypes: 42\n", 2, 8);
 }
 
 #[test]
@@ -159,9 +159,9 @@ fn an_unknown_list_root_key_is_reported_once_at_its_key() {
     assert_eq!(output.status.code(), Some(1));
     let stdout = stdout_of(&output);
     assert!(stdout.contains("[dm.list.invalid_root]"), "{stdout}");
-    assert!(stdout.contains("(at line 2, column 1)"), "{stdout}");
+    common::assert_report_marks(&stdout, "kind: list\ncolour: red\nlist: []\n", 2, 1);
     // The closed definition's own unknown-key problem is the finding's.
-    assert_eq!(stdout.matches("colour").count(), 2, "the bullet's pointer and message name it once each: {stdout}");
+    assert_eq!(stdout.matches("colour").count(), 3, "the bullet's pointer, message, and marked line name it once each: {stdout}");
 }
 
 /// A format 4 `acme` registration in the fixture home whose `crew` kind is
@@ -429,8 +429,8 @@ fn an_inherited_undeclared_category_exits_1_with_its_event_and_both_sites() {
     assert_eq!(related["message"], "the namespace's `categories:` list", "{related:#}");
 
     let plain = catalog_plain(&process, &[doc.to_str().unwrap()], 1);
-    assert!(plain.contains("library.yaml:4:23"), "the annotation: {plain}");
-    assert!(plain.contains("run.yaml:4:5"), "the namespace's list: {plain}");
+    common::assert_report_marks(&plain, library_text, 4, 23);
+    common::assert_report_marks(&plain, run_text, 4, 5);
 
     assert_eq!(std::fs::read_to_string(&library).unwrap(), library_text);
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), run_text);
@@ -541,13 +541,13 @@ fn a_repository_kind_claim_selects_its_definition_and_a_duplicate_claim_exits_1(
     // Control: one claim, the document passes it, and a roster break fails it.
     process.command().args(["schema", "validate"]).arg(&doc).assert().success();
     let broken = write(&process, "data/broken.yaml", "kind: roster\nroster_version: 2\nplatforms: [slack]\n");
-    process
+    let assert = process
         .command()
         .args(["schema", "validate"])
         .arg(&broken)
         .assert()
-        .code(1)
-        .stdout(predicate::str::contains("line 2, column 17"));
+        .code(1);
+    common::assert_report_marks(&stdout_of(assert.get_output()), "kind: roster\nroster_version: 2\nplatforms: [slack]\n", 2, 17);
 
     // A second definition claiming the same kind: neither applies.
     let second = write(&process, "schemas/roster-copy.yaml", ROSTER_DEFINITION);
@@ -595,14 +595,14 @@ fn a_root_schema_validates_softly_and_a_failure_exits_1_located_on_the_value() {
     process.command().args(["schema", "validate"]).arg(&passing).assert().success();
     // Validation is soft and passive: the file is not rewritten.
     assert_eq!(std::fs::read_to_string(&passing).unwrap(), format!("{schema}port: \"8080\"\n"));
-    process
+    let assert = process
         .command()
         .args(["schema", "validate"])
         .arg(&failing)
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("port"))
-        .stdout(predicate::str::contains("line 3, column 7"));
+        .stdout(predicate::str::contains("port"));
+    common::assert_report_marks(&stdout_of(assert.get_output()), &std::fs::read_to_string(&failing).unwrap(), 3, 7);
 }
 
 /// A document holding only its root `$schema` is judged as data against
@@ -751,14 +751,14 @@ fn malformed_yaml_exits_1_located_and_reported_as_yaml_parse() {
     let process = CliProcessFixture::new();
     let doc = write(&process, "broken.yaml", "a: [1\n");
 
-    process
+    let assert = process
         .command()
         .args(["schema", "validate"])
         .arg(&doc)
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("is not a valid YAML document"))
-        .stdout(predicate::str::contains("(at line 2, column 1)"));
+        .stdout(predicate::str::contains("is not a valid YAML document"));
+    common::assert_report_marks(&stdout_of(assert.get_output()), "a: [1\n", 2, 1);
 
     let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -1168,8 +1168,9 @@ fn catalog_a_folded_name_collision_exits_1_at_the_key_with_the_earlier_declarati
     let stdout = catalog_plain(&process, &["fold.yaml"], 1);
     assert!(stdout.contains("is not a valid callable catalog"), "{stdout}");
     assert!(stdout.contains(&format!("[{CATALOG_CODE}]")), "{stdout}");
-    assert!(stdout.contains(&format!("(at fold.yaml:{line}:5)")), "{stdout}");
-    assert!(stdout.contains(&format!("related: `is_project_file` is declared here (at fold.yaml:{related_line}:5)")), "{stdout}");
+    assert!(stdout.contains("related: `is_project_file` is declared here"), "{stdout}");
+    common::assert_report_marks(&stdout, &text, line as usize, 5);
+    common::assert_report_marks(&stdout, &text, related_line as usize, 5);
 
     let report = catalog_json(&process, &["fold.yaml"], 1);
     let record = &report["files"][0];
@@ -1263,10 +1264,11 @@ fn catalog_a_built_in_name_reuse_exits_1_with_the_built_in_declaration_related()
     let process = CliProcessFixture::new();
     write(&process, "reuse.yaml", &text);
     let stdout = catalog_plain(&process, &["reuse.yaml"], 1);
-    assert!(stdout.contains(&format!("[{CATALOG_CODE}] `types.min` reuses the name of the built-in function `min` (at reuse.yaml:{line}:5)")), "{stdout}");
+    assert!(stdout.contains(&format!("[{CATALOG_CODE}] `types.min` reuses the name of the built-in function `min`")), "{stdout}");
+    common::assert_report_marks(&stdout, &text, line as usize, 5);
     let built_in = FUNCTIONS_CATALOG.find("\n    min:").unwrap() + "\n    ".len();
     let related_line = line_of(FUNCTIONS_CATALOG, built_in);
-    assert!(stdout.contains(&format!("(at {FUNCTIONS_PATH}:{related_line}:5)")), "{stdout}");
+    assert!(stdout.contains(FUNCTIONS_PATH), "{stdout}");
     let record = catalog_json(&process, &["reuse.yaml"], 1)["files"][0].clone();
     assert_eq!(record["code"], CATALOG_CODE, "{record:#}");
     assert_eq!((record["line"].as_u64(), record["column"].as_u64()), (Some(line), Some(5)), "{record:#}");
@@ -1293,7 +1295,8 @@ fn catalog_a_built_in_name_reuse_exits_1_with_the_built_in_declaration_related()
     assert!(declared.trim_start().starts_with("min:"), "line {related_line} is `{declared}`: {record:#}");
     assert_eq!(related["column"].as_u64(), Some((declared.len() - declared.trim_start().len() + 1) as u64), "{record:#}");
     let stdout = catalog_plain(&process, &["reuse.yaml"], 1);
-    assert!(stdout.contains(&format!("functions.yaml:{related_line}:")), "{stdout}");
+    assert!(stdout.contains("functions.yaml"), "{stdout}");
+    common::assert_no_written_position(&stdout);
     assert_sentinels_untouched(&process);
 }
 
@@ -1321,7 +1324,8 @@ fn catalog_a_malformed_catalog_exits_1_located_as_a_contract_or_load_failure() {
     write(&process, "duplicate.yaml", &duplicate);
 
     let stdout = catalog_plain(&process, &["unknown.yaml"], 1);
-    assert!(stdout.contains("failed schema validation") && stdout.contains("(at line 2, column 1)"), "{stdout}");
+    assert!(stdout.contains("failed schema validation"), "{stdout}");
+    common::assert_report_marks(&stdout, &sentinel_catalog("categories:", "$schema: {}\ncategories:"), 2, 1);
     let record = catalog_json(&process, &["unknown.yaml"], 1)["files"][0].clone();
     assert!(record.get("error").is_none() && record.get("code").is_none(), "{record:#}");
     let problems = record["problems"].as_array().expect("problems");
@@ -1332,13 +1336,14 @@ fn catalog_a_malformed_catalog_exits_1_located_as_a_contract_or_load_failure() {
     let line = duplicate.lines().count() as u64;
     let first = line_of(&duplicate, duplicate.find("project_label:").unwrap());
     let stdout = catalog_plain(&process, &["duplicate.yaml"], 1);
-    assert!(stdout.contains("is not a valid YAML document") && stdout.contains(&format!("(at line {line}, column 5)")), "{stdout}");
+    assert!(stdout.contains("is not a valid YAML document") && stdout.contains("related: the key is first written here"), "{stdout}");
+    common::assert_report_marks(&stdout, &duplicate, line as usize, 5);
+    common::assert_report_marks(&stdout, &duplicate, first as usize, 5);
     let record = catalog_json(&process, &["duplicate.yaml"], 1)["files"][0].clone();
     assert_eq!(record["error"], "yaml_parse", "{record:#}");
     assert_eq!((record["line"].as_u64(), record["column"].as_u64()), (Some(line), Some(5)), "{record:#}");
     let earlier = format!("the key is first written at line {first} column 5");
     assert!(record["message"].as_str().unwrap().contains(&earlier), "{record:#}");
-    assert!(stdout.contains(&earlier), "{stdout}");
     assert_sentinels_untouched(&process);
 }
 

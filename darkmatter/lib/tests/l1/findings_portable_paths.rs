@@ -264,6 +264,6 @@ mod windows {
 
         let shown = human(finding, base);
         assert!(shown.contains("resolved to sub/x.md"), "{shown}");
-        assert!(shown.contains("┃ docs/guide.md:2:3\n"), "{shown}");
+        assert!(shown.contains("┃ docs/guide.md\n"), "{shown}");
     }
 }

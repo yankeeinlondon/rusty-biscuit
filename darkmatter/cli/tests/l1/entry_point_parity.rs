@@ -299,8 +299,12 @@ fn md_argument(cli: &CliProcessFixture, fixture: &ParityFixture, route: MdRoute,
             None => Observed::Unexpected(format!("no source in {stdout:?}")),
         },
         MdRoute::ValidateRefs => one(mermaid_nodes(fixture, &stdout)),
-        MdRoute::SchemaValidate => match stdout.split_once("<file://") {
-            Some((_, rest)) => Observed::File(std::path::PathBuf::from(rest.split('>').next().unwrap_or_default())),
+        MdRoute::SchemaValidate => match stdout
+            .split(['<', '>'])
+            .find(|text| text.starts_with("file://"))
+            .and_then(|uri| url::Url::parse(uri).ok()?.to_file_path().ok())
+        {
+            Some(path) => Observed::File(path),
             None => Observed::Unexpected(format!("no document link in {stdout:?}")),
         },
         MdRoute::SchemaDetect => one(fixture.route_file_by_slug(&stdout)),

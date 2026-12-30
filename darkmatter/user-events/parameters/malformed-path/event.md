@@ -46,7 +46,7 @@ $schema:
         failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote, invalid_syntax, missing_context, no_match, unsupported_remote, permission_io) -> the resolver's class of failure
         resolver: enum(missing_environment_variable) -> the resolver rule that refused a command-line argument, where the failure class alone does not name the repair
         variable: string -> the environment variable the reference reads
-        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, file, body, condition, composition, environment, config) -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
         supplier_key: string -> the `with:` key that supplied the value

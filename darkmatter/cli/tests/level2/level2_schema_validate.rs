@@ -105,3 +105,23 @@ fn level2_schema_validate_pretty_renders_dimmed_description_sub_line() {
         frame.raw
     );
 }
+
+/// A failing value is painted under its row, and the heading links the bare
+/// file: no row writes a position.
+#[test]
+#[serial(level2_terminal)]
+fn level2_schema_validate_links_the_bare_file_and_highlights_the_value() {
+    let body = "---\n$schema:\n  size: number\nsize: \"é x\"\n---\nBody\n";
+    let Some((frame, canonical)) = run_md_schema_validate("size.md", body) else {
+        return;
+    };
+
+    let uri = String::from(url::Url::from_file_path(&canonical).expect("absolute file URL"));
+    let aliased = uri.replacen("file:///private", "file://", 1);
+    let heading = frame.raw.lines().find(|line| line.contains("size.md") && line.contains("\x1b]8;")).unwrap_or_else(|| panic!("a linked heading: {}", frame.raw));
+    let target = heading.split("\x1b]8;").nth(1).and_then(|link| link.split(['\x1b', '\x07']).next()).and_then(|link| link.split_once(';')).expect("a target").1;
+    assert!(target == uri || target == aliased, "the bare file URI: {target}");
+    let report = &frame.plain[frame.plain.rfind("- ✗").expect("the report")..];
+    assert!(report.contains("▶ size: \"é x\"") && !report.contains('^'), "{report}");
+    crate::common::assert_no_written_position(report);
+}

@@ -136,7 +136,7 @@ fn every_shared_case_has_a_json_test() {
 }
 
 #[test]
-fn human_output_shows_line_and_column() {
+fn human_output_marks_the_authored_line_and_column() {
     let _ = include_str!("../../../lib/tests/position_fixtures/mod.rs");
     let process = CliProcessFixture::new();
     let doc = write_document(&process, "acceptance", position_fixtures::ACCEPTANCE.document);
@@ -150,10 +150,8 @@ fn human_output_shows_line_and_column() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert_eq!(output.status.code(), Some(1), "{stdout}");
-    assert!(
-        stdout.contains("'sya' was unexpected) (at line 5, column 9)"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("'sya' was unexpected)"), "{stdout}");
+    super::common::assert_report_marks(&stdout, position_fixtures::ACCEPTANCE.document, 5, 9);
 }
 
 #[test]

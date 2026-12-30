@@ -49,6 +49,7 @@ mod compose_base_schema;
 mod compose_basic;
 mod entry_point_parity;
 mod error_renderer_corpus;
+mod diagnostic_locations;
 mod feature_flag;
 mod finding_identity_matrix;
 mod supplied_section_recovery;

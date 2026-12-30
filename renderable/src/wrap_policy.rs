@@ -6,8 +6,9 @@ pub enum WordWrap {
     /// **WrapProse**`(StartLooking, HangingIndent)`
     ///
     /// Will attempt to wrap words on wrap characters (e.g., whitespace,
-    /// `-`, etc.) but if unable to find a break character in the text
-    /// body then the text will be hyphenated at a hard break point.
+    /// `-`, etc.). A single word wider than the line stays whole on its own
+    /// line in flowing text; a fixed-width column (a table cell) breaks it at
+    /// the column edge. No hyphen is ever added.
     ///
     /// When the word wrapping logic is engaged _start_ looking for a good
     /// place to break the line a certain number of characters before

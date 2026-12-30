@@ -19,6 +19,7 @@ use std::rc::Rc;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
+use biscuit_terminal::render_tree::{TerminalRenderOptions, render_terminal_node};
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::block_constraint::visible_width;
 use biscuit_terminal::utils::layout::{Edges, Layout, WordWrap};
@@ -28,7 +29,7 @@ use renderable::browser::BrowserRenderable;
 use renderable::browser::fragment::{BrowserFragment, Ready};
 use renderable::layout::{Length, TargetValue};
 use renderable::tree::render::CodeRenderer;
-use renderable::tree::{MarkdownRenderOptions, RenderNode, TreeRenderable, render_markdown_node};
+use renderable::tree::{MarkdownRenderOptions, RenderNode, RenderStrictness, TreeRenderable, render_markdown_node};
 use renderable::{OutputOptions, TerminalProfile, Width};
 
 use super::super::report::{launch_relative, reference_evidence};
@@ -111,6 +112,59 @@ pub(crate) struct PlacedExcerpt {
     language: String,
     code: String,
     hint: CodeExcerptHint,
+}
+
+/// The authored lines of one captured site, for a report that words the
+/// finding itself and draws no whole [`DiagnosticEntry`]. It looks as a leaf
+/// entry's excerpt does, on every target.
+///
+/// The text is cut when this is built, from source its producer already
+/// held; rendering never reads a file.
+#[derive(Debug, Clone)]
+pub struct SourceExcerpt(PlacedExcerpt);
+
+impl SourceExcerpt {
+    /// The lines `site` marks, with no context around them.
+    #[must_use]
+    pub fn of_site(site: &CapturedSite) -> Self {
+        Self(PlacedExcerpt::cut(site, 0, None))
+    }
+
+    /// The site `diagnostic` captured, or its authored line; `None` when it
+    /// kept neither.
+    #[must_use]
+    pub fn of_diagnostic(diagnostic: &Diagnostic) -> Option<Self> {
+        if let Some(line) = diagnostic.excerpt() {
+            return Some(match line.site() {
+                Some(site) => Self::of_site(site),
+                None => Self::of_site(&CapturedSite::from_excerpt(line)),
+            });
+        }
+        diagnostic.captured().map(|site| Self::of_site(site))
+    }
+
+    /// The code block for a Markdown or HTML document. An HTML page needs
+    /// [`CommandValue::with_highlighted_code`](crate::markdown::output::command::CommandValue::with_highlighted_code)
+    /// to draw its highlight.
+    #[must_use]
+    pub fn portable_nodes(&self) -> Vec<RenderNode> {
+        self.0.nodes(true)
+    }
+
+    /// The hook that draws [`Self::portable_nodes`] on a terminal, for a
+    /// component that embeds them.
+    #[must_use]
+    pub fn code_renderer() -> Rc<dyn CodeRenderer> {
+        entry_code_renderer()
+    }
+
+    /// The excerpt drawn for `term`, with no blank line around it.
+    #[must_use]
+    pub fn render(&self, term: &Terminal) -> String {
+        let options = TerminalRenderOptions::new(term, RenderStrictness::Warn).with_code_renderer(entry_code_renderer());
+        let rendered = render_terminal_node(&RenderNode::root(self.0.nodes(false)), &options);
+        rendered.map_or_else(|_| self.0.code.clone(), |rendered| rendered.output.trim_matches('\n').to_string())
+    }
 }
 
 impl DiagnosticEntry {

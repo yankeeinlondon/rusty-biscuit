@@ -1,3 +1,4 @@
+
 ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
 ┃
 ┃ `/count` has the wrong type for its declaration. Change the value to the

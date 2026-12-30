@@ -282,7 +282,7 @@ fn a_broken_baseline_is_one_coded_entry_on_stderr() {
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(schema/malformed)")), "{stderr}");
+    assert!(stderr.strip_prefix("\n").and_then(|text| text.lines().next()).is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(schema/malformed)")), "{stderr}");
     let explanation: String = "cannot serve as a schema here: it has no top-level $schema".split_whitespace().collect();
     let text: String = common::unwrapped(&stderr).split_whitespace().collect();
     assert!(text.contains(&explanation), "{stderr}");

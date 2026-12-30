@@ -196,7 +196,7 @@ fn test_get_malformed_frontmatter_shows_its_entry_with_the_offending_line() {
     let raw = String::from_utf8_lossy(&output.stderr);
     assert!(!raw.contains('\x1b'), "`--output plain` keeps stderr plain: {raw:?}");
     let stderr = strip_ansi_codes(&raw);
-    assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "stderr: {stderr}");
+    assert!(stderr.strip_prefix("\n").and_then(|text| text.lines().next()).is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "stderr: {stderr}");
     assert_eq!(stderr.matches("■ ").count(), 1, "one entry. stderr: {stderr}");
     assert!(
         stderr.contains("┃ ▶   - id: '@' magic lookup emits results\n┃               ^"),

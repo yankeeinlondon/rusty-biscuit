@@ -100,8 +100,12 @@ fn required_property_schema_validate_warns_for_a_deferred_property_and_succeeds(
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
     assert!(stdout.contains("[output/required-property]"), "{stdout}");
-    assert!(stdout.contains(&format!("at line {TICKET_LINE}, column 3")), "{stdout}");
+    common::assert_report_marks(&stdout, &std::fs::read_to_string(&path).unwrap(), TICKET_LINE as usize, 3);
     assert!(stdout.contains("[parameters/missing]"), "{stdout}");
+    // The missing input is shown at its declaration, never at the mapping's
+    // first line, where its record is placed.
+    common::assert_report_marks(&stdout, &std::fs::read_to_string(&path).unwrap(), 5, 3);
+    assert!(!stdout.contains("▶ agent:"), "{stdout}");
 }
 
 /// The data output of a prompt's warnings and of a refused setter both

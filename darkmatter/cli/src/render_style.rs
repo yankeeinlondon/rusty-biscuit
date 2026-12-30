@@ -619,10 +619,9 @@ fn is_ignored_by_source_output(problem: &darkmatter::style::StyleProblem) -> boo
 ///
 /// [`StyleProblem`]: darkmatter::style::StyleProblem
 fn origin_suffix(origin: &StyleOrigin) -> String {
-    let at = origin.span.as_ref().map(|span| format!(" at line {}, column {}", span.line, span.column)).unwrap_or_default();
     match origin.kind {
         StyleSourceKind::Document => String::new(),
-        StyleSourceKind::File => format!(" (in the style file `{}`{at})", origin.source),
+        StyleSourceKind::File => format!(" (in the style file `{}`)", origin.source),
         StyleSourceKind::Setters => format!(" (from the setter `{}`)", origin.source),
     }
 }

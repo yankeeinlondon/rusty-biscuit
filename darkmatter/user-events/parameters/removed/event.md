@@ -42,7 +42,7 @@ $schema:
         reason: enum(removed_key, removed_validation_key, removed_option; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the removed key or option; for a discarded optional value, that value's property
         option: string -> the removed command-line option
-        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, file, body, condition, composition, environment, config) -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
         supplier_key: string -> the `with:` key that supplied the value

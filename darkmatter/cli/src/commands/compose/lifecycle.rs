@@ -53,7 +53,7 @@ use crate::args::policy::ResolvedPolicy;
 use super::{
     combined, ComposedDocument, Initialized, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
     deliver_check_failure_warnings, deliver_refused_check_warnings,
-    open_output_artifact, preflight_approval_error, render_reference_report,
+    open_output_artifact, preflight_approval_error, emit_reference_report,
     report_compose_diagnostics, report_compose_failure, report_deferred_references, StderrEntries,
 };
 use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit, document_failure_records, failure_event};
@@ -569,7 +569,7 @@ impl<'a> ComposeHost<'a> {
                         (Some(sink), None) => sink.references(&report),
                         (None, Some(combined)) => combined.deliver(None, &self.launch_dir),
                         (None, None) => {
-                            eprint!("{}", render_reference_report(&report, &self.launch_dir));
+                            emit_reference_report(&report, &self.launch_dir);
                             self.entries.references(&report);
                         }
                     }
@@ -617,7 +617,7 @@ impl<'a> ComposeHost<'a> {
                         Some(combined) => {
                             if self.document.sink.is_none() && let Some(report) = self.deferred_report.take() {
                                 // The combined stop already lists the reference warnings.
-                                eprint!("{}", render_reference_report(&report, &self.launch_dir));
+                                emit_reference_report(&report, &self.launch_dir);
                             }
                             combined.deliver(self.document.sink, &self.launch_dir);
                             PrepareFailure::ReferenceReport { error, selected: combined.selected_failure() }

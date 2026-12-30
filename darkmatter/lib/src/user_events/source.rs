@@ -394,7 +394,7 @@ pub fn excerpt(site: &CapturedSite, context: usize) -> CapturedExcerpt {
     let source = &*site.source;
     let region = site.region.clone();
     let marked = site.marked.clone();
-    let last = if marked.end > marked.start { marked.end - 1 } else { marked.start };
+    let last = if marked.end > marked.start { source.floor_char_boundary(marked.end - 1) } else { marked.start };
     let first_start = line_start(source, region.start, marked.start);
     let last_end = line_end(source, region.end, last.max(first_start));
 

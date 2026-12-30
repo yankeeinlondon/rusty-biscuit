@@ -1,3 +1,5 @@
 - ✗ the document doc.md <{DOC_URL}> failed schema validation:
-    - count ["a","b"] is not valid under any of the schemas listed in the 'anyOf' keyword (at line 7, column 3)
+    - count ["a","b"] is not valid under any of the schemas listed in the 'anyOf' keyword
         a union type of: number | string
+      ▶   - a
+          ^

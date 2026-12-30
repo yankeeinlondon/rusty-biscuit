@@ -54,7 +54,8 @@ fn the_warning_is_one_plain_entry_on_stderr() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
     let rows: Vec<&str> = stderr.lines().collect();
-    assert_eq!(rows.first().copied(), Some(format!("■ Warning: Undefined Member: nmae of server ({CODE})").as_str()), "{stderr}");
+    assert_eq!(rows.first().copied(), Some(""), "{stderr}");
+    assert_eq!(rows.get(1).copied(), Some(format!("■ Warning: Undefined Member: nmae of server ({CODE})").as_str()), "{stderr}");
     assert!(rows.contains(&"┃ A substitution reads `nmae` of `server`, but `server` is declared as `{name: string,port: number} | null`, which has"), "{stderr}");
     assert!(rows.contains(&"┃ doc.md"), "{stderr}");
 }

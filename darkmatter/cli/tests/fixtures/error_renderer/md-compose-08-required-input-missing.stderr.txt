@@ -1,3 +1,4 @@
+
 ■ Error: Missing Parameter: /topic (parameters/missing)
 ┃
 ┃ The schema requires `/topic`, but no value was given for it. Supply a value,

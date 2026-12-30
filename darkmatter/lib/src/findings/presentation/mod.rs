@@ -29,7 +29,7 @@ use renderable::tree::{Document, RenderNode, SequenceJoin, TreeRenderable};
 use super::Severity;
 
 use entry::entry_code_renderer;
-pub use entry::DiagnosticEntry;
+pub use entry::{DiagnosticEntry, SourceExcerpt};
 pub(crate) use entry::{PlacedExcerpt, entry_frame, entry_layout, plain_terminal, render_frame, visible_char};
 pub use generic::FindingPresentation;
 pub use reference::{ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
@@ -41,7 +41,7 @@ const INDENT: u32 = 2;
 /// `document` as an HTML page whose code blocks are highlighted, as a leaf
 /// entry's own page shows them. `None` leaves the page to the default fold,
 /// which reports why it failed.
-fn highlighted_page(document: &Document, options: &OutputOptions) -> Option<String> {
+pub(crate) fn highlighted_page(document: &Document, options: &OutputOptions) -> Option<String> {
     let options = BrowserRenderOptions {
         width: options.width,
         code_renderer: Some(entry_code_renderer()),
@@ -146,6 +146,19 @@ impl PathDisplay {
         };
         RenderNode::link(destination, None, children)
     }
+}
+
+/// The bare `file://` URI a terminal links the absolute `path` to: a human
+/// report's link never carries a line, column, or section.
+#[must_use]
+pub fn terminal_file_uri(path: &Path) -> String {
+    PathDisplay::default().file_uri(path)
+}
+
+/// The absolute `path` as a Markdown or HTML link destination.
+#[must_use]
+pub fn portable_file_destination(path: &Path) -> String {
+    PathDisplay::default().portable_destination(path)
 }
 
 /// The Prose markup of a finding's severity glyph, shared by every

@@ -163,7 +163,7 @@ fn a_true_condition_prints_the_reference_report_alone() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "\
+        "\n\
 Broken references in notes.md
 
 changes.md (transcluded at notes.md)
@@ -323,7 +323,7 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         plain.stderr,
-        "\
+        "\n\
 Broken references in doc.md
 
 doc.md

@@ -2,12 +2,12 @@
 //! `::filter` collection.
 //!
 //! The library's own block names the code and the iteration path but not the
-//! authored location. [`CollectionFailure`] adds the location to the terminal
-//! block; its report records are the library's
-//! ([`error_diagnostics`]), which already carry the site, span, and path, so
-//! the terminal and the report agree on code, file, line, column, and path.
+//! authored location. [`CollectionFailure`] adds the file and the authored
+//! line to the terminal block; its report records are the library's
+//! ([`error_diagnostics`]), whose captured source the block shows, so the
+//! terminal and the report name one place.
 
-use biscuit_terminal::components::prose::Prose;
+use biscuit_terminal::components::prose::{InlineProse, Prose};
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::errors::{BlockError, ErrorHeader, StatusBlockExt};
@@ -15,7 +15,9 @@ use biscuit_terminal::terminal::Terminal;
 use darkmatter::markdown::compose::collection_blocks::CollectionError;
 use darkmatter::markdown::compose::expression::Diagnostic;
 use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
+use darkmatter::findings::SourceExcerpt;
 use darkmatter::markdown::{MarkdownError, SourceRef};
+use renderable::tree::RenderNode;
 
 /// A collection failure with everything its sinks print.
 #[derive(Debug)]
@@ -51,31 +53,25 @@ impl std::error::Error for CollectionFailure {
 
 impl BlockError for CollectionFailure {
     fn status_block(&self, _term: &Terminal) -> StatusBlock {
-        let mut body = vec![Prose::new(Prose::escape_text_outside_code_spans(&self.error.to_string()))];
-        if let Some(site) = self.error.site() {
-            match site.source.as_ref() {
-                SourceRef::OnDiskSpan { context, span } => {
-                    body.push(Prose::new("Defined in:"));
-                    body.push(context.linked_path_prose());
-                    body.push(Prose::new(format!("Collection at line: {}, column: {}", span.line(), span.column())));
-                    body.push(context.excerpt_prose(span.line(), 2, "markdown"));
-                }
-                SourceRef::OnDisk(context) if context.display != std::path::Path::new("unknown") => {
-                    body.push(Prose::new("Defined in:"));
-                    body.push(context.linked_path_prose());
-                }
-                SourceRef::OnDisk(_) | SourceRef::Supplied { .. } | SourceRef::Effective { .. } => {}
+        let paragraph = |markup: &str| RenderNode::paragraph(InlineProse::new(markup).to_render_nodes());
+        let mut body = vec![paragraph(&Prose::escape_text_outside_code_spans(&self.error.to_string()))];
+        if let Some(site) = self.error.site()
+            && let SourceRef::OnDiskSpan { context, .. } | SourceRef::OnDisk(context) = site.source.as_ref()
+            && context.display != std::path::Path::new("unknown")
+        {
+            body.push(paragraph("Defined in:"));
+            body.push(paragraph(context.linked_path_prose().content()));
+            if let Some(excerpt) = self.diagnostics.first().and_then(SourceExcerpt::of_diagnostic) {
+                body.extend(excerpt.portable_nodes());
             }
         }
         let path = self.error.iteration_path();
         if !path.is_empty() {
-            body.push(Prose::new(format!(
-                "Iteration path: {}",
-                Prose::escape_text_outside_code_spans(&path.to_string())
-            )));
+            body.push(paragraph(&format!("Iteration path: {}", Prose::escape_text_outside_code_spans(&path.to_string()))));
         }
         StatusBlock::new(StatusState::Error)
             .error_header(ErrorHeader::new("CollectionError", self.error.code()))
-            .body(body)
+            .with_code_renderer(SourceExcerpt::code_renderer())
+            .body_nodes(body)
     }
 }

@@ -17,7 +17,7 @@ use biscuit_terminal::output::{
 };
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Result, eyre};
-use darkmatter::markdown::compose::expression::{Diagnostic, DiagnosticSource, Severity};
+use darkmatter::markdown::compose::expression::{Diagnostic, Severity};
 use renderable::{CommandOutput, OutputOptions, TerminalProfile};
 
 /// The code of the warning a fractional `--width` produces.
@@ -171,7 +171,8 @@ pub fn document_entries_text_with_timestamps(
 }
 
 /// Writes `records` to stderr as log entries, by stderr's own detection: the
-/// one way `md` shows a document's errors and warnings on a terminal.
+/// one way `md` shows a document's errors and warnings on a terminal. A blank
+/// line sets the batch apart from whatever stderr showed before it.
 /// `plain` pins plain output for a request that asked for it. Nothing is
 /// written for no records.
 pub fn emit_document_entries(records: &[Diagnostic], launch_dir: Option<&std::path::Path>, plain: bool) {
@@ -180,7 +181,7 @@ pub fn emit_document_entries(records: &[Diagnostic], launch_dir: Option<&std::pa
     }
     let environment = OutputEnvironment::detect();
     let terminal = environment.stderr_entry_terminal(plain);
-    eprintln!("{}", stderr_text(document_entries_text_with_timestamps(records, launch_dir, &terminal, environment.timestamps)));
+    eprintln!("\n{}", stderr_text(document_entries_text_with_timestamps(records, launch_dir, &terminal, environment.timestamps)));
 }
 
 /// The [`Terminal`] for what this process renders to stderr.
@@ -296,9 +297,9 @@ pub fn stderr_text(text: String) -> String {
 /// user configuration), waiting for the first data output to carry them.
 static RUN_NOTICES: std::sync::Mutex<Vec<Diagnostic>> = std::sync::Mutex::new(Vec::new());
 
-/// Reports run-level `notices` once for the invocation: classified entries
-/// use the shared event renderer, routine notices retain status rows and
-/// proven positions ([`notice_text`]), or are held for the data output's
+/// Reports run-level `notices` once for the invocation: a classified notice,
+/// or one with a proven line, is a log entry; any other is a status row
+/// ([`notice_text`]). For a data output they are held for the data output's
 /// `diagnostics` (the first [`command::CommandRun`] or [`report::ReportSink`]
 /// to begin takes them), keeping stderr empty.
 pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
@@ -306,7 +307,7 @@ pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
         RUN_NOTICES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(notices);
     } else {
         for notice in &notices {
-            if notice.event.occurrence().is_some() {
+            if notice.event.occurrence().is_some() || notice.source.as_ref().is_some_and(|source| source.line.is_some()) {
                 emit_document_entries(std::slice::from_ref(notice), None, false);
                 continue;
             }
@@ -319,24 +320,14 @@ pub fn report_run_notices(notices: Vec<Diagnostic>, data_output: bool) {
     }
 }
 
-/// A run notice and its related declarations, with their authored positions
-/// when available.
+/// A run notice and its related declarations as status-row text, each
+/// related one after the file that holds it.
 #[must_use]
 pub fn notice_text(notice: &Diagnostic) -> String {
-    let located = |source: &DiagnosticSource| {
-        let file = biscuit_file::to_forward_slash_string(source.file.as_ref()?);
-        Some(match (source.line, source.column) {
-            (Some(line), Some(column)) => format!("{file}:{line}:{column}"),
-            _ => file,
-        })
-    };
-    let mut text = match notice.source.as_ref().filter(|source| source.line.is_some() && source.column.is_some()).and_then(located) {
-        Some(at) => format!("{at}: {}", notice.message),
-        None => notice.message.clone(),
-    };
+    let mut text = notice.message.clone();
     for related in &notice.related {
-        let prefix = located(&related.source).map(|at| format!("{at}: ")).unwrap_or_default();
-        text.push_str(&format!("\nrelated: {prefix}{}", related.message));
+        let file = related.source.file.as_ref().map(|file| format!("{}: ", biscuit_file::to_forward_slash_string(file)));
+        text.push_str(&format!("\nrelated: {}{}", file.unwrap_or_default(), related.message));
     }
     text
 }

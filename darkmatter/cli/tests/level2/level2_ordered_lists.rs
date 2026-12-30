@@ -9,7 +9,7 @@ fn level2_list_max_fill_caps_wrap_width() {
     // Long bullet so wrap is observable.
     let body = "- This is a notably long list item that has to wrap to a second visible row once Max(40) constrains the list render width to forty columns.\n- Follow-up.\n";
 
-    let Some((frame, _)) = run_md(body, "style.ul.max-width=40 style.ol.max-width=40 style.li.max-width=40 style.max-width=80") else {
+    let Some((frame, _)) = run_md(body, "style.ul.max-width=40 style.ol.max-width=40 style.li.max-width=40 style.max-width=80 style.mx=0") else {
         return;
     };
 
@@ -134,7 +134,7 @@ style:
 - sentinel_ul_mw This is a notably long bullet item that has to wrap to a second visible row once the frontmatter cap constrains the list render width to forty columns.
 "#;
 
-    let Some((frame, _)) = run_md(body, "style.max-width=80") else {
+    let Some((frame, _)) = run_md(body, "style.max-width=80 style.mx=0") else {
         return;
     };
 
@@ -182,7 +182,7 @@ style:
 - sentinel_ul_stack This is a notably long bullet item that has to wrap to a second visible row once the frontmatter max-width cap constrains the list render width to forty columns total.
 "#;
 
-    let Some((frame, _)) = run_md(body, "style.max-width=80") else {
+    let Some((frame, _)) = run_md(body, "style.max-width=80 style.mx=0") else {
         return;
     };
 
@@ -298,7 +298,7 @@ style:
 - sentinel_li_body
 "#;
 
-    let Some((frame, _)) = run_md(body, "style.max-width=80") else {
+    let Some((frame, _)) = run_md(body, "style.max-width=80 style.mx=0") else {
         return;
     };
 

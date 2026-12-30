@@ -125,7 +125,12 @@ fn a_fixed_set_of_tokens_is_declared_as_exactly_that_set() {
     let mut via = literals(include_str!("../../src/markdown/compose/value_origin.rs"), "pub fn as_str(self)", METHOD, ARMS);
     // Producers that name where a value came from without a supply site.
     via.extend(set(&["schema-default", "frontmatter", "body", "condition", "composition", "environment", "config"]));
-    assert_domain(&leaves, &via, 18, |code, path| ends(path, "via") && supplied(code));
+    // A style check reports these too, and its value can come from a style file.
+    let styled = |code: &str, path: &str| path == "via" && matches!(code.strip_prefix("parameters/"),
+        Some("invalid-type" | "invalid-value" | "malformed-path" | "missing" | "removed" | "unknown"));
+    assert_domain(&leaves, &via, 12, |code, path| ends(path, "via") && supplied(code) && !styled(code, path));
+    via.insert("file".to_string());
+    assert_domain(&leaves, &via, 6, styled);
     assert_domain(&leaves, &set(&["body", "frontmatter", "condition"]), 20, |code, path| path == "via" && !supplied(code) && !code.starts_with("style/"));
 
     let mut reference: BTreeSet<String> = literals(include_str!("../../src/markdown/reference/types.rs"), "pub fn construct_phrase(", METHOD, r#"=> "in ([^"]+)""#);

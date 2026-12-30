@@ -1,6 +1,5 @@
 use crate::common;
 
-use biscuit_test_harness::TerminalHarness as _;
 use biscuit_test_harness::tmux::TmuxHarness;
 use common::level2::{TTY_COLOR_ENV, rtrim, run_md, run_md_env, run_md_in_tmux};
 use serial_test::serial;
@@ -136,10 +135,10 @@ fn level2_max_width_caps_visible_content_columns() {
             )
         });
 
-    // Check the sentinel line and the next two lines (wrap continuation) all
-    // fit within 40 visible columns.
+    // The sentinel line and the next two (wrap continuation) each fit within
+    // 40 columns; the page's default margin is outside that width.
     for (offset, line) in lines.iter().skip(sentinel_idx).take(3).copied().enumerate() {
-        let visible = rtrim(line).chars().count();
+        let visible = line.trim().chars().count();
         assert!(
             visible <= 40,
             "wrap line +{offset} exceeds style.max-width=40, got {visible} cols: {line:?}"

@@ -9,16 +9,13 @@ use crate::output::command::{CommandRun, Completed, DataShape};
 use crate::output::{ResolvedOutput, output_diagnostic, stderr_terminal};
 use crate::request::MdRequest;
 use biscuit_terminal::output::{OutputTarget, WidthRequest};
-use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 use clap::CommandFactory as _;
 use darkmatter::markdown::compose::expression::Severity;
-use darkmatter::markdown::output::command::{CommandValue, FindingRow, ValidateData, prose_document};
-use renderable::{OutputOptions, TerminalProfile, Width};
+use darkmatter::markdown::output::command::{CommandValue, FindingRow, ValidateData};
 use darkmatter::markdown::errors::resolution_failure_name;
-use biscuit_terminal::components::prose::{LineBreaks, Prose};
+use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::table::{Table, TableCellContent, TableColumn};
-use biscuit_terminal::errors::BlockError;
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Report, Result};
 use darkmatter::markdown::Markdown;
@@ -28,7 +25,10 @@ use darkmatter::markdown::schemas::{
     CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, LifecycleCallRefusal, LocatedRequiredProperty, PromptView, Route,
     SchemaLayers, YamlOutcome,
 };
-use darkmatter::findings::{Diagnostic, DiagnosticExcerpt, DiagnosticSource};
+use darkmatter::findings::{Diagnostic, DiagnosticExcerpt, DiagnosticSource, SourceExcerpt};
+use darkmatter::markdown::compose::report_diagnostics;
+use darkmatter::user_events::document_schema::property_pointer;
+use darkmatter::user_events::source::CapturedSite;
 use darkmatter::lifecycle::prompt_completion::{PromptMode, registered_prompt_mode};
 use darkmatter::config::registration::RegisteredHostProfile;
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
@@ -40,6 +40,8 @@ use simplified_schema::{
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod report;
+
 /// Environment variable naming a custom baseline schema, read from the
 /// captured request. Used when neither `--schema` nor `--disable baseline-schema`
 /// is given and `DARKMATTER_NO_BASELINE_SCHEMA` is not truthy.
@@ -50,7 +52,7 @@ enum FileOutcome {
     /// Validation completed (may or may not be valid).
     Validated {
         report_valid: bool,
-        problems: Vec<ValidationProblem>,
+        problems: Vec<SchemaProblem>,
         advisories: Vec<SchemaAdvisory>,
         /// Absent required properties the verdict accepted through their
         /// schema default, in validator order.
@@ -64,7 +66,7 @@ enum FileOutcome {
         /// missing input a caller supplies (`parameters/missing`), then each
         /// completion finding (`output/required-property`). They never fail
         /// the document.
-        prompt_warnings: Vec<Diagnostic>,
+        prompt_warnings: Vec<PromptWarning>,
         schema_label: Option<String>,
         layers: AppliedLayers,
     },
@@ -72,9 +74,16 @@ enum FileOutcome {
     /// failed to resolve, or matched no file); no document was read.
     Unopened(color_eyre::eyre::Report),
     /// Frontmatter could not be parsed.
-    ParseError(String),
-    /// A YAML document is not one admissible YAML document; the location is the 1-based line and UTF-8 byte column of the failure.
-    YamlLoadError { message: String, location: Option<(usize, usize)> },
+    ParseError { message: String, excerpt: Option<SourceExcerpt> },
+    /// A YAML document is not one admissible YAML document; the location is
+    /// the 1-based line and UTF-8 byte column of the failure. `first_key` is
+    /// the earlier spelling of a repeated key.
+    YamlLoadError {
+        message: String,
+        location: Option<(usize, usize)>,
+        excerpt: Option<SourceExcerpt>,
+        first_key: Option<SourceExcerpt>,
+    },
     /// Schema could not be resolved/built for this file.
     SchemaError(Box<SchemaError>),
     /// The schema is a template whose slots did not resolve for this run
@@ -88,11 +97,30 @@ enum FileOutcome {
     CallableCatalog { error: Box<SchemaError>, at: CatalogMark, related: Vec<CatalogMark> },
 }
 
+/// A schema problem with the authored source a report shows for it. The
+/// excerpts are display evidence: no data record carries one.
+struct SchemaProblem {
+    problem: ValidationProblem,
+    excerpt: Option<SourceExcerpt>,
+    /// For a namespace category rule, its site and then each related site,
+    /// in the error's order; empty for any other problem.
+    sites: Vec<Option<SourceExcerpt>>,
+}
+
+/// A prompt's warning with the authored source a report shows for it. A
+/// missing input's record is placed at the mapping that lacks it, so its
+/// excerpt is the declaration's and is not the record's own.
+struct PromptWarning {
+    record: Diagnostic,
+    excerpt: Option<SourceExcerpt>,
+}
+
 /// One structural finding of a list document (`dm.list.*`), with the
 /// 1-based line and column of its token, counted as a problem's are.
 struct ListFinding {
     error: ListError,
     position: Option<(u32, u32)>,
+    excerpt: Option<SourceExcerpt>,
 }
 
 /// A refused lifecycle call scalar's classified record, with the coarse
@@ -114,9 +142,16 @@ struct CatalogMark {
     position: Option<(usize, usize)>,
     /// The byte range in the file's text, as the reader reported it.
     span: Option<std::ops::Range<usize>>,
+    /// The authored line the span starts on, for a report.
+    excerpt: Option<SourceExcerpt>,
 }
 
 impl FileOutcome {
+    /// A YAML document that never loaded, for a reason with no place in it.
+    fn unreadable_yaml(message: String) -> Self {
+        Self::YamlLoadError { message, location: None, excerpt: None, first_key: None }
+    }
+
     /// `SchemaError(error)`, or [`Self::Slots`] when `error` is a template
     /// that did not resolve; `document` names the file a record with no
     /// slot position of its own is about.
@@ -438,35 +473,13 @@ fn validate_all(
     Ok(if failed { Completed::failure(value) } else { Completed::success(value) })
 }
 
-/// The command's value. The terminal and plain report draws a coded outcome's
-/// records as log entries, with paths under `launch_dir` relative to it; the
-/// portable body keeps the report's Markdown list items.
+/// The command's value: the data records, and one report whose rows a
+/// terminal draws as text and a Markdown or HTML page as a list ([`report`]).
 fn validate_value(results: Vec<FileResult>, quiet: bool, verbose: u8, launch_dir: PathBuf) -> ValidateValue {
     let data = ValidateData { files: results.iter().map(|result| file_record(&result.file, &result.outcome, &result.findings)).collect() };
-    // The report's rows are already Markdown list items.
-    let plain = pretty_report(&results, quiet, 0, &OutputOptions::new(Width::Unlimited, TerminalProfile::plain()), RecordView::Bullets);
-    CommandValue::new(data, prose_document(&plain)).with_terminal(move |options| {
-        pretty_report(&results, quiet, verbose, options, RecordView::Entries { launch_dir: &launch_dir })
-    })
-}
-
-/// How a coded outcome's records are drawn under their file's heading.
-#[derive(Clone, Copy)]
-enum RecordView<'a> {
-    /// Markdown list items, for the portable body.
-    Bullets,
-    /// Log entries, for a terminal.
-    Entries { launch_dir: &'a Path },
-}
-
-fn pretty_report(results: &[FileResult], quiet: bool, verbose: u8, options: &OutputOptions, view: RecordView<'_>) -> String {
-    let terminal = Terminal::from_output_options(options);
-    let mut report = String::new();
-    for result in results {
-        render_pretty(&mut report, &result.file, result.document.as_deref(), &result.outcome, quiet, verbose, &terminal, view);
-    }
-    // An error block paints regardless of its terminal.
-    if options.terminal_profile.degrades_to_plain() { strip_escape_codes(report) } else { report }
+    CommandValue::new(data, report::portable(&results, quiet))
+        .with_highlighted_code()
+        .with_terminal(move |options| report::terminal(&results, quiet, verbose, options, &launch_dir))
 }
 
 /// The command's one schema-slot session: every document's template resolves
@@ -687,7 +700,12 @@ fn validate_one(
         .unwrap_or_else(|_| opened.path().to_path_buf());
     let mut md = match Markdown::try_from(discovery_path.as_path()) {
         Ok(md) => md,
-        Err(err) => return early(FileOutcome::ParseError(err.to_string()), None),
+        Err(err) => {
+            let excerpt = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&err)
+                .iter()
+                .find_map(SourceExcerpt::of_diagnostic);
+            return early(FileOutcome::ParseError { message: err.to_string(), excerpt }, None);
+        }
     };
 
     // The document's context resolves its schema `file` values and bounds
@@ -695,7 +713,7 @@ fn validate_one(
     // than the file's parse error.
     let document_context = match request.document_context(Some(opened.reference()), &discovery_path) {
         Ok(context) => context,
-        Err(err) => return early(FileOutcome::ParseError(format!("{err:#}")), None),
+        Err(err) => return early(FileOutcome::ParseError { message: format!("{err:#}"), excerpt: None }, None),
     };
     let in_repository = document_context.repository_root().is_some();
     let hosts = (!no_schema_triggers).then(|| request.registered_hosts(&document_context)).flatten();
@@ -779,6 +797,19 @@ fn validate_one(
                     CallRefusal { refusal, kind }
                 })
                 .collect();
+            let text = md.shared_loaded_text();
+            let problems = problems
+                .into_iter()
+                .map(|problem| {
+                    // An assignment's value is not the one the document holds.
+                    let assigned = property_pointer(&problem)
+                        .split('/')
+                        .nth(1)
+                        .is_some_and(|key| assignments.iter().any(|assignment| assignment.path[0] == key));
+                    let text = text.as_ref().filter(|_| !assigned);
+                    SchemaProblem::new(problem, &discovery_path, text, false)
+                })
+                .collect();
             FileOutcome::Validated {
                 report_valid: report.valid,
                 problems,
@@ -850,7 +881,7 @@ fn validate_prompt(
     mode: PromptMode,
     host: &RegisteredHostProfile,
     composed: bool,
-) -> Result<(darkmatter::markdown::schemas::ValidationReport, darkmatter::markdown::schemas::PreparationSummary, Vec<Diagnostic>), SchemaError> {
+) -> Result<(darkmatter::markdown::schemas::ValidationReport, darkmatter::markdown::schemas::PreparationSummary, Vec<PromptWarning>), SchemaError> {
     if composed {
         return api.validate_prompt_summarized(md, PromptView::Composed).map(|(validation, summary)| (validation.report, summary, Vec::new()));
     }
@@ -859,20 +890,24 @@ fn validate_prompt(
         .unwrap_or_default();
     let (validation, summary) = api.validate_prompt_summarized(md, PromptView::Run { authored, lifecycle: &lifecycle, mode })?;
     let text = md.shared_loaded_text();
-    let mut warnings: Vec<Diagnostic> = validation
+    let mut warnings: Vec<PromptWarning> = validation
         .caller_inputs
         .iter()
         .map(|problem| {
             let position = problem.line.zip(problem.column).map(|(line, column)| (line as usize, column as usize));
-            let mut record = located_warning(output_diagnostic("parameters/missing", Severity::Warning, &problem.message), path, text.as_ref(), position, None);
+            let declared = text.as_ref().and_then(|text| report_diagnostics::schema_problem_site(path, text, problem, false));
+            let mut record = located_warning(output_diagnostic("parameters/missing", Severity::Warning, &problem.message), path, None, position, None);
             darkmatter::user_events::document_schema::validation_problem(&mut record, problem, true);
             if let Some(event) = record.user_event() {
                 record.message = event.message().to_owned();
             }
-            record
+            PromptWarning { record, excerpt: declared.as_deref().map(SourceExcerpt::of_site) }
         })
         .collect();
-    warnings.extend(validation.findings.iter().map(|located| completion_warning(located, path, text.as_ref())));
+    warnings.extend(validation.findings.iter().map(|located| {
+        let record = completion_warning(located, path, text.as_ref());
+        PromptWarning { excerpt: SourceExcerpt::of_diagnostic(&record), record }
+    }));
     Ok((validation.report, summary, warnings))
 }
 
@@ -961,29 +996,35 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) => {
-            return FileOutcome::YamlLoadError { message: format!("could not read the file: {err}"), location: None };
+            return FileOutcome::unreadable_yaml(format!("could not read the file: {err}"));
         }
     };
+    let source: std::sync::Arc<str> = std::sync::Arc::from(text.as_str());
     let document = match LoadedYamlDocument::load(&text, &path) {
         Ok(document) => document,
         Err(err) => {
-            let location = match &err {
-                SchemaError::SchemaDocument { span: Some(span), .. } => {
-                    let position = darkmatter::config::load::line_column(&text, span.start);
-                    Some((position.line, position.column))
-                }
+            let span = match &err {
+                SchemaError::SchemaDocument { span, .. } => span.clone(),
                 _ => None,
             };
+            let location = span.as_ref().map(|span| {
+                let position = darkmatter::config::load::line_column(&text, span.start);
+                (position.line, position.column)
+            });
+            let first_key = simplified_schema::yaml_documents::duplicate_key(&text)
+                .filter(|key| span.as_ref().is_some_and(|span| span.start == key.repeated))
+                .and_then(|key| line_excerpt(&path, &source, key.first..key.first));
+            let excerpt = span.and_then(|span| line_excerpt(&path, &source, span));
             let message = match err {
                 SchemaError::SchemaDocument { message, .. } => message,
                 other => other.to_string(),
             };
-            return FileOutcome::YamlLoadError { message, location };
+            return FileOutcome::YamlLoadError { message, location, excerpt, first_key };
         }
     };
     let context = match request.document_context(Some(opened.reference()), &path) {
         Ok(context) => context,
-        Err(err) => return FileOutcome::YamlLoadError { message: format!("{err:#}"), location: None },
+        Err(err) => return FileOutcome::unreadable_yaml(format!("{err:#}")),
     };
     // Registered hosts' `kind: yaml-schema` definitions are the lowest kind
     // tier.
@@ -1012,11 +1053,20 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
             let list_findings = validation
                 .list_findings
                 .iter()
-                .map(|error| ListFinding { error: error.clone(), position: validation.list_finding_position(error) })
+                .map(|error| ListFinding {
+                    error: error.clone(),
+                    position: validation.list_finding_position(error),
+                    excerpt: validation.list_finding_range(error).and_then(|range| line_excerpt(&path, &source, range)),
+                })
                 .collect();
             let outcome = FileOutcome::Validated {
                 report_valid: validation.report.valid,
-                problems: validation.report.problems,
+                problems: validation
+                    .report
+                    .problems
+                    .into_iter()
+                    .map(|problem| SchemaProblem::new(problem, &path, Some(&source), true))
+                    .collect(),
                 advisories: validation.report.advisories,
                 defaults: validation.report.defaults,
                 list_findings,
@@ -1031,7 +1081,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
             (outcome, callable)
         }
         Err(err @ SchemaError::CallableCatalog { .. }) => {
-            return catalog_outcome(err, &path, &text, api.file_resolution_context());
+            return catalog_outcome(err, &path, &source, api.file_resolution_context());
         }
         Err(err) => return FileOutcome::schema_error(err, &path),
     };
@@ -1042,6 +1092,48 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
         Ok(()) => outcome,
         Err(err) => FileOutcome::schema_error(err, &path),
     }
+}
+
+impl SchemaProblem {
+    /// `problem` with its source cut from `text`, the document at `path` as
+    /// loaded (a whole YAML document when `whole_yaml`). Without `text`, only
+    /// the sites of other files keep an excerpt.
+    fn new(problem: ValidationProblem, path: &Path, text: Option<&std::sync::Arc<str>>, whole_yaml: bool) -> Self {
+        let sites = match &problem.evidence {
+            Some(ValidationEvidence::NamespaceCategory(error)) => {
+                std::iter::once(&error.site).chain(&error.related).map(|site| category_site_excerpt(site, path, text)).collect()
+            }
+            _ => Vec::new(),
+        };
+        // A category rule's own site says where to fix it.
+        let excerpt = text
+            .filter(|_| sites.iter().all(Option::is_none))
+            .and_then(|text| report_diagnostics::schema_problem_site(path, text, &problem, whole_yaml))
+            .map(|site| SourceExcerpt::of_site(&site));
+        Self { problem, excerpt, sites }
+    }
+}
+
+/// The authored line at `site`, from `text` when it is in the document at
+/// `path`. An imported library is read here, while its problem is collected,
+/// and shown only when it still holds the position the check recorded.
+fn category_site_excerpt(site: &CategorySite, path: &Path, text: Option<&std::sync::Arc<str>>) -> Option<SourceExcerpt> {
+    let position = site.position.as_ref()?;
+    let source = match text.filter(|_| site.file == path) {
+        Some(text) => std::sync::Arc::clone(text),
+        None => std::sync::Arc::from(std::fs::read_to_string(&site.file).ok()?),
+    };
+    let unchanged = source.get(position.span.clone()).is_some()
+        && simplified_schema::SitePosition::in_text(&source, position.span.clone()) == *position;
+    unchanged.then(|| line_excerpt(&site.file, &source, position.span.clone())).flatten()
+}
+
+/// The line of `text`, a plain data file, that `span` starts on, marked as
+/// far as the span runs along it.
+fn line_excerpt(file: &Path, text: &std::sync::Arc<str>, span: std::ops::Range<usize>) -> Option<SourceExcerpt> {
+    let first = text.get(span.clone())?.lines().next().unwrap_or_default().trim_end();
+    let marked = span.start..span.start + first.len();
+    CapturedSite::data_text(Some(file.to_path_buf()), std::sync::Arc::clone(text), marked).map(|site| SourceExcerpt::of_site(&site))
 }
 
 /// Whether `kind`, a document's claimed kind, is one of the two callable
@@ -1057,7 +1149,7 @@ fn is_callable_kind(kind: &str) -> bool {
 /// document at `path` whose text is `text`, each span converted to a line
 /// and column of its source. Built-in coordinates come from the embedded
 /// catalog. A checkout path is reported when its text matches that source.
-fn catalog_outcome(error: SchemaError, path: &Path, text: &str, context: &FileResolutionContext) -> FileOutcome {
+fn catalog_outcome(error: SchemaError, path: &Path, text: &std::sync::Arc<str>, context: &FileResolutionContext) -> FileOutcome {
     let SchemaError::CallableCatalog { message, span, related, .. } = &error else {
         return FileOutcome::schema_error(error, path);
     };
@@ -1067,12 +1159,21 @@ fn catalog_outcome(error: SchemaError, path: &Path, text: &str, context: &FileRe
             (position.line, position.column)
         })
     };
-    let at = CatalogMark { message: message.clone(), file: None, position: position(text, span), span: span.clone() };
+    let excerpt = |file: &Path, text: &std::sync::Arc<str>, span: &Option<std::ops::Range<usize>>| {
+        span.clone().and_then(|span| line_excerpt(file, text, span))
+    };
+    let at = CatalogMark { message: message.clone(), file: None, position: position(text, span), span: span.clone(), excerpt: excerpt(path, text, span) };
     let related = related
         .iter()
         .map(|related| {
             if related.file == path {
-                return CatalogMark { message: related.message.clone(), file: None, position: position(text, &related.span), span: related.span.clone() };
+                return CatalogMark {
+                    message: related.message.clone(),
+                    file: None,
+                    position: position(text, &related.span),
+                    span: related.span.clone(),
+                    excerpt: excerpt(path, text, &related.span),
+                };
             }
             let resolved = if related.file.is_absolute() {
                 related.file.clone()
@@ -1083,8 +1184,10 @@ fn catalog_outcome(error: SchemaError, path: &Path, text: &str, context: &FileRe
             let embedded = darkmatter::markdown::compose::expression::catalog::embedded_catalog_source(&related.file);
             let matches = disk.as_deref().is_some_and(|disk| embedded.is_none_or(|embedded| disk == embedded));
             let file = if matches { resolved } else { related.file.clone() };
-            let position = embedded.or(disk.as_deref()).and_then(|source| position(source, &related.span));
-            CatalogMark { message: related.message.clone(), file: Some(file), position, span: related.span.clone() }
+            let source = embedded.or(disk.as_deref());
+            let position = source.and_then(|source| position(source, &related.span));
+            let excerpt = source.and_then(|source| excerpt(&file, &std::sync::Arc::from(source), &related.span));
+            CatalogMark { message: related.message.clone(), file: Some(file), position, span: related.span.clone(), excerpt }
         })
         .collect();
     FileOutcome::CallableCatalog { error: Box::new(error), at, related }
@@ -1169,163 +1272,6 @@ fn schema_label_from(md: &Markdown) -> Option<String> {
         .map(String::from)
 }
 
-fn push_row(out: &mut String, row: &str) {
-    out.push_str(row);
-    out.push('\n');
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_pretty(
-    out: &mut String,
-    file: &Path,
-    document: Option<&Path>,
-    outcome: &FileOutcome,
-    quiet: bool,
-    verbose: u8,
-    terminal: &Terminal,
-    view: RecordView<'_>,
-) {
-    let link = document_link(file, document);
-
-    match outcome {
-        FileOutcome::Validated {
-            report_valid: true,
-            advisories,
-            prompt_warnings,
-            layers,
-            ..
-        } => {
-            if quiet {
-                return;
-            }
-            let tail = layers.success_tail();
-            let line =
-                format!("- <green>✔</green> _<dim>the document</dim>_ {link} _<dim>{tail}</dim>_");
-            push_row(out, &Prose::new(line).with_verbosity(verbose).render(terminal));
-            for record in prompt_warnings {
-                push_prompt_warning_bullet(out, record, terminal);
-            }
-            for advisory in advisories {
-                push_advisory_bullet(out, advisory, terminal);
-            }
-        }
-        FileOutcome::Validated {
-            report_valid: false,
-            problems,
-            advisories,
-            list_findings,
-            call_refusals,
-            prompt_warnings,
-            ..
-        } => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>failed schema validation:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            for problem in problems {
-                push_problem_bullet(out, problem, terminal);
-            }
-            for finding in list_findings {
-                push_list_finding_bullet(out, finding, terminal);
-            }
-            for refused in call_refusals {
-                push_call_refusal_bullet(out, &refused.refusal, terminal);
-            }
-            for record in prompt_warnings {
-                push_prompt_warning_bullet(out, record, terminal);
-            }
-            for advisory in advisories {
-                push_advisory_bullet(out, advisory, terminal);
-            }
-        }
-        FileOutcome::Unopened(err) => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>could not be opened:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            match unopened_argument(err) {
-                Some(argument) => push_row(out, &argument.status_block(terminal).render(terminal)),
-                None => {
-                    let bullet = format!("    - {}", escape_prose(&format!("{err:#}")));
-                    push_row(out, &Prose::new(bullet).render(terminal));
-                }
-            }
-        }
-        FileOutcome::ParseError(message) => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>has unparseable frontmatter:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            let bullet = format!("    - {}", escape_prose(message));
-            push_row(out, &Prose::new(bullet).render(terminal));
-        }
-        FileOutcome::YamlLoadError { message, location } => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>is not a valid YAML document:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            let suffix = match location {
-                Some((line, column)) => format!(" <dim>(at line {line}, column {column})</dim>"),
-                None => String::new(),
-            };
-            let bullet = format!("    - {}{suffix}", escape_prose(message));
-            push_row(out, &Prose::new(bullet).render(terminal));
-        }
-        FileOutcome::Slots { diagnostics, .. } => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>could not be checked: its schema's slots did not resolve:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            match view {
-                RecordView::Bullets => {
-                    for diagnostic in diagnostics {
-                        push_slot_bullet(out, diagnostic, terminal);
-                    }
-                }
-                RecordView::Entries { launch_dir } => push_slot_entries(out, diagnostics, launch_dir, terminal),
-            }
-        }
-        FileOutcome::SchemaError(err) => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>has a schema definition error:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            let block = err.status_block(terminal);
-            push_row(out, &block.render(terminal));
-        }
-        FileOutcome::CallableCatalog { at, related, .. } => {
-            let header = format!(
-                "- <red>✗</red> _<dim>the document</dim>_ {link} _<dim>is not a valid callable catalog:</dim>_"
-            );
-            push_row(out, &Prose::new(header).with_verbosity(verbose).render(terminal));
-            let bullet = format!(
-                "    - <red>error</red> <dim>[{CALLABLE_CATALOG_CODE}]</dim> {} <dim>(at {})</dim>",
-                escape_prose(&at.message).replace('\n', "\n      "),
-                escape_prose(&mark_location(file, at)),
-            );
-            push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-            for mark in related {
-                let line = format!(
-                    "        <dim>related:</dim> {} <dim>(at {})</dim>",
-                    escape_prose(&mark.message),
-                    escape_prose(&mark_location(file, mark)),
-                );
-                push_row(out, &Prose::new(line).render(terminal));
-            }
-        }
-    }
-}
-
-/// `mark` as `path:line:column`, or the path alone when it is unlocated;
-/// `file` is the validated document as the user spelled it.
-fn mark_location(file: &Path, mark: &CatalogMark) -> String {
-    let path = mark.file.as_deref().unwrap_or(file).display();
-    match mark.position {
-        Some((line, column)) => format!("{path}:{line}:{column}"),
-        None => path.to_string(),
-    }
-}
-
 /// `mark`'s data record: its message, file, line, column, and byte span;
 /// `file` is the validated document as the user spelled it.
 fn mark_record(file: &Path, mark: &CatalogMark) -> serde_json::Value {
@@ -1338,254 +1284,9 @@ fn mark_record(file: &Path, mark: &CatalogMark) -> serde_json::Value {
     })
 }
 
-/// One slot's record: its message, code, and position, then the grants any
-/// one of which would allow its read.
-fn push_slot_bullet(out: &mut String, diagnostic: &darkmatter::markdown::compose::expression::Diagnostic, terminal: &Terminal) {
-    let location = diagnostic
-        .source
-        .as_ref()
-        .map(|source| {
-            let file = source.file.as_ref().map(|file| file.display().to_string()).unwrap_or_default();
-            match (source.line, source.column) {
-                (Some(line), Some(column)) => format!(" <dim>(at {} line {line}, column {column})</dim>", escape_prose(&file)),
-                _ if !file.is_empty() => format!(" <dim>(in {})</dim>", escape_prose(&file)),
-                _ => String::new(),
-            }
-        })
-        .unwrap_or_default();
-    let bullet = format!(
-        "    - <red>error</red> <dim>[{}]</dim> {}{location}",
-        escape_prose(&diagnostic.code),
-        escape_prose(&diagnostic.message).replace('\n', "\n      "),
-    );
-    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-    for grant in diagnostic.grants_needed.iter().flatten() {
-        let line = format!(
-            "        <dim>allowed by:</dim> {} {} <dim>({})</dim>",
-            grant.kind,
-            escape_prose(&grant.target),
-            grant.scope
-        );
-        push_row(out, &Prose::new(line).render(terminal));
-    }
-}
-
-/// The cells a log entry sits in from its file's heading, where a bullet's
-/// text started.
-const ENTRY_INDENT: usize = 4;
-
-/// `diagnostics` as log entries under their file's heading, each grant that
-/// would allow a read shown beside its record as the bullets showed it.
-fn push_slot_entries(
-    out: &mut String,
-    diagnostics: &[darkmatter::markdown::compose::expression::Diagnostic],
-    launch_dir: &Path,
-    terminal: &Terminal,
-) {
-    let records: Vec<_> = diagnostics
-        .iter()
-        .map(|diagnostic| {
-            diagnostic.grants_needed.iter().flatten().fold(diagnostic.clone(), |record, grant| {
-                record.with_display_note(format!("allowed by: {} {} ({})", grant.kind, grant.target, grant.scope))
-            })
-        })
-        .collect();
-    let mut narrowed = terminal.clone();
-    if let Some(columns) = terminal.columns() {
-        narrowed.set_output_width(Width::Columns(columns.saturating_sub(ENTRY_INDENT as u32).max(20)));
-    }
-    let pad = " ".repeat(ENTRY_INDENT);
-    for line in crate::output::document_entries_text(&records, Some(launch_dir), &narrowed).lines() {
-        if line.is_empty() {
-            out.push('\n');
-        } else {
-            push_row(out, &format!("{pad}{line}"));
-        }
-    }
-}
-
-fn push_advisory_bullet(out: &mut String, advisory: &SchemaAdvisory, terminal: &Terminal) {
-    let bullet = format!(
-        "    - <yellow>warning</yellow> <dim>[{}/{}]</dim> {}",
-        advisory.source(),
-        advisory.code(),
-        escape_prose(&advisory.message()),
-    );
-    push_row(out, &Prose::new(bullet).render(terminal));
-}
-
-/// Renders one `ValidationProblem` as an indented Prose list item, with the
-/// offending property name (or root-union arm) prefix and an optional
-/// source-location suffix.
-fn push_problem_bullet(out: &mut String, problem: &ValidationProblem, terminal: &Terminal) {
-    let mut prefix_parts: Vec<String> = Vec::new();
-    if let Some(arm_index) = problem.arm_index {
-        prefix_parts.push(format!("arm[{arm_index}]:"));
-    }
-    if !problem.path.is_empty() {
-        prefix_parts.push(format!(
-            "<inverse>{}</inverse>",
-            escape_prose(strip_pointer_prefix(&problem.path))
-        ));
-    } else if let Some(property) = problem.property.as_deref() {
-        prefix_parts.push(format!("<inverse>{}</inverse>", escape_prose(property)));
-    } else if problem.arm_index.is_none() {
-        prefix_parts.push("<inverse>root</inverse>".to_string());
-    }
-    let prefix = if prefix_parts.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", prefix_parts.join(" "))
-    };
-
-    let location = format_location(problem);
-    let location_suffix = if location.is_empty() {
-        String::new()
-    } else {
-        format!(" <dim>(at {location})</dim>")
-    };
-
-    let message = trim_redundant_property_prefix(&problem.message, problem.property.as_deref());
-    // A message's own `hint:` row stays a row, indented under its bullet.
-    let message = escape_prose(message).replace('\n', "\n      ");
-    let bullet = format!("    - {prefix}{message}{location_suffix}");
-    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-
-    // Surface the declared property description on its own dimmed sub-line,
-    // one indent level beneath the bullet (Decision #7). Enrichment already
-    // suppressed empty / message-equal descriptions, so a `Some` here renders.
-    if let Some(description) = problem.description.as_deref() {
-        let sub_line = format!("        <dim>{}</dim>", escape_prose(description));
-        push_row(out, &Prose::new(sub_line).render(terminal));
-    }
-    // What to do instead, when the schema proves it: a removed key's
-    // replacement, or the declared key an unknown key resembles.
-    if let Some(hint) = problem.hint.as_deref() {
-        let sub_line = format!("        <dim>hint:</dim> {}", Prose::escape_text_outside_code_spans(hint));
-        push_row(out, &Prose::new(sub_line).render(terminal));
-    }
-    // The stable class of a failed `file` value (R5), on its own sub-line.
-    if let Some(reference) = problem.file_reference.as_ref() {
-        let sub_line = format!(
-            "        <dim>failure:</dim> {}",
-            darkmatter::markdown::errors::resolution_failure_name(reference.resolution_failure())
-        );
-        push_row(out, &Prose::new(sub_line).render(terminal));
-    }
-    // A value a schema default supplied is repaired in the schema, not in
-    // the frontmatter that never held it.
-    if let Some(applied) = problem.default.as_ref() {
-        let sub_line = format!(
-            "        <dim>hint:</dim> {}",
-            Prose::escape_text_outside_code_spans(&darkmatter::markdown::errors::schema_default_repair(applied))
-        );
-        push_row(out, &Prose::new(sub_line).render(terminal));
-    }
-    // A namespace category rule names where the author fixes it, which may
-    // be an imported library, and the entry or list it was checked against.
-    if let Some(ValidationEvidence::NamespaceCategory(error)) = &problem.evidence {
-        let sub_line = format!("        <dim>at:</dim> {}", escape_prose(&category_site_location(&error.site)));
-        push_row(out, &Prose::new(sub_line).render(terminal));
-        for site in &error.related {
-            let sub_line = format!(
-                "        <dim>related:</dim> {} <dim>(at {})</dim>",
-                escape_prose(&site.related_note()),
-                escape_prose(&category_site_location(site)),
-            );
-            push_row(out, &Prose::new(sub_line).render(terminal));
-        }
-    }
-}
-
-/// A list finding: its pointer, code, message, and position.
-fn push_list_finding_bullet(out: &mut String, finding: &ListFinding, terminal: &Terminal) {
-    let property = strip_pointer_prefix(finding.error.property());
-    let property = if property.is_empty() { "root" } else { property };
-    let location = match finding.position {
-        Some((line, column)) => format!(" <dim>(at line {line}, column {column})</dim>"),
-        None => String::new(),
-    };
-    let bullet = format!(
-        "    - <inverse>{}</inverse> <dim>[{}]</dim> {}{location}",
-        escape_prose(property),
-        finding.error.code(),
-        escape_prose(finding.error.message()),
-    );
-    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-}
-
-/// A refused lifecycle call: its pointer, registered code, message, and the
-/// offending operand's position.
-fn push_call_refusal_bullet(out: &mut String, refusal: &LifecycleCallRefusal, terminal: &Terminal) {
-    let record = refusal.diagnostic();
-    let location = match record.source.as_ref().map(|source| (source.line, source.column)) {
-        Some((Some(line), Some(column))) => format!(" <dim>(at line {line}, column {column})</dim>"),
-        Some((Some(line), None)) => format!(" <dim>(at line {line})</dim>"),
-        _ => String::new(),
-    };
-    let bullet = format!(
-        "    - <inverse>{}</inverse> <dim>[{}]</dim> {}{location}",
-        escape_prose(strip_pointer_prefix(&refusal.pointer().as_pointer_string())),
-        escape_prose(&registered_code(record)),
-        escape_prose(&record.message).replace('\n', "\n      "),
-    );
-    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-}
-
-/// A recognized prompt's warning: its registered code, message, and the
-/// authored position it names.
-fn push_prompt_warning_bullet(out: &mut String, record: &Diagnostic, terminal: &Terminal) {
-    let location = match record.source.as_ref().map(|source| (source.line, source.column)) {
-        Some((Some(line), Some(column))) => format!(" <dim>(at line {line}, column {column})</dim>"),
-        Some((Some(line), None)) => format!(" <dim>(at line {line})</dim>"),
-        _ => String::new(),
-    };
-    let bullet = format!(
-        "    - <yellow>warning</yellow> <dim>[{}]</dim> {}{location}",
-        escape_prose(&registered_code(record)),
-        escape_prose(&record.message).replace('\n', "\n      "),
-    );
-    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
-}
-
 /// The registered code a classified record's event carries, else its own code.
 fn registered_code(record: &darkmatter::markdown::compose::expression::Diagnostic) -> String {
     record.event.occurrence().map_or_else(|| record.code.clone(), |event| event.facts().classification.as_str().to_string())
-}
-
-/// When `jsonschema` reports a `Required` failure, the message already starts
-/// with the quoted property name (e.g. `"name" is a required property`). Since
-/// we now surface that name as the bullet prefix, strip the duplicate from the
-/// message so it reads naturally: `name is a required property`.
-fn trim_redundant_property_prefix<'a>(message: &'a str, property: Option<&str>) -> &'a str {
-    let Some(name) = property else {
-        return message;
-    };
-    let quoted = format!("\"{name}\" ");
-    message.strip_prefix(&quoted).unwrap_or(message)
-}
-
-/// Strips the leading `/` from a JSON pointer so the prefix reads as a
-/// human-friendly property reference (`age` rather than `/age`,
-/// `tags/2` rather than `/tags/2`).
-fn strip_pointer_prefix(pointer: &str) -> &str {
-    pointer.strip_prefix('/').unwrap_or(pointer)
-}
-
-/// Builds the styled, OSC8-hyperlinked Prose markup for a document. The
-/// visible label is the argument as the user spelled it; the underlying
-/// `file://` href is the absolute file it opened (`document`), so `@doc.md`
-/// links to the file it found. An argument that opened nothing links to its
-/// own absolute spelling. Without OSC 8 support the row shows the label
-/// alone, and `label <file://…>` at `-v`.
-fn document_link(file: &Path, document: Option<&Path>) -> String {
-    let target = document.unwrap_or(file);
-    let absolute = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
-    format!(
-        "<blue>[{label}](file://{href})</blue>",
-        label = file.display(),
-        href = absolute.display(),
-    )
 }
 
 /// One file's data record. `warnings` holds the discovery findings first
@@ -1613,7 +1314,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
         } => {
             let mut problems_json: Vec<serde_json::Value> = problems
                 .iter()
-                .map(|p| {
+                .map(|SchemaProblem { problem: p, .. }| {
                     let mut problem = json!({
                         "path": p.path,
                         "property": p.property,
@@ -1642,7 +1343,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             problems_json.extend(call_refusals.iter().map(call_refusal_record));
             // Each the registered event a host would send for it.
             warnings_json.extend(
-                prompt_warnings.iter().map(|record| serde_json::to_value(record).expect("a classified record is JSON")),
+                prompt_warnings.iter().map(|warning| serde_json::to_value(&warning.record).expect("a classified record is JSON")),
             );
             warnings_json.extend(advisories.iter().map(|advisory| {
                 json!({
@@ -1674,7 +1375,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             "message": format!("{err:#}"),
             "problems": [],
         }),
-        FileOutcome::ParseError(message) => json!({
+        FileOutcome::ParseError { message, .. } => json!({
             "file": file_str,
             "valid": false,
             "schema": serde_json::Value::Null,
@@ -1682,7 +1383,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             "message": message,
             "problems": [],
         }),
-        FileOutcome::YamlLoadError { message, location } => json!({
+        FileOutcome::YamlLoadError { message, location, .. } => json!({
             "file": file_str,
             "valid": false,
             "schema": serde_json::Value::Null,
@@ -1852,14 +1553,6 @@ fn category_site_record(site: &CategorySite) -> serde_json::Value {
     })
 }
 
-/// `site` as `path:line:column`, or the path alone when it is unlocated.
-fn category_site_location(site: &CategorySite) -> String {
-    match category_site_position(site) {
-        Some((line, column)) => format!("{}:{line}:{column}", site.file.display()),
-        None => site.file.display().to_string(),
-    }
-}
-
 /// The 1-based line and character column of `site`, as host registration
 /// counts them.
 fn category_site_position(site: &CategorySite) -> Option<(usize, usize)> {
@@ -1876,16 +1569,6 @@ fn kind_str(problem: &ValidationProblem) -> &'static str {
         ValidationProblemKind::Missing => "missing",
         ValidationProblemKind::Type => "type",
         ValidationProblemKind::Invalid => "invalid",
-    }
-}
-
-/// The problem's position in the complete document; the column is a 1-based
-/// UTF-8 byte column.
-fn format_location(problem: &ValidationProblem) -> String {
-    match (problem.line, problem.column) {
-        (Some(line), Some(column)) => format!("line {line}, column {column}"),
-        (Some(line), None) => format!("line {line}"),
-        (None, _) => String::new(),
     }
 }
 

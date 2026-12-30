@@ -41,7 +41,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(type_mismatch, caller_file_classification_changed, ancestor_not_container, parent_not_container, section_shape, ctx_override, invalid_user_ctx, effect_property_type, shell_value_not_scalar, shell_value_declared_type, prompt_wrong_type, agent_hint_wrong_type, model_hint_wrong_type, interactive_hint_wrong_type, yolo_hint_wrong_type, provider_hint_wrong_type, increment_type, decrement_type, invalid_frontmatter; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the property whose value has the wrong type
-        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, file, body, condition, composition, environment, config) -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
         supplier_key: string -> the `with:` key that supplied the value

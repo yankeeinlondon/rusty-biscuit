@@ -33,7 +33,8 @@ fn root_help_points_at_render_help_for_render_options() {
         let output = fixture.command().args(args).output().expect("md help runs");
         assert!(output.status.success(), "{args:?}: {output:?}");
         // Help wraps at the detected width; compare on collapsed whitespace.
-        String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ")
+        // Clap names the program by its file name, which ends in `.exe` on Windows.
+        String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ").replace("md.exe", "md")
     };
     let note = "`md [ARGS] [OPTIONS]` is `md render [ARGS] [OPTIONS]`; see `md render --help`.";
     let root = help(&["--help"]);

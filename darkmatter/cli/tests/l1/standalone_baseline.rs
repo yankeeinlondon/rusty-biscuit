@@ -55,7 +55,7 @@ fn compose_raw(process: &CliProcessFixture, document: &Path) -> (Option<i32>, St
 }
 
 fn joined(stderr: &str) -> String {
-    plain(stderr).lines().map(|line| line.trim_start_matches('┃').trim()).collect::<Vec<_>>().join(" ")
+    plain(stderr).lines().map(|line| line.trim_start_matches('┃').trim()).collect::<Vec<_>>().join(" ").trim().to_string()
 }
 
 /// `text` without SGR (`ESC [ … m`) and OSC (`ESC ] … ESC \`) sequences;

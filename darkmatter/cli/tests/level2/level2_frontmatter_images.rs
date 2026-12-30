@@ -340,7 +340,7 @@ fn level2_style_images_local_style_width_alignment_in_terminal() {
     let body = "---\nstyle:\n  images:\n    local-style:\n      width: 40\n      alignment: right\n---\n\n\
         ![A](./no-such-image.png)\n";
 
-    let Some((frame, _)) = run_md(body, "style.max-width=60") else {
+    let Some((frame, _)) = run_md(body, "style.max-width=60 style.mx=0") else {
         return;
     };
 
@@ -378,7 +378,7 @@ fn level2_style_images_exact_width_truncates_long_alt_in_terminal() {
     let body = "---\nstyle:\n  images:\n    local-style:\n      width: 12\n---\n\n\
         ![A very long image alt text](./no-such-image.png)\n";
 
-    let Some((frame, _)) = run_md(body, "style.max-width=60") else {
+    let Some((frame, _)) = run_md(body, "style.max-width=60 style.mx=0") else {
         return;
     };
 

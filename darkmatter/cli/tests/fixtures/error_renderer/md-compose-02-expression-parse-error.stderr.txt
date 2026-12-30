@@ -1,3 +1,4 @@
+
 ■ Error: Malformed Expression (expression/malformed)
 ┃
 ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
