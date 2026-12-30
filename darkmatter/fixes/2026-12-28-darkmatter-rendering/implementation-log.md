@@ -1187,11 +1187,31 @@ writing the samples, and tests that had to follow the new page margin.
 
 ### Departures
 
-None from the spec's rendering rules. Two effects to look at in the samples:
+At Phase 5 close, the implementation retained numeric positions inside quoted parser messages
+in classified log entries, departing from the spec's human-output location rule. The repair
+following review 1 removed those positions from human presentation while retaining the raw
+parser messages and structured locations in data output. Two other effects to look at in the samples:
 
 - A fence that ends a list item has no blank line before the next bullet, as the spec's boundary rule
   asks (`adjacent-fences.dark-80.ansi`).
 - When only a point is known, one `^` marks it. A known range is marked in full.
+
+**Record correction — 2026-12-29:** The previous statement, "None from the spec's rendering
+rules," was incorrect. Review runs of the built `target/debug/md compose` and `md render`
+against the existing `05-frontmatter-yaml-syntax/doc.md` fixture print parser-relative
+`at line 3 column 1` and `at line 2 column 8` text inside a rectangle-marked
+`frontmatter/malformed` entry. `claudine compose` and its dry-run report do the same.
+These are classified log entries, outside the spec's exception for legacy `⤫` blocks.
+`md schema validate` removes these positions from its ordinary parse-error rows.
+This note corrects the implementation record; review-1 separately records the output defect.
+
+**Record correction — 2026-12-30:** The departure above still described the coordinate leak
+as current behavior after its repair. It now distinguishes the Phase 5 result from the
+repaired implementation. Review 2 ran `target/debug/md compose bad.md` and `md render bad.md`
+on a temporary copy of `05-frontmatter-yaml-syntax/doc.md`: both rejected the malformed
+frontmatter without written parser coordinates. The targeted `shown_positions`,
+`findings::positions`, and `diagnostic_locations` tests also passed, including checks that
+structured output keeps its numeric locations and raw parser messages.
 
 ### Test scope
 

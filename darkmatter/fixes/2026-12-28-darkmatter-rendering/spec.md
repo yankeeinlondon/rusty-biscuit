@@ -27,17 +27,15 @@ status: finalized-spec
 clarified: true
 clarified-by: antigravity/default
 reviewed: true
-review-note: "the clarification process served as a review"
+review-note: the clarification process served as a review
 needs-rulings: false
 references:
-    ./spike-error-excerpt-pipeline.md: >-
-        Spike 1 architectural proof and empirical verification of the
-        cross-crate error excerpt code-block pipeline (`renderable`,
-        `biscuit-terminal`, `darkmatter`) across styled terminal, plain,
-        Markdown, and HTML targets, including verified rendering samples and
-        discovered edge cases.
+    ./spike-error-excerpt-pipeline.md: Spike 1 architectural proof and empirical verification of the cross-crate error excerpt code-block pipeline (`renderable`, `biscuit-terminal`, `darkmatter`) across styled terminal, plain, Markdown, and HTML targets, including verified rendering samples and discovered edge cases.
 implemented: true
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+review-iterations: 2
+ready: true
+human-review: false
 ---
 
 # Darkmatter Rendering
