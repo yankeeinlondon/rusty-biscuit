@@ -209,21 +209,57 @@ time, and on fallback hosts (see Q1).
 
 ### D7. JSON can say "not checked"
 
-`has_conflicts` in `sniff repo git-status --json` is `false` both when a merge
-is clean and when nobody looked. It becomes:
+By default `sniff repo git-status --json` examines only the current worktree.
+For the others it reports `0` and `false`, which read as real answers: a
+worktree hundreds of commits behind shows `"behind": 0`. Every field that was
+not examined becomes `null`:
 
-| Value | Meaning |
+| Field | `null` means |
 | --- | --- |
-| `true` | would conflict |
-| `false` | checked, and would merge cleanly |
-| `null` | not checked, or Git could not tell |
+| `has_conflicts` | not checked, or Git could not tell |
+| `ahead`, `behind`, `merged` | not compared with the base branch |
+| `dirty`, `changed_files` | working tree not examined |
+
+`0` and `false` then always mean "checked". For example, a worktree that was not
+examined:
 
 ```json
-"feat/pager": { "branch": "feat/pager", "has_conflicts": null }
+"feat/pager": {
+  "branch": "feat/pager",
+  "ahead": null,
+  "behind": null,
+  "merged": null,
+  "has_conflicts": null,
+  "dirty": null,
+  "changed_files": null
+}
 ```
 
-In Rust the field becomes `Option<bool>`. There are no outside users, so there
-is no compatibility period.
+In Rust these fields of `WorktreeInfo` become `Option`. There are no outside
+users, so there is no compatibility period.
+
+### D8. The text report mentions conflicts when there are any
+
+`sniff repo git-status` runs the prediction for the current worktree and adds a
+line to its Worktrees section only when there is something to say:
+
+| Outcome | Line |
+| --- | --- |
+| conflicts | `merging with main would conflict` |
+| unknown | `could not tell whether merging with main would conflict` |
+| clean, or nothing to merge | none |
+
+```txt
+- Current Worktree:
+  - you are in the feat-mqtt-explorer worktree located at ~/wt/rusty-biscuit/feat-mqtt-explorer
+  - this worktree is on the feat/mqtt-explorer branch and is 58 ahead, 304 behind of main
+  - merging with main would conflict
+```
+
+There is no flag. The prediction runs at the same time as the working-tree
+status walk, and is skipped where the line could not appear: with `--compact`,
+which omits the section, and in the main worktree. This replaces the current
+rule that only `--json` predicts.
 
 ## Behavior changes
 
@@ -231,7 +267,8 @@ is no compatibility period.
 | --- | --- | --- |
 | `sniff repo git-status --json` | can take 12 s or more | one Git process per detailed worktree |
 | same, with a custom merge driver | the command fails | that worktree has `"has_conflicts": null` |
-| same, worktrees not examined | `"has_conflicts": false` | `"has_conflicts": null` |
+| same, worktrees not examined | `0` and `false` | `null` |
+| `sniff repo git-status` (text) | never mentions conflicts | a line when merging would conflict, or Git could not tell |
 | `wt list` with Git older than 2.38 | `?` | an answer from the fallback, except as decided in Q1 |
 | `wt list` | leaves a few objects in the repository | leaves none |
 | `wt list`, branches unchanged since the last run | reads saved comparisons | compares again |
@@ -266,14 +303,18 @@ is no compatibility period.
    even when it fetches partway through, and reads and writes no comparison
    cache file. The tests and benchmarks of the cold and warm cache are removed
    or rewritten to match, and `just test-perf` still meets its limits.
-8. Everything passes on macOS, Linux, native Windows, and WSL2. The object
+8. JSON reports `null` for every field of a worktree that was not examined, and
+   `0` or `false` only for one that was. The text report shows the D8 line for
+   each outcome in its table, and runs no prediction with `--compact` or in the
+   main worktree.
+9. Everything passes on macOS, Linux, native Windows, and WSL2. The object
    directory setup is checked on Windows, where the variable's separator is `;`.
-9. Updated in the same change: `sniff/docs/sniff-library-architecture.md`,
+10. Updated in the same change: `sniff/docs/sniff-library-architecture.md`,
    `sniff/docs/cli/repo_git-status.md`, `sniff/docs/dependencies.md` (which says
    all production Git access is `gix`), `worktree/docs/cli/list.md`, `worktree/docs/performance-testing.md`, Darkmatter's
    `predict_conflicts` documentation, and the `sniff` and `worktree` skills.
 
-## Open questions
+## Open question
 
 ### Q1. What should `wt list` do when the fallback would be slow?
 
@@ -284,39 +325,9 @@ cache, `wt list` would pay that on every run, for each such branch.
 
 - **Option A (recommended): show `?` for that branch.** The listing stays fast,
   and `?` already means "could not tell". The same applies to
-  `sniff repo git-status --json`, which reports `null`. `predict_conflicts()`
+  `sniff repo git-status`, which reports `null` in JSON and the "could not
+  tell" line in text. `predict_conflicts()`
   still does the full search, because its caller asked for that one answer.
   Cost: these hosts sometimes get no answer until Git is upgraded.
 - **Option B: always do the full search.** Every branch gets an answer. Cost:
   some listings take many seconds, every time.
-
-### Q2. Should the text report show the current worktree's conflict state?
-
-Text output skips the prediction today, because it was slow and never shown. At
-about 60 ms, run beside the status walk, it could be shown:
-
-```txt
-- this worktree is on the feat/mqtt-explorer branch and is 58 ahead, 304 behind of main
-- merging with main would conflict
-```
-
-- **Option A (recommended): show it, only when there is a conflict or the
-  answer is unknown.** Useful at a glance with no flag to remember. Cost: one
-  more Git process per run, and seconds on a fallback host in the worst case.
-  Skipping the prediction on fallback hosts would remove that worst case.
-- **Option B: add a `--conflicts` flag.** No cost unless asked for. Cost: few
-  people will find it, and `wt list` already shows this for every worktree.
-- **Option C: leave text output as it is.** No work. Cost: the information stays
-  JSON-only.
-
-### Q3. Should other unchecked JSON fields also become `null`?
-
-For worktrees it does not examine, `sniff` also reports `ahead`, `behind`, and
-`changed_files` as `0`, and `dirty` and `merged` as `false`. A worktree that is
-hundreds of commits behind reads `"behind": 0`.
-
-- **Option A (recommended): change them all in this feature.** One change to the
-  JSON shape instead of two, and the same defect is fixed once. Cost: every
-  reader of these fields must handle `null`.
-- **Option B: change only `has_conflicts` here.** Smaller. Cost: the other
-  fields stay misleading until a second change.
