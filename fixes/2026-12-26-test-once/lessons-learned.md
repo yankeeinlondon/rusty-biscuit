@@ -15,6 +15,7 @@ order they were pushed. All times are Pacific, on 2026-12-28 and 2026-12-29.
 | [#172](#pull-request-172) | 2 hours | 1, passed | A blocked push (21 minutes), then a 65-minute run |
 | [#173](#pull-request-173) | about 7 hours | 1, passed | Five pushes from the Mac: passing results that could not be stored, or did not count |
 | [#174](#pull-request-174) | about 4 hours | 1 canceled by a newer push, 1 passed | A Mac run that could not be stored (70 minutes), then an 85-minute run |
+| [#175](#pull-request-175) | 75 minutes | 1, passed | A 62-minute run, then storing its results |
 
 # The overall picture
 
@@ -35,6 +36,11 @@ pull request.
 | #175 | 62 | 75 | 17 | passed |
 | `main` after #170 | 277 | 797 | 206 | canceled |
 | `main` after #173 | 370 | 1,132 | 106 | 9 jobs failed |
+| `main` after #174 | 249 | 977 | 100 | every test passed; 2 machines were lost |
+| `main` after #175 | 197 | 684 | 87 | passed |
+
+`main` runs one merge at a time. #175's run also waited 70 minutes for #174's to end,
+which its 197 minutes leave out.
 
 Do not read this as a speed trend: the pull requests changed different packages. #171
 is the only one that ran before stored results counted fully.
@@ -62,6 +68,15 @@ What is left is mostly not testing. #173's 106 minutes, in order:
   30-minute compile check waited 53 minutes first.
 - **The Windows build.** On `main` it used its whole 3 hours and built 21 of 24
   packages. `claudine-cli` alone took 27 minutes. No Windows test starts before it ends.
+- **Getting ready on `main`.** After #175's merge, an hour passed before any build
+  started: 6 minutes to admit the run, 26 to recover earlier results, 12 to choose the
+  work, and 16 to check the Windows machine.
+- **The slowest build holds up every check.** All builds are one job in the workflow, and
+  every check waits for that whole job. After #175's merge the Windows build took 41
+  minutes and the Linux one 82. The five Windows suites waited for a Linux build they do
+  not use, and the 36 lint and compile checks use neither.
+- **Lint and compile checks now cost more than tests.** In that run they took 298
+  minutes of machine time, against 174 for all 25 test suites.
 - **Checking out the code.** 195 minutes of machine time on `main`, 128 of them in
   two stalled jobs.
 
@@ -79,7 +94,7 @@ Compiling takes most of it. #174's 25 checks spent only about 6 minutes running 
 
 1. **Most lost time was not slow tests.** It was passing results that could not be
    stored, or were stored and did not count. `main` lost 20 WSL2 suites and every
-   Windows lint and compile check that way
+   Windows lint and compile check that way, until #175 fixed it
    ([#174, lesson 4](#4-main-passed-its-wsl2-suites-and-windows-lints-and-recorded-none-of-them)).
 2. **We learn this too late.** Each case could have been known before the first test.
 3. **A limit hides the cause.** Slow startup, waiting for hover text, and
@@ -92,10 +107,10 @@ Compiling takes most of it. #174's 25 checks spent only about 6 minutes running 
 | | Change | What it saves | Needs |
 | --- | --- | --- | --- |
 | 1 | Publish the evidence client and planner, so runs download them | about 11 minutes of waiting on every run | the author: a first release |
-| 2 | Start lint and compile checks without waiting for the test build | up to 30 minutes of waiting in #173 | a workflow change |
-| 3 | Split the Windows build across several machines | no more unbuilt packages; tests start earlier | a workflow change |
+| 2 | Let each check wait only for the build it uses, and lint and compile checks for none | up to 82 minutes of waiting for 36 checks in `main`'s run after #175 | a workflow change: each area's checks are one group today |
+| 3 | Split each system's build across several machines | tests start earlier, and no package is left unbuilt | a workflow change |
 | 4 | Ask, before the first test, whether each result can be stored and will count | an hour whenever it goes wrong | a hook change |
-| 5 | Read only runs not read before when `main` recovers results | up to 16 minutes on every merge | a client change |
+| 5 | Read only runs not read before when `main` recovers results | most of a 26-minute step on every merge | a client change |
 | 6 | Keep the connection to GitHub alive while the hook runs its checks, or run them before connecting | a second push whenever the checks take several minutes | a hook change |
 | 7 | Let a full pass of a suite cover a request for part of it | `darkmatter-lsp`'s 2,770 tests repeated in #174 | a planner or client change |
 
@@ -566,8 +581,8 @@ The results are stored by then, so pushing again is quick.
 
 `main`'s run after #173 was the first to test WSL2 and Windows properly with the new
 records. It passed 20 WSL2 suites and every Windows lint and compile check, and none of
-those passes counted. #174's merge planned nearly all of them again. Three defects each lost the record of a
-check that had passed:
+those passes counted. #174's merge planned nearly all of them again. Three defects each lost
+the record of a check that had passed:
 
 | Checks | Why nothing usable was recorded |
 | --- | --- |
@@ -647,4 +662,99 @@ that does not count.
 | Action | Lesson | State |
 | --- | --- | --- |
 | Find why `test-audit-typecheck` records no outcome in `just cross-check` | 3 | proposed |
-| Confirm that `main`'s run stores its WSL2 suites and its Windows lint and compile checks | – | waiting for that run |
+| Confirm that `main` stores its WSL2 suites and its Windows lint and compile checks | [`main`, lesson 1](#1-the-recording-fixes-work) | done |
+| Name WSL2 jobs after their package. GitHub's list hides the middle of a job's name, so each one shows only as "Run guest tests". Two scripts, `runner_loss.py` and `evidence_report.py`, read that name and must change with it | – | proposed |
+
+# `main` after #174 and #175
+
+These two runs show whether the baseline works from start to finish.
+
+## What happened
+
+| Time | Event |
+| --- | --- |
+| 10:55 AM | #174's run starts, with 74 checks. |
+| 1:51 PM | Its builds finish and its checks start, 3 hours after the merge. |
+| 1:54 PM | #175 is merged. Its run waits for #174's to end. |
+| 2:03 PM, 2:15 PM | Two WSL2 jobs, `claudine-cli` and `evidence-client-cli`, lose their machines while WSL2 is being installed. |
+| 3:02 PM | #174's run ends as failed because of them. Every test that ran passed. |
+| 3:04 PM | #175's run starts. It first stores 17 test suites and 36 lint and compile checks from #174's run. |
+| 3:49 PM | It has chosen 61 checks. |
+| 5:27 PM | The Linux build finishes, 41 minutes after the Windows one, and the checks start. |
+| 6:20 PM | `ci-gate` passes: every check passed, and no machine was lost. |
+| 6:41 PM | All 61 results are stored, 25 test suites and 36 lint and compile checks. Asked afterward, the store accepts 60 of them. |
+
+## The lessons
+
+### 1. The recording fixes work
+
+The store now accepts all 20 WSL2 suites and all 34 Windows lint and compile checks that
+#175's run passed. Before #175, none of these counted. The next merge
+should not repeat them unless it changes something they depend on.
+
+The one result it does not accept is `repo-deps`' Linux lint. That check also runs two
+script checks, `sweep` and `sync-recipe`, whose passes are not recorded, so it repeats
+on every run that owes it. It takes about 3 minutes.
+
+### 2. Finished work is no longer repeated
+
+#174's run passed 14 Windows suites and 3 Linux suites, and all 17 counted. #175's run
+repeated only the Windows suites whose inputs #175 had changed, five of them.
+
+| | #174's run | #175's run |
+| --- | --- | --- |
+| Windows test suites | 14 | 5 |
+| WSL2 test suites | 21 | 20 |
+| Windows lint and compile checks | 34 | 34 |
+| Linux checks | 5 | 2 |
+
+The WSL2 and Windows lint and compile rows barely moved because #174's run still used
+the old recording steps.
+
+### 3. A lost machine costs 45 minutes and leaves nothing to read
+
+GitHub reported both losses 45 minutes after the machine went quiet, and kept no log.
+The run could not end until then, and neither could #175's start. The automatic retry
+did not rerun them: it acts only while the tested commit is still the newest on `main`,
+and #175 had been merged. The lost suites stayed owed, so #175's run did them.
+
+The cause is still unknown. Both stopped in the step that installs WSL2.
+
+### 4. A run that will be repeated can be stopped
+
+Canceling a run on `main` changes no code and loses no finished result: #173's run
+ended as canceled, and its 22 suites and 33 other checks were stored. Checks that did
+not finish stay owed. So a run whose useful checks are done can be stopped to let the
+next one start.
+
+We decided to do that for #174's run, but the remaining checks finished too soon for it to
+save anything.
+
+### 5. A red "Evidence ingestion" run does not mean the results were lost
+
+After #174's run that workflow failed, yet every result had been stored. The release job
+at its end failed, because the planner has no published release to install. That one
+missing release costs time on every run and also makes this workflow look broken.
+
+### 6. Storing is quick; getting ready to store is not
+
+| Step, after #174's run | Minutes |
+| --- | --- |
+| Check out the code, twice | 1.5 |
+| Read one setting: whether results may be written | 3 |
+| Set up the evidence client | 5.6 |
+| Check and store the results | 3.6 |
+
+Without a published release, GitHub compiles the evidence client from source. The job
+that reads one setting compiles it, and the job that stores the results compiles it
+again. A release would remove most of those 8 minutes, as well as the time in
+[the first item to fix](#what-to-fix-next-in-order).
+
+## Follow-ups
+
+| Action | Lesson | State |
+| --- | --- | --- |
+| Publish the first planner and evidence client releases | 5, 6 | needs the author |
+| Find why the machine is lost while WSL2 is being installed | 3 | open |
+| Record the script checks that go with `repo-deps`' Linux lint, so that it stops repeating | 1 | proposed |
+| Measure what the storing step itself spends its time on: 5 minutes for 61 results | 6 | proposed |

@@ -149,6 +149,7 @@ unknown (other projects see the same on Windows runners).
   any real failure first.
 - Find the dying phase from the job's step list (`gh api
   .../actions/jobs/<id>` survives the loss); record it here when it recurs.
+  Twice on 2026-12-29 it was `Provision the WSL2 guest`, first attempt.
 
 ## Guest provisioning
 
