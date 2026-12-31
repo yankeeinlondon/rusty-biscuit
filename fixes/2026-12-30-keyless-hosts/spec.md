@@ -1,11 +1,16 @@
 ---
 kind: fix
 created: 2026-12-30
-status: draft-spec
+status: human-in-the-loop
 area: ci-planner
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: false
-reviewed: false
+needs-rulings: true
+required-rulings:
+    - Decide when an administrator may publish an unpushed commit through the public inbox.
+reviewed: true
+reviewed-by: "codex/gpt-6.3-astra"
+reviewed-on: "2026-12-30"
+review-iterations: 0
 implemented: false
 related:
     - 2026-12-26-test-once
@@ -25,169 +30,364 @@ $schema:
             abandoned
         ) -> an indicator of progress for this specification
     reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 ---
 
-# Keyless hosts: only GitHub holds the Cloudflare keys
+# Keyless hosts
 
-**The rule: no developer machine holds a Cloudflare R2 key. GitHub's secrets hold
-the only copies, and a missing result costs time, never a push.**
-
-## Terms
-
-- **Bucket**: the private Cloudflare R2 store of test results.
-- **List**: the tests one commit needs.
-- **Bundle**: one run's results, saved on the machine that ran them.
-- **Inbox**: `evidence/inbox/<id>` branches in this repository. A machine pushes a
-  bundle there with its ordinary Git login, and a protected GitHub job copies it
-  to the bucket ([inbox.md](../../evidence-client/docs/inbox.md)).
+**Only GitHub Actions holds Cloudflare R2 credentials.** A developer can push
+without a bucket key. Missing test results may cost another test run. They
+never block a push or excuse a required test.
 
 ## What went wrong
 
-`2026-12-26-test-once` made every pushing machine write to the bucket, so each one
-needs a hand-copied key.
+Under `2026-12-26-test-once`, the pushing machine stores a list of tests for
+each commit in a private Cloudflare R2 bucket. On 2026-12-30 a machine without
+the writer key could not push even a branch that would start no continuous
+integration (CI) run. The [push review](../../scripts/ci-push/review.rs)
+also depends on the GitHub CLI (`gh`) to find open pull requests.
 
-| Who | What happens today | How it was established |
-| --- | --- | --- |
-| A machine without the key pushing any branch here | The hook refuses the push, even when no CI run would start | Observed 2026-12-30 |
-| A push to any GitHub remote without a working `gh` | The hook refuses the push | Code: `scripts/ci-push/review.rs` |
-| A pull request from a fork | CI fails before any test: it has no list, and GitHub gives forks no secrets | Code: `scripts/ci/start-list.sh` |
-| `main`, after that pull request merges | The run fails until someone runs `just store-list` | Code: `landed` in `evidence-client/lib/src/open_work.rs` |
+A fork cannot supply that stored list. [CI startup](../../scripts/ci/start-list.sh)
+expects it before testing, and the [evidence-client library](../../evidence-client/lib/src/open_work.rs)
+expects it again after merge. Today an operator must repair the omission with
+`just store-list`.
 
-## How it works afterward
+## Who chooses the tests
+
+The `ci-planner` package remains the only source of test scope. A **list** is
+its selection across all environments, before credit for prior results. A
+**run plan** says which entries this attempt must execute. Each entry names
+a package, environment and test tier or check. Keep the existing environment
+[table](../../.github/ci/environments.json), release checks, execution constraints
+and required `ci-gate` check. Only an explicit `mode: full` requests every package.
 
 ```mermaid
 flowchart TD
-    Push[git push] --> Starts{starts a CI run?}
-    Starts -->|no| Out[push goes out]
-    Starts -->|yes| Local[run local tests]
-    Local -->|fail| Stop[push refused]
-    Local -->|pass| Send[send results to the inbox]
-    Send -->|sent, or saved for later| Out2[push goes out]
-    Out2 --> PR[pull request run: GitHub computes the list]
-    PR --> Reuse[skip what the inbox or bucket proves, run the rest]
-    Reuse --> Copy[protected job copies results to the bucket]
-    Copy --> Merge[merge: run what is still open on Windows, WSL2, and Linux]
+    PR[Pull request head and target] --> Select[Plan affected checks without secrets]
+    Select --> Credit{Eligible proof and readable history?}
+    Credit -->|Yes| Less[Run remaining selected checks]
+    Credit -->|No| All[Run all selected checks]
+    Less --> Gate[ci-gate]
+    All --> Gate
+    Main[Merge, direct push or recheck] --> Find[Find outstanding landings]
+    Find --> Prepare[Compute missing lists without secrets]
+    Prepare --> Store[Protected job validates and stores lists]
+    Store --> Ready{All required lists readable?}
+    Ready -->|Yes| Open[Update progress and run outstanding checks]
+    Ready -->|No| Stop[Stop and report the affected commit]
 ```
 
-### 1. GitHub computes the list
+### Pull requests
 
-- A pull request run computes its list from the head commit and its merge base
-  with the target branch. It needs no secret, so forks work the same way.
-- The list names only what the change reaches. `mode: full` stays the only way to
-  test everything.
-- After a merge, a job on `main` computes and stores the list of each landed
-  change that has none, before open work is read. Storing stays create-only.
-- **The step that holds the writer key never runs the planner or Cargo on the
-  landed tree.** Cargo reads configuration from the tree, which can name programs
-  to run. Compute without credentials, then validate and store separately.
-- A machine still computes the list for itself, to know what to run locally. It is
-  never stored. Results are matched per test and input, not by list.
+1. Use the event's head and target commit IDs, fetch enough history to find
+   their merge base, and check out the head. Plan the changes from that common
+   ancestor to the head, including both sides of renames and deleted paths.
+   Use the existing [change processing](../../scripts/ci/diff_scope.py) and
+   planner generation rules. Never substitute GitHub's synthetic merge commit,
+   a moving branch tip or a host's stored selection. A missing base or failed
+   selection fails the check. An explicitly empty selection is valid.
+2. Start the pull request portion of that list (normally Linux and macOS),
+   preserving `ci:all-os`. For a same-repository request with credit enabled,
+   verify results against this plan and apply only qualifying matches. On
+   verification or application failure, use the original uncredited plan.
+   Derive scheduling and reporting from the same final plan for this attempt.
+3. Forks plan and test without secrets, inbox credit, bucket access or imports.
+   Keep the ordinary `pull_request` event and read-only permissions. Skip
+   credential-dependent setup even if the repository has evidence enabled.
+   A fork's green check can satisfy the gate but cannot close work on `main`.
 
-### 2. Local results travel through the inbox
+### After a merge or direct push
 
-- After its local tests, the hook sends the bundle to the inbox instead of the
-  bucket. `just cross-check` and `just ci-seed` do the same.
-- A pull request run can use an inbox result before it reaches the bucket.
-- Only a repository administrator's results ever count (author, 2026-12-30), because
-  local results can be faked and CI can repeat them. The hook does not try to send anyone else's, and CI runs those tests itself.
-- Inbox content is public. The existing filter already strips output, paths, and
-  host details, and refuses what it cannot strip.
-- Testing one commit on several machines still works: each sends its own results
-  for that commit.
+Keep the serialized [post-merge process](../../docs/cicd/evidence-ingestion.md).
+A push and a manual `recheck` both use the head admitted when the run starts.
+A newer run can cover several changes whose earlier runs never started.
 
-**The inbox does not work today.** Its reader requires a GitHub rule restricting
-who may create, update, and delete these branches. On 2026-12-30 the repository's
-only ruleset covered the default branch, and the newest 100 branch creations held
-no inbox branch. The cleanup job also lacks `EVIDENCE_INBOX_ACK_TOKEN`. Both need
-the author, and the route must be proven before anything depends on it.
+1. Share the [open work history walk](../../evidence-client/lib/src/open_work.rs)
+   with list preparation. Start at the oldest point through which a required
+   environment has finished. Enumerate every landing up to the admitted head,
+   including direct commits, merges, squash merges and grouped rebases. Preserve
+   history bounds and each environment's separate progress. Missing starting
+   points require operator setup.
+2. For each missing list, plan the actual change on `main` from immediately
+   before that landing through its final commit. Include conflict resolutions.
+   For a direct push with several commits, cover each commit in order. Use the
+   historical tree and compatible planner and suite registry. Keep the pull
+   request number and source head separately for checking prior results.
+3. Store new lists by landed commit in a distinct, create-only namespace.
+   Use it consistently for discovery, progress updates and reads. Backfill
+   outstanding landings at cutover. Leave earlier records intact. Accept an
+   identical concurrent write after readback. Stop on conflicting bytes,
+   invalid data or an unavailable read. Only confirmed absence permits creation.
+4. Finish preparation **before both** `open-work advance` and `open-work read`.
+   Recover eligible hosted and inbox results before advancing progress.
+   Require successful preparation in the [CI workflow](../../.github/workflows/ci.yml)
+   even though scheduling currently treats promotion as ordering only. If
+   preparation fails, identify the affected commit, start no scoped tests and
+   advance no progress past missing work. A recheck resumes from durable state.
+5. Keep the existing rules for combining overlapping lists, removed packages
+   and qualifying results against landed inputs. Never promote fork results.
+   Run all remaining Linux, Windows and WSL2 entries, including unfinished work from
+   earlier changes. No macOS work is added after merge.
 
-### 3. The hook
+**Reader's note.** Today a merged pull request's list is found by its original
+head. A squash or conflict resolution can produce a different tree, and one
+head can target several branches. Separating landed lists prevents an earlier
+host publication from deciding what the merged tree owes. The one-time cost
+is replanning outstanding changes. Completed history stays closed.
 
-A push **starts a CI run** when it updates `main` or a branch with an open pull
-request.
+### Separate planning from credentials
 
-| Push | What can stop it |
+Use separate jobs on fresh runners. A step boundary alone leaves files,
+environment changes and background processes from earlier steps in place.
+Discover missing work with read-only access. Run the planner and Cargo without
+bucket credentials, persisted checkout credentials or write permissions.
+Keep secret-bearing verification and publication in isolated jobs using
+trusted, pinned tools. Never execute code, configuration or caches supplied
+by the tested tree in those jobs.
+
+Only the default branch's protected `evidence-operator` environment may write
+to R2. Treat plans as data. Check the producing workflow, run, attempt,
+admitted head, expected set of landings, bases, heads, trees, schema, size
+and artifact integrity before writing. Reject missing, extra or mismatched
+lists. Keep the planner responsible for scope. Update the workflow job and
+permission contracts alongside the new dependencies.
+
+## Local pushes
+
+In the default `auto` mode, classify every outgoing branch update before
+planning. Ignore deletions, tags and inbox transport refs. An internal inbox
+push must terminate without starting another upload or test run.
+
+| Destination update | Default behavior |
 | --- | --- |
-| Starts no CI run | nothing: no tests, results, or constraint checks are required |
-| Starts a CI run | a failed local test, or an unsatisfied execution constraint |
+| Canonical `main` | Always review and test, even without `gh`. |
+| Head of an open pull request | Review each applicable target and run the required local checks. |
+| No matching run | Skip tests, constraints and evidence setup. |
+| Pull request lookup unavailable | Warn and skip unknown pull request contexts. Keep every known trigger. |
 
-- An explicit `RUSTY_BISCUIT_PRE_PUSH=strict` still runs the tests and obeys them.
-- When `gh` is missing or signed out, the hook cannot see pull requests. It warns
-  and treats the push as one that starts no CI run.
-- The hook never contacts the bucket.
+For mixed pushes, a skipped update cannot exempt another update. Preserve
+remote and local branch identities, simultaneous base changes and the use of
+each outgoing commit's clean tree. A planning failure, unmet constraint,
+interruption or failed required check blocks a strict push. Evidence lookup,
+capture or delivery failures warn separately. Never report a test that did
+not complete as passing.
 
-### 4. When something is unreachable
+Keep [explicit hook modes](../../scripts/ci-push/mode.rs) and area overrides.
+`strict` runs local checks even without a known trigger, using the provisional
+comparison with remote `main` when needed. `warn` tolerates ordinary test
+failures, and `scope-only` (including deprecated `off`) reviews constraints
+without running tests. Explicit review still requires a usable comparison.
+Local lists serve only the local run. Without authoritative proof, run the
+checks again. The hook never reads or writes R2.
 
-| Situation | The push | The pull request run | Are results lost? |
-| --- | --- | --- | --- |
-| Cloudflare is down when you push | unaffected | runs every test on its list unless the inbox proves it | No. The inbox branch waits until a later run copies it |
-| GitHub refuses or misses the inbox send | goes out if GitHub accepts it | runs those tests itself | No. The bundle stays on the machine and is sent again |
-| Cloudflare is down when a pull request run finishes | – | its pass or fail stands | No, within 90 days. See below |
-| Cloudflare is down when `main` runs | – | – | No. The run fails and starts nothing; a rerun works out again what is open |
-| Evidence is `paused` (our switch, not an outage) | unaffected | computes its list and runs all of it | Bundles are kept and not sent |
-| A fork's run | – | runs every test on its list | Its results are never imported, so `main` runs its share again |
+## Delivering local results
 
-**Local results.** The hook saves each bundle under
-`$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/` before sending it, as it
-does today, and nothing expires it. What changes is the retry: the next push sends
-every waiting bundle first, and `evidence-client inbox submit --bundle <id>` sends
-one by hand. A result still counts if the tested inputs are unchanged. It is lost
-only if that directory is deleted.
+A **bundle** is a saved run's results. The **inbox** consists of public
+`evidence/inbox/<id>` branches in this repository. Git transports bundles
+with the submitter's ordinary login. Protected ingestion verifies them,
+stores eligible results in R2 and acknowledges them before cleanup.
 
-**CI results.** GitHub keeps each run's results for 90 days. The next run on `main`
-imports the 20 newest runs, and `evidence-ingest.yml` can replay any one by its ID.
-An import also needs the run's plan, which is kept for only **3 days**, so today
-that is the real limit. Keep the plan for 90 days as well.
+- Apply the same rules to the hook, `just cross-check`, `just ci-seed` and
+  manual retries. Only administrator results may count (author, 2026-12-30).
+  Before sending, verify the canonical destination, current administrator
+  permission and publication eligibility described under Open Questions.
+  Never redirect a fork's or another remote's payload to this repository.
+  Unknown permission means no send. The reader independently verifies the
+  actual GitHub creation actor, branch restrictions and lifetime.
+- Keep the [inbox validation and attribution rules](../../evidence-client/docs/inbox.md).
+  Publish only projected reports and validated attachments. Keep raw output,
+  private paths and host details local. Refuse unsafe payloads. A legacy bundle
+  requiring private bytes needs a fresh run. Never publish a host selection.
+- Preserve separate results from different machines. Match package, system,
+  tier, inputs, coverage and source history. Honor later failures and retry
+  chains. Use only verified local predecessors when available, never invent
+  a link to a prior failure. Leave unresolved conflicts for hosted execution.
+- Save eligible completed results, including failures, under
+  `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/` before transport.
+  Report staging failure explicitly. A failed check still blocks a strict
+  push. An interrupted run proves no pass.
 
-### 5. Remove the host key
+### Retry without a bucket key
 
-Remove `writer.env`, `config::direct_writer`, `publish-receipt`'s and
-`publish-bundle`'s direct writes, `plan publish` from a host, and `just store-list`.
-`open-work start-at` becomes a protected manual workflow. Then replace the bucket's
-writer key, because copies of the current one exist on developer machines.
+On the next eligible push, retry waiting bundles oldest first before sending
+new results. Use bounded, noninteractive Git operations. Leave unfinished
+work queued and report the bundle ID for
+`evidence-client inbox submit --bundle <id>`. Never drain the queue on an
+unrelated push. Recheck eligibility for each original source and destination.
 
-## Order
+| Saved state and remote observation | Action |
+| --- | --- |
+| Never sent or definitely rejected, ref absent | Attempt create-only publication. |
+| Matching manifest and tree already present | Record `submitted` and stop automatic retries. |
+| Different content at the ref | Report a conflict and never overwrite it. |
+| Prior creation or uncertain send, ref now absent | Keep local bytes, stop automatic retries and request protected reconciliation. |
+| Remote unreadable | Leave queued without claiming success. |
 
-1. Set up the inbox and prove it with one real submission.
-2. Compute lists on GitHub, for pull requests and after merges.
-3. Keep plans for 90 days.
-4. Change the hook.
-5. Remove the host key and replace it.
+Provide a protected manual recovery action keyed by submission ID. It checks
+the last closed lifetime's durable receipt and reports the outcome and creation
+activity ID without exposing the bucket credential. Bind any retry authorization
+to that exact lifetime and recheck it before recreating a ref.
+Report `stored` only for verified ingestion. A confirmed refusal permits
+resubmission if the cause is resolved. If the outcome cannot be proven, rerun the tests
+to produce fresh evidence. Manual submission observes the same limits. Keep
+saved bundles until explicitly removed.
 
-The hook cannot change earlier: until step 2 is on `main`, a pull request without a
-stored list fails.
+**Reader's note.** An absent ref may already have been ingested and deleted.
+Blind replay would reopen a closed submission. A missing acknowledgment can
+therefore cost a new run even when the original bytes survive.
 
-## What this overrides
+## When evidence is unavailable
 
-In `2026-12-26-test-once`: the pushing machine no longer computes the stored list,
-developer machines no longer write to the bucket, and a missing list is no longer
-an error. Its other rules stand, above all that a proven test is not run again.
+Keep the [canonical authority and activation rules](../../evidence-client/docs/cutover.md).
+Read the switch from the canonical repository's `main`. Only a local transport
+outage may use the existing validated cache. Hosted jobs require a live read.
 
-The cost is that the planner runs on GitHub for every pull request, and that a
-local result takes a public detour through GitHub.
+| Condition | Pull request | Scoped push or recheck on `main` |
+| --- | --- | --- |
+| Evidence enabled, ordering readable | Credit verified bucket and open inbox results. | Prepare lists and run what remains open. |
+| Bucket unavailable | Execute the selected checks without credit. | Fail if lists or outstanding work cannot be established. Retry after recovery. |
+| Paused, unreadable authority or refused activation | Plan and execute without credit or publication. | Stop before advancing progress or starting scoped tests. |
+| Inbox unavailable | Use only results the verifier can still establish. | Leave unverified work open and preserve pending refs. |
 
-## Done when
+**Reader's note.** An inbox pass alone cannot rule out a newer failure in
+R2. This corrects the draft's outage exception. A pause also withholds local
+sends and retries. Keep bundles locally. Preserve the hosted write-refusal
+marker so replay cannot turn a refused run into accepted evidence.
 
-- With no key and no `EVIDENCE_R2_*` variables, a push that starts no CI run goes
-  out, including with `gh` absent and with Cloudflare unreachable.
-- A push from an administrator's machine makes the pull request run skip what that
-  machine proved, with no key on the machine.
-- A failed local test still refuses a push to a branch with an open pull request.
-- A failed send leaves a bundle that the next push sends, and it is then credited.
-- A real fork pull request runs exactly the packages its change reaches on Linux
-  and macOS, and `ci-gate` can pass.
-- Merging it starts its Windows and WSL2 tests with no manual step.
-- A run whose import failed is imported 4 or more days later.
-- A workflow contract test proves that no step holding the writer key runs the
-  planner or Cargo on a landed tree.
-- No code path on a developer machine reads a bucket credential.
-- The hook is tested on Linux, macOS, native Windows, and WSL2.
+A later import failure leaves the test verdict intact. Keep the exact
+`ci-resolved-plan-<attempt>` artifact for 90 days alongside the results and
+all other required import inputs. The separate scheduling projection can
+retain its short lifetime. A subsequent eligible `main` run checks the
+20 most recent runs. Use [manual ingestion](../../.github/workflows/evidence-ingest.yml)
+for an older eligible run by ID. Check the original attempt and plan binding.
+Expired, deleted, incomplete or refused artifacts provide no credit. Retention
+does not guarantee recovery.
 
-## Documents to update with the code
+## Remove host access
 
-- `CLAUDE.md`, CI Invariants
-- `docs/topics/ci-cd.md`, `docs/cicd/evidence.md`, `docs/cicd/evidence-ingestion.md`
-- `evidence-client/docs/`: `inbox.md`, `open-work.md`, `recording.md`, `storage.md`,
-  `cli.md`
-- `.github/ci/README.md` and `.claude/skills/rust-devops/ci-cd.md`
+- Remove both host configuration paths in the
+  [evidence-client package](../../evidence-client/lib/src/config.rs), including
+  `writer.env` and the read-only `config.json`. Local commands ignore both
+  families of `EVIDENCE_R2_*` variables. Keep explicit reader and writer
+  configuration for isolated hosted operations only. Cover inspection,
+  verification, retry lookup and rig helpers as well as publication.
+- Route `publish-receipt` and `publish-bundle` through local staging and the
+  inbox. Remove host `plan publish`, the [store-list recipe](../../just/ci-local.just)
+  and its script. Move `open-work start-at` to protected manual dispatch.
+  Validate the environment and commit on canonical `main`, record the operator
+  and preserve monotonic progress. Never initialize progress automatically
+  to recover from a missing list.
+- Replace the direct bucket read in [just ci-seed](../../scripts/ci/open-entries.sh)
+  with the existing resolved plan artifact from a trusted scoped `main` run
+  for the exact clean checkout. Verify repository, workflow, event, attempt,
+  head, tree and plan before preview or execution. Reject unrelated, full,
+  expired or missing plans with guidance to run a recheck. Show the snapshot
+  time because work may have closed since planning. Keep `--plan` read-only
+  and the native Windows and x86_64 Linux eligibility rules. Report test
+  success, queued delivery and confirmed storage separately.
+
+## Rollout
+
+1. Have an administrator restrict creation, updates and deletion of inbox
+   branches, audit bypass permissions and configure `EVIDENCE_INBOX_ACK_TOKEN`
+   only for protected cleanup. On 2026-12-30 the observed ruleset covered only
+   the default branch and cleanup lacked this token. Prove one real, already
+   public submission through verification, durable readback and deletion
+   conditional on the exact commit. Missing cleanup permission must leave the
+   branch intact.
+2. Deploy compatible pinned tools, longer artifact retention and hosted
+   planning first. Prove a pull request with no stored list and a recheck
+   covering outstanding work before switching producers. Keep old list data
+   readable for recovery. Publish the updated contracts with the change.
+   The rule that a push matching no run needs no evidence can ship here. It does
+   not use the inbox or wait for the open question.
+3. Resolve early publication policy before enabling automatic submission.
+   Switch the hook, rig and seed command together. Report outdated tools and
+   queued bundles. Do not bulk-publish old local data.
+4. Remove host credential support. Replace every distributed writer or reader
+   key in GitHub, verify protected access and revoke the old keys. Document
+   removal of stale local files and exported variables without printing secrets.
+5. If delivery breaks, suspend inbox sends and run selected checks without
+   local credit. Keep hosted planning available. If list preparation breaks,
+   stop scoped post-merge runs, repair and recheck. Never restore host keys
+   or mark unfinished work complete.
+
+## Open Questions
+
+### May the hook publish source before Git accepts the branch push?
+
+The [inbox format](../../evidence-client/docs/inbox.md#what-a-submission-contains)
+makes the tested commit the parent of a public commit. Even a perfectly
+filtered report exposes that source and its history. A later rejected,
+canceled or dry-run push could therefore publish code the branch never
+received. This applies to retries and rig submissions too.
+
+| Choice | Benefit | Cost |
+| --- | --- | --- |
+| **Require explicit administrator consent for early publication of the specific commit and destination.** Otherwise wait for verified public reachability. | Preserves immediate reuse for intentional submissions and protects unpublished work by default. | Needs a noninteractive opt-in and a later retry for ordinary pushes. |
+| Always wait until the canonical source branch contains the commit. | Simple rule that prevents early disclosure. | The first CI run may repeat local work. Git's pre-push hook cannot confirm later acceptance, so delivery needs a subsequent eligible push or manual submission. |
+| Automatically publish eligible administrator commits after local checks pass. | Gives the first run the best chance of reusing local results. | A rejected push can still disclose source. Deleting the inbox branch cannot undo that exposure. |
+
+**Reviewer's recommendation.** Require explicit consent for early publication.
+Bind it to the exact commit and destination so it cannot silently authorize
+future work. Without consent, verify reachability again before every send and
+keep unpublished commits local. Never infer consent from administrator status.
+
+**Spec author's recommendation.** Publish automatically from the hook, and wait for
+reachability everywhere else. Running `git push` to this public repository already
+states the intent to publish that commit there, so the added exposure is a push that
+is then rejected or canceled. Asking for consent, or waiting, makes the first CI run
+repeat what the machine just passed, which is the cost this evidence exists to
+avoid. `just cross-check`, `just ci-seed` and retries involve no such push, so they
+send only commits the canonical repository already contains. Git also runs the hook
+for `git push --dry-run` and does not tell it so. The hook must detect a dry run, or
+fall back to waiting when it cannot rule one out.
+
+## Acceptance checks
+
+- Exercise the hook on Linux, macOS, native Windows and WSL2 with no keys.
+  Include stale credential files and variables and assert no host credential
+  reads or R2 requests. Test no-trigger pushes, missing `gh`, mixed updates,
+  all explicit modes, constraints, failed tests and nested inbox transport.
+- Prove the chosen publication policy for a rejected source push, retries,
+  non-administrators and wrong destinations. A definite send rejection queues
+  the bundle. The next eligible push delivers it. An ambiguous disappearance
+  never recreates the ref. Check private data rejection and independent
+  results for one commit from two systems.
+- With readable ordering, credit an administrator's matching inbox pass before
+  ingestion. Repeat the check for changed inputs, another system, a newer
+  failure and an unavailable bucket. None may receive that pass.
+- A real fork pull request without a list or secrets runs exactly the selected
+  Linux and macOS work and can pass `ci-gate`. After merge, schedule outstanding
+  Linux, Windows and WSL2 work without manual repair or fork credit.
+- Cover multiple queued landings, direct pushes, squash and rebase merges,
+  conflict resolutions, a paused switch, failed storage and a partial rerun.
+  Verify no skipped work, overwritten lists or false progress. Confirm that
+  an empty plan differs from failed planning.
+- Workflow contract checks enforce job isolation, reject substituted artifacts
+  and keep all writer credentials away from planning and Cargo. Verify seed
+  preview and execution against matching and mismatched snapshots.
+- Replay an eligible failed import at least four days later with its original
+  plan. Verify refusal markers and missing artifacts still prevent credit.
+
+## Contracts and documentation to update with the code
+
+This intentionally replaces the pushing-machine list rule in
+`2026-12-26-test-once` and the repository CI invariants. A missing list triggers
+hosted preparation. An unresolved list still blocks scoped post-merge work.
+Pull requests can now run during a pause. Retain package-level identity,
+environment-specific credit and the rule that qualifying proof avoids
+duplicate execution wherever it can be verified.
+
+Update [repository instructions](../../CLAUDE.md), the [CI overview](../../docs/topics/ci-cd.md),
+[evidence](../../docs/cicd/evidence.md), [ingestion](../../docs/cicd/evidence-ingestion.md),
+[planner operations](../../ci-planner/docs/operations.md), [workflow reference](../../.github/ci/README.md)
+and [CI skill](../../.claude/skills/rust-devops/ci-cd.md). Update the
+[evidence-client documentation](../../evidence-client/README.md) for inbox,
+open work, recording, storage, cutover, operations and CLI commands. Remove
+obsolete host setup and recovery advice from diagnostics and recipes.
