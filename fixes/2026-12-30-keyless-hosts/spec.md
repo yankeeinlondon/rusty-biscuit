@@ -10,6 +10,7 @@ reviewed-by: "codex/gpt-6.3-astra"
 reviewed-on: "2026-12-30"
 review-iterations: 0
 implemented: false
+next-spec: 2026-12-30-contributor-process
 related:
     - 2026-12-26-test-once
     - 2026-11-13-r2-evidence
