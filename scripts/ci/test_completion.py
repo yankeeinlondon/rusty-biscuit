@@ -63,23 +63,27 @@ tighten until a shipped expression stops passing it.
 scratch crate carrying one plain, one `#[ignore]`d, and one tier-marked test,
 then validates the manifest it produced with the real CLI — the whole path,
 through the shipped recipe, with nothing hand-written in between.
+`ShippedListingProjectionTests` lists the same crate natively and from an
+archive with `nextest run`-only options forwarded, and requires the manifest
+the option-free listing produces.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import cell_contract  # noqa: E402
 import completion  # noqa: E402
 import schema  # noqa: E402
@@ -87,6 +91,9 @@ import tool_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPLETION = ROOT / "scripts" / "ci" / "completion.py"
+#: Plans and row sets the planner wrote once, committed so these suites never
+#: run a planner (`scripts/ci/fixtures/frozen_plans/README.md`).
+FROZEN_PLANS = ROOT / "scripts" / "ci" / "fixtures" / "frozen_plans" / "completion"
 
 VALIDATOR_ORACLE = "the completion validator is not implemented"
 
@@ -406,6 +413,7 @@ class ValidatorHarness(unittest.TestCase):
         include_manifest: bool = True,
         write_backend_proofs: bool = True,
         manifest_text: str | None = None,
+        extra: tuple[str, ...] = (),
     ) -> tuple[int, str, Path]:
         """Run the real CLI the producer runs; return exit, stderr, --out path.
 
@@ -462,6 +470,7 @@ class ValidatorHarness(unittest.TestCase):
                 "1",
                 "--out",
                 str(out_path),
+                *extra,
             ],
             capture_output=True,
             text=True,
@@ -495,6 +504,25 @@ class CompletionValidatorOracleTests(ValidatorHarness):
         self.assertEqual(1, record["attempt"])
         self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
         self.assertEqual(["L1/claudine.xml"], record["reports"])
+
+    def test_the_plan_generation_is_checked_before_the_plan_is_read(self):
+        # The validator acts on cells alone, so it checks the generation's
+        # top-level shape, not the reporting arrays' content.
+        reporting = plan_document(
+            schema_version=schema.REPORTING_PLAN_SCHEMA_VERSION,
+            reporting_environments=[],
+            reporting_requirements=[],
+            fresh_output_guards=[],
+        )
+        code, stderr, _ = self.validate(plan=reporting)
+        self.assertEqual(0, code, stderr)
+        # The generations retired with the archive-path guard's scan scope.
+        for retired in (8, 9):
+            with self.subTest(retired=retired):
+                code, stderr, _ = self.validate(plan=plan_document(schema_version=retired))
+                self.assertNotEqual(0, code)
+                self.assertIn(str(self.root / "resolved-plan.json"), stderr)
+                self.assertIn(f"unknown-schema-version: resolved plan is version {retired}", stderr)
 
     # -- reports ------------------------------------------------------------
 
@@ -1515,8 +1543,9 @@ class CompletionRecordContractTests(ValidatorHarness):
     detail="The canonical tier expressions come from `just _tier_filter`.",
 )
 class WorkflowBoundaryTests(ValidatorHarness):
-    """A real mixed-backend L2 row, resolved by the real planner, through the
-    real row reader and the real validator (review-1 finding #1).
+    """A real mixed-backend L2 row, resolved by the real planner (a frozen
+    plan), through the real row reader and the real validator (review-1
+    finding #1).
 
     `biscuit-terminal-cli` declares tmux plus three GUI backends. On
     `ubuntu-latest` only tmux is hostable, so the plan's cell requires exactly
@@ -1531,19 +1560,10 @@ class WorkflowBoundaryTests(ValidatorHarness):
 
     @classmethod
     def setUpClass(cls) -> None:
-        today = date.today()
-        metadata = affected_scope.load_metadata(ROOT)
-        environments = affected_scope.load_environments(
-            affected_scope.ENVIRONMENTS_CONFIG, today=today
-        )
-        policy = affected_scope.package_ci_policy(
-            affected_scope.workspace_packages(metadata),
-            runner_labels={environment["runner"] for environment in environments},
-            root=ROOT,
-            today=today,
-        )
-        cls.plan = affected_scope.calculate_scope(
-            ["biscuit-terminal/cli/src/main.rs"], ROOT, metadata, environments, policy
+        # `ci-planner select --resolved-plan -- biscuit-terminal/cli/src/main.rs`,
+        # frozen: the live answer moves with the workspace and the date.
+        cls.plan = json.loads(
+            (FROZEN_PLANS / "biscuit-terminal-cli-l2.json").read_text(encoding="utf-8")
         )
 
     def l2_cell(self) -> dict:
@@ -1559,7 +1579,7 @@ class WorkflowBoundaryTests(ValidatorHarness):
     def row_contract(self) -> dict[str, str]:
         rows = [
             row
-            for row in affected_scope.row_sets(self.plan)["biscuit-terminal"]["test"]
+            for row in self.plan["rows"]["biscuit-terminal"]["test"]
             if (row["package"], row["environment"], row["gate"])
             == (self.PACKAGE, self.ENVIRONMENT, "L2")
         ]
@@ -1614,6 +1634,26 @@ class WorkflowBoundaryTests(ValidatorHarness):
             target=self.row_contract()["target"],
             **options,  # type: ignore[arg-type]
         )
+
+    def test_a_contract_carries_a_narrowed_cells_kind_and_selectors(self):
+        """The job hands these to the listing; a whole tier hands over nothing."""
+        whole = self.row_contract()
+        self.assertEqual(("", "", "[]"), tuple(whole[name] for name in ("test_filter", "filter_kind", "selectors")))
+        selectors = [{"binary_id": f"{self.PACKAGE}::l2", "match": "binary"}]
+        narrow = schema.selector_filter(selectors)
+        original = self.plan
+        self.addCleanup(setattr, self, "plan", original)
+        for members, kind, recorded in (
+            ({"test_filter": narrow, "filter_kind": "test-code", "selectors": selectors}, "test-code", selectors),
+            # A plan from before the kind existed narrowed for changed inputs only.
+            ({"test_filter": narrow}, "test-input", []),
+        ):
+            with self.subTest(kind=kind):
+                self.plan = json.loads(json.dumps(original))
+                self.l2_cell().update(members)
+                contract = self.row_contract()
+                self.assertEqual((narrow, kind), (contract["test_filter"], contract["filter_kind"]))
+                self.assertEqual(recorded, json.loads(contract["selectors"]))
 
     def test_the_plan_requires_only_the_hostable_backend_of_the_cell(self):
         self.assertEqual([], schema.validate_resolved_plan(self.plan))
@@ -1743,6 +1783,16 @@ class ShippedSelectionTests(unittest.TestCase):
         other = "(binary_id(claudine::l1) & test(=docs::another))"
         self.assertTrue(self.narrowed_problems(shipped, other))
         self.assertTrue(self.narrowed_problems(self.tier_filter("L1", self.PACKAGE), self.NARROW))
+
+    def test_a_plans_narrowing_reaches_only_the_tiers_a_cell_can_narrow(self):
+        for tier in ("L1", "L2", "browser"):
+            with self.subTest(tier):
+                self.assertEqual(
+                    f"({self.tier_filter(tier)}) & ({self.NARROW})", self.tier_filter(tier, BISCUIT_TEST_NARROW=self.NARROW)
+                )
+        for tier in ("L3", "real", "sanity"):
+            with self.subTest(tier):
+                self.assertEqual(self.tier_filter(tier), self.tier_filter(tier, BISCUIT_TEST_NARROW=self.NARROW))
 
     def test_a_narrowing_does_not_excuse_a_wrong_tier_expression(self):
         wrong = f"(test(/(^|::)level2_/)) & ({self.NARROW})"
@@ -2049,11 +2099,468 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
         self.assertIn("level2_marked", completed.stderr)
 
 
+@tool_guard.requires_tools(
+    "just",
+    "cargo",
+    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+    detail="The listing projection is proved through `just _expected_manifest` over a real crate.",
+)
+class ShippedListingProjectionTests(unittest.TestCase):
+    """Execution-only `nextest run` options never reach `nextest list`.
+
+    Cross-check and CI forward one argument list to both `_expected_manifest`
+    and `_test`; `nextest list` rejects `-j`, `--status-level` and the other
+    run-only options, so a serialized run once lost its manifest. The scratch
+    crate is built, and archived, once for the class.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="completion-projection-"))
+        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+        (cls.root / "src").mkdir(parents=True)
+        (cls.root / "tests").mkdir(parents=True)
+        (cls.root / "Cargo.toml").write_text(
+            '[package]\nname = "completion-probe"\nversion = "0.0.0"\n'
+            'edition = "2021"\npublish = false\n\n[workspace]\n',
+            encoding="utf-8",
+        )
+        (cls.root / "src" / "lib.rs").write_text("", encoding="utf-8")
+        (cls.root / "tests" / "probe.rs").write_text(SCRATCH_TESTS, encoding="utf-8")
+        cls.archive = cls.root / "probe.tar.zst"
+        subprocess.run(
+            [
+                "cargo",
+                "nextest",
+                "archive",
+                "--manifest-path",
+                str(cls.root / "Cargo.toml"),
+                "--archive-file",
+                str(cls.archive),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            cwd=cls.root,
+            check=True,
+            env={**os.environ, "NEXTEST_PROFILE": "default"},
+        )
+        cls.runs = 0
+
+    def list_with(self, *args: str) -> tuple[subprocess.CompletedProcess, dict | None]:
+        type(self).runs += 1
+        stage = self.root / f"stage-{self.runs}"
+        completed = subprocess.run(
+            ["just", "_expected_manifest", "L1", "completion-probe", *args],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+                "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+                "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+                "NEXTEST_PROFILE": "default",
+            },
+        )
+        out = stage / "expected-L1.json"
+        document = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+        return completed, document
+
+    def assert_same_listing(self, base: list[str], extra: list[str]) -> None:
+        control, expected = self.list_with(*base)
+        self.assertEqual(0, control.returncode, control.stderr)
+        completed, document = self.list_with(*base, *extra)
+        self.assertEqual(0, completed.returncode, f"{extra}: {completed.stderr}")
+        self.assertEqual(expected["packages"], document["packages"])
+        self.assertEqual(expected["selection"]["filter"], document["selection"]["filter"])
+        self.assertEqual(expected["from_archive"], document["from_archive"])
+        self.assertIn("run-only option(s)", completed.stderr)
+        # Recorded as forwarded: the run, not the listing, applied them.
+        self.assertTrue(document["selection"]["test_args"].endswith(" ".join(extra)))
+
+    def native(self) -> list[str]:
+        # Forward slashes: the recipe re-reads its arguments through bash.
+        return ["--manifest-path", (self.root / "Cargo.toml").as_posix()]
+
+    def test_native_listing_ignores_separated_execution_options(self) -> None:
+        self.assert_same_listing(self.native(), ["-j", "1", "--status-level", "fail"])
+
+    def test_native_listing_ignores_joined_execution_options(self) -> None:
+        self.assert_same_listing(
+            self.native(), ["-j1", "--test-threads=1", "--no-fail-fast"]
+        )
+
+    def test_archive_listing_ignores_execution_options(self) -> None:
+        archive = [
+            "--archive-file",
+            self.archive.as_posix(),
+            "--workspace-remap",
+            self.root.as_posix(),
+        ]
+        self.assert_same_listing(archive, ["-j", "1", "--status-level", "fail"])
+
+    def test_a_listing_nextest_rejects_still_fails_without_a_manifest(self) -> None:
+        completed, document = self.list_with(*self.native(), "-j", "1", "--not-a-nextest-option")
+        self.assertEqual(1, completed.returncode)
+        self.assertIsNone(document)
+        self.assertIn("listing completion-probe failed", completed.stderr)
+
+    def test_the_projection_keeps_list_options_and_drops_run_options(self) -> None:
+        supplied = [
+            "-j", "1", "-j1", "--jobs=2", "--test-threads", "3",
+            "--status-level", "fail", "--final-status-level=none",
+            "--no-fail-fast", "--nff", "--retries", "0",
+            "--message-format", "libtest-json",
+            "--features", "x", "--run-ignored", "all", "-E", "selected",
+            "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+            "--", "--skip", "y", "-j", "4",
+        ]
+        completed = subprocess.run(
+            ["just", "_list_drop_run_flags", *supplied],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=ROOT,
+            check=True,
+        )
+        self.assertEqual(
+            [
+                "--features", "x", "--run-ignored", "all", "-E", "selected",
+                "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+                "--", "--skip", "y", "-j", "4",
+            ],
+            completed.stdout.splitlines(),
+        )
+        self.assertIn(
+            "-j 1 -j1 --jobs=2 --test-threads 3 --status-level fail "
+            "--final-status-level=none --no-fail-fast --nff --retries 0 "
+            "--message-format libtest-json",
+            completed.stderr,
+        )
+
+
+class CommandOnlyTests(ValidatorHarness):
+    """`--command-only`: one developer machine's Clippy run, for a lint cell
+    whose other suites CI may still owe."""
+
+    def lint_plan(self, **members: object) -> dict:
+        def suite(name: str, **extra: object) -> dict:
+            return {"name": name, "environment": "ubuntu-latest", "recipe": f"just {name}",
+                    "counts": None, "counts_reason": "a lint gate reports no test counts", **extra}
+
+        cell = cell_record(
+            gate="lint", target_kinds=[], compile_coverage_from="",
+            companions=[suite("docs"), suite("frontend"), suite("guard")], **members,
+        )
+        return plan_document(cells=[cell])
+
+    def certify(self, plan: dict, companions: dict, *extra: str) -> tuple[int, str, list | None]:
+        code, stderr, out = self.validate(
+            plan=plan, companions=companions, cell="claudine/ubuntu-latest/lint",
+            include_manifest=False, artifacts=self.root / "none", extra=extra,
+        )
+        record = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
+        return code, stderr, record
+
+    def test_the_record_lists_only_the_suites_that_passed(self) -> None:
+        results = {"docs": {"outcome": "success"}, "frontend": {"outcome": "failure"}}
+        plan = self.lint_plan()
+        code, stderr, record = self.certify(plan, results, "--command-only")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual("ubuntu-latest", record["environment"])
+        self.assertEqual(["docs"], sorted(record["companions"]), record)
+        code, stderr, _ = self.certify(plan, results)
+        self.assertEqual(1, code, "CI's own cell still needs every suite")
+        self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_the_flag_applies_to_a_lint_alone(self) -> None:
+        code, stderr, _ = self.validate(extra=("--command-only",))
+        self.assertNotEqual(0, code)
+        self.assertIn("runs no Clippy", stderr)
+
+
+class NarrowedCellTests(unittest.TestCase):
+    """What a narrowed cell's listing and backend proof must show.
+
+    One filter is the union of a cell's selectors, so nextest is content when
+    any of them matches; these rules look at each one.
+    """
+
+    LISTING = {
+        "tests": ["alpha::l1::plain", "alpha::l1::cases::case_1", "alpha::l1::cases::case_2"],
+        "ignored": ["alpha::l1::parked"],
+        "excluded": [],
+        "binaries": ["alpha::l1"],
+    }
+
+    def problems(self, *selectors: dict, **listing: object) -> list[str]:
+        return completion.selector_problems({**self.LISTING, **listing}, list(selectors))
+
+    def test_a_selector_that_selected_a_test_is_satisfied(self) -> None:
+        for selector in (
+            {"binary_id": "alpha::l1", "match": "exact", "test": "plain"},
+            {"binary_id": "alpha::l1", "match": "family", "test": "cases"},
+            {"binary_id": "alpha::l1", "match": "family", "test": "plain"},
+            {"binary_id": "alpha::l1", "match": "binary"},
+        ):
+            with self.subTest(selector):
+                self.assertEqual([], self.problems(selector))
+
+    def test_a_selector_that_selected_nothing_is_refused_beside_ones_that_did(self) -> None:
+        good = {"binary_id": "alpha::l1", "match": "exact", "test": "plain"}
+        for why, selector in (
+            ("misspelled", {"binary_id": "alpha::l1", "match": "exact", "test": "plian"}),
+            ("a parameterized test is a family, not one name", {"binary_id": "alpha::l1", "match": "exact", "test": "cases"}),
+            ("a prefix of a name is not its family", {"binary_id": "alpha::l1", "match": "family", "test": "cas"}),
+            ("another binary", {"binary_id": "alpha::l2", "match": "exact", "test": "plain"}),
+            ("a module path is not a binary", {"binary_id": "alpha", "match": "family", "test": "l1"}),
+            ("a binary with no selected test", {"binary_id": "alpha", "match": "binary"}),
+        ):
+            with self.subTest(why):
+                problems = self.problems(good, selector)
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn("completion-selector-unmatched", problems[0])
+
+    def test_an_ignored_test_is_named_as_the_reason(self) -> None:
+        (problem,) = self.problems({"binary_id": "alpha::l1", "match": "exact", "test": "parked"})
+        self.assertIn("#[ignore]d", problem)
+
+    def test_a_listing_without_binaries_cannot_prove_a_selector(self) -> None:
+        for binaries in (None, "alpha::l1"):
+            with self.subTest(binaries):
+                (problem,) = self.problems({"binary_id": "alpha::l1", "match": "binary"}, binaries=binaries)
+                self.assertIn("completion-manifest-provenance", problem)
+
+    def test_the_listing_records_the_selectors_the_plan_named(self) -> None:
+        selectors = [{"binary_id": "alpha::l1", "match": "binary"}]
+        narrow = schema.selector_filter(selectors)
+        cell = {"environment": "ubuntu-latest", "gate": "L1", "profile": "ci", "package": "alpha",
+                "test_filter": narrow, "filter_kind": "test-code", "selectors": selectors}
+        selection = {"filter": f"({TIER_SELECTIONS['L1']}) & ({narrow})", "profile": "ci", "test_args": ""}
+        self.assertEqual([], completion.selection_problems({**selection, "selectors": selectors}, cell))
+        for recorded in ({}, {"selectors": []}, {"selectors": [{"binary_id": "alpha::l2", "match": "binary"}]}):
+            with self.subTest(recorded):
+                (problem,) = completion.selection_problems({**selection, **recorded}, cell)
+                self.assertIn("the listing recorded selectors", problem)
+
+    def test_the_selector_question_answers_without_a_record(self) -> None:
+        """What `just ci-local` asks before it runs a narrowed cell."""
+        with tempfile.TemporaryDirectory(prefix="completion-selectors-") as temporary:
+            manifest = Path(temporary) / "listing.json"
+
+            def ask(selectors: str, document: str | None = None) -> tuple[int, str]:
+                manifest.write_text(document or json.dumps({"packages": {"alpha": self.LISTING}}), encoding="utf-8")
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    code = completion.main(["selectors", "--package", "alpha", "--expected-manifest", str(manifest),
+                                            "--selectors", selectors])
+                return code, errors.getvalue()
+
+            binary = self.LISTING["binaries"][0]
+            self.assertEqual((0, ""), ask(json.dumps([{"binary_id": binary, "match": "binary"}])))
+            code, said = ask(json.dumps([{"binary_id": binary, "match": "binary"},
+                                         {"binary_id": binary, "match": "exact", "test": "renamed"}]))
+            self.assertEqual(1, code)
+            self.assertIn(f"completion-selector-unmatched: the plan selected {binary}::renamed", said)
+            for selectors, document in (("[", None), ("[1]", None), ("[]", "{}"), ("[]", "[]"), ("[]", "not JSON")):
+                with self.subTest(selectors=selectors, document=document):
+                    code, said = ask(selectors, document)
+                    self.assertEqual(2, code)
+                    self.assertTrue(said)
+
+    def test_a_backend_no_selected_test_uses_is_owed_only_by_a_whole_tier(self) -> None:
+        whole = {"package": "alpha", "environment": "ubuntu-latest", "gate": "L2", "backends": ["tmux"]}
+        narrowed = {**whole, "test_filter": "(binary_id(=alpha::l2))"}
+        unused = backend_proofs_document([], ["tmux"])
+        self.assertEqual([], completion.backend_problems(narrowed, unused))
+        self.assertEqual(1, len(completion.backend_problems(whole, unused)))
+        # No verdict at all is a producer that never ran the check.
+        for proofs in (None, {}, {"tmux": None}, {"tmux": {}}, {"tmux": {"proven": None}}):
+            with self.subTest(proofs):
+                self.assertEqual(1, len(completion.backend_problems(narrowed, proofs)))
+
+
+#: Every tier's tests in one binary, with no terminal or browser behind any of
+#: them, so running the L2 and browser recipes opens no window.
+NARROWED_TESTS = """\
+mod tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+mod level2_tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+mod browser_tier {
+    #[test] fn plain() {}
+    #[test] fn untouched() {}
+    mod cases { #[test] fn case_1() {} #[test] fn case_2() {} }
+}
+"""
+
+
+@tool_guard.requires_tools(
+    "just",
+    "cargo",
+    "jq",
+    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+    detail="Each tier's recipe runs over a real crate.",
+)
+class NarrowedRecipeTests(unittest.TestCase):
+    """A narrowed cell through `_expected_manifest`, its tier's recipe, and `completion.py`."""
+
+    #: Tier → its recipe and the module its tests live in.
+    TIERS = {
+        "L1": ("_test", "tier"),
+        "L2": ("_test_l2", "level2_tier"),
+        "browser": ("_test_browser", "browser_tier"),
+    }
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="completion-narrowed-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+        for relative, content in {
+            "Cargo.toml": '[package]\nname = "narrowed-probe"\nversion = "0.0.0"\n'
+                          'edition = "2021"\npublish = false\n\n[workspace]\n',
+            "src/lib.rs": "",
+            "tests/probe.rs": NARROWED_TESTS,
+            ".config/nextest.toml": '[profile.ci.junit]\npath = "test-results.xml"\n',
+        }.items():
+            (cls.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (cls.root / relative).write_text(content, encoding="utf-8")
+        subprocess.run(
+            ["cargo", "nextest", "run", "--no-run", "--manifest-path", str(cls.root / "Cargo.toml"),
+             "--target-dir", str(cls.root / "target")],
+            capture_output=True, text=True, timeout=900, cwd=cls.root, check=True,
+            env={**os.environ, "NEXTEST_PROFILE": "ci"},
+        )
+
+    def produce(self, tier: str, *selectors: tuple[str, str]) -> dict:
+        """List, run, and certify `tier` narrowed to `(match, test)` selectors."""
+        recipe, module = self.TIERS[tier]
+        backends = ["tmux"] if tier == "L2" else []
+        planned = [
+            {"binary_id": "narrowed-probe::probe", "match": match, "test": f"{module}::{test}"}
+            for match, test in sorted(selectors, key=lambda selector: selector[1])
+        ]
+        narrow = schema.selector_filter(planned)
+        stage = Path(tempfile.mkdtemp(prefix=f"stage-{tier}-", dir=self.root))
+        environment = {
+            **os.environ,
+            "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+            "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+            "BISCUIT_JUNIT_TARGET_DIR": str(self.root / "target"),
+            "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+            "BISCUIT_SLOW_TESTS": "off",
+            # More than one thread never opens the shared terminal pane.
+            "BISCUIT_L2_THREADS": "2",
+            # Every planned L2 cell requires a backend; no test here drives one.
+            "BISCUIT_TEST_REQUIRED_BACKENDS": ",".join(backends),
+            "BISCUIT_TEST_NARROW": narrow,
+            "BISCUIT_TEST_SELECTORS": json.dumps(planned),
+            "NEXTEST_PROFILE": "ci",
+        }
+
+        def just(*arguments: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                # Forward slashes: the recipe re-reads its arguments through bash.
+                ["just", *arguments, "--manifest-path", (self.root / "Cargo.toml").as_posix(),
+                 "--target-dir", (self.root / "target").as_posix()],
+                capture_output=True, text=True, timeout=300, cwd=ROOT, env=environment,
+            )
+
+        listing = just("_expected_manifest", tier, "narrowed-probe")
+        self.assertEqual(0, listing.returncode, listing.stdout + listing.stderr)
+        run = just(recipe, "narrowed-probe")
+        plan = plan_document(
+            packages=[package_record(package="narrowed-probe", area="probe")],
+            areas=[{"area": "probe", "selection_reason": "fixture", "packages": ["narrowed-probe"],
+                    "execution_path": "rows"}],
+            cells=[cell_record(package="narrowed-probe", area="probe", gate=tier, test_filter=narrow,
+                               filter_kind="test-code", selectors=planned,
+                               **({"backends": backends} if backends else {}))],
+        )
+        (stage / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        manifest = json.loads((stage / f"expected-{tier}.json").read_text(encoding="utf-8"))
+        verdict = subprocess.run(
+            [sys.executable, str(COMPLETION), "--plan", str(stage / "plan.json"),
+             "--cell", f"narrowed-probe/ubuntu-latest/{tier}",
+             "--expected-manifest", str(stage / f"expected-{tier}.json"), "--artifacts", str(stage),
+             "--target", manifest["target"], "--run", "77", "--attempt", "1", "--out", str(stage / "completion.json"),
+             *(["--backend-proofs", str(stage / "backend-proofs.json")] if backends else [])],
+            capture_output=True, text=True, timeout=120, cwd=ROOT,
+        )
+        report = stage / tier / "narrowed-probe.xml"
+        ran = sorted(re.findall(r'<testcase name="([^"]+)"', report.read_text(encoding="utf-8"))) if report.is_file() else []
+        record = stage / "completion.json"
+        return {
+            "exit": run.returncode, "output": run.stdout + run.stderr, "ran": ran, "module": module,
+            "certified": verdict.returncode == 0, "refusal": verdict.stdout + verdict.stderr,
+            "record": json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None,
+        }
+
+    def selected_tests_alone_run_and_complete(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "plain"), ("family", "cases"))
+        self.assertEqual(0, result["exit"], result["output"])
+        module = result["module"]
+        self.assertEqual([f"{module}::cases::case_1", f"{module}::cases::case_2", f"{module}::plain"], result["ran"])
+        self.assertTrue(result["certified"], result["refusal"])
+        self.assertTrue(result["record"]["complete"])
+
+    def one_missing_selector_refuses_the_record(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "plain"), ("exact", "renamed_since"))
+        self.assertEqual(0, result["exit"], "nextest is satisfied by the selector that matched")
+        self.assertFalse(result["certified"])
+        self.assertIn("completion-selector-unmatched", result["refusal"])
+        self.assertIn("renamed_since", result["refusal"])
+        self.assertIsNone(result["record"])
+
+    def selecting_nothing_fails_the_gate(self, tier: str) -> None:
+        result = self.produce(tier, ("exact", "renamed_since"))
+        self.assertNotEqual(0, result["exit"], result["output"])
+        self.assertIn("no tests to run", result["output"])
+        self.assertFalse(result["certified"])
+
+    def test_an_l1_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("L1")
+
+    def test_an_l2_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("L2")
+
+    def test_a_browser_cell_runs_and_completes_its_selected_tests_alone(self) -> None:
+        self.selected_tests_alone_run_and_complete("browser")
+
+    def test_an_l1_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("L1")
+
+    def test_an_l2_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("L2")
+
+    def test_a_browser_cell_with_one_missing_selector_has_no_record(self) -> None:
+        self.one_missing_selector_refuses_the_record("browser")
+
+    def test_an_l1_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("L1")
+
+    def test_an_l2_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("L2")
+
+    def test_a_browser_cell_that_selects_nothing_fails(self) -> None:
+        self.selecting_nothing_fails_the_gate("browser")
+
+
 class AuditEndToEndTests(unittest.TestCase):
     """plan → rows → producer artifacts → `ci-rollup rollup --area` → `verdict --area`.
 
-    Nothing between the plan and the verdict is hand-written: the rows come from
-    `affected_scope.row_sets`, each row's artifact names from the shipped
+    Nothing between the verdict and the rows is hand-written: the rows are the
+    planner's own row sets for each fixture shape, frozen in
+    `frozen_plans/completion/audit-rows.json` and carried in the plan's `rows`
+    as a resolved plan carries them, each row's artifact names from the shipped
     `cell_contract.py`, each record from the shipped `completion.py`, and the
     judgement from the real `ci-rollup` binary through its normal CLI. One
     fixture per area shape the audit must judge (plan Phase 6, AC3, AC6): all
@@ -2145,10 +2652,13 @@ class AuditEndToEndTests(unittest.TestCase):
     def check_cell(self) -> dict:
         return cell_record(gate="check", target_kinds=["lib", "test"], compile_coverage_from="check")
 
-    def write_plan(self, cells: list[dict]) -> Path:
+    def write_plan(self, shape: str, cells: list[dict]) -> Path:
+        """`shape` names the frozen row sets the planner wrote for these cells."""
+        rows = json.loads((FROZEN_PLANS / "audit-rows.json").read_text(encoding="utf-8"))
         plan = plan_document(
             cells=cells,
             packages=[package_record(gates=["lint", "check", "L1", "L2"], tiers=["L1", "L2"])],
+            rows=rows[shape],
         )
         path = self.root / "resolved-plan.json"
         path.write_text(json.dumps(plan), encoding="utf-8")
@@ -2159,7 +2669,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the producers -----------------------------------------------------
 
     def rows(self) -> list[dict]:
-        document = affected_scope.row_sets(self.plan)[self.AREA]
+        document = self.plan["rows"][self.AREA]
         return [row for name in schema.ROW_SET_NAMES for row in document[name]]
 
     def contract(self, row: dict) -> dict[str, str]:
@@ -2267,7 +2777,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the four shapes -----------------------------------------------------
 
     def test_an_all_reused_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.reused_cell()])
+        self.write_plan("reused", [self.reused_cell()])
         self.assertEqual([], self.rows(), "a reused cell creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
@@ -2275,26 +2785,26 @@ class AuditEndToEndTests(unittest.TestCase):
         # Judged, not waved through: a reused FAILURE blocks with no producer.
         cell = self.reused_cell()
         cell["evidence"]["outcome"] = "fail"
-        self.write_plan([cell])
+        self.write_plan("reused", [cell])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)
         self.assertIn("cell-failed", output)
 
     def test_a_gap_only_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.gap_cell()])
+        self.write_plan("gap", [self.gap_cell()])
         self.assertEqual([], self.rows(), "an accepted gap creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
         self.assertIn("policy-gap-accepted", output)
         self.assertIn("ACCEPTED GAP", (self.root / "summary.md").read_text(encoding="utf-8"))
 
-        self.write_plan([self.gap_cell(expiry="2020-01-01")])
+        self.write_plan("gap", [self.gap_cell(expiry="2020-01-01")])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, "an expired gap blocks an area nothing executed in")
         self.assertIn("policy-gap-expired", output)
 
     def test_a_mixed_area_passes_only_with_every_executing_cell_certified(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
+        self.write_plan("mixed", [cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
         rows = self.rows()
         self.assertEqual(
             {("L1", "ubuntu-latest"), ("check", "ubuntu-latest")},
@@ -2318,7 +2828,7 @@ class AuditEndToEndTests(unittest.TestCase):
         self.assertIn("claudine/ubuntu-latest/check", output)
 
     def test_a_failing_executing_cell_leaves_no_record_and_blocks_once(self) -> None:
-        self.write_plan([cell_record(), self.reused_cell()])
+        self.write_plan("executing-and-reused", [cell_record(), self.reused_cell()])
         (row,) = self.rows()
         self.assertEqual(1, self.produce(row, failing=True), "a failed test is not certified")
         self.assertFalse((self.artifacts / "completion-claudine-L1-ubuntu-latest").exists())
@@ -2331,7 +2841,7 @@ class AuditEndToEndTests(unittest.TestCase):
         )
 
     def test_a_skipped_producer_over_executing_cells_is_missing_coverage(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell()])
+        self.write_plan("executing-check-and-reused", [cell_record(), self.check_cell(), self.reused_cell()])
         self.assertTrue(self.rows(), "the plan executes work in this area")
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)
@@ -2427,6 +2937,248 @@ class StrandedTierTests(unittest.TestCase):
         # `test-real`, this fixture should move to an area that still stubs.
         text = (ROOT / "darkmatter" / "justfile").read_text(encoding="utf-8")
         self.assertTrue(completion.stub_recipe(text, "test-real"))
+
+
+# ---------------------------------------------------------------------------
+# Maintenance companion results (the staged case listing and results)
+# ---------------------------------------------------------------------------
+
+
+def sweep_record(gate: str = "L1") -> dict:
+    """A plan companion record carrying a maintenance attachment."""
+    return {
+        "name": "sweep",
+        "recipe": "bash scripts/sweep-tests.sh" if gate == "L1" else "bash -n scripts/sweep.sh",
+        "environment": "ubuntu-latest",
+        "counts": None,
+        "counts_reason": "a maintenance suite reports one result per listed case",
+        "maintenance": {
+            "cases": ["space_above_floor", "space_below_floor"] if gate == "L1" else [],
+            "inputs": ["scripts/sweep-tests.sh", "scripts/sweep.sh"],
+        },
+    }
+
+
+def sweep_result(record: dict, cell: str, failed: tuple[str, ...] = ()) -> dict:
+    """The result entry `companion_suites.py` writes for `record`."""
+    entry: dict = {
+        "cell": cell,
+        "identity": schema.companion_identity(record),
+        "duration_s": 0.2,
+        "outcome": "failure" if failed else "success",
+    }
+    if record["maintenance"]["cases"]:
+        cases = {
+            case: {"outcome": "fail" if case in failed else "pass", "duration_s": 0.1}
+            for case in record["maintenance"]["cases"]
+        }
+        entry["cases"] = cases
+        entry["counts"] = {
+            "total": len(cases),
+            "passed": len(cases) - len(failed),
+            "failed": len(failed),
+            "skipped": 0,
+            "errored": 0,
+        }
+    else:
+        entry["reason"] = schema.MAINTENANCE_SYNTAX_REASON
+    return entry
+
+
+class MaintenanceCompletionTests(unittest.TestCase):
+    """`completion.validate` judges a maintenance attachment from its staged
+    case listing and results, through the in-process CLI.
+
+    The result-entry rules themselves (missing case, skip, count mismatch,
+    wrong cell or identity, …) are pinned once in
+    `test_schema.MaintenanceResultValidationTests`; these pin the wiring.
+    """
+
+    REPORT = "companions/{gate}/claudine/companions.json"
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="completion-maintenance-")
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+        self.artifacts = self.root / "stage"
+        self.artifacts.mkdir()
+        self.out = self.root / "completion.json"
+
+    def companion_only_plan(self, gate: str = "L1", record: dict | None = None) -> dict:
+        cell = cell_record(
+            gate=gate,
+            companions_only=True,
+            target_kinds=[],
+            companions=[record or sweep_record(gate)],
+        )
+        plan = plan_document(cells=[cell])
+        plan["cells"][0].pop("profile", None)
+        return plan
+
+    def mixed_plan(self) -> dict:
+        return plan_document(cells=[cell_record(companions=[sweep_record()])])
+
+    def stage(
+        self,
+        plan: dict,
+        *,
+        results: dict | None = None,
+        results_text: str | None = None,
+        listing: bool = True,
+        base: Path | None = None,
+    ) -> None:
+        """Stage what `companion_suites.py --stage` leaves for the plan's cell."""
+        cell = plan["cells"][0]
+        label = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
+        directory = (base or self.artifacts) / "companions" / cell["gate"] / cell["package"]
+        directory.mkdir(parents=True, exist_ok=True)
+        if listing:
+            (directory / schema.COMPANIONS_EXPECTED_FILE).write_text(
+                schema.canonical(schema.companions_expected(label, cell["companions"])), encoding="utf-8"
+            )
+        if results_text is None and results is None:
+            results = {record["name"]: sweep_result(record, label) for record in cell["companions"]}
+        if results_text is None:
+            results_text = json.dumps(results)
+        (directory / schema.COMPANIONS_RESULT_FILE).write_text(results_text, encoding="utf-8")
+
+    def run_main(self, plan: dict, gate: str = "L1", *extra: str, artifacts: Path | None = None) -> tuple[int, str]:
+        plan_path = self.root / "resolved-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            code = completion.main(
+                [
+                    "--plan", str(plan_path),
+                    "--cell", f"claudine/ubuntu-latest/{gate}",
+                    "--artifacts", str(artifacts or self.artifacts),
+                    "--target", TARGET,
+                    "--run", "123456",
+                    "--out", str(self.out),
+                    *extra,
+                ]
+            )
+        return code, stderr.getvalue()
+
+    def green_junit(self) -> None:
+        (self.artifacts / "L1").mkdir()
+        (self.artifacts / "L1" / "claudine.xml").write_text(
+            junit_document([junit_case("green_one"), junit_case("green_two")]), encoding="utf-8"
+        )
+        entry = {
+            "tier": "L1", "package": "claudine", "xml": "L1/claudine.xml", "exit_code": 0,
+            "environment": "ubuntu-latest", "duration_s": 7, "report_present": True,
+        }
+        (self.artifacts / "manifest.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        manifest = self.root / "expected-L1.json"
+        manifest.write_text(json.dumps(expected_manifest()), encoding="utf-8")
+        self.manifest = manifest
+
+    def test_a_companion_only_l1_completes_from_its_case_results_with_no_nextest_listing(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual([self.REPORT.format(gate="L1")], record["reports"])
+        self.assertNotIn("nextest_version", record, "a companion-only L1 ran no nextest")
+        self.assertEqual(["sweep"], record["companions"])
+        self.assertEqual([], schema.validate_completion_record(record))
+
+    def test_a_companion_only_l1_without_its_staged_report_is_unproven(self) -> None:
+        plan = self.companion_only_plan()
+        for label, kwargs in (("no results", None), ("no listing", {"listing": False})):
+            with self.subTest(label):
+                if kwargs is not None:
+                    self.stage(plan, **kwargs)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("is absent at", stderr)
+                self.assertFalse(self.out.exists())
+
+    def test_a_failed_case_refuses_the_cell_with_its_location(self) -> None:
+        plan = self.companion_only_plan()
+        record = sweep_record()
+        self.stage(plan, results={"sweep": sweep_result(record, "claudine/ubuntu-latest/L1", ("space_below_floor",))})
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-companion-failed", stderr)
+        self.assertIn("companions.json suite sweep case space_below_floor failed", stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_the_results_reader_is_strict_json(self) -> None:
+        plan = self.companion_only_plan()
+        body = json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")})
+        for label, text in (
+            ("duplicate key", body[:-1] + ', "sweep": {}}'),
+            ("trailing content", body + " {}"),
+        ):
+            with self.subTest(label):
+                self.stage(plan, results_text=text)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(2, code, "an unreadable result document is an input failure")
+                self.assertIn("completion-companion-incomplete", stderr)
+                self.assertIn("companions.json", stderr)
+                self.assertFalse(self.out.exists())
+        for label, results in (("empty map", {}), ("null entry", {"sweep": None})):
+            with self.subTest(label):
+                self.stage(plan, results=results)
+                code, stderr = self.run_main(plan)
+                self.assertEqual(1, code, stderr)
+                self.assertIn("completion-companion-incomplete", stderr)
+
+    def test_results_come_from_the_stage_not_from_the_legacy_companions_map(self) -> None:
+        plan = self.companion_only_plan()
+        legacy = self.root / "companions.json"
+        legacy.write_text(
+            json.dumps({"sweep": sweep_result(sweep_record(), "claudine/ubuntu-latest/L1")}), encoding="utf-8"
+        )
+        code, stderr = self.run_main(plan, "L1", "--companions", str(legacy))
+        self.assertEqual(1, code, "a result only in --companions is not the staged report")
+        self.assertIn("is absent at", stderr)
+
+    def test_an_artifact_consumer_finds_the_stage_under_its_junit_directory(self) -> None:
+        plan = self.companion_only_plan()
+        self.stage(plan, base=self.artifacts / "junit-claudine-L1-ubuntu-latest")
+        code, stderr = self.run_main(plan)
+        self.assertEqual(0, code, stderr)
+
+    def test_a_syntax_attachment_completes_with_its_reason(self) -> None:
+        plan = self.companion_only_plan("lint")
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "lint")
+        self.assertEqual(0, code, stderr)
+        self.assertEqual(
+            [self.REPORT.format(gate="lint")], json.loads(self.out.read_text(encoding="utf-8"))["reports"]
+        )
+
+    def test_a_mixed_cell_needs_both_the_nextest_listing_and_the_case_results(self) -> None:
+        plan = self.mixed_plan()
+        self.green_junit()
+        code, stderr = self.run_main(plan)
+        self.assertEqual(1, code)
+        self.assertIn("completion-manifest-missing", stderr, "the Cargo half still needs its listing")
+
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(1, code, "green JUnit cannot cover a missing case report")
+        self.assertIn("completion-companion-incomplete", stderr)
+        self.assertFalse(self.out.exists())
+
+        self.stage(plan)
+        code, stderr = self.run_main(plan, "L1", "--expected-manifest", str(self.manifest))
+        self.assertEqual(0, code, stderr)
+        record = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(["L1/claudine.xml", self.REPORT.format(gate="L1")], record["reports"])
+        self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
+
+    def test_a_malformed_plan_attachment_is_an_unreadable_plan(self) -> None:
+        record = sweep_record()
+        record["maintenance"] = {"cases": [], "inputs": ["scripts/sweep.sh"]}
+        plan = self.companion_only_plan(record=record)
+        code, stderr = self.run_main(plan)
+        self.assertEqual(2, code)
+        self.assertIn("completion-plan-unreadable: cell claudine/ubuntu-latest/L1 companions[0] maintenance", stderr)
 
 
 if __name__ == "__main__":

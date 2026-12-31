@@ -1,0 +1,3 @@
+#[path = "../../../../darkmatter/cli/tests/common/context_guard.rs"]
+mod context_guard;
+#[test]

@@ -1,0 +1,10 @@
+pub mod counters;
+pub(crate) mod coverage;
+pub(crate) mod declaration_names;
+pub(crate) mod occurrences;
+pub(crate) mod reexports;
+pub(crate) mod name_identity;
+pub(crate) mod scope;
+pub(crate) mod syntax_markers;
+#[cfg(test)]
+mod tests;

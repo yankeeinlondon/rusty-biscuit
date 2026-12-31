@@ -1,0 +1,16 @@
+pub mod audio_cache;
+pub mod cache;
+pub mod detection;
+pub mod detached;
+pub mod errors;
+pub mod gender_inference;
+#[cfg(feature = "playa")]
+mod playa_bridge;
+pub mod playback;
+mod prepared;
+pub mod providers;
+pub mod speak;
+#[cfg(test)]
+mod test_support;
+pub mod traits;
+pub mod types;

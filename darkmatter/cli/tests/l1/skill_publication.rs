@@ -15,11 +15,13 @@ fn a_published_skills_links_reach_the_files_installed_beside_it() {
     let fixture = CliProcessFixture::named("a_published_skills_links_reach_the_files_installed_beside_it");
     assert!(fixture.initialize_repository(), "git is available");
 
-    // The recipe calls `just`, `git`, and `sed`; `just` is a Cargo or Homebrew
+    // The recipe calls `just`, `git`, and `python3`; `just` is a Cargo or Homebrew
     // install on most hosts, hence the host `PATH`. Its home is the fixture's,
     // so nothing can reach this host's installed skills.
     let md = fixture.command_builder().host_path().build_std();
     let recipes = biscuit_test_harness::manifest_dir!().parent().unwrap().parent().unwrap().join("just/skills.just");
+    let links = biscuit_test_harness::manifest_dir!().parent().unwrap().parent().unwrap().join("scripts/skill_links.py");
+    assert!(links.is_file(), "the recipe runs {}", links.display());
     let justfile = fixture.write_file(
         "cwd/area/justfile",
         &format!(
@@ -69,18 +71,19 @@ fn a_published_skills_links_reach_the_files_installed_beside_it() {
     let published = |path: &str| std::fs::read_to_string(dest.join(path)).expect(path);
     let entry = published("use-a/SKILL.md");
     for expected in [
-        "[ref](./ref.md#part)",
-        "[spaced](<./a b.md>)",
-        "<a href=\"./ref.md\">",
+        "[ref](ref.md#part)",
+        "[spaced](<a b.md>)",
+        "<a href=\"ref.md\">",
         // A code example, and a link that arrived from an included passage.
         "```md\n[example](ref.md#part)\n```",
-        "[the part](./ref.md#part)",
+        "[the part](ref.md#part)",
     ] {
         assert!(entry.contains(expected), "{expected} in {entry}");
     }
-    assert_eq!(published("use-a/sub/deep/page.md").trim_end(), "[up](../../ref.md#part) [beside](../../sub/deep/next.md)");
+    assert_eq!(published("use-a/sub/deep/page.md").trim_end(), "[up](../../ref.md#part) [beside](next.md)");
     let second = published("use-b/SKILL.md");
-    assert!(second.contains("[ref](./ref.md) [repository](area/docs/topics/passage.md)"), "{second}");
+    let repository = "https://github.com/yankeeinlondon/rusty-biscuit/blob/main/area/docs/topics/passage.md";
+    assert!(second.contains(&format!("[ref](ref.md) [repository]({repository})")), "{second}");
 
     for page in ["use-a/SKILL.md", "use-a/sub/deep/page.md"] {
         // Launched from the installation: the fixture repository would

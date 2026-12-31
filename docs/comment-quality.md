@@ -1,9 +1,8 @@
 # Comment Quality
 
-This document expands the **Comment Quality** rules from
-[`CLAUDE.md`](../CLAUDE.md) with worked before/after examples drawn from
-the repository. Use it to calibrate judgement when applying the rubric;
-the rubric in `CLAUDE.md` is authoritative.
+This document is the repository's rubric for code comments, with worked
+before/after examples drawn from the code. The repository `CLAUDE.md` carries
+only a short summary; the rules here are authoritative.
 
 The structural rules in **Rustdoc Convention** (no `# H1`, which `## H2`
 sections to use, what order they appear in) are unchanged. This document
@@ -313,7 +312,7 @@ docblock describes a `📔` glyph and `bg-orange-500` background that the
 code no longer emits.
 
 **After**: rewrite or delete in the same commit that changes the
-behavior. This is the **authoring-discipline** rule from `CLAUDE.md`:
+behavior. This is the **authoring-discipline** rule:
 any edit that changes a symbol's behavior must include a pass over
 
 - the symbol's doc comment (`///` or `//!`),

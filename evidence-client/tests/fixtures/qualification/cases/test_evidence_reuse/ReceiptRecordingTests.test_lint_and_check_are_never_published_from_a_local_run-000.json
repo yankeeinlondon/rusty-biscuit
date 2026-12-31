@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "<root>/stage",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/f69b4b53f787f1ff904e151a8cefd58c85c5c0543bb8a2d4349df3ae122c783f.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_lint_and_check_are_never_published_from_a_local_run-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt127-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "raised": {
+    "message": "the run staged no L1/L2/browser report under <root>/stage; there is nothing to publish",
+    "type": "builtins.ValueError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_lint_and_check_are_never_published_from_a_local_run-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_lint_and_check_are_never_published_from_a_local_run",
+  "test_outcome": "pass"
+}

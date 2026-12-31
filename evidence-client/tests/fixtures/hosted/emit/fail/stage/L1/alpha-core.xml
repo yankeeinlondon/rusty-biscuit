@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="1" errors="0"><testsuite name="alpha-core" tests="2" disabled="0" errors="0" failures="1" skipped="0"><testcase name="one" classname="alpha-core::l1"/><testcase name="two" classname="alpha-core::l1"><failure message="boom"/></testcase></testsuite></testsuites>

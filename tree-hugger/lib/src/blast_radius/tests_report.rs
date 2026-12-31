@@ -83,6 +83,14 @@ pub enum TestPlacement {
     },
 }
 
+impl TestPlacement {
+    /// Whether nothing is known but that some module the graph does not show
+    /// could hold the test's file.
+    pub(crate) fn may_be_macro_generated(&self) -> bool {
+        matches!(self, Self::Unplaced { reason: UnplacedReason::IncompleteModuleGraph, nextest: None })
+    }
+}
+
 /// A placement under the runner that runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerPlacement {

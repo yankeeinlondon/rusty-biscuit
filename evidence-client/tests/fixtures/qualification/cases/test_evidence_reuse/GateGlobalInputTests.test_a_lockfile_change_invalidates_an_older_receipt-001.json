@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "gate"
+  ],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "7377d05e6cc807d5f5dbbdd9d412580fc0194347",
+      "8b7c362149892ab72701c6e237242ba87a47328b",
+      "e3a9efdc9d4839d43d07889806af35a3ed707a9f",
+      "ff3dc8344d34e9d27389022361a44f81783dd4f3"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/59d459f3e908e90558323055f99672c4b5dae4756227a3b850e41c05ed2f8c03.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt023-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt-001",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt",
+  "test_outcome": "pass"
+}

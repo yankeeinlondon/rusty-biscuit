@@ -159,10 +159,12 @@ The behavior these tests pin is in
   Revision 70 leaves qualified Rust member uses outside their declaration's
   feature gate open to package lookup instead of storing a scoped target.
   See `entry_from_extractor_revision_sixty_nine_is_not_served_for_a_qualified_call_outside_its_impl_gate`.
-  Revision 72 (schema 5.4, section wire version 4) adds the positional
-  `is_runnable_test` flag; a revision-71 entry stored under schema 5.3
-  (`OldKey::ComputedSchema`) must miss and be refilled
-  (`entry_from_extractor_revision_seventy_one_is_not_served_after_runnable_tests_are_recognized`).
+  Two branches each used revision 72, for different repairs, so revision 73
+  replaced it: one keeps the root marker of a Rust forward (`pub use ::x;`)
+  and drops comments from import paths, the other (schema 5.4, section wire
+  version 4) adds the positional `is_runnable_test` flag. An entry of
+  revision 71, or of either revision 72, must miss and be refilled; see the
+  `entry_from_extractor_revision_seventy_one_…` and `…_seventy_two_…` tests.
   Revision 62 added the parse fact
   `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,

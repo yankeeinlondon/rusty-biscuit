@@ -208,7 +208,7 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
             .unwrap_or_else(|| panic!("{name} is a schema library"));
         assert_eq!(library.envelope, StandaloneSchemaEnvelope::Tagged, "{name} is a `kind: schema` library");
     }
-    assert_eq!(triggers, CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
+    assert_eq!(triggers, *CLAUDINE_TRIGGER_FILES, "registered trigger members are trigger envelopes");
     let registered: Vec<&str> = claudine_profile().triggers().iter().map(|trigger| trigger.bundle_path.as_str()).collect();
     let expected: Vec<String> = CLAUDINE_TRIGGER_FILES.iter().map(|file| format!("schemas/{file}")).collect();
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");
@@ -216,9 +216,9 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
 
 /// The in-process profile puts off its YAML kinds and its declared-type
 /// check (`load_embedded_deferred`). This is the proof that lets it: for the
-/// compiled format 4 inventory nothing put off refuses, and the kinds it
-/// prepares at their first lookup are the eager load's, as is everything
-/// prepared at once.
+/// compiled format 4 inventory nothing put off refuses, and the kinds the
+/// shipped artifact serves at their first lookup are, in every part, what the
+/// eager load prepares from text, as is everything prepared at once.
 #[test]
 fn the_compiled_profile_defers_nothing_that_refuses() {
     let deferred = claudine_profile();
@@ -238,6 +238,19 @@ fn the_compiled_profile_defers_nothing_that_refuses() {
     };
     assert!(!kinds(&eager).is_empty());
     assert_eq!(kinds(deferred), kinds(&eager));
+    for (served, prepared) in deferred.yaml_kinds().iter().zip(eager.yaml_kinds()) {
+        let path = &prepared.source().path;
+        let (served, prepared) = (served.definition().resolved(), prepared.definition().resolved());
+        assert_eq!(served.simplified, prepared.simplified, "{path}");
+        assert_eq!(served.definitions, prepared.definitions, "{path}");
+        assert_eq!(served.origin, prepared.origin, "{path}");
+        assert_eq!((&served.imports, &served.referenced_files), (&prepared.imports, &prepared.referenced_files), "{path}");
+        assert_eq!((&served.examples, &served.searched), (&prepared.examples, &prepared.searched), "{path}");
+        assert_eq!(served.advisories, prepared.advisories, "{path}");
+        assert_eq!(served.default_files, prepared.default_files, "{path}");
+        assert!(!served.default_files.is_empty(), "{path} imports defaults, so their files are compared");
+        assert!(served.contested_defaults.is_empty() && prepared.contested_defaults.is_empty(), "{path}");
+    }
     assert_eq!(deferred.list_kinds(), eager.list_kinds());
 
     let triggers = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {

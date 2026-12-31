@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "repo": null,
+    "root": {
+      "$path": "<tmp>/tmpt020-00/scratch/row-f537434dcb"
+    },
+    "run_id": null
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "hosted_observations.load_envelopes",
+  "filesystem": {
+    "file": "snapshots/b5e5b34a199942c1fdcdfad1980cc75da4396eabe9caa5a5caf35c24d8dc0261.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationFieldMatrixTests.test_every_edit_is_rejected_before_anything_is_published-054",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt020-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation.json: malformed-receipt: observation 86482815a285 is a hook observation, which proves through its report counts and carries no proof"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationFieldMatrixTests.test_every_edit_is_rejected_before_anything_is_published-054",
+  "suite": "test_hosted_observations",
+  "test_id": "ObservationFieldMatrixTests.test_every_edit_is_rejected_before_anything_is_published",
+  "test_outcome": "pass"
+}

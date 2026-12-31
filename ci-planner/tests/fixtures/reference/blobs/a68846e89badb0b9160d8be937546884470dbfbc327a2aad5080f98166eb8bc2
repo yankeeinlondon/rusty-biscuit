@@ -1,0 +1,3 @@
+#[cfg(test)]
+#[path = "attempt/tests.rs"]
+mod tests;

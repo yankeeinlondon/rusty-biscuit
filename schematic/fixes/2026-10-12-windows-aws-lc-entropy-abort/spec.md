@@ -169,7 +169,7 @@ probably the same defect, but no stack was captured for them.
 
 ## Acceptance
 
-- The four tests above and sniff's `test_detect_network_returns_info` run on
+- The four tests above and sniff's `real_detect_network_looks_up_the_wan_ip` (the live lookup, moved out of `test_detect_network_returns_info` on 2026-11-23) run on
   native Windows with their `ignore` attributes removed.
 - A parallel run of the runtime suite on native Windows with on the order of
   1,000 executions of those four tests has no abort, recorded with the exact

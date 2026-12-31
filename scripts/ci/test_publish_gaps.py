@@ -421,6 +421,7 @@ class CommandFixture(unittest.TestCase):
         return subprocess.run(
             [
                 sys.executable,
+                "-B",  # `env` may drop PYTHONDONTWRITEBYTECODE, and a stray __pycache__ voids the run's stored pass
                 str(MODULE),
                 "--plan",
                 str(self.plan_path),
@@ -486,6 +487,31 @@ class CommandTests(CommandFixture):
         result = self.run_publisher("--dry-run", env={"PATH": ""})
         self.assertEqual(1, result.returncode)
         self.assertIn("no 'cells' list", result.stderr)
+
+
+    def test_a_version_11_plan_is_read_and_a_mislabeled_one_refused(self) -> None:
+        fixtures = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan"
+        # The retired reporting generation, which still carries the guard's
+        # scan scope, is refused by its version before any cell is read.
+        retired = (fixtures / "plan-v9-reporting.json").read_text(encoding="utf-8")
+        self.plan_path.write_text(retired, encoding="utf-8")
+        result = self.run_publisher("--dry-run", area="gamma", env={"PATH": ""})
+        self.assertEqual(1, result.returncode)
+        self.assertIn("unknown-schema-version: resolved plan is version 9", result.stderr)
+
+        document = json.loads((fixtures / "plan-v11-reporting.json").read_text(encoding="utf-8"))
+        self.plan_path.write_text(json.dumps(document), encoding="utf-8")
+        out = self.root / "payloads.json"
+        result = self.run_publisher("--dry-run", "--out", str(out), area="gamma", env={"PATH": ""})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(json.loads(out.read_text(encoding="utf-8"))))
+
+        del document["fresh_output_guards"]
+        self.plan_path.write_text(json.dumps(document), encoding="utf-8")
+        result = self.run_publisher("--dry-run", area="gamma", env={"PATH": ""})
+        self.assertEqual(1, result.returncode)
+        self.assertIn(str(self.plan_path), result.stderr)
+        self.assertIn("requires the list 'fresh_output_guards'", result.stderr)
 
 
 @unittest.skipIf(sys.platform == "win32", "the stub gh is a POSIX executable script")

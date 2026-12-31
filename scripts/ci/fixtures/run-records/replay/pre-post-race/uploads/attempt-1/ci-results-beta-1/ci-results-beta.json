@@ -1,0 +1,35 @@
+{
+  "schema_version": 5,
+  "cells": [
+    {
+      "package": "beta",
+      "environment": "macos-latest",
+      "tier": "L1",
+      "state": "PASS"
+    },
+    {
+      "package": "beta",
+      "environment": "ubuntu-latest",
+      "tier": "L1",
+      "state": "PASS"
+    },
+    {
+      "package": "beta",
+      "environment": "ubuntu-latest",
+      "tier": "lint",
+      "state": "PASS"
+    },
+    {
+      "package": "beta",
+      "environment": "windows-latest",
+      "tier": "L1",
+      "state": "PASS"
+    },
+    {
+      "package": "beta",
+      "environment": "wsl2-ubuntu",
+      "tier": "L1",
+      "state": "PASS"
+    }
+  ]
+}

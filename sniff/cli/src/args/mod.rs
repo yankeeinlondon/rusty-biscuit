@@ -81,7 +81,7 @@ pub enum PackagesFormat {
 #[derive(Parser)]
 #[command(
     name = "sniff",
-    // Unset, clap takes it from argv, which is `sniff.exe` on Windows.
+    // Unset, usage lines take `sniff.exe` from argv on Windows.
     bin_name = "sniff",
     version,
     about,

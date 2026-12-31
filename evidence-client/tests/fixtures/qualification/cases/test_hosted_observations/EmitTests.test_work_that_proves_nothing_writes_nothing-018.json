@@ -1,0 +1,61 @@
+{
+  "arguments": {
+    "cell_id": "alpha",
+    "completion_path": {
+      "$path": "<tmp>/tmpt017-00/scratch/015-alpha-ubuntu-latest-100-1malformed-cell-id/completion/completion.json"
+    },
+    "gate_outcome": "success",
+    "plan": {
+      "$value": "values/2957a44883c325c2355f9aa824cd35dc3cabbf4e8608649f531a0a988d577bd5.json"
+    },
+    "run": {
+      "$dataclass": "RunContext",
+      "fields": {
+        "attempt": 1,
+        "host_kernel": "",
+        "host_os": "",
+        "run_id": "100",
+        "workflow": ".github/workflows/ci.yml"
+      }
+    },
+    "stage": {
+      "$path": "<tmp>/tmpt017-00/scratch/015-alpha-ubuntu-latest-100-1malformed-cell-id/stage"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "checkout"
+  ],
+  "entry_point": "hosted_observations.build_observation",
+  "filesystem": {
+    "file": "snapshots/e9d9814851534c41b65ef2a54b5dc078cbd36123dd83d5e4034b57991d381387.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "EmitTests.test_work_that_proves_nothing_writes_nothing-018",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt017-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "raised": {
+    "message": "'alpha' is not package/environment/gate",
+    "type": "hosted_observations.HostedError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "EmitTests.test_work_that_proves_nothing_writes_nothing-018",
+  "suite": "test_hosted_observations",
+  "test_id": "EmitTests.test_work_that_proves_nothing_writes_nothing",
+  "test_outcome": "pass"
+}

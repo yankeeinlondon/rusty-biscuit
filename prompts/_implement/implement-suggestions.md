@@ -232,8 +232,11 @@ as fixed.
 ### Dispute a finding that has no authority
 
 A high finding must cite its authority: a spec acceptance criterion, decision,
-or sentence it violates, or a regression from the base branch reached by an
-input a real call site, template, fixture, or user produces. When a finding
+or sentence it violates, or a regression (from the base branch, or from
+behavior or a measurement an earlier review in this cycle verified) reached by
+an input a real call site, template, fixture, or user produces. A request for
+a more precise result where the implementation already reports the gap the way
+the spec prescribes for incomplete results has no authority. When a finding
 cites neither, or its cited authority does not say what the finding claims,
 do not implement it. Record it in the ledger as
 **disputed**, with one sentence naming the authority it lacks; the next review
@@ -244,7 +247,13 @@ new escaping or protection layer, new syntax in generated output, or code that
 exists only to satisfy synthetic payloads), build the smallest repair that
 removes the harm instead, and record the choice in the ledger. Each such layer
 is new surface the next review can find an edge in, but the harm itself is
-never left in place.
+never left in place. Where the spec allows an incomplete result, reporting
+the remaining shapes as incomplete, with the reason the spec defines, is a
+complete repair.
+
+When a repair touches code that an earlier review or log measured (run time,
+memory, output bytes, work counts), repeat that measurement before closing
+and record both numbers in the ledger.
 
 Fix every finding in this cycle, high, medium, and low, whatever the size of
 the repair, and whether or not it sits in code this spec added or changed:

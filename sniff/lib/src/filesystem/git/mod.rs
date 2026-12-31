@@ -17,6 +17,7 @@ pub mod recent_commits;
 pub mod remote_observation;
 pub mod remote_refresh;
 pub mod remote_resolver;
+pub mod repo_contents;
 pub mod status;
 pub mod status_report;
 pub mod tracked_state;
@@ -62,6 +63,10 @@ pub use comparison::{
 };
 pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;
+pub use repo_contents::{
+    IndexError, IndexLeaf, LeafMode, ObjectError, ObjectReader, PinnedIndex, PinnedObjects,
+    TreeLeaf, UntrackedKind, UntrackedScan, WorktreeCapabilities,
+};
 pub use status::detect_merge_conflicts;
 pub use status_report::{GitStatusOptions, PreparedGitStatus, WorktreePrediction};
 pub use types::{

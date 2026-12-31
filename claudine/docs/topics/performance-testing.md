@@ -99,7 +99,7 @@ The prompt at `prompts/_reviews/performance-review.md` drives an evidence-based 
 
 ### Current State
 
-The `sniff-performance.yml` GitHub Actions workflow runs a narrow Criterion subset on PRs that touch `sniff/**` or the workflow file itself. It uploads Criterion HTML reports as 14-day artifacts and does **not** fail the build on regressions — this is intentional while the runner noise profile is being characterized.
+No benchmark runs in CI. Benchmarks are run by hand, for example `just bench-ci` in `sniff/`.
 
 ### Recommended Workflow Integration
 

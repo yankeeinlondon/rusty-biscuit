@@ -17,6 +17,7 @@
             - we will treat human based reviews as being an external process to this review that will happen _after_ we've completed the review/fix cycle
         - a guarantee stronger than the spec states, including one an earlier repair cycle wrote into a `docs/` page; when such a page overpromises, the finding is to narrow the page
         - inputs only a contrived or adversarial test can produce
+        - a more precise result for an input the implementation already reports as incomplete in the way the spec prescribes (see "What blocks readiness")
         - any other slow test: one in code this spec did not change, one measured on another operating system, one the record lists as still slow, or one whose recorded attempt is missing a name or a figure. Repeat these under a `### Reported slow tests` heading as reported; a gap in the record is corrected there, in your own words, and is never a finding
 - set the `findings` frontmatter property to every finding in the review, high, medium, and low, whether or not `ready` is `true`:
     - write each entry as a mapping with `id`, `priority` (`high`, `medium`, or `low`), and `description` (the finding's title; no details), and add `blocked: true` when it waits on a `human-in-the-loop` item:

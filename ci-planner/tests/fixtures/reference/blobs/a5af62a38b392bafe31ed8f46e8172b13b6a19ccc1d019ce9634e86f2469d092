@@ -1,0 +1,3 @@
+#[test]
+#[test]
+    let source = "pub fn plain() {}\n\n#[test]\nfn attributed() {}\n\n#[cfg(test)]\nmod checks {\n    fn inside_cfg_test() {}\n}\n";

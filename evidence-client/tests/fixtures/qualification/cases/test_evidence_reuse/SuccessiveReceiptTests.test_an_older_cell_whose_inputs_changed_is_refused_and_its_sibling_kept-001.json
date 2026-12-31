@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/c32e7b48f813bca39d7888e2c9d17351a7bcd6911dfb76a9afb9591bc5bb00f7.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/e6485c641478fb33043cf7a4a97c3f5279da7d12f5905cc1869e9ca421e0ff61.json",
+    "refs": {
+      "refs/heads/main": "20fd6a884ff0d1257211c194de3fb825af4fd5d3",
+      "refs/notes/ci-local/wsl2-ubuntu": "c6b3bf42984a1b75511491cff4fabf59249a8462"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_an_older_cell_whose_inputs_changed_is_refused_and_its_sibling_kept-001",
+  "nested_in": "SuccessiveReceiptTests.test_an_older_cell_whose_inputs_changed_is_refused_and_its_sibling_kept-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt178-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_an_older_cell_whose_inputs_changed_is_refused_and_its_sibling_kept-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_an_older_cell_whose_inputs_changed_is_refused_and_its_sibling_kept",
+  "test_outcome": "pass"
+}

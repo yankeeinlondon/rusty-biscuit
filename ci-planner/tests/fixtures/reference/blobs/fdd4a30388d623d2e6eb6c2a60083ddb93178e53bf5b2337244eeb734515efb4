@@ -1,0 +1,3 @@
+        $(#[test] fn $name() { super::$check(ProgrammingLanguage::$language); })+
+        #[test]
+#[test]

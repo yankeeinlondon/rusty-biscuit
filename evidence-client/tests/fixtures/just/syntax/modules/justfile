@@ -1,0 +1,11 @@
+mod util
+mod tools
+mod renamed 'nested/other.just'
+mod? absent
+
+shared := "root"
+
+entry: util::run (tools::with "a")
+    just util::run
+    just tools with b
+    echo {{ shared }}

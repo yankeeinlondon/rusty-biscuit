@@ -516,6 +516,20 @@ describe("POST /uploads/{upload_id}/finalize", () => {
 describe("cleanupStaging", () => {
   const HOUR = 3_600_000;
 
+  it("stops at its page bound and the next run continues", async () => {
+    // The lowest possible upload ID lists first in the bucket this file shares.
+    const orphan = "0".repeat(32);
+    for (let index = 0; index < 5; index += 1) {
+      await env.EVIDENCE_BUCKET.put(`staging/${orphan}/${index}-${"0".repeat(64)}`, payload(10, index));
+    }
+    const later = 2_100_000_000_000;
+    const first = await cleanupStaging(env, later, { pages: 2, pageSize: 2 });
+    expect(first.more).toBe(true);
+    expect(await r2Keys(`staging/${orphan}/`)).toHaveLength(1);
+    await cleanupStaging(env, later, { pages: 2, pageSize: 2 });
+    expect(await r2Keys(`staging/${orphan}/`)).toEqual([]);
+  });
+
   it("removes old unfinalized staging, keeps young uploads, and strips parts from finalized ones", async () => {
     const repo = await newRepository();
     const request = harness([repo]);

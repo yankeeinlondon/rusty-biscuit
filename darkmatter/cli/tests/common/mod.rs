@@ -378,7 +378,7 @@ pub mod baseline {
         if !raw.is_empty() {
             paths.push(raw);
         }
-        if let Ok(canon) = std::fs::canonicalize(temp_dir) {
+        if let Ok(canon) = biscuit_file::canonicalize_simplified(temp_dir) {
             let canon_str = canon.to_string_lossy().to_string();
             if !canon_str.is_empty() {
                 paths.push(canon_str);

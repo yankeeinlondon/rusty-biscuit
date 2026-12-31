@@ -1,0 +1,80 @@
+{
+  "packages": [
+    {
+      "boundaries": [
+        "1dfa414f0ad0e9546877593c4af679f4b26cf808"
+      ],
+      "changelog": "crates/alpha/CHANGELOG.md",
+      "commits": [
+        {
+          "oid": "e337b823137ac477b78ce87422a89227366fe8b1",
+          "paths": [
+            "crates/alpha"
+          ]
+        },
+        {
+          "oid": "389b782cf95d91f59796ed04c0bebc9ad08e7baa",
+          "paths": [
+            "crates/alpha"
+          ]
+        },
+        {
+          "oid": "945f9d365fc8fa2abfba52ddd190e2b856d2b36b",
+          "paths": [
+            "crates/alpha"
+          ]
+        }
+      ],
+      "from": "0.1.0",
+      "manifest": "crates/alpha/Cargo.toml",
+      "name": "alpha",
+      "to": "0.1.1"
+    },
+    {
+      "boundaries": [],
+      "changelog": "crates/beta/CHANGELOG.md",
+      "commits": [
+        {
+          "oid": "ffad9e855423d224594f6fce92172c4d3a2d2827",
+          "paths": [
+            "crates/beta"
+          ]
+        }
+      ],
+      "from": "0.1.0",
+      "manifest": "crates/beta/Cargo.toml",
+      "name": "beta",
+      "to": "0.1.1"
+    },
+    {
+      "boundaries": [
+        "1dfa414f0ad0e9546877593c4af679f4b26cf808"
+      ],
+      "changelog": "crates/delta/CHANGELOG.md",
+      "commits": [
+        {
+          "oid": "d95e9ea1c6ae66050a02d4890cb61c93d6cb298c",
+          "paths": [
+            "crates/delta"
+          ]
+        }
+      ],
+      "from": "0.1.0",
+      "manifest": "crates/delta/Cargo.toml",
+      "name": "delta",
+      "to": "0.1.1"
+    },
+    {
+      "boundaries": [
+        "1dfa414f0ad0e9546877593c4af679f4b26cf808"
+      ],
+      "changelog": "crates/gamma/CHANGELOG.md",
+      "commits": [],
+      "from": "0.1.0",
+      "manifest": "crates/gamma/Cargo.toml",
+      "name": "gamma",
+      "to": "0.1.1"
+    }
+  ],
+  "schema_version": 1
+}

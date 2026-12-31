@@ -1,0 +1,1 @@
+{"source_packages": ["alpha"], "reverse_dependencies": [], "matrix": [{"package": "alpha", "gates": ["lint", "check", "test"], "tiers": ["L1"], "native_environments": ["macos-latest"], "l2_environments": [], "wsl": false}]}

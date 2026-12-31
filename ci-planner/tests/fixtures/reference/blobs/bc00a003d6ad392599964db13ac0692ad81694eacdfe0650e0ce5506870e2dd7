@@ -1,0 +1,6 @@
+pub mod catalog;
+mod error;
+pub(crate) mod fs_write;
+pub(crate) mod types;
+mod verbs;
+    #[test]

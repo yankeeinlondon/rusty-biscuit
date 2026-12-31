@@ -59,6 +59,11 @@ pub(crate) enum PromptDelivery {
         index: usize,
         args: Vec<String>,
     },
+    InsertArgsWithStdin {
+        index: usize,
+        args: Vec<String>,
+        prompt: String,
+    },
     /// Wire-mode JSON-RPC prompt delivery: the prompt is sent as the
     /// `params.user_input` of a JSON-RPC `prompt` request after
     /// `initialize` completes. Used by Kimi non-interactive runs which
@@ -78,6 +83,10 @@ impl PromptDelivery {
             Self::InsertArgs { index, args: extra } => {
                 args.splice(index..index, extra);
                 None
+            }
+            Self::InsertArgsWithStdin { index, args: extra, prompt } => {
+                args.splice(index..index, extra);
+                Some(prompt)
             }
             // Wire-mode delivery is handled by the wire_io session
             // orchestrator, not the structured-stream child-stdin path.

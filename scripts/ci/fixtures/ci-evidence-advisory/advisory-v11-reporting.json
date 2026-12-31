@@ -1,0 +1,174 @@
+{
+  "kind": "ci-evidence-advisory",
+  "schema_version": 1,
+  "plan_sha256": "9972a25bfececa8622497d274ab3e1610e4654b980defd9ef2bc288693e618e5",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "scope": "prs/42",
+  "rounds": 1,
+  "sources": {
+    "durable": {
+      "state": "available",
+      "reason": null
+    },
+    "inbox": {
+      "state": "unavailable",
+      "reason": "read-failed"
+    }
+  },
+  "consulted": {
+    "indexes": [
+      {
+        "key": "rb/prs/42/alpha/index.json",
+        "etag": "\"v3\""
+      },
+      {
+        "key": "rb/prs/42/delta/index.json",
+        "etag": null
+      }
+    ],
+    "inbox": [
+      {
+        "ref": "refs/ci-inbox/prs/42/head",
+        "commit": "cccccccccccccccccccccccccccccccccccccccc"
+      }
+    ]
+  },
+  "outcomes": [
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "gate": "L1",
+      "dispatch": true,
+      "outcome": "passed",
+      "reason": null
+    },
+    {
+      "package": "alpha",
+      "environment": "macos-latest",
+      "gate": "check",
+      "dispatch": true,
+      "outcome": "passed",
+      "reason": null
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "gate": "L1",
+      "dispatch": true,
+      "outcome": "failed",
+      "reason": "failed-cell"
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "gate": "check",
+      "dispatch": true,
+      "outcome": "conflict",
+      "reason": "conflicting-evidence"
+    },
+    {
+      "package": "alpha",
+      "environment": "ubuntu-latest",
+      "gate": "lint",
+      "dispatch": true,
+      "outcome": "unproved",
+      "reason": "no-evidence"
+    },
+    {
+      "package": "gamma",
+      "environment": "macos-latest",
+      "gate": "browser",
+      "dispatch": true,
+      "outcome": "accepted-gap",
+      "reason": "accepted-gap"
+    },
+    {
+      "package": "gamma",
+      "environment": "ubuntu-latest",
+      "gate": "browser",
+      "dispatch": true,
+      "outcome": "passed",
+      "reason": null
+    },
+    {
+      "package": "schematic-gen",
+      "environment": "macos-latest",
+      "gate": "L1",
+      "dispatch": true,
+      "outcome": "passed",
+      "reason": null
+    },
+    {
+      "package": "schematic-gen",
+      "environment": "ubuntu-latest",
+      "gate": "L1",
+      "dispatch": true,
+      "outcome": "unproved",
+      "reason": "no-evidence"
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    },
+    {
+      "package": "alpha",
+      "environment": "windows-latest",
+      "gate": "check",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    },
+    {
+      "package": "alpha",
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    },
+    {
+      "package": "delta",
+      "environment": "windows-latest",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "failed",
+      "reason": "failed-cell"
+    },
+    {
+      "package": "delta",
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    },
+    {
+      "package": "gamma",
+      "environment": "windows-latest",
+      "gate": "browser",
+      "dispatch": false,
+      "outcome": "unproved",
+      "reason": "no-evidence"
+    },
+    {
+      "package": "schematic-gen",
+      "environment": "windows-latest",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    },
+    {
+      "package": "schematic-gen",
+      "environment": "wsl2-ubuntu",
+      "gate": "L1",
+      "dispatch": false,
+      "outcome": "unavailable",
+      "reason": "evidence-unavailable"
+    }
+  ]
+}

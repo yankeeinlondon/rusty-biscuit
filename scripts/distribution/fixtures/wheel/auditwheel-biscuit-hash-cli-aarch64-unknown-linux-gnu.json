@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "wheel": "biscuit_hash_cli-0.1.0-py3-none-linux_aarch64.whl",
+    "pure": false,
+    "overall_tag": "manylinux_2_34_aarch64",
+    "sym_tag": "manylinux_2_34_aarch64",
+    "pyfpe": false,
+    "ucs2": false,
+    "unsupported_isa": false,
+    "versioned_symbols": {
+        "libc.so.6": [
+            "GLIBC_2.17",
+            "GLIBC_2.34"
+        ]
+    },
+    "external_libs": {},
+    "policy_upgrades": {}
+}

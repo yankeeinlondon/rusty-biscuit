@@ -1,0 +1,98 @@
+{
+  "arguments": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "scope": {
+      "matrix": [
+        {
+          "gates": [
+            "lint",
+            "check",
+            "test"
+          ],
+          "l2_environments": [
+            "ubuntu-latest",
+            "macos-latest"
+          ],
+          "native_environments": [
+            "ubuntu-latest",
+            "windows-latest",
+            "macos-latest"
+          ],
+          "package": "alpha",
+          "tiers": [
+            "L1",
+            "L2"
+          ],
+          "wsl": true
+        },
+        {
+          "gates": [
+            "check"
+          ],
+          "package": "consumer"
+        }
+      ],
+      "reverse_dependencies": [
+        "consumer"
+      ],
+      "source_packages": [
+        "alpha"
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.expected_evidence",
+  "filesystem": {
+    "file": "snapshots/6d886a839875a912f5230791a6270c3ef6bf395462212c69b800982e46a6f55c.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "37a5c4e65c87267e340e55d154394f05a9dbce7f",
+      "5707a80e9bab7a1e032d06df17ccda2ca76a8068",
+      "8b2dabcb0c75f655fad63c452415b7c8224b48da",
+      "bad2ee926cb0c24de6258c082be553eb2b2d4f12"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/fea9aa0213c03f7908f7c47a82b06e0054d83ff26c84e67677ebc3a09a643c85.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "LocalEvidenceTests.test_invalid_or_unrelated_base_is_a_cache_miss-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt009-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "environment": "macos-latest",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187",
+    "l1_packages": [
+      "alpha"
+    ],
+    "l2_packages": [
+      "alpha"
+    ],
+    "reverse_dependencies": [
+      "consumer"
+    ],
+    "schema_version": 1,
+    "source_packages": [
+      "alpha"
+    ],
+    "tree": "1a30dca681e85a32c7e47ede9914f3850df4f7f5"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "LocalEvidenceTests.test_invalid_or_unrelated_base_is_a_cache_miss-000",
+  "suite": "test_local_evidence",
+  "test_id": "LocalEvidenceTests.test_invalid_or_unrelated_base_is_a_cache_miss",
+  "test_outcome": "pass"
+}

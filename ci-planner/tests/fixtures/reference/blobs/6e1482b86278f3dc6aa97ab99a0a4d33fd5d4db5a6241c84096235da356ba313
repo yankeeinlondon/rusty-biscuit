@@ -1,0 +1,12 @@
+pub mod connectivity;
+pub mod device_manager;
+pub mod discovery;
+pub mod envelope;
+#[cfg(feature = "mdns")]
+pub mod mdns;
+pub mod persistent_registry;
+pub mod registry;
+pub mod setup;
+pub mod state_cache;
+pub mod subscriptions;
+pub mod test_fixtures;

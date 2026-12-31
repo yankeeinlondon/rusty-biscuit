@@ -1,0 +1,8 @@
+/// One `#[test]` per committed artifact. Each reads its file with an
+                #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

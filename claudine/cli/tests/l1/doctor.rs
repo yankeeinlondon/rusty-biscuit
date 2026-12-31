@@ -400,6 +400,8 @@ fn a_broken_repository_reference_without_a_claudine_file_is_an_error_in_both_for
     assert!(common::init_git_repo(fixture.cwd()), "git init");
     let darkmatter = fixture.cwd().join(".darkmatter.yaml");
     common::write(&darkmatter, "permissions: ./policy.yaml\n");
+    // The report names repository files under the resolved launch directory.
+    let darkmatter = biscuit_file::canonicalize_simplified(&darkmatter).unwrap();
     let located = "has a `permissions` reference to a file that does not exist (line 1, column 14)";
     let before = tree(fixture.cwd());
 

@@ -1,0 +1,20 @@
+pub mod basic;
+pub mod capability;
+pub mod color_enum;
+pub mod hdr;
+pub mod octet;
+pub mod rgb;
+pub mod tailwind;
+pub mod web;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

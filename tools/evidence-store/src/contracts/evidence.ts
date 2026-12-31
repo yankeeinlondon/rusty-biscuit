@@ -10,6 +10,12 @@ import type { JsonNumber, JsonValue } from "./json.ts";
 
 export const COLLECTION_SCHEMA_VERSION = 3;
 export const RECEIPT_SCHEMA_VERSION = 2;
+/**
+ * The optional receipt-cell field naming a mixed cell's nextest reports,
+ * whose `report` is its maintenance case results. The adapter cites each
+ * beside `report` and leaves the field out of the observation's cell.
+ */
+export const CARGO_REPORTS = "cargo_reports";
 /** A version-1 receipt is legacy evidence; this store has no adapter for it. */
 export const LEGACY_RECEIPT_SCHEMA_VERSION = 1;
 
@@ -22,6 +28,11 @@ export const ENVIRONMENTS = [
 export type Environment = (typeof ENVIRONMENTS)[number];
 
 export const GATES = ["lint", "check", "L1", "L2", "browser"] as const;
+/** `schema.BUILD_GATES`: the tiers a nextest filter can narrow. */
+export const TEST_GATES = ["L1", "L2", "browser"] as const;
+/** `schema.FILTER_KINDS`: why a cell ran part of its tier. */
+export const FILTER_KINDS = ["test-input", "test-code"] as const;
+export type FilterKind = (typeof FILTER_KINDS)[number];
 export type Gate = (typeof GATES)[number];
 
 export const COMPLETIONS = ["complete", "interrupted", "partial"] as const;
@@ -72,6 +83,10 @@ export interface ReceiptCell {
   failure_detail_truncated?: JsonValue;
   build?: ReceiptBuild;
   test_filter?: string;
+  /** Absent beside a `test_filter` means `test-input`. */
+  filter_kind?: FilterKind;
+  /** A receipt's mixed cell only (`CARGO_REPORTS`); never on an observation's cell. */
+  cargo_reports?: string[];
 }
 
 export interface ReceiptHost {

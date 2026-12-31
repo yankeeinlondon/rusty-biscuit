@@ -1,0 +1,35 @@
+{
+  "observation_id": "1db1f9b866e71c85721d2e61fa66f48d4f7fd0553d420ed9a091643cc31b8f9f",
+  "collection_id": "6c69b47012031fe6ec450ab2f3311109bdadae7906c38081d28f3505741d8f60",
+  "demo_run_id": "43316373964",
+  "source_run_id": "43053316051",
+  "files": [
+    {
+      "reference_kind": "report",
+      "path": "L1/queue.xml",
+      "status": 200,
+      "bytes": 12715,
+      "sha256_matches_reference": true,
+      "header_matches": true,
+      "matches_nightly_artifact": true
+    },
+    {
+      "reference_kind": "expected-listing",
+      "path": "queue-L1.expected.json",
+      "status": 200,
+      "bytes": 6371,
+      "sha256_matches_reference": true,
+      "header_matches": true,
+      "matches_nightly_artifact": true
+    },
+    {
+      "reference_kind": "completion-record",
+      "path": "queue-L1.completion.json",
+      "status": 200,
+      "bytes": 410,
+      "sha256_matches_reference": true,
+      "header_matches": true,
+      "matches_nightly_artifact": true
+    }
+  ]
+}

@@ -59,6 +59,13 @@ export async function readBody(request: Request, limit: number): Promise<Uint8Ar
   const tooLarge = () => new ApiError("size_limit", `request body exceeds ${limit} bytes`, "");
   if (declared !== null && Number(declared) > limit) throw tooLarge();
   if (request.body === null) return new Uint8Array();
+  if (declared !== null && /^[0-9]+$/.test(declared)) {
+    // A body never exceeds its declared length, so one native read
+    // within the limit replaces the chunk loop below.
+    const body = new Uint8Array(await request.arrayBuffer());
+    if (body.byteLength > limit) throw tooLarge();
+    return body;
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = request.body.getReader();

@@ -1,0 +1,76 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "03a0f0b4cd164ad2b8038ff11d2f0c2339f4b456",
+      "1c241ef0ee1676db4fbb5ccd7cc0a7a620dced11",
+      "1ecffa7334e533ea71f7e196e41c06a8bd48389d",
+      "21f649e366ff2e8c55415533173f26633b7a4b02",
+      "24e367bffde9480ccac135f647dbcf24275ed638",
+      "4ea6ab0066dab26502240a7811aafa85c751041d",
+      "4f5acbbe9ef95871bd7207d285834d46ff45ff2c",
+      "5ee764d8be8a4ea933f704e654c595fd9748d55b",
+      "7c345957924d55eb5983b2a23dd2cf5b98f75fdd",
+      "970c92b6e1f6981b9780dece2392e7d4eacbe293",
+      "9f80a520d1d6a2cbe5c0534660075f6f7fa4fdc7",
+      "a57c51b020f39af79255135e44eba4cb388cb666",
+      "a8684f160b6f7e898ec098643d05f7a854355b2b",
+      "ac55a647265ff109538fd4850e12c1816f0b0be3",
+      "ac5d21a6b71f2c3b2764b55a4d947409d390cb2f",
+      "aecb4ba844f3a3041103d783dae5add230e7930f",
+      "b25af663d8ff3d60f6a27d42b666357ff99d7554",
+      "bc2b120370a17780b732baef6e952c593d6cabd6",
+      "bc310bb8f7e4efc60e01bc6c2166eb0579113720",
+      "c047fcca7aab6428ba52f382d860cf579ded64ef",
+      "cd2c86964f3a3bd61a15fdb0e1cc0b739c0579fd",
+      "d328bb2fc96616f69088473da7955594cd0af815",
+      "d4760cccfb7bdc1ebc75f5aeccbac7fcdbfa9352",
+      "da7e031104a4994482977934ba58613a16cda579",
+      "db7f4fe8aee748728f070015b764a133d43bfc8a",
+      "e0765b35eb21313fdd11ffea1e9ef33a136f0ee0",
+      "e1716c0dd68829a407c7814f2a9ecbb37cc78b5e",
+      "eb28945f287902d855d3405e9e80d82496ca5ec3"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/2398ce9a7c03ed86b8ec249dface6f61ba2f7a0260b9d08c620ce438acce828d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "9c876c5eb52693143bf909b0aa694d4e094c10b5"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_report_reference_fields-013",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt082-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: observation 429c1927192a report bytes must be a count (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_report_reference_fields-013",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_report_reference_fields",
+  "test_outcome": "pass"
+}

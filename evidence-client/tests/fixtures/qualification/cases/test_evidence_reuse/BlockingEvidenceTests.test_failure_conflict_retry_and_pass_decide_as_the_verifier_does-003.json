@@ -1,0 +1,55 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/4f8b0af5b54f48e1c00e84a6b602b9c484ae78b131634302dbb531ae67db05ed.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "2b5b1cbc5561cec4b43f46096ac5cac3a4c39b71",
+      "4190652070a345cf9c1aff4b3566989d40e9b501",
+      "87d492ccecce1302c1c36002586d776f49ac143a",
+      "a62c8c26a3ff69976ae40eb65e0fa33102c380b9",
+      "d28a3d2065c958150f4e0b03ce29ade315a7309d",
+      "da1eb68f390c22a5aeb66d52164a2a27648d3322"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/29ae96b199e8396c3eac24e70cccc83cc8f3ca8c075402f3643496ee80cc190d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "b1593130ba2437f4eebba0ee720ee6adb076270f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BlockingEvidenceTests.test_failure_conflict_retry_and_pass_decide_as_the_verifier_does-003",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt005-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/macos-latest/L1 failed; failing evidence is diagnostic only",
+        "conflicting-evidence: alpha/macos-latest/L1 has both passing and failing evidence for the same inputs and nothing orders them; it executes"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "BlockingEvidenceTests.test_failure_conflict_retry_and_pass_decide_as_the_verifier_does-003",
+  "suite": "test_evidence_reuse",
+  "test_id": "BlockingEvidenceTests.test_failure_conflict_retry_and_pass_decide_as_the_verifier_does",
+  "test_outcome": "pass"
+}

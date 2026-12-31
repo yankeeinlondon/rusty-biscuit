@@ -225,6 +225,9 @@ pub(crate) fn positive_integer(
 /// Python's `date.fromisoformat` (3.11+) also reads the basic `20261105` and
 /// week-date `2026-W45-1` spellings; both are refused here, so neither reader
 /// depends on the interpreter's version.
+// `chrono` is a `local-tools` dependency, and `ci-rollup` includes this loader
+// in builds without that feature.
+#[cfg(feature = "local-tools")]
 pub(crate) fn calendar_date(
     object: &Map<String, Value>,
     at: &str,
@@ -235,6 +238,7 @@ pub(crate) fn calendar_date(
         .ok_or_else(|| Located::new(field_path(at, field), format!("must be a YYYY-MM-DD calendar date, found {text:?}")))
 }
 
+#[cfg(feature = "local-tools")]
 pub(crate) fn parse_calendar_date(text: &str) -> Option<chrono::NaiveDate> {
     let bytes = text.as_bytes();
     let shaped = bytes.len() == 10

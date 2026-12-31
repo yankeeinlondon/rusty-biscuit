@@ -1,0 +1,6 @@
+/// One `#[test]` per action kind, and `ACTION_KINDS` listing them for the
+            #[test]
+/// One `#[test]` per route kind, and `ROUTE_KINDS` listing them.
+            #[test]
+#[test]
+#[test]

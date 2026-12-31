@@ -195,9 +195,10 @@ export interface Harness {
  * A Worker whose authenticator resolves the `x-test-principal` header to one
  * of: `reader`, `producer`, `verifier`, `verifier-b`, `retention-verifier`,
  * each granted its role on every repository in `repositories`, or
- * `operator`, an operator credential with no repository grants.
+ * `operator`, an operator credential with no repository grants. `database`
+ * replaces the Worker's D1 binding, to interpose on its statements.
  */
-export function harness(repositories: readonly string[]): Harness {
+export function harness(repositories: readonly string[], database?: D1Database): Harness {
   const principals: Record<string, Principal> = {
     reader: principal("cccc", repositories, ["reader"]),
     producer: principal("aaaa", repositories, ["producer"]),
@@ -212,7 +213,7 @@ export function harness(repositories: readonly string[]): Harness {
         ...init,
         headers: { "x-test-principal": init.as ?? "reader", ...(init.headers as Record<string, string>) },
       }) as never,
-      env as unknown as Env,
+      (database === undefined ? env : { ...env, EVIDENCE_DB: database }) as unknown as Env,
       {} as ExecutionContext,
     )) as Harness;
   request.clock = 1_800_000_000_000;

@@ -426,7 +426,7 @@ fn resolve_authored_once(
         if let Some(reference) = external_reference(authored) {
             let unavailable = SchemaError::Unresolved {
                 reference: reference.clone(),
-                source: FileReferenceError::ResolutionUnavailable { reference },
+                source: Box::new(FileReferenceError::ResolutionUnavailable { reference }),
                 site: None,
             };
             let typed = authored.schema().map(|root| Typed {

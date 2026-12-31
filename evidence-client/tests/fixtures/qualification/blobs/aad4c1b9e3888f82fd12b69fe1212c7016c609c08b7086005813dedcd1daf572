@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "package": "beta",
+  "environment": "wsl2-ubuntu",
+  "gate": "L1",
+  "complete": true,
+  "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+  "run": "b",
+  "attempt": 1,
+  "reports": [
+    "L1/beta.xml"
+  ],
+  "nextest_version": "cargo-nextest 0.9.136 (fixture)",
+  "build": "626574611f756267",
+  "gate_inputs": [
+    "pkg/beta"
+  ]
+}

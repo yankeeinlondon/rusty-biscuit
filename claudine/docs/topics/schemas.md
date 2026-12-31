@@ -1708,7 +1708,7 @@ the pool entries it uses:
 | View | Reads |
 | --- | --- |
 | registered payloads | its own section and both pools |
-| YAML kinds | its own section and `json_schema_definitions` |
+| YAML kinds | its own section and both pools |
 | host catalog | its own section only |
 
 So a damaged catalog record leaves the prepared payloads in use, and the

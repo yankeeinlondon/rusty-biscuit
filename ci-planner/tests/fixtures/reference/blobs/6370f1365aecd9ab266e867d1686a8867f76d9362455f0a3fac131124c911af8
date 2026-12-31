@@ -1,0 +1,2 @@
+::file ./rules.md exclude="## Bad Ideas"      <!-- transclusion; headings re-leveled to fit -->
+::file ./internal.md when="env.AUDIENCE == 'internal'"

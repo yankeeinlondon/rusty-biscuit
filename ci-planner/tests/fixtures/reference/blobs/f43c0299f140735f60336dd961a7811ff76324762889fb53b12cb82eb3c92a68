@@ -1,0 +1,2 @@
+mod perf_support;
+#[test]

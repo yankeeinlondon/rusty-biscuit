@@ -17,6 +17,11 @@ the engine behind the [`hug` CLI](../cli/README.md).
   depends on them in the same package, to any depth, and the Rust tests
   those references reach, each placed in its Cargo target with a nextest
   filter (`blast_radius`).
+- **Re-exports** with evidence and syntax limits for forwarding across
+  modules. [Re-export guide](../docs/reexports.md)
+- **Captured Rust analysis** of staged or historical source. A parsed tree
+  can provide module imports and their gates or a full symbol analysis.
+  [Library guide](../docs/library.md#analyzing-text-that-is-not-on-disk)
 - **Diagnostics**, ignore comments and oversized-file ("god file") analysis.
 
 ## Install

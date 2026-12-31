@@ -3,7 +3,7 @@
 //!
 //! This file is compiled twice: by `claudine/lib/build.rs` (through
 //! `#[path]`), which refuses the build when the folder is not a valid
-//! inventory and generates the embedded include table from [`walk`]'s
+//! inventory and writes the embedded data file from [`walk`]'s
 //! result, and by the library ([`super`]), whose tests drive the same
 //! functions over temporary folders. It therefore depends on `std` and
 //! `serde_yaml_ng` only, and reaches Simplified Schema's member admission as

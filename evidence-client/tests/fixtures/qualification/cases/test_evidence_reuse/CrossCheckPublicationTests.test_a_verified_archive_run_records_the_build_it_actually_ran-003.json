@@ -1,0 +1,80 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/79eb5a39efabf7806d8b4b6f6380024a86ff7c6f17605ffa9000169880fd2cb0.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "1d1fcea2f07e88bad17f84a2903fa1ba255b6acb"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "CrossCheckPublicationTests.test_a_verified_archive_run_records_the_build_it_actually_ran-003",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt019-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "WSL2 (cross-check archive mode)",
+              "os": "Linux",
+              "report_dir": "<root>/stage/L1"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "CrossCheckPublicationTests.test_a_verified_archive_run_records_the_build_it_actually_ran-003",
+  "suite": "test_evidence_reuse",
+  "test_id": "CrossCheckPublicationTests.test_a_verified_archive_run_records_the_build_it_actually_ran",
+  "test_outcome": "pass"
+}

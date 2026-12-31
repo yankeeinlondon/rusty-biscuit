@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "gate": "browser",
+    "package": "alpha",
+    "plan": {
+      "$value": "values/dc9a5822e3e79546f8d72cc2a0f37faf8cae1ca9c3b268f52cc0f69ccb1338b8.json"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.cell_input_paths",
+  "filesystem": {
+    "file": "snapshots/a27540aacb82c788fe0b473af457ea4f028fa9a73e5569abea798c19d20b7375.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/14cf19d3b0ab1d65996ddb83dc66c6bfa69f671a890f2a895f15a0fb9235cc26.json",
+    "refs": {
+      "refs/heads/main": "3ec63a1ca3c3e961ced2ebf643cdac52cf04a281"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "JustRecipeIdentityTests.test_a_tree_with_no_just_files_still_has_an_identity-008",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt037-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    "pkg/alpha",
+    ".cargo",
+    ".config/nextest.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "JustRecipeIdentityTests.test_a_tree_with_no_just_files_still_has_an_identity-008",
+  "suite": "test_evidence_reuse",
+  "test_id": "JustRecipeIdentityTests.test_a_tree_with_no_just_files_still_has_an_identity",
+  "test_outcome": "pass"
+}

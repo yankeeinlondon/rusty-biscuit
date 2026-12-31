@@ -1031,6 +1031,34 @@ fn goose_non_interactive_prompt_shape_is_unchanged() {
 }
 
 #[test]
+fn goose_long_headless_prompt_uses_stdin_at_the_inline_command_limit() {
+    let p = GooseWrapper;
+    let mut args = Vec::new();
+    let at_limit = "a".repeat(29_997);
+    let stdin = p.prompt_delivery(&args, &at_limit, true).unwrap().apply_to(&mut args);
+    assert_eq!(stdin, None);
+    assert_eq!(args, ["run", "-t", &at_limit]);
+
+    let mut args = Vec::new();
+    let over_limit = at_limit + "a";
+    let stdin = p.prompt_delivery(&args, &over_limit, true).unwrap().apply_to(&mut args);
+    assert_eq!(stdin.as_deref(), Some(over_limit.as_str()));
+    assert_eq!(args, ["run", "--instructions", "-"]);
+}
+
+#[test]
+fn goose_headless_resume_counts_escaped_and_utf16_units() {
+    let p = GooseWrapper;
+    let prompt = "`😀\"\\`".repeat(4_000);
+    let mut args = vec![
+        "run".to_string(), "--resume".to_string(), "--session-id".to_string(), "existing-id".to_string(),
+    ];
+    let stdin = p.prompt_delivery(&args, &prompt, true).unwrap().apply_to(&mut args);
+    assert_eq!(stdin.as_deref(), Some(prompt.as_str()));
+    assert_eq!(args, ["run", "--instructions", "-", "--resume", "--session-id", "existing-id"]);
+}
+
+#[test]
 fn kilo_interactive_prompt_uses_prompt_flag_not_the_project_positional() {
     let p = profile(Provider::Kilo);
     for (prompt, expected) in [

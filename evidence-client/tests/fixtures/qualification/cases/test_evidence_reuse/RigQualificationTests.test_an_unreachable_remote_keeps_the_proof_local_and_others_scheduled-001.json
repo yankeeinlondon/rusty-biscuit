@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<tmp>/tmpt165-00/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/396888c085aca128c415b6f350a607ff7553bdea446a9147302e4f16052c59c8.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "34184d5b96d9efad89aa0ce7898ab8ee798f7630",
+      "44c58614e7f987a38cee46308c79b10551e30c24",
+      "5c067220897e6d2870ac66523ded366c6405fb87"
+    ],
+    "head": "ref: refs/heads/master",
+    "objects": "graphs/19ed19601889c31badacd4970a049f67d44af54b704962cbe85520f68012432f.json",
+    "refs": {
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigQualificationTests.test_an_unreachable_remote_keeps_the_proof_local_and_others_scheduled-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt165-00/clone",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigQualificationTests.test_an_unreachable_remote_keeps_the_proof_local_and_others_scheduled-001",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigQualificationTests.test_an_unreachable_remote_keeps_the_proof_local_and_others_scheduled",
+  "test_outcome": "pass"
+}

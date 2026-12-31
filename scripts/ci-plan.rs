@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         }
     };
     print!("{rendered}");
-    // The refusal belongs to the caller: `just ci-local --plan` owns the exit
+    // The refusal belongs to the caller: `just test-evidence` owns the exit
     // status so the rule holds whether or not this renderer is installed.
     ExitCode::SUCCESS
 }

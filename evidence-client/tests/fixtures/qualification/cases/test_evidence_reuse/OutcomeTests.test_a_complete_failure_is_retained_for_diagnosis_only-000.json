@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/b203dbe896fa5ea2fdf8b5546cb88c0691106e499095e3b6a4051747b6af5d06.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/3d03a7a5691779ba5734ac957695da5c5f6b60471a118be633cbcae29b989f1c.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "972e88e777db285126228c1f9289af4f3e348d6f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "OutcomeTests.test_a_complete_failure_is_retained_for_diagnosis_only-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt096-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/macos-latest/L1 failed; failing evidence is diagnostic only (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "OutcomeTests.test_a_complete_failure_is_retained_for_diagnosis_only-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "OutcomeTests.test_a_complete_failure_is_retained_for_diagnosis_only",
+  "test_outcome": "pass"
+}

@@ -8,8 +8,8 @@
 //! ([`VerifiedSnapshot::from_embedded`]) and loads them as a registered host
 //! profile ([`registration::load_embedded_deferred`]), the path an installed
 //! registration takes except that the YAML kinds are prepared at their
-//! first lookup and the declared-type check runs only where the inventory
-//! is verified as a whole ([`verified_compiled_profile`]). Its triggers therefore layer as one checked host
+//! first lookup and the declared-type check does not run: the L1 suite proves
+//! both for the compiled bytes. Its triggers therefore layer as one checked host
 //! layer, root unions included (`inline-composition.yaml`'s `prompt` /
 //! `sections` arms), below every ordinary schema-root trigger, which keeps
 //! its higher precedence. Its triggers' origins are
@@ -17,12 +17,12 @@
 //! the format 4 inventory ([`RegistrationInventory::claudine_lists`]), so
 //! `kind: sequence` is a registered list kind in process.
 //!
-//! The trigger payloads are served prepared from Claudine's shipped artifact
+//! The trigger payloads and the YAML kinds are served prepared from Claudine's shipped artifact
 //! ([`super::shipped`]) while it is accepted, and prepared from the
 //! compiled text otherwise. See `claudine/docs/topics/schemas.md`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use darkmatter::config::registration::bundle::{SnapshotRefusal, VerifiedSnapshot};
 use darkmatter::config::registration::{
@@ -33,46 +33,17 @@ use simplified_schema::SchemaOriginKind;
 use simplified_schema::triggers::TriggerOrigin;
 use simplified_schema::triggers::assemble::ResolvedPayload;
 
-use crate::composition::inventory::{self, InventoryMember, MemberKind, members};
+use crate::composition::inventory::{self, InventoryMember, MemberKind};
 use crate::composition::registration::{MANIFEST_FILE, RegistrationInventory};
 
 /// The bundle's name in origins, traces, and errors
 /// (`embedded:claudine/schemas/…`).
 pub const CLAUDINE_SCHEMA_BUNDLE_NAME: &str = inventory::BUNDLE_NAME;
 
-const fn count_triggers() -> usize {
-    let all = members();
-    let (mut index, mut found) = (0, 0);
-    while index < all.len() {
-        if matches!(all[index].kind, MemberKind::Trigger) {
-            found += 1;
-        }
-        index += 1;
-    }
-    found
-}
-
-const TRIGGER_COUNT: usize = count_triggers();
-
-const fn trigger_files() -> [&'static str; TRIGGER_COUNT] {
-    let all = members();
-    let mut files = [""; TRIGGER_COUNT];
-    let (mut index, mut next) = (0, 0);
-    while index < all.len() {
-        if matches!(all[index].kind, MemberKind::Trigger) {
-            files[next] = all[index].path;
-            next += 1;
-        }
-        index += 1;
-    }
-    files
-}
-
-const TRIGGER_FILES: [&str; TRIGGER_COUNT] = trigger_files();
-
 /// The inventory paths of the trigger members (`composition.yaml`), in
 /// inventory order.
-pub const CLAUDINE_TRIGGER_FILES: &[&str] = &TRIGGER_FILES;
+pub static CLAUDINE_TRIGGER_FILES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| inventory::members_of(MemberKind::Trigger).map(|member| member.path).collect());
 
 /// The registered profile of `inventory`, verified and prepared from its
 /// bytes alone; payloads `prepared` serves (by trigger bundle path) are not
@@ -129,7 +100,6 @@ fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> 
 /// first needs one, and the declared-type check, which
 /// `claudine_schemas_embedded::the_compiled_profile_defers_nothing_that_refuses`
 /// proves for the compiled bytes, is not repeated in every process.
-/// [`verified_compiled_profile`] runs both.
 ///
 /// ## Panics
 ///
@@ -141,47 +111,13 @@ pub(crate) fn compiled_profile() -> &'static Arc<RegisteredHostProfile> {
         let inventory = RegistrationInventory::compiled_claudine_lists();
         let loaded = snapshot_of(inventory)
             .map_err(|refusal| vec![*refusal])
-            .and_then(|snapshot| load_embedded_deferred(snapshot, md_owned_names(), &super::shipped::registered_payload));
+            .and_then(|snapshot| load_embedded_deferred(snapshot, md_owned_names(), &super::shipped::registered_payload, super::shipped::registered_kind));
         Arc::new(loaded.unwrap_or_else(|refusals| unverified(inventory, &refusals)))
     })
 }
 
-/// [`compiled_profile`] with everything it put off prepared and checked:
-/// [`RegistrationInventory::claudine_lists`]' verification, for a command
-/// that publishes, lists, or repairs the inventory.
-///
-/// ## Panics
-///
-/// As [`compiled_profile`].
-pub(crate) fn verified_compiled_profile() -> &'static Arc<RegisteredHostProfile> {
-    let profile = compiled_profile();
-    match profile.deferred_refusals() {
-        [] => profile,
-        refusals => unverified(RegistrationInventory::compiled_claudine_lists(), refusals),
-    }
-}
-
 fn unverified(inventory: &RegistrationInventory, refusals: &[SnapshotRefusal]) -> ! {
     panic!("Claudine's compiled format {} registration inventory must verify: {refusals:#?}", inventory.format_version())
-}
-
-/// The profile of the compiled format 3 inventory, prepared once per
-/// process: [`RegistrationInventory::claudine`]'s verification. Only a
-/// process that publishes, inspects, or repairs a format 3 installation
-/// prepares it.
-///
-/// ## Panics
-///
-/// As [`compiled_profile`].
-pub(crate) fn compiled_fresh_profile() -> &'static Arc<RegisteredHostProfile> {
-    static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
-    PROFILE.get_or_init(|| compiled_profile_of(RegistrationInventory::compiled_claudine()))
-}
-
-fn compiled_profile_of(inventory: &RegistrationInventory) -> Arc<RegisteredHostProfile> {
-    profile_of_with(inventory, &super::shipped::registered_payload)
-        .map(Arc::new)
-        .unwrap_or_else(|refusals| unverified(inventory, &refusals))
 }
 
 /// The registered hosts of an in-process launch: Claudine's compiled format

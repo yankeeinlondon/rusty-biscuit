@@ -28,7 +28,7 @@ impl From<LifecycleError> for CompositionError {
             } => Self::LifecycleInvalid {
                 property,
                 message,
-                source_file,
+                source_file: source_file.into(),
                 unknown_field,
                 expected_fields,
                 fault,
@@ -42,7 +42,7 @@ impl From<LifecycleError> for CompositionError {
                 nested,
                 suggestion,
             } => Self::LifecycleNestedSpanInLiteral {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 literal,
                 nested,
@@ -58,7 +58,7 @@ impl From<LifecycleError> for CompositionError {
                 earlier: _,
                 source,
             } => Self::LifecycleCallRejected {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 expression,
                 diagnostic,
@@ -72,7 +72,7 @@ impl From<LifecycleError> for CompositionError {
                 rule,
                 action,
             } => Self::RemovedGrammar {
-                source_path,
+                source_path: source_path.into(),
                 path,
                 removed,
                 replacement,
@@ -85,7 +85,7 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 fault,
             } => Self::LifecycleStackInvalidShape {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 message,
                 fault,
@@ -96,7 +96,7 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 source,
             } => Self::LifecycleWhenExpressionInvalid {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 message,
                 source,
@@ -107,7 +107,7 @@ impl From<LifecycleError> for CompositionError {
                 raw,
                 message,
             } => Self::LifecycleActionInvalidShortForm {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 raw,
                 message,
@@ -120,7 +120,7 @@ impl From<LifecycleError> for CompositionError {
                 source,
                 fault,
             } => Self::LifecycleActionInvalidLongForm {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 action,
                 message,
@@ -133,7 +133,7 @@ impl From<LifecycleError> for CompositionError {
                 verb,
                 rewrite,
             } => Self::LifecycleUnknownVerb {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
                 rewrite,
@@ -143,7 +143,7 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 verb,
             } => Self::LifecycleObjectDataThroughInterpolationPositional {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
             },
@@ -152,7 +152,7 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 path,
             } => Self::LifecycleSetPositionalRemoved {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
             },
@@ -162,7 +162,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 actual,
             } => Self::LifecycleSetNotMapping {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
                 actual,
@@ -174,7 +174,7 @@ impl From<LifecycleError> for CompositionError {
                 key,
                 message,
             } => Self::LifecycleSetInvalidKey {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
                 key,
@@ -186,7 +186,7 @@ impl From<LifecycleError> for CompositionError {
                 verb,
                 param,
             } => Self::LifecycleObjectDataThroughInterpolationParameter {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
                 param,
@@ -197,7 +197,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 actual,
             } => Self::LifecycleWithNotMapping {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
                 actual,
@@ -208,7 +208,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 raw,
             } => Self::LifecycleWithWholeMapping {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
                 raw,
@@ -219,7 +219,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 key,
             } => Self::LifecycleWithDynamicKey {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 path,
                 key,
@@ -229,7 +229,7 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 verb,
             } => Self::LifecycleWithUnsupported {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
             },
@@ -240,7 +240,7 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 fault,
             } => Self::LifecycleWrongArity {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
                 message,
@@ -252,7 +252,7 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 verb,
             } => Self::LifecycleExpressionFunctionKeyValueUnsupported {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 verb,
             },
@@ -262,7 +262,7 @@ impl From<LifecycleError> for CompositionError {
                 action,
                 event,
             } => Self::LifecycleActionPlacement {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 action,
                 event,
@@ -272,7 +272,7 @@ impl From<LifecycleError> for CompositionError {
                 authored,
                 replacement,
             } => Self::LifecycleRenamedEvent {
-                source_path,
+                source_path: source_path.into(),
                 authored,
                 replacement,
             },
@@ -280,14 +280,14 @@ impl From<LifecycleError> for CompositionError {
                 source_path,
                 property,
             } => Self::LifecycleMultipleLifecycleActions {
-                source_path,
+                source_path: source_path.into(),
                 property,
             },
             LifecycleError::LifecycleActionOrder {
                 source_path,
                 property,
             } => Self::LifecycleActionOrder {
-                source_path,
+                source_path: source_path.into(),
                 property,
             },
             LifecycleError::LifecycleInvalidArgs {
@@ -297,7 +297,7 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 fault,
             } => Self::LifecycleInvalidArgs {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 action,
                 message,
@@ -309,7 +309,7 @@ impl From<LifecycleError> for CompositionError {
                 event,
                 source,
             } => Self::LifecycleInvalidDuration {
-                source_path,
+                source_path: source_path.into(),
                 property,
                 event,
                 source,

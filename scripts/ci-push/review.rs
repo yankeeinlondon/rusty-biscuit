@@ -12,17 +12,36 @@
 //! now, and a provisional plan against the remote's `main` is reviewed
 //! anyway: the pull request opened next, from the web UI, is a trigger no
 //! hook sees.
+//!
+//! Under the `r2` authority a push to this repository plans differently: each
+//! pushed commit has one list of tests, whatever its updates and pull
+//! requests are. The list covers every system, because the pull request
+//! completes some and the merge the rest. The list already stored for the
+//! commit is used when there is one; only a commit without one is planned,
+//! against the pull request's base in `main` when it has one, and the result is
+//! stored once every review passed ([`store_lists`]). Constraints still bind
+//! only the systems the update's own run starts.
 
-use std::ffi::OsString;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use ci_planner::request::ApplyRequest;
+use ci_planner::{Outcome, VerificationContext};
+use evidence_client::canonical::{Json, identity};
+use evidence_client::keys::{CellKey, Scope, branch_digest};
+use evidence_client::plan_contract::{PolicyDate, canonical_plan};
+use evidence_client::qualification::{BlockingKind, VerificationRequest, VerificationResult};
+use evidence_client::EvidenceError;
 use gix::ObjectId;
 
+use super::bucket::{self, Authority};
 use super::constraints;
 use super::git::{GithubRemote, github_repo_of};
+use super::planner;
 use super::{
-    BlockReason, ContextSource, Flow, HelperError, PushMode, RefUpdate, ReviewContext,
-    TriggerEvent, parse_pull_requests, parse_resolved_plan, short,
+    BlockReason, ContextSource, Flow, PushMode, RefUpdate, ReviewContext, TriggerEvent,
+    parse_pull_requests, parse_resolved_plan, short,
 };
 
 /// Where a context's committed tree was read from.
@@ -33,6 +52,18 @@ pub enum TreeSource {
     Checkout,
     /// A temporary detached worktree of the reviewed revision.
     Temporary,
+    /// No tree was read: the commit already had its list of tests.
+    List,
+}
+
+/// The one list of tests of a pushed commit, stored in the bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitList {
+    pub commit: ObjectId,
+    /// The commit the list compares it with.
+    pub base: ObjectId,
+    /// This push computed and stored it; `false` when an earlier one had.
+    pub computed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,17 +95,32 @@ pub(super) struct FirstContext {
     pub raw_plan: PathBuf,
     /// The plan with verified evidence applied, as reviewed.
     pub review_plan: PathBuf,
+    /// The remote branch of HEAD's update, where the bucket path publishes.
+    pub branch: String,
+    pub event: TriggerEvent,
+    /// Where the run's results are stored. `Scope::Main` only for main's open
+    /// entries, whose plan compares with nothing (`base` is null).
+    pub scope: Scope,
+    /// This machine's entries that failed before at these inputs, with the
+    /// failed results; each runs again and names the one it replaces.
+    pub failed_before: BTreeMap<CellKey, Vec<String>>,
 }
 
-/// A scope receipt `scope-record` wrote for HEAD's first context.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ScopeReceipt {
-    pub base: ObjectId,
-    pub path: PathBuf,
+/// A pushed commit's list of tests, before any earlier result was credited.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ReviewedList {
+    commit: ObjectId,
+    base: ObjectId,
+    /// The plan's canonical text.
+    plan: Vec<u8>,
+    /// The day the list was computed, which its approvals are judged on.
+    today: PolicyDate,
+    /// The bucket held it when the review began.
+    stored: bool,
 }
 
 /// What the review established for the steps after it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct PushReview {
     /// HEAD when the review started.
     pub head: ObjectId,
@@ -88,7 +134,14 @@ pub(super) struct PushReview {
     /// A reviewed update starts a CI run now (main, or an open pull request).
     pub starts_run: bool,
     pub first: Option<FirstContext>,
-    pub scope_receipt: Option<ScopeReceipt>,
+    /// The bucket is the authority for this remote, so every pushed commit
+    /// has one stored list of tests.
+    pub keeps_lists: bool,
+    /// The lists of the pushed commits, in review order.
+    pub lists: Vec<ReviewedList>,
+    /// The remote is this repository on GitHub, so its branches are the
+    /// source branches the bucket's branch scopes name.
+    pub this_repository: bool,
 }
 
 /// Reviews every branch update in Git's order. The first failure blocks the
@@ -117,7 +170,37 @@ pub(super) fn review_push(
         flow.interruption()?;
         return Err(BlockReason::Review {
             update: None,
-            problem: format!("the planner and evidence helpers need Python: {error}"),
+            problem: format!("the gates need Python: {error}"),
+        });
+    }
+    let activation = flow.bucket.activation().clone();
+    flow.info(format!(
+        "Evidence generations: {} ({}): {}",
+        activation.state.as_str(),
+        activation.reason.as_str(),
+        activation.detail
+    ));
+    if !activation.credit() {
+        flow.say(super::Diagnostic::Advisory(format!(
+            "Evidence reuse and publication are refused ({}): every planned cell is scheduled, and nothing new is recorded or published.",
+            activation.reason.as_str()
+        )));
+    }
+    if flow.bucket.authority() == Authority::Paused {
+        flow.say(super::Diagnostic::Advisory(format!(
+            "Evidence reuse and publication are paused ({}): every planned cell is scheduled, and a validated run is kept locally as a pending bundle.",
+            flow.bucket.source()
+        )));
+    }
+    let remote = Remote {
+        name: remote_name.to_owned(),
+        url: flow.session.remote_url().map(str::to_owned),
+    };
+    let this_repository = is_this_repository(remote.url());
+    let keeps_lists = this_repository && flow.bucket.authority() == Authority::R2;
+    if keeps_lists && !activation.writes() {
+        return Err(BlockReason::NotStored {
+            problem: activation.refusal_advice(),
         });
     }
     let mut review = PushReview {
@@ -126,11 +209,9 @@ pub(super) fn review_push(
         pushes_head: false,
         starts_run: false,
         first: None,
-        scope_receipt: None,
-    };
-    let remote = Remote {
-        name: remote_name.to_owned(),
-        url: flow.session.remote_url().map(str::to_owned),
+        keeps_lists,
+        lists: Vec::new(),
+        this_repository,
     };
     for (index, update) in updates.iter().enumerate() {
         if !update.is_reviewed() {
@@ -143,6 +224,15 @@ pub(super) fn review_push(
     }
     flow.interruption()?;
     Ok(review)
+}
+
+/// Whether `url` names the repository the bucket keeps evidence for.
+pub(super) fn is_this_repository(url: &str) -> bool {
+    matches!(
+        github_repo_of(url),
+        GithubRemote::Repository(repository)
+            if repository.eq_ignore_ascii_case(&bucket::context().full_name)
+    )
 }
 
 /// The remote the push writes to.
@@ -191,16 +281,25 @@ fn review_update(
         update: Some(label.clone()),
         problem,
     };
-    let contexts = resolve_contexts(flow, review, remote, updates, index).map_err(|error| match error {
+    let mut contexts = resolve_contexts(flow, review, remote, updates, index).map_err(|error| match error {
         ContextError::Blocked(reason) => reason,
         ContextError::Problem(problem) => blocked(problem),
     })?;
+    let list = if review.keeps_lists {
+        let list = existing_list(flow, review, trigger)?;
+        contexts = vec![one_context(contexts, list.as_ref())];
+        list
+    } else {
+        None
+    };
 
     // The checkout serves as the committed tree only when it IS that tree
     // now. Python selection and the remote lookups above take time in which
     // an editor or another checkout can change it, so the push-start
     // snapshot alone cannot authorize reuse.
-    let why_temporary = if trigger != review.head {
+    let why_temporary = if list.is_some() {
+        None
+    } else if trigger != review.head {
         Some(format!("{} is not HEAD", short(trigger)))
     } else if review.initial_dirty {
         Some("the checkout has uncommitted changes".to_owned())
@@ -208,6 +307,7 @@ fn review_update(
         checkout_departure(flow, trigger)
     };
     let (root, tree) = match why_temporary {
+        None if list.is_some() => (flow.session.root().to_path_buf(), TreeSource::List),
         None => (flow.session.root().to_path_buf(), TreeSource::Checkout),
         Some(why) => {
             let root = flow.session.materialize(trigger).map_err(|error| {
@@ -238,7 +338,7 @@ fn review_update(
             branches: &branches,
             kind,
             first_of_update: position == 0,
-            contexts: contexts.len(),
+            list: list.as_ref(),
         };
         result = review_context(flow, review, remote, context, &target, staging);
         if result.is_err() {
@@ -251,6 +351,51 @@ fn review_update(
         }
     }
     result
+}
+
+/// The list `commit` already has: from an earlier update of this push, or in
+/// the bucket. A bucket that cannot answer blocks the push, because planning
+/// again could give the commit a second list.
+fn existing_list(
+    flow: &mut Flow<'_, '_>, review: &PushReview, commit: ObjectId,
+) -> Result<Option<ReviewedList>, BlockReason> {
+    if let Some(known) = review.lists.iter().find(|list| list.commit == commit) {
+        return Ok(Some(known.clone()));
+    }
+    let unread = |problem: String| BlockReason::NotStored {
+        problem: format!("the list of tests of {} cannot be read: {problem}.", short(commit)),
+    };
+    let found = flow.bucket.stored_list(&mut *flow.session, commit);
+    flow.interruption()?;
+    let Some((record, plan)) = found.map_err(|error| unread(error.to_string()))? else {
+        return Ok(None);
+    };
+    let base = serde_json::from_slice::<serde_json::Value>(&plan)
+        .ok()
+        .and_then(|plan| ObjectId::from_hex(plan.get("base")?.as_str()?.as_bytes()).ok())
+        .ok_or_else(|| unread("it names no comparison base".to_owned()))?;
+    let recorded = i64::try_from(record.recorded_at)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .ok_or_else(|| unread(format!("its record has no valid time ({})", record.recorded_at)))?;
+    Ok(Some(ReviewedList { commit, base, plan, today: planner::policy_date(recorded.date_naive()), stored: true }))
+}
+
+/// The one comparison a commit's list is of: the list's own when it has one,
+/// else its pull request into `main`, else its first context. Work a pull
+/// request into another branch leaves out is on the list of that branch.
+fn one_context(
+    mut contexts: Vec<(ReviewContext, String)>, list: Option<&ReviewedList>,
+) -> (ReviewContext, String) {
+    let into_main = contexts.iter().position(
+        |(context, _)| matches!(&context.source, ContextSource::PullRequest { base_branch, .. } if base_branch == "main"),
+    );
+    let (mut context, mut kind) = contexts.swap_remove(into_main.unwrap_or(0));
+    if let Some(list) = list {
+        context.base = list.base;
+        kind = "the list of tests this commit already has".to_owned();
+    }
+    (context, kind)
 }
 
 /// Why the checkout, as it is now, is not the clean committed tree of
@@ -278,8 +423,8 @@ struct Target<'a> {
     /// Why this base, for the narration.
     kind: &'a str,
     first_of_update: bool,
-    /// How many contexts the update has.
-    contexts: usize,
+    /// The commit's list, when it already has one.
+    list: Option<&'a ReviewedList>,
 }
 
 enum ContextError {
@@ -482,8 +627,8 @@ fn target_states(
     Ok(states)
 }
 
-/// One context: plan, verify, apply, render, and check constraints; for
-/// HEAD's first context, also capture its plans and record its scope.
+/// One context: plan (or take the commit's list), verify, apply, render, and
+/// check constraints; for HEAD's first context, also capture its plans.
 fn review_context(
     flow: &mut Flow<'_, '_>,
     review: &mut PushReview,
@@ -515,26 +660,145 @@ fn review_context(
     std::fs::create_dir_all(&directory)
         .map_err(|error| blocked(format!("cannot create {}: {error}", directory.display())))?;
     let files = ContextFiles::new(&directory);
+    let (selection, today) = match target.list {
+        Some(list) => {
+            if !review.lists.iter().any(|known| known.commit == list.commit) {
+                review.lists.push(list.clone());
+            }
+            (String::from_utf8_lossy(&list.plan).into_owned(), list.today)
+        }
+        None => {
+            let today = planner::policy_date(flow.session.policy_today());
+            let selection = plan_context(flow, review.keeps_lists, base, context, target, &files, today)?;
+            if review.keeps_lists {
+                if let Some(why) = (target.tree == TreeSource::Checkout).then(|| checkout_departure(flow, target.trigger)).flatten() {
+                    return Err(blocked(format!("the list of tests may hold an edit made while it was computed ({why}); push again")));
+                }
+                review.lists.push(ReviewedList {
+                    commit: target.trigger,
+                    base,
+                    plan: selection.clone().into_bytes(),
+                    today,
+                    stored: false,
+                });
+            }
+            (selection, today)
+        }
+    };
+    write(&files.raw_plan, selection.as_bytes()).map_err(blocked)?;
+    let unverified = |detail: String| {
+        blocked(format!(
+            "published evidence could not be verified against the resolved plan of {}: {detail}",
+            short(target.trigger)
+        ))
+    };
+    let unapplied = |detail: String| {
+        blocked(format!(
+            "the verified evidence could not be applied to the resolved plan of {}: {detail}",
+            short(target.trigger)
+        ))
+    };
+    let mut failed_before = BTreeMap::new();
+    let reviewed = match flow.bucket.authority() {
+        // Both announced once when the review began.
+        Authority::Notes | Authority::Paused => without_reuse(flow, &selection, today).map_err(unapplied)?,
+        Authority::R2 if !flow.bucket.activation().credit() => without_reuse(flow, &selection, today).map_err(unapplied)?,
+        Authority::R2 => {
+            let scope = reader_scope(review, context, target);
+            verify_in_bucket(flow, &selection, review.keeps_lists.then_some(&mut failed_before), target.trigger, scope, today, &unverified, &unapplied)?
+        }
+    };
+
+    let refuse = |refusal: String| BlockReason::Constraint {
+        update: target.label.to_owned(),
+        refusals: vec![refusal],
+    };
+    let plan = canonical_plan(&reviewed.plan).into_bytes();
+    write(&files.review_plan, &plan).map_err(|problem| refuse(format!("the reviewed plan cannot be kept: {problem}")))?;
+    match flow.session.render_plan(&plan) {
+        Ok(rendered) => flow.info(rendered),
+        Err(error) => flow.info(format!("(the resolved plan could not be rendered: {error})")),
+    }
+    let document = files.review_plan.display().to_string();
+    parse_resolved_plan(&plan, &document).map_err(|error| refuse(error.to_string()))?;
+    let started = review.keeps_lists.then(|| started_environments(&reviewed.plan, context.event));
+    check_constraints(flow, remote.url(), target.branches, target.label, &plan, &document, started.as_ref())?;
+
+    if target.trigger == review.head && target.first_of_update && review.first.is_none() {
+        review.first = Some(FirstContext {
+            base,
+            raw_plan: files.raw_plan.clone(),
+            review_plan: files.review_plan.clone(),
+            branch: target.branches[0].clone(),
+            event: context.event,
+            scope: Scope::Branch { digest: branch_digest(bucket::context().repository_id, &target.branches[0]) },
+            failed_before,
+        });
+    }
+    flow.report.outcome.reviews[entry].status = ReviewStatus::Passed;
+    Ok(())
+}
+
+/// `--plan-generation` only when the activation selects a generation other
+/// than the planner's default, so a legacy push hands the planner exactly
+/// the arguments it had before. The overlay gets the same generation and
+/// refuses a carried plan of another.
+fn generation_arguments(flow: &Flow<'_, '_>) -> Vec<String> {
+    match plan_generation(flow) {
+        None => Vec::new(),
+        Some(generation) => vec!["--plan-generation".into(), generation.to_string()],
+    }
+}
+
+fn plan_generation(flow: &Flow<'_, '_>) -> Option<u32> {
+    let generation = flow.bucket.activation().plan_generation();
+    (generation != evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION).then_some(generation)
+}
+
+/// The planner's canonical plan of the pushed revision's committed tree
+/// against `base`, before any evidence: of the systems the update's event
+/// starts, or `for_every_system`.
+fn plan_context(
+    flow: &mut Flow<'_, '_>,
+    for_every_system: bool,
+    base: ObjectId,
+    context: &ReviewContext,
+    target: &Target<'_>,
+    files: &ContextFiles,
+    today: PolicyDate,
+) -> Result<String, BlockReason> {
+    let base_text = if base.is_null() { base.to_string() } else { short(base) };
+    let blocked = |problem: String| BlockReason::Review {
+        update: Some(target.label.to_owned()),
+        problem,
+    };
+    let unresolved = |detail: String| {
+        blocked(format!(
+            "the planner could not resolve the committed scope of {} against {base_text}: {detail}",
+            short(target.trigger)
+        ))
+    };
 
     // Execution constraints bind the trigger, not the gates, so they are
     // decided from the plan CI would resolve for this revision, never from
     // a selection override. The store is kept out of the planner so that the
     // check below is the single decision point: a cell the planner had
     // already resolved to `prohibited` would no longer show as executing.
-    let scripts = target.root.join("scripts").join("ci");
-    let mut planner: Vec<OsString> = vec![
-        scripts.join("affected_scope.py").into(),
+    let mut argv: Vec<String> = vec![
         "--event".into(),
-        context.event.as_str().into(),
-        "--plan-out".into(),
-        files.raw_plan.clone().into(),
+        // A list is the same whichever event reads it.
+        if for_every_system { TriggerEvent::PullRequest } else { context.event }.as_str().into(),
         "--base".into(),
-        base.to_string().into(),
+        base.to_string(),
         "--head".into(),
-        target.trigger.to_string().into(),
+        target.trigger.to_string(),
     ];
+    if for_every_system {
+        argv.push("--all-environments".into());
+    }
+    argv.extend(generation_arguments(flow));
     if base.is_null() {
-        planner.push("--all".into());
+        argv.push("--all".into());
     } else {
         let arguments = flow.session.arguments_file(base, target.trigger).map_err(|error| {
             blocked(format!(
@@ -544,134 +808,171 @@ fn review_context(
         })?;
         std::fs::write(&files.arguments, arguments)
             .map_err(|error| blocked(format!("cannot write {}: {error}", files.arguments.display())))?;
-        planner.extend(["--arguments-file".into(), files.arguments.clone().into()]);
+        argv.extend(["--arguments-file".into(), planner::path_argument(&files.arguments)]);
     }
-    let scope = flow.helper(target.root, &planner).map_err(|error| {
-        error.block(|detail| {
-            blocked(format!(
-                "the planner could not resolve the committed scope of {} against {base_text}: {detail}",
-                short(target.trigger)
-            ))
-        })
-    })?;
-    write(&files.scope, &scope.stdout).map_err(blocked)?;
-
-    let checkout = flow.session.root().to_path_buf();
-    let verify: Vec<OsString> = vec![
-        scripts.join("local_evidence.py").into(),
-        "verify".into(),
-        "--cells".into(),
-        "--plan".into(),
-        files.raw_plan.clone().into(),
-        "--base".into(),
-        base.to_string().into(),
-        "--head".into(),
-        target.trigger.to_string().into(),
-        "--rejections".into(),
-        files.rejected.clone().into(),
-    ];
-    let accepted = flow.helper(&checkout, &verify).map_err(|error| {
-        error.block(|detail| {
-            blocked(format!(
-                "published evidence could not be verified against the resolved plan of {}: {detail}",
-                short(target.trigger)
-            ))
-        })
-    })?;
-    write(&files.accepted, &accepted.stdout).map_err(blocked)?;
-
-    let apply: Vec<OsString> = vec![
-        scripts.join("affected_scope.py").into(),
-        "--apply-to".into(),
-        files.raw_plan.clone().into(),
-        "--accepted-cells".into(),
-        files.accepted.clone().into(),
-        "--evidence-rejections".into(),
-        files.rejected.clone().into(),
-        "--resolved-plan".into(),
-        "--plan-out".into(),
-        files.review_plan.clone().into(),
-    ];
-    flow.helper(&checkout, &apply).map_err(|error| {
-        error.block(|detail| {
-            blocked(format!(
-                "the verified evidence could not be applied to the resolved plan of {}: {detail}",
-                short(target.trigger)
-            ))
-        })
-    })?;
-
-    let refuse = |refusal: String| BlockReason::Constraint {
-        update: target.label.to_owned(),
-        refusals: vec![refusal],
-    };
-    let plan = std::fs::read(&files.review_plan).map_err(|error| {
-        refuse(format!(
-            "the reviewed plan {} cannot be read: {error}",
-            files.review_plan.display()
-        ))
-    })?;
-    match flow.session.render_plan(&plan) {
-        Ok(rendered) => flow.info(rendered),
-        Err(error) => flow.info(format!("(the resolved plan could not be rendered: {error})")),
+    let request = planner::select_request(&argv, today).map_err(|error| unresolved(error.to_string()))?;
+    let root = planner::planned_root(target.root);
+    let selected = flow.session.select_scope(&root, &request);
+    flow.interruption()?;
+    let outcome = selected.map_err(|error| unresolved(error.to_string()))?;
+    if !outcome.diagnostics.is_empty() {
+        flow.say(super::Diagnostic::PlannerOutput(outcome.diagnostics.join("\n")));
     }
-    let document = files.review_plan.display().to_string();
-    parse_resolved_plan(&plan, &document).map_err(|error| refuse(error.to_string()))?;
-    check_constraints(flow, remote, target, &plan, &document)?;
+    Ok(canonical_plan(&outcome.plan))
+}
 
-    if target.trigger == review.head && target.first_of_update && review.first.is_none() {
-        review.first = Some(FirstContext {
-            base,
-            raw_plan: files.raw_plan.clone(),
-            review_plan: files.review_plan.clone(),
-        });
-        record_scope(flow, review, target, &files)?;
-    }
-    flow.report.outcome.reviews[entry].status = ReviewStatus::Passed;
-    Ok(())
+/// The reviewed plan of `selection` with every planned cell scheduled: the
+/// projections of a verification that accepted and rejected nothing, applied.
+fn without_reuse(flow: &Flow<'_, '_>, selection: &str, today: PolicyDate) -> Result<Outcome, String> {
+    ci_planner::apply_carried_evidence(&ApplyRequest {
+        today: Some(today),
+        plan: selection.as_bytes().to_vec(),
+        accepted_cells: Some(b"[]".to_vec()),
+        evidence_rejections: Some(b"[]".to_vec()),
+        plan_generation: plan_generation(flow),
+        resolved_plan: true,
+        ..ApplyRequest::default()
+    })
+    .map_err(|error| error.to_string())
 }
 
 /// The staging files of one context.
 struct ContextFiles {
     arguments: PathBuf,
-    scope: PathBuf,
     raw_plan: PathBuf,
-    accepted: PathBuf,
-    rejected: PathBuf,
     review_plan: PathBuf,
-    scope_receipt: PathBuf,
 }
 
 impl ContextFiles {
     fn new(directory: &Path) -> Self {
         ContextFiles {
             arguments: directory.join("arguments"),
-            scope: directory.join("scope.json"),
             raw_plan: directory.join("plan.json"),
-            accepted: directory.join("accepted.json"),
-            rejected: directory.join("rejected.json"),
             review_plan: directory.join("review.json"),
-            scope_receipt: directory.join("scope-receipt.json"),
         }
     }
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// The bucket scopes a context's evidence is read from: `main`, plus the
+/// pushed branch's scope when the remote is this repository and the branch
+/// is not `main` itself.
+fn reader_scope(review: &PushReview, context: &ReviewContext, target: &Target<'_>) -> Scope {
+    let branch = &target.branches[0];
+    if context.event == TriggerEvent::Push || !review.this_repository || branch == "main" {
+        Scope::Main
+    } else {
+        Scope::Branch {
+            digest: branch_digest(bucket::context().repository_id, branch),
+        }
+    }
+}
+
+/// Decides every cell of the context's selection in the bucket and applies
+/// the decisions bound to it (`ci_planner::decisions`). Input the client
+/// cannot evaluate blocks the review; any other failure to read is an
+/// outage, which reuses nothing and leaves every cell scheduled.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_in_bucket(
+    flow: &mut Flow<'_, '_>,
+    selection: &str,
+    failed_before: Option<&mut BTreeMap<CellKey, Vec<String>>>,
+    trigger: ObjectId,
+    scope: Scope,
+    today: PolicyDate,
+    unverified: &dyn Fn(String) -> BlockReason,
+    unapplied: &dyn Fn(String) -> BlockReason,
+) -> Result<Outcome, BlockReason> {
+    let label = scope.label();
+    let bound = ci_planner::validate_selection(selection.as_bytes(), today)
+        .map_err(|error| unverified(error.to_string()))?;
+    // Both halves of the binding are made here, so the selection's own bytes
+    // identify it.
+    let verification = VerificationContext {
+        repository: bucket::context(),
+        scope,
+        head: evidence_client::git_inputs::ObjectId(trigger.to_string()),
+        context_digest: identity(selection),
+    };
+    let failure: RefCell<Option<EvidenceError>> = RefCell::new(None);
+    let failed_before = RefCell::new(failed_before);
+    let verified = {
+        let parts = RefCell::new((&mut flow.bucket, &mut *flow.session));
+        let verifier = |request: &VerificationRequest| {
+            let mut parts = parts.borrow_mut();
+            let (bucket, session) = &mut *parts;
+            let mut result = bucket.evaluate(&mut **session, request).map_err(|error| {
+                let text = error.to_string();
+                *failure.borrow_mut() = Some(error);
+                EvidenceError::Unavailable(text)
+            })?;
+            if let (Some(failed_before), Some(environment)) = (failed_before.borrow_mut().as_deref_mut(), session.environment()) {
+                *failed_before = reopen_failures(&mut result, &environment);
+            }
+            Ok(result)
+        };
+        ci_planner::verify_selection(&bound, &verification, &verifier)
+    };
+    flow.interruption()?;
+    let decisions = match (verified, failure.into_inner()) {
+        (Ok(decisions), _) => decisions,
+        (Err(_), Some(EvidenceError::InvalidInput(problem))) => return Err(unverified(problem)),
+        (Err(_), Some(error)) => {
+            flow.say(super::Diagnostic::Advisory(format!(
+                "Evidence could not be read ({error}); no cell is reused, so every planned cell of {} is scheduled.",
+                short(trigger)
+            )));
+            return without_reuse(flow, selection, today).map_err(unapplied);
+        }
+        (Err(error), None) => return Err(unverified(error.to_string())),
+    };
+    let result = decisions.result();
+    flow.info(format!(
+        "Stored evidence ({label}) covers {} of the {} planned cell(s) of {}.",
+        result.accepted().count(),
+        result.decisions.len(),
+        short(trigger)
+    ));
+    ci_planner::apply_evidence(&bound, &verification, &decisions, today).map_err(|error| unapplied(error.to_string()))
+}
+
+/// Leaves open each entry of `environment` whose stored result is a failure:
+/// only a pass closes one, so this machine runs it again instead of omitting
+/// it as known to fail. The failure stays attached to the planned cell.
+/// Returns those entries, and the ones with a pass and a failure nothing
+/// orders, with the results found.
+fn reopen_failures(result: &mut VerificationResult, environment: &str) -> BTreeMap<CellKey, Vec<String>> {
+    let mut found = BTreeMap::new();
+    for (cell, blocking) in result.blocking_evidence.iter_mut().filter(|(cell, _)| cell.environment == environment) {
+        if blocking.kind == BlockingKind::Failure {
+            blocking.kind = BlockingKind::Conflict;
+            result.known_failures.remove(cell);
+            result.failures.remove(cell);
+            result.conflicts.insert(cell.clone());
+        }
+        found.insert(cell.clone(), blocking.references.iter().map(|reference| reference.identifier.clone()).collect());
+    }
+    found
+}
+
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Refuses the context when a recorded constraint is unsatisfied by its
-/// evidence-applied plan, matched under the pushed URL and every branch name
-/// of the update. A store or plan that cannot be read refuses it too.
-fn check_constraints(
+/// evidence-applied plan, matched under the remote's URL and every name in
+/// `branches`; `label` names what is refused. Only cells of the `started`
+/// systems count, when given. A store or plan that cannot be read refuses it too.
+pub(super) fn check_constraints(
     flow: &mut Flow<'_, '_>,
-    remote: &Remote,
-    target: &Target<'_>,
+    url: &str,
+    branches: &[String],
+    label: &str,
     plan: &[u8],
     document: &str,
+    started: Option<&BTreeSet<String>>,
 ) -> Result<(), BlockReason> {
     let refuse = |refusals: Vec<String>| BlockReason::Constraint {
-        update: target.label.to_owned(),
+        update: label.to_owned(),
         refusals,
     };
     let variable = flow.session.variable(constraints::ENVIRONMENT_VARIABLE);
@@ -680,7 +981,7 @@ fn check_constraints(
     let directory = match (&home, explicit) {
         (_, Some(_)) | (Some(_), None) => constraints::resolve_directory(
             home.as_deref().unwrap_or(Path::new("")),
-            remote.url(),
+            url,
             None,
             explicit,
         ),
@@ -693,9 +994,12 @@ fn check_constraints(
     };
     let records = constraints::load(&directory)
         .map_err(|error| refuse(vec![format!("ci-constraints: {error}")]))?;
-    let cells = super::parse_constraint_plan(plan, document)
+    let mut cells = super::parse_constraint_plan(plan, document)
         .map_err(|error| refuse(vec![format!("ci-constraints: {error}")]))?;
-    let selection = constraints::select(records, remote.url(), target.branches, flow.session.today());
+    if let Some(started) = started {
+        cells.retain(|cell| started.contains(&cell.environment));
+    }
+    let selection = constraints::select(records, url, branches, flow.session.today());
     for expired in &selection.expired {
         flow.info(format!(
             "ci-constraints: ignoring expired constraint — {}",
@@ -715,66 +1019,35 @@ fn check_constraints(
     }
 }
 
-/// Records HEAD's scope receipt for its first context. Recording is
-/// advisory: CI calculates scope itself on any miss. An all-zero base binds
-/// no receipt.
-fn record_scope(
-    flow: &mut Flow<'_, '_>,
-    review: &mut PushReview,
-    target: &Target<'_>,
-    files: &ContextFiles,
-) -> Result<(), BlockReason> {
-    let head = short(review.head);
-    let Some(first) = &review.first else {
-        return Ok(());
-    };
-    let base = first.base;
-    if base.is_null() {
-        flow.info(format!(
-            "No scope receipt for {head}: a branch-creating push of main carries no comparison base, so CI calculates full scope itself."
-        ));
-        return Ok(());
-    }
-    let checkout = flow.session.root().to_path_buf();
-    let record: Vec<OsString> = vec![
-        target.root.join("scripts").join("ci").join("local_evidence.py").into(),
-        "scope-record".into(),
-        "--plan".into(),
-        files.raw_plan.clone().into(),
-        "--scope".into(),
-        files.scope.clone().into(),
-        "--base".into(),
-        base.to_string().into(),
-        "--head".into(),
-        review.head.to_string().into(),
-    ];
-    let recorded = match flow.helper(&checkout, &record) {
-        Ok(recorded) => recorded,
-        Err(HelperError::Interrupted(exit_code)) => {
-            return Err(BlockReason::Interrupted { exit_code });
+/// Stores the list of every pushed commit that had none. A list that cannot
+/// be stored blocks the push: nothing after it would know what to test.
+pub(super) fn store_lists(flow: &mut Flow<'_, '_>, review: &PushReview) -> Result<(), BlockReason> {
+    for list in &review.lists {
+        let commit = short(list.commit);
+        if !list.stored {
+            flow.bucket.store_list(&mut *flow.session, &list.plan, list.today).map_err(|error| BlockReason::NotStored {
+                problem: format!("the list of tests of {commit} could not be stored: {error}."),
+            })?;
+            flow.info(format!("Stored the list of tests of {commit} (compared with {}).", short(list.base)));
         }
-        Err(HelperError::Failed { detail, .. }) => {
-            flow.say(super::Diagnostic::Advisory(format!(
-                "Scope evidence RECORDING failed for {head}; nothing is published and CI will calculate scope itself. {detail}"
-            )));
-            return Ok(());
-        }
-    };
-    if let Err(problem) = write(&files.scope_receipt, &recorded.stdout) {
-        flow.say(super::Diagnostic::Advisory(format!(
-            "Scope evidence RECORDING failed for {head}; nothing is published and CI will calculate scope itself. {problem}"
-        )));
-        return Ok(());
-    }
-    review.scope_receipt = Some(ScopeReceipt {
-        base,
-        path: files.scope_receipt.clone(),
-    });
-    if target.contexts > 1 {
-        flow.info(format!(
-            "The scope receipt for {head} binds its first comparison base only ({}); one note holds one receipt, and CI calculates scope itself for every other context.",
-            target.kind
-        ));
+        flow.report.outcome.lists.push(CommitList { commit: list.commit, base: list.base, computed: !list.stored });
     }
     Ok(())
+}
+
+/// The systems whose cells a run of `event` starts, by the events each one's
+/// record in `plan` names; a record without any is started by every event.
+fn started_environments(plan: &Json, event: TriggerEvent) -> BTreeSet<String> {
+    let records = plan.as_object().and_then(|plan| plan.get("environments")).and_then(Json::as_array).unwrap_or_default();
+    records
+        .iter()
+        .filter_map(Json::as_object)
+        .filter(|record| {
+            record
+                .get("events")
+                .and_then(Json::as_array)
+                .is_none_or(|events| events.iter().any(|name| name.as_str() == Some(event.as_str())))
+        })
+        .filter_map(|record| record.get("name").and_then(Json::as_str).map(str::to_owned))
+        .collect()
 }

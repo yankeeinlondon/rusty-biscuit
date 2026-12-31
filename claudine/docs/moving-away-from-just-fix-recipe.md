@@ -46,19 +46,27 @@ area directory. It accepts exactly one spec, plus optional `--use-defaults` and
 `--just-codex` flags.
 
 1. **Resolve the spec.** An existing file path is used as is. Otherwise the
-   recipe lists `*spec*.md` under `features/` and `fixes/` (skipping
-   `_completed` and `_unscheduled`), filters by the argument, and lets you
-   pick with `fzf` (auto-selected when there is one match).
+   recipe searches active `features/` and `fixes/` directories. From the
+   repository root it includes package areas, so you can pass a package spec's
+   short name from there. From a package area it searches that area's
+   directories. The search skips `_completed` and `_unscheduled`. A single
+   match is selected automatically. With multiple matches, pick one in
+   `fzf` or pass an exact spec path if you are using `--use-defaults`.
 2. **Check it is worth running.** The spec's `implemented` must be `true`.
-   If the latest review is already `ready: true`, or the spec is
-   `completed: true`, the recipe stops with success.
-3. **Choose agents and models.** Pick the review agent and the implementation
-   agent in `fzf`. After each pick, enter a model or press Enter to accept the
-   displayed default. The review defaults are `codex` and `gpt-6.1-sol`, and
-   the implementation defaults are `claude` and `opus`. Pass `--use-defaults`
-   to skip these prompts, or `--just-codex` to skip them and use
-   `codex/gpt-6.1-sol` for review and `codex/gpt-6.2-sol` for implementation.
-   To also skip spec selection, pass the spec's file path.
+   If the latest review is already `ready: true`, or the spec's own
+   `ready` is `true`, the recipe stops with success.
+3. **Choose agents and models.** For each role, pick an agent in `fzf`, then
+   pick a model from that agent's list or choose **Other** to type a model ID.
+   For Codex the first choice is `gpt-6.1-sol` when reviewing and
+   `gpt-6.2-sol` when implementing; it is `opus` for Claude and
+   **Provider default** for the other agents. The OpenCode and Pi lists also
+   include explicitly configured models, including local ones. OpenCode
+   reads user and project configuration and uses `bf` for JSONC comments.
+   Pi reads `models.json` from its agent directory. Pass `--use-defaults` to
+   skip the pickers and use `codex` / `gpt-6.1-sol` for review and
+   `claude` / `opus` for implementation, or `--just-codex` to skip them and
+   use `codex` / `gpt-6.1-sol` for review and `codex` / `gpt-6.2-sol` for
+   implementation. To also skip spec selection, pass the spec's file path.
 4. **Loop for at most five cycles.**
 
 The "latest review" is `review-{N}.md` beside the spec, where `N` is the
@@ -83,11 +91,12 @@ flowchart TD
     next -- no --> err3([exit 1: cap reached])
 ```
 
-The rulings step needs a terminal on stdin and stdout. Without one it stops
-and asks you to rerun in a terminal. It also stops with an error if any ruling
-is still unresolved after the session. Any failing `claudine compose` ends the
-run with exit 1 (there is no retry). Every unsuccessful ending exits 1, so the
-only outcome the exit code distinguishes is "ready".
+The rulings step needs a terminal on stdin and stdout. A run with
+`--use-defaults` stops at a pending ruling and asks you to rerun in a terminal
+without the flag. The recipe also stops with an error if any ruling remains
+unresolved after the session. Any failing `claudine compose` ends the run with
+exit 1. Every unsuccessful ending exits 1, so the only outcome the exit code
+distinguishes is "ready".
 
 ### Where state lives
 
@@ -96,7 +105,7 @@ on disk, and the recipe reads it back with `md get`:
 
 | File | Fields the cycle depends on | Written by |
 |---|---|---|
-| the spec | `implemented`, `review-iterations`, `completed` | implementer (`implemented`), review agent (the rest) |
+| the spec | `implemented`, `review-iterations`, `ready` | implementer (`implemented`), review agent (the rest) |
 | `review-{N}.md` | `ready`, `findings`, `blocked`, `human-in-the-loop`, `human-resolved`, `implemented` | review agent; rulings session; implementer |
 | `log.md` | an "Implementation of Review Findings #N" section, a finding ledger, a completion report | implementer |
 

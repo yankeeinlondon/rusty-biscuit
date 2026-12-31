@@ -1,11 +1,7 @@
-//! The `ci-push` binary over a real repository: real Git (gix reads, git2
-//! notes, the Git CLI transport to a bare remote), the real Python
-//! interpreter `ci-push` selects, and a compiled `just` stub as the gates.
-//!
-//! The reviewed revision commits stand-in planner and evidence helpers under
-//! `scripts/ci/`, as every revision of this repository commits the real
-//! ones; they record their argv so the test can see what the review handed
-//! each step.
+//! The `ci-push` binary over a real repository: real Git (gix reads, the Git
+//! CLI transport to a bare remote), the real Python interpreter `ci-push`
+//! selects, the planner in process over the fixture workspace
+//! ([`workspace::files`]), and a compiled `just` stub as the gates.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,53 +9,15 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::fixture::Fixture;
-
-const PLAN: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
-
-/// The planner (`--event ...`) and `--apply-to`.
-const AFFECTED_SCOPE: &str = r#"import json, os, sys
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-record = {"script": "affected_scope.py", "argv": args, "python": sys.executable}
-if "--apply-to" in args:
-    with open(value("--apply-to")) as source, open(value("--plan-out"), "w") as target:
-        target.write(source.read())
-else:
-    if "--arguments-file" in args:
-        with open(value("--arguments-file"), "rb") as arguments:
-            record["arguments"] = arguments.read().decode("utf-8").split("\0")
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan.json")) as plan, open(value("--plan-out"), "w") as out:
-        out.write(plan.read())
-    print('{"scope": "document"}')
-with open(os.environ["CI_PUSH_STANDIN_LOG"], "a") as log:
-    log.write(json.dumps(record) + "\n")
-"#;
-
-/// `verify` and `scope-record`.
-const LOCAL_EVIDENCE: &str = r#"import json, os, sys
-args = sys.argv[1:]
-def value(flag):
-    return args[args.index(flag) + 1]
-if args[0] == "verify":
-    with open(value("--rejections"), "w") as rejections:
-        rejections.write("[]")
-    print("[]")
-elif args[0] == "scope-record":
-    print(json.dumps({"receipt": "scope", "base": value("--base"), "head": value("--head")}))
-else:
-    sys.exit("unexpected " + args[0])
-with open(os.environ["CI_PUSH_STANDIN_LOG"], "a") as log:
-    log.write(json.dumps({"script": "local_evidence.py", "argv": args, "python": sys.executable}) + "\n")
-"#;
+use crate::evidence_fixture::{host_environment, real_python};
+use crate::fixture::{Fixture, same_path};
+use crate::workspace;
 
 struct Repository {
     _root: tempfile::TempDir,
     checkout: PathBuf,
     remote: PathBuf,
     home: PathBuf,
-    log: PathBuf,
 }
 
 fn commit(repository: &git2::Repository, message: &str) -> git2::Oid {
@@ -81,19 +39,14 @@ fn commit(repository: &git2::Repository, message: &str) -> git2::Oid {
 }
 
 /// A checkout whose `main` is on a bare remote at one commit and locally one
-/// commit ahead (README edited). Returns the repository and both commits.
+/// commit ahead (alpha's source edited). Returns the repository and both commits.
 fn repository() -> (Repository, git2::Oid, git2::Oid) {
     let root = tempfile::tempdir().unwrap();
     let checkout = root.path().join("checkout with space");
     let remote = root.path().join("remote.git");
     let home = root.path().join("home");
-    std::fs::create_dir_all(checkout.join("scripts").join("ci")).unwrap();
     std::fs::create_dir_all(&home).unwrap();
-    let scripts = checkout.join("scripts").join("ci");
-    std::fs::write(scripts.join("affected_scope.py"), AFFECTED_SCOPE).unwrap();
-    std::fs::write(scripts.join("local_evidence.py"), LOCAL_EVIDENCE).unwrap();
-    std::fs::write(scripts.join("plan.json"), PLAN).unwrap();
-    std::fs::write(checkout.join("README.md"), "first\n").unwrap();
+    workspace::write_files(&checkout, &workspace::files(&[host_environment()]));
 
     let git = git2::Repository::init(&checkout).unwrap();
     git.set_head("refs/heads/main").unwrap();
@@ -107,16 +60,14 @@ fn repository() -> (Repository, git2::Oid, git2::Oid) {
         .unwrap()
         .push(&["refs/heads/main:refs/heads/main"], None)
         .unwrap();
-    std::fs::write(checkout.join("README.md"), "second\n").unwrap();
+    std::fs::write(checkout.join("pkg/alpha/src/lib.rs"), "second\n").unwrap();
     let second = commit(&git, "second");
-    let log = root.path().join("standins.jsonl");
     (
         Repository {
             _root: root,
             checkout,
             remote,
             home,
-            log,
         },
         first,
         second,
@@ -124,12 +75,19 @@ fn repository() -> (Repository, git2::Oid, git2::Oid) {
 }
 
 #[test]
-fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewed_plan() {
+fn a_strict_push_to_main_reviews_and_hands_the_gates_the_reviewed_plan() {
     let (repository, first, second) = repository();
+    let fed_plan = repository.home.join("fed-plan.json");
+    let cargo = workspace::cargo_behavior(
+        &real_python(),
+        &repository._root.path().join("cargo-metadata"),
+        json!({ "stderr": "fixture cargo: unexpected subcommand\n", "exit": 99 }),
+    );
     let gates = Fixture::new(
-        &["just"],
+        &["just", "cargo"],
         json!({
             "just": {
+                "copy_files": { fed_plan.to_str().unwrap(): "$BISCUIT_CI_PLAN_IN" },
                 "record_env": [
                     "BISCUIT_CI_PLAN_IN",
                     "BISCUIT_CI_PYTHON",
@@ -137,13 +95,17 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
                     "BISCUIT_CI_REPORTS_OUT",
                     "GIT_DIR",
                 ]
-            }
+            },
+            "cargo": cargo,
         }),
     );
     let mut path = vec![gates.bin()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let url = repository.remote.to_str().unwrap();
-    let mut child = Command::new(biscuit_test_harness::bin_exe!("ci-push"))
+    super::evidence_fixture::seed_paused_authority(&repository.home);
+    let mut command = Command::new(biscuit_test_harness::bin_exe!("ci-push"));
+    super::evidence_fixture::offline_authority(&mut command);
+    let mut child = command
         .args(["origin", url])
         .current_dir(&repository.checkout)
         .env("PATH", std::env::join_paths(path).unwrap())
@@ -154,9 +116,18 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
         .env("BISCUIT_CI_CONSTRAINTS_DIR", repository.home.join("constraints"))
         .env("BISCUIT_CI_EVIDENCE_DIR", repository.home.join("evidence"))
         .env("BISCUIT_CI_PLAN_IN", repository.home.join("inherited-plan.json"))
-        .env("CI_PUSH_STANDIN_LOG", &repository.log)
         .env("RUSTY_BISCUIT_PRE_PUSH", "strict")
         .env_remove("RUSTY_BISCUIT_PRE_PUSH_AREAS")
+        // Host bucket credentials would make the hook read its real
+        // evidence authority.
+        .env_remove("EVIDENCE_R2_ENDPOINT")
+        .env_remove("EVIDENCE_R2_BUCKET")
+        .env_remove("EVIDENCE_R2_ACCESS_KEY_ID")
+        .env_remove("EVIDENCE_R2_SECRET_ACCESS_KEY")
+        .env_remove("EVIDENCE_R2_READ_ENDPOINT")
+        .env_remove("EVIDENCE_R2_READ_BUCKET")
+        .env_remove("EVIDENCE_R2_READ_ACCESS_KEY_ID")
+        .env_remove("EVIDENCE_R2_READ_SECRET_ACCESS_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -172,54 +143,52 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 
-    // Every helper ran under one interpreter, against the committed diff.
-    let standins: Vec<Value> = std::fs::read_to_string(&repository.log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+    // The planner read the checkout and planned the committed diff.
+    let cargo_calls: Vec<Value> = gates
+        .invocations()
+        .into_iter()
+        .filter(|call| call["tool"] == "cargo")
         .collect();
-    let steps: Vec<String> = standins
-        .iter()
-        .map(|record| format!("{} {}", record["script"].as_str().unwrap(), record["argv"][0].as_str().unwrap()))
-        .collect();
-    assert_eq!(
-        steps,
-        [
-            "affected_scope.py --event",
-            "local_evidence.py verify",
-            "affected_scope.py --apply-to",
-            "local_evidence.py scope-record",
-        ]
+    assert_eq!(cargo_calls.len(), 1, "{cargo_calls:#?}");
+    assert_eq!(cargo_calls[0]["argv"][0], json!("metadata"));
+    assert!(
+        same_path(Path::new(cargo_calls[0]["cwd"].as_str().unwrap()), &repository.checkout),
+        "{cargo_calls:#?}"
     );
-    let planner = &standins[0];
-    let argv: Vec<&str> = planner["argv"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
-    assert_eq!(argv[..2], ["--event", "push"]);
-    assert!(argv.windows(2).any(|pair| pair == ["--base", &first.to_string()]));
-    assert!(argv.windows(2).any(|pair| pair == ["--head", &second.to_string()]));
-    assert_eq!(planner["arguments"], json!(["--", "README.md", ""]));
+    let plan: Value = serde_json::from_str(&std::fs::read_to_string(&fed_plan).unwrap()).unwrap();
+    let changed: Vec<&Value> = plan["change_inventory"]["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|bucket| bucket.as_array().unwrap())
+        .collect();
+    assert_eq!(changed, [&json!("pkg/alpha/src/lib.rs")], "{plan:#}");
+    assert!(
+        stderr.contains(&format!(
+            "Comparison base for {}: {}",
+            &second.to_string()[..9],
+            &first.to_string()[..9]
+        )),
+        "{stderr}"
+    );
 
-    // The scope receipt reached the remote as a note on the pushed commit.
-    let remote = git2::Repository::open_bare(&repository.remote).unwrap();
-    let note = remote
-        .find_note(Some("refs/notes/ci-local/scope"), second)
-        .expect("the scope note was pushed");
-    let receipt: Value = serde_json::from_str(note.message().unwrap()).unwrap();
-    assert_eq!(receipt, json!({"receipt": "scope", "base": first.to_string(), "head": second.to_string()}));
-    assert!(stderr.contains("Published scope evidence for"), "{stderr}");
+    // The hook writes no Git note at either end.
+    for repository in [&repository.remote, &repository.checkout] {
+        let git = git2::Repository::open(repository).unwrap();
+        let notes = git.references_glob("refs/notes/*").unwrap().names().count();
+        assert_eq!(notes, 0, "{} holds Git notes", repository.display());
+    }
 
     // The gates got the reviewed plan (not the inherited one), the selected
     // interpreter, and no repository-pinning variable.
-    let gate = gates.only_invocation();
+    let gate_calls: Vec<Value> = gates.invocations().into_iter().filter(|call| call["tool"] == "just").collect();
+    assert_eq!(gate_calls.len(), 1, "{gate_calls:#?}");
+    let gate = &gate_calls[0];
     assert_eq!(gate["argv"], json!(["pre-push"]));
     let plan_in = gate["env"]["BISCUIT_CI_PLAN_IN"].as_str().unwrap();
     assert!(plan_in.ends_with("review.json"), "{plan_in}");
     let python = gate["env"]["BISCUIT_CI_PYTHON"].as_str().unwrap();
     assert!(Path::new(python).is_absolute(), "{python}");
-    // `sys.executable` is what a launcher or shim resolved to, so compare
-    // the helpers with each other: one interpreter ran them all.
-    let interpreters: std::collections::BTreeSet<&str> =
-        standins.iter().filter_map(|record| record["python"].as_str()).collect();
-    assert_eq!(interpreters.len(), 1, "{interpreters:?}");
     assert!(gate["env"]["BISCUIT_CI_PYTHON_ARGS_FILE"].is_string());
     assert_eq!(gate["env"]["GIT_DIR"], Value::Null);
 

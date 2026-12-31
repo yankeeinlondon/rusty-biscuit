@@ -1,0 +1,53 @@
+{
+  "anchors": [
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "macos-latest",
+      "mode": "full",
+      "reason": "api-failure",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    },
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "ubuntu-latest",
+      "mode": "full",
+      "reason": "api-failure",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    },
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "windows-latest",
+      "mode": "full",
+      "reason": "api-failure",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    },
+    {
+      "anchor": null,
+      "covered_cells": null,
+      "environment": "wsl2-ubuntu",
+      "mode": "full",
+      "reason": "api-failure",
+      "source": {
+        "head": null,
+        "kind": "none",
+        "run_id": null
+      }
+    }
+  ],
+  "schema_version": 1
+}

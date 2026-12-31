@@ -1,63 +1,119 @@
-//! What a push may publish: HEAD's scope receipt after a successful review,
-//! and a validation receipt after a complete run of the gates on exactly the
-//! outgoing tree.
+//! What a push may publish of the gates it ran: a validation receipt after a
+//! complete run of the gates on exactly the outgoing tree.
 //!
-//! The two prove different things. Scope describes the committed tree and
-//! never depends on the checkout or the gates. Validation describes what the
-//! gates ran, so it is withheld (with its reason printed) whenever the run
-//! may not have been the outgoing tree's or may not have finished. Reports
-//! move to their durable home before a receipt names them; publication
-//! failures are advisory, because CI then calculates and executes itself.
+//! It describes what the gates ran, so it is withheld (with its reason
+//! printed) whenever the run may not have been the outgoing tree's or may not
+//! have finished. A lint is evidence without a test, so a run that executed no
+//! test still publishes its lints. Reports move to their durable home before a
+//! receipt names them.
+//!
+//! A reusable run is one the gates ran in a private worktree of HEAD under a
+//! capture bound before launch ([`super::capture`]); that worktree, not the
+//! developer checkout, must be the outgoing tree before and after the gates.
+//!
+//! The evidence authority decides where a validation receipt goes: a pending
+//! bundle that is not uploaded (`paused`), or the evidence bucket (`r2`). The
+//! bundle is staged by `capture::finish`, in the cell-record generation the
+//! push's activation selects; an activation that refuses writes withholds the
+//! receipt instead. Under `r2` a failed publication blocks the push
+//! ([`Validation::unstored`]).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use evidence_client::canonical::{Json, load_strict};
+use evidence_client::contracts::{
+    AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
+};
+use evidence_client::keys::Scope;
+use evidence_client::pending::PendingBundle;
+use evidence_client::qualification::ProofFile;
+use evidence_client::recording::capture::{
+    AttemptOutcome, CommandCapture, CompanionOutcome, FinishRequest, Finished, ProofWrites, Session,
+};
+use evidence_client::recording::{RetryChain, public_staging};
+use evidence_client::recording::staged::{RECORDABLE_GATES, staged_records};
 use gix::ObjectId;
 use sniff::os::OsType;
 
-use super::review::PushReview;
-use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
+use super::bucket::{self, Authority};
+use super::capture::{self, Capture};
+use super::review::{FirstContext, PushReview};
+use super::{Diagnostic, Flow, GateRun, WithholdReason};
 
-/// The notes ref HEAD's scope receipt is published on.
-pub const SCOPE_NOTES_REF: &str = "refs/notes/ci-local/scope";
 /// The staging subdirectory the gates write reports into.
 pub(super) const REPORTS_DIRECTORY: &str = "reports";
 /// `BISCUIT_CI_SCOPE_OUT` and `BISCUIT_CI_PLAN_OUT` of the gates.
 pub(super) const GATE_SCOPE_FILE: &str = "gate-scope.json";
 pub(super) const GATE_PLAN_FILE: &str = "gate-plan.json";
+/// Where the gates leave each lint or check's `status.json`, completion
+/// record, and `argv.json` (`<package>-<gate>/`), and each cell's companion
+/// results (`<package>-<gate>.json`), inside the reports directory.
+pub(super) const COMMANDS_DIRECTORY: &str = "commands";
+pub(super) const COMPANIONS_DIRECTORY: &str = "companions";
 /// Written by the gates when they were interrupted after staging reports.
 pub(super) const INTERRUPTED_MARKER: &str = "interrupted";
-const MANIFEST: &str = "manifest.jsonl";
+/// The case listing (written before any case runs) and the case results the
+/// companion runner stages for a maintenance attachment, under
+/// `COMPANIONS_DIRECTORY/<gate>/<package>/` (`qualification::maintenance`'s
+/// `listing_path` and `results_path`).
+const MAINTENANCE_FILES: [&str; 2] = ["companions-expected.json", "companions.json"];
 /// Overrides the durable evidence root (default `<home>/.rusty-biscuit/ci-evidence`).
 pub const EVIDENCE_DIRECTORY_VARIABLE: &str = "BISCUIT_CI_EVIDENCE_DIR";
-
-/// The fate of HEAD's scope receipt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopePublication {
-    /// No receipt was recorded (no HEAD context, an all-zero base, a refused
-    /// recording, or a blocked review).
-    NotRecorded,
-    Published { base: ObjectId },
-    /// Recorded locally but not attached or pushed; CI plans itself.
-    Failed { base: ObjectId, message: String },
-}
 
 /// The fate of the validation receipt once the gates ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Validation {
     Withheld(WithholdReason),
-    /// `record-cells` refused the staged reports.
+    /// The staged test reports could not be recorded, or nothing of a run
+    /// that staged only lints or checks could. A lint beside refused tests is
+    /// still published.
     RecordFailed { report_dir: PathBuf },
-    /// Recorded and published to the remote.
+    /// Stored in the bucket.
     Published {
         environment: String,
+        /// The receipt's cells: 0 for a run of lints or checks alone, `None`
+        /// when they could not be counted.
         cells: Option<usize>,
         report_dir: PathBuf,
     },
-    /// Recorded locally; the remote did not take it (publish status 4).
+    /// Recorded locally; the bucket did not take it.
     RecordedLocally { environment: String, report_dir: PathBuf },
-    /// The observation could not be recorded.
-    PublishFailed { report_dir: PathBuf },
+    /// Evidence publication is paused: the run is staged as a pending
+    /// bundle and not uploaded.
+    Paused {
+        environment: String,
+        report_dir: PathBuf,
+        bundle: PathBuf,
+    },
+}
+
+impl Validation {
+    /// Why this run's results are not in the bucket although it produced
+    /// them; `None` when they are, or when the run was never this commit's
+    /// (its checkout was dirty, narrowed, or moved), which leaves the entries
+    /// open for another run. `again` is how the developer starts one.
+    pub(super) fn unstored(&self, again: &str) -> Option<String> {
+        let kept = |report_dir: &Path| format!("the reports are kept under {}", report_dir.display());
+        match self {
+            Validation::RecordFailed { report_dir } => Some(format!(
+                "this machine's test results could not be recorded, for the reason above; {}.",
+                kept(report_dir)
+            )),
+            Validation::RecordedLocally { report_dir, .. } => Some(format!(
+                "this machine's test results could not be stored, for the reason above; {}. Once they are stored, {again}: what passed is not run again.",
+                kept(report_dir)
+            )),
+            Validation::Withheld(
+                reason @ (WithholdReason::CaptureUnavailable
+                | WithholdReason::SnapshotChanged
+                | WithholdReason::ReportRetentionFailed
+                | WithholdReason::Incomplete
+                | WithholdReason::NoLocalPlan
+                | WithholdReason::EmptyManifest),
+            ) => Some(format!("this machine's test results could not be recorded: {reason}.")),
+            Validation::Withheld(_) | Validation::Published { .. } | Validation::Paused { .. } => None,
+        }
+    }
 }
 
 /// The first nine hex digits, as the hook names commits.
@@ -79,47 +135,19 @@ pub fn ci_environment(os: &OsType, kernel: &str) -> Option<&'static str> {
     }
 }
 
-/// Attaches and pushes HEAD's scope receipt, if the review recorded one.
-pub(super) fn publish_scope(flow: &mut Flow<'_, '_>, remote_name: &str, review: &PushReview) {
-    let Some(receipt) = &review.scope_receipt else {
-        return;
-    };
-    let head = short(review.head);
-    let base = short(receipt.base);
-    let published = std::fs::read(&receipt.path)
-        .map_err(|error| format!("cannot read {}: {error}", receipt.path.display()))
-        .and_then(|bytes| flow.session.publish_scope_note(&bytes, review.head));
-    flow.report.outcome.scope = match published {
-        Ok(()) => {
-            flow.info(format!(
-                "Published scope evidence for {head} (base {base}) on {SCOPE_NOTES_REF}."
-            ));
-            ScopePublication::Published { base: receipt.base }
-        }
-        Err(message) => {
-            flow.say(Diagnostic::Advisory(format!(
-                "Scope evidence PUBLICATION failed for {head} (calculated against {base}, not published to {remote_name}); CI will calculate scope itself. {message}"
-            )));
-            ScopePublication::Failed {
-                base: receipt.base,
-                message,
-            }
-        }
-    };
-}
-
 /// Decides, retains, records, and publishes the validation receipt of a
 /// gate run. Returns `false` when the staged reports could not be retained,
 /// so the caller keeps the staging directory for the developer to read.
 pub(super) fn publish_validation(
     flow: &mut Flow<'_, '_>,
-    remote_name: &str,
     review: &PushReview,
     gates: &GateRun,
+    capture: &Capture,
     staging: &Path,
 ) -> bool {
     let reports = staging.join(REPORTS_DIRECTORY);
-    if let Some(reason) = withhold_reason(flow, review, gates, staging) {
+    let staged = Staged::read(&reports);
+    if let Some(reason) = withhold_reason(flow, review, gates, capture, staging, &staged) {
         return withhold(flow, reason);
     }
     let Some(first) = &review.first else {
@@ -128,13 +156,33 @@ pub(super) fn publish_validation(
     let Some(environment) = flow.session.environment() else {
         return withhold(flow, WithholdReason::UnsupportedOs);
     };
+    if let Err(reason) = destination(review, first) {
+        return withhold(flow, reason);
+    }
+    if !flow.bucket.activation().writes() {
+        return withhold(flow, WithholdReason::ActivationRefused);
+    }
+    let (session, retries) = match capture {
+        Capture::Bound { root, session, retries } => {
+            if let Some(problem) = capture::checkout_problem(flow, root, session) {
+                flow.say(Diagnostic::Advisory(format!("The private worktree {} changed {problem}.", root.display())));
+                return withhold(flow, WithholdReason::SnapshotChanged);
+            }
+            (session.as_ref(), retries.as_slice())
+        }
+        Capture::Unavailable { reason, .. } => {
+            flow.say(Diagnostic::Advisory(format!("No capture: {reason}.")));
+            return withhold(flow, WithholdReason::CaptureUnavailable);
+        }
+        Capture::Smoke => return withhold(flow, WithholdReason::NoReviewedComparison),
+    };
     let head = short(review.head);
 
     // The staging directory dies with this process, so the reports move to
     // their durable home first and the receipt names that location; a receipt
     // is never written for reports that are not there.
-    let report_dir = match evidence_root(flow) {
-        Ok(root) => root.join(review.head.to_string()).join(&environment),
+    let root = match evidence_root(flow) {
+        Ok(root) => root,
         Err(problem) => {
             flow.say(Diagnostic::Advisory(format!(
                 "Could not retain the staged reports: {problem}; no receipt is published."
@@ -143,6 +191,7 @@ pub(super) fn publish_validation(
             return false;
         }
     };
+    let report_dir = root.join(review.head.to_string()).join(&environment);
     if let Err(error) = std::fs::create_dir_all(&report_dir).and_then(|()| copy_tree(&reports, &report_dir)) {
         flow.say(Diagnostic::Advisory(format!(
             "Could not retain the staged reports under {} ({error}); no receipt is published.",
@@ -152,109 +201,450 @@ pub(super) fn publish_validation(
         return false;
     }
 
-    // No prior receipt is fed to record-cells: the note is a collection of
-    // observations, and `observation_notes.py` unions this run into it after
-    // fetching the remote ref itself.
-    let prior = staging.join("prior-receipt.json");
-    let receipt = staging.join("receipt.json");
-    let scripts = flow.session.root().join("scripts").join("ci");
-    let checkout = flow.session.root().to_path_buf();
-    let base = first.base.to_string();
-    let record: Vec<OsString> = vec![
-        scripts.join("local_evidence.py").into(),
-        "record-cells".into(),
-        "--plan".into(),
-        first.raw_plan.clone().into(),
-        "--stage".into(),
-        reports.into(),
-        "--base".into(),
-        base.into(),
-        "--head".into(),
-        review.head.to_string().into(),
-        "--environment".into(),
-        environment.clone().into(),
-        "--report-dir".into(),
-        report_dir.clone().into(),
-        "--prior-receipt".into(),
-        prior.clone().into(),
-    ];
-    let recorded = std::fs::write(&prior, b"")
-        .map_err(|error| HelperError::failed(format!("cannot write {}: {error}", prior.display())))
-        .and_then(|()| flow.helper(&checkout, &record))
-        .and_then(|recorded| {
-            std::fs::write(&receipt, &recorded.stdout)
-                .map(|()| recorded)
-                .map_err(|error| HelperError::failed(format!("cannot write {}: {error}", receipt.display())))
-        });
-    let recorded = match recorded {
-        Ok(recorded) => recorded,
-        Err(error) => {
-            let detail = match error {
-                HelperError::Interrupted(code) => format!("it was interrupted (exit {code})"),
-                HelperError::Failed { detail, .. } => detail,
-            };
-            flow.say(Diagnostic::Advisory(format!(
-                "No validation receipt for {head}: record-cells refused the staged reports. {detail}"
-            )));
-            flow.report.outcome.validation = Some(Validation::RecordFailed { report_dir });
-            return true;
+    let run = Run { session, gates, reports: &reports, retries };
+    let receipt = if staged.tests {
+        match record_receipt(flow, review, first, &environment, &report_dir, &reports) {
+            Ok(bytes) => Tests::Recorded(Receipt::new(bytes)),
+            Err(detail) => {
+                flow.say(Diagnostic::Advisory(format!(
+                    "No validation receipt for {head}: record-cells refused the staged reports. {detail}"
+                )));
+                Tests::Refused
+            }
+        }
+    } else {
+        Tests::None
+    };
+    let publication = Publication { head, environment, report_dir };
+    let validation = match (&receipt, staged.commands) {
+        (Tests::Refused, false) => Validation::RecordFailed { report_dir: publication.report_dir },
+        _ => stage_bundle(flow, first, &receipt, publication, &run, &root),
+    };
+    flow.report.outcome.validation = Some(validation);
+    true
+}
+
+/// The capture's finish of `commands` alone, recorded under the reviewed
+/// context's scope, with the tools and build settings the gates recorded.
+fn command_request(
+    first: &FirstContext, run: &Run<'_>, run_root: PathBuf, commands: Vec<CommandCapture>, companions: Vec<CompanionOutcome>,
+    writes: ProofWrites,
+) -> Result<FinishRequest, String> {
+    let (tools, build) = capture::build_facts(run.reports, run.session, writes)?;
+    Ok(FinishRequest {
+        staging: run.session.staging().to_path_buf(),
+        session: run.session.id().to_owned(),
+        scope: first.scope.clone(),
+        reference: format!("refs/heads/{}", first.branch),
+        context: bucket::context(),
+        collection: None,
+        commands,
+        run_root,
+        outcome: attempt_outcome(run.gates),
+        tools,
+        build,
+        archive: None,
+        companions,
+        writes,
+        retried: Vec::new(),
+    })
+}
+
+/// An interrupted run never gets here: it is withheld first.
+fn attempt_outcome(gates: &GateRun) -> AttemptOutcome {
+    if gates.exit_code == Some(0) { AttemptOutcome::Completed } else { AttemptOutcome::Failed }
+}
+
+/// The version-2 receipt of the run staged under `reports`, recorded
+/// in-process by the evidence client's recorder (the one `evidence-client
+/// record-cells` runs) against HEAD's first context: its raw plan and base,
+/// this environment, and `report_dir`, which already retains the reports.
+fn record_receipt(
+    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, environment: &str, report_dir: &Path,
+    reports: &Path,
+) -> Result<Vec<u8>, String> {
+    use evidence_client::git_inputs::ObjectId as Commit;
+    use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
+    use evidence_client::recording::staged::{ReceiptContext, ReceiptHost, host_description};
+
+    let path = &first.raw_plan;
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let value = load_strict(&bytes, PLAN_SIZE_LIMIT).map_err(|problem| format!("{}: {problem}", path.display()))?;
+    let plan = Plan::from_value(&value, &path.display().to_string()).map_err(|error| error.to_string())?;
+    let tree = flow.session.tree_of(review.head).map_err(|error| error.to_string())?;
+    let (base, head, tree) = (Commit(first.base.to_string()), Commit(review.head.to_string()), Commit(tree.to_string()));
+    let context = ReceiptContext {
+        plan_value: &value,
+        plan: &plan,
+        environment,
+        base: &base,
+        head: &head,
+        tree: &tree,
+        completion: "complete",
+    };
+    let (os, kernel) = host_description();
+    let host = ReceiptHost { os, kernel, report_dir: report_dir.display().to_string() };
+    flow.bucket.hook_receipt(&mut *flow.session, &context, &host, reports).map_err(|error| error.to_string())
+}
+
+/// Why the bucket path has no verified destination for this run. A
+/// pre-push run records the pushed branch's scope of this repository: a
+/// push to `main` has no scope yet, because `origin/main` cannot reach the
+/// head before the push lands, and a branch scope named `main` is not one.
+/// A run of main's open entries was reviewed only once `origin/main` reached
+/// its head.
+fn destination(review: &PushReview, first: &FirstContext) -> Result<(), WithholdReason> {
+    if first.scope == Scope::Main {
+        return Ok(());
+    }
+    if first.event == super::TriggerEvent::Push || first.branch == "main" {
+        return Err(WithholdReason::MainDestination);
+    }
+    if !review.this_repository || first.branch.is_empty() {
+        return Err(WithholdReason::UnverifiedDestination);
+    }
+    Ok(())
+}
+
+/// The captured run a bundle records.
+struct Run<'a> {
+    session: &'a Session,
+    gates: &'a GateRun,
+    /// The staged reports, where the gates wrote their build facts.
+    reports: &'a Path,
+    /// The recorded failures its results replace.
+    retries: &'a [RetryChain],
+}
+
+/// A validation receipt [`record_receipt`] wrote.
+struct Receipt {
+    bytes: Vec<u8>,
+    /// `None` when its cells could not be counted.
+    cells: Option<usize>,
+}
+
+impl Receipt {
+    fn new(bytes: Vec<u8>) -> Self {
+        let cells = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|receipt| receipt.get("cells").and_then(|cells| cells.as_array()).map(Vec::len));
+        Self { bytes, cells }
+    }
+}
+
+/// The test half of a run. Its lints and checks are recorded whatever this
+/// is: a receipt with no cell is invalid, so a run without one has none.
+enum Tests {
+    /// The gates staged no test report.
+    None,
+    /// They did, and it could not be recorded; the reason was printed.
+    Refused,
+    Recorded(Receipt),
+}
+
+impl Tests {
+    /// What a publication holds, for a message, and its receipt's cells.
+    /// Without a receipt that is its `commands` lints and checks, which name
+    /// the environment they ran on and not a cell of it.
+    fn describe(&self, commands: usize, environment: &str) -> (String, Option<usize>) {
+        match self {
+            Tests::Recorded(receipt) => {
+                let count = receipt.cells.map_or_else(|| "the".to_owned(), |cells| cells.to_string());
+                (format!("{count} {environment} cell(s) of evidence"), receipt.cells)
+            }
+            Tests::None | Tests::Refused => (format!("{commands} {environment} lint or check result(s)"), Some(0)),
+        }
+    }
+}
+
+/// Where a run's evidence goes and what its messages name.
+struct Publication {
+    head: String,
+    environment: String,
+    report_dir: PathBuf,
+}
+
+/// The receipt becomes a version-3 collection, `capture::finish`
+/// stages it with the run's lints and checks as a pending bundle in the
+/// evidence directory, and, under `r2` only, the bundle is stored in the
+/// bucket.
+///
+/// A bundle is stored whole, so when its tests cannot be staged or projected
+/// to what may be shared, the lints and checks go into a second bundle of their own. It holds
+/// an empty collection and no test cell, and the result returned is still
+/// that of the tests.
+fn stage_bundle(
+    flow: &mut Flow<'_, '_>, first: &FirstContext, tests: &Tests, publication: Publication, run: &Run<'_>, root: &Path,
+) -> Validation {
+    let Publication { head, report_dir, .. } = &publication;
+    let failed = || Validation::RecordFailed { report_dir: report_dir.clone() };
+    let projected_dir = report_dir.join("public");
+    let receipt = match tests {
+        Tests::Recorded(receipt) => Some((receipt, project_receipt(&receipt.bytes, report_dir, &projected_dir))),
+        Tests::None | Tests::Refused => None,
+    };
+    let run_root = match &receipt {
+        Some((_, Err(_))) => report_dir.clone(),
+        _ => projected_dir,
+    };
+    let writes = flow.bucket.activation().proof_writes();
+    let (commands, companions) = local_activities(flow, run, &run_root, writes);
+    let count = commands.len();
+    let request = match link_commands(commands, run.retries).and_then(|(commands, retried)| {
+        command_request(first, run, run_root, commands, companions, writes).map(|request| FinishRequest { retried, ..request })
+    }) {
+        Ok(request) => request,
+        Err(detail) => {
+            unstaged(flow, head, &detail);
+            return failed();
         }
     };
-    let cells = serde_json::from_slice::<serde_json::Value>(&recorded.stdout)
-        .ok()
-        .and_then(|receipt| receipt.get("cells").and_then(|cells| cells.as_array()).map(Vec::len));
-
-    let publish: Vec<OsString> = vec![
-        scripts.join("observation_notes.py").into(),
-        "publish-receipt".into(),
-        "--receipt".into(),
-        receipt.into(),
-        "--plan".into(),
-        first.raw_plan.clone().into(),
-        "--head".into(),
-        review.head.to_string().into(),
-        "--environment".into(),
-        environment.clone().into(),
-        "--remote".into(),
-        remote_name.into(),
-    ];
-    let published = flow.helper(&checkout, &publish);
-    flow.report.outcome.validation = Some(match published {
-        Ok(_) => {
-            let count = cells.map_or_else(|| "the".to_owned(), |cells| cells.to_string());
-            flow.info(format!(
-                "Published {count} {environment} cell(s) of evidence for {head} (base {}). Reports retained under {}.",
-                short(first.base),
-                report_dir.display()
-            ));
-            Validation::Published {
-                environment,
-                cells,
-                report_dir,
+    let home = flow.session.home().unwrap_or_default();
+    let test_result = match receipt {
+        None if matches!(tests, Tests::Refused) => Some(failed()),
+        None => None,
+        Some((receipt, projected)) => {
+            let finished = test_collection(first, &receipt.bytes, home, projected.as_ref().ok(), &request.run_root)
+                .and_then(|collection| link_tests(collection, run.retries))
+                .and_then(|(collection, mut retried)| {
+                    retried.extend(request.retried.iter().cloned());
+                    finish_bundle(flow, &FinishRequest { collection: Some(collection), retried, ..request.clone() }, root)
+                });
+            match finished {
+                Ok(finished) => {
+                    let public = projected.map(|_| ());
+                    let complete = public.is_ok() || flow.bucket.authority() == Authority::Paused;
+                    let result = deliver(flow, &finished.bundle, public, tests.describe(count, &publication.environment), &publication);
+                    if complete {
+                        return result;
+                    }
+                    Some(result)
+                }
+                Err(detail) => {
+                    unstaged(flow, head, &detail);
+                    Some(failed())
+                }
             }
         }
-        // `observation_notes.py`'s status for "recorded locally, not pushed".
-        Err(HelperError::Failed { code: Some(4), .. }) => {
-            flow.say(Diagnostic::Advisory(format!(
-                "Local evidence recorded but could not be published; CI will retain {environment}."
-            )));
-            Validation::RecordedLocally {
-                environment,
-                report_dir,
+    };
+    let commands_result = if count == 0 {
+        failed()
+    } else {
+        match finish_bundle(flow, &request, root) {
+            Ok(finished) => {
+                deliver(flow, &finished.bundle, Ok(()), Tests::None.describe(count, &publication.environment), &publication)
             }
+            Err(detail) => {
+                unstaged(flow, head, &detail);
+                failed()
+            }
+        }
+    };
+    test_result.unwrap_or(commands_result)
+}
+
+/// `commands` naming the recorded failure each replaces, with the chains used.
+fn link_commands(
+    mut commands: Vec<CommandCapture>, retries: &[RetryChain],
+) -> Result<(Vec<CommandCapture>, Vec<RetryChain>), String> {
+    let mut used = Vec::new();
+    for chain in retries {
+        for command in &mut commands {
+            if let Some(linked) = chain.link_command(&command.observation).map_err(|error| error.to_string())? {
+                command.observation = linked;
+                used.push(chain.clone());
+            }
+        }
+    }
+    Ok((commands, used))
+}
+
+/// The same of a test collection, which then carries each chain it uses.
+fn link_tests(mut collection: Vec<u8>, retries: &[RetryChain]) -> Result<(Vec<u8>, Vec<RetryChain>), String> {
+    let mut used = Vec::new();
+    for chain in retries {
+        if let Some(linked) = chain.link_collection(&collection).map_err(|error| error.to_string())? {
+            collection = linked;
+            used.push(chain.clone());
+        }
+    }
+    Ok((collection, used))
+}
+
+fn unstaged(flow: &mut Flow<'_, '_>, head: &str, detail: &str) {
+    flow.say(Diagnostic::Advisory(format!(
+        "No validation receipt for {head}: the run could not be staged as a pending bundle. {detail}"
+    )));
+}
+
+fn finish_bundle(flow: &mut Flow<'_, '_>, request: &FinishRequest, root: &Path) -> Result<Finished, String> {
+    let finished = flow.bucket.finish(&mut *flow.session, request, root).map_err(|error| error.to_string())?;
+    if finished.writes == ProofWrites::AttemptProof && !finished.unproved.is_empty() {
+        flow.info(finished.unproved.iter().map(|line| format!("capture: unproved: {line}")).collect::<Vec<_>>().join("\n"));
+    }
+    Ok(finished)
+}
+
+/// Stores a staged bundle, or under `paused` keeps it. `public` says why its
+/// reports cannot be projected to what may be shared, if they cannot; `what` is [`Tests::describe`]'s.
+fn deliver(
+    flow: &mut Flow<'_, '_>, bundle: &PendingBundle, public: Result<(), String>, what: (String, Option<usize>),
+    publication: &Publication,
+) -> Validation {
+    let Publication { head, environment, report_dir, .. } = publication;
+    let (what, cells) = what;
+    let path = bundle.path().to_path_buf();
+    let (environment, report_dir) = (environment.clone(), report_dir.clone());
+    if flow.bucket.authority() == Authority::Paused {
+        flow.say(Diagnostic::Advisory(format!(
+            "Evidence publication is paused ({}): {what} for {head} are retained locally as pending bundle {} and are not uploaded. Reports retained under {}.",
+            flow.bucket.source(),
+            path.display(),
+            report_dir.display()
+        )));
+        return Validation::Paused { environment, report_dir, bundle: path };
+    }
+    let published = public.and_then(|()| flow.bucket.publish(&mut *flow.session, bundle).map_err(|error| error.to_string()));
+    match published {
+        Ok(()) => {
+            flow.info(format!("Stored {what} for {head}. Reports retained under {}.", report_dir.display()));
+            Validation::Published { environment, cells, report_dir }
         }
         Err(error) => {
-            let detail = match error {
-                HelperError::Interrupted(code) => format!("it was interrupted (exit {code})"),
-                HelperError::Failed { detail, .. } => detail,
-            };
             flow.say(Diagnostic::Advisory(format!(
-                "No validation receipt for {head}: the observation could not be recorded. {detail}"
+                "{what} for {head} are retained locally as pending bundle {} and could not be stored: {error}. Retry with `evidence-client publish-bundle --bundle {}`.",
+                path.display(),
+                bundle.id()
             )));
-            Validation::PublishFailed { report_dir }
+            Validation::RecordedLocally { environment, report_dir }
         }
-    });
-    true
+    }
+}
+
+/// The receipt and listings that may leave this host, projected from the
+/// retained reports into `public`.
+fn project_receipt(receipt: &[u8], report_dir: &Path, public: &Path) -> Result<(Json, public_staging::PublicListings), String> {
+    let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
+    let projected = public_staging::project_hook(&parsed, report_dir, public).map_err(|error| error.to_string())?;
+    place_listings(public, &projected.1)?;
+    Ok(projected)
+}
+
+/// Copies each selected listing to the name `capture::finish` reads in the
+/// run root, so a test observation's proof cites the listing the gates ran
+/// with.
+fn place_listings(run_root: &Path, listings: &public_staging::PublicListings) -> Result<(), String> {
+    for (cell, bytes) in &listings.selected {
+        let path = run_root.join(ProofFile::ExpectedListing.name(&cell.package, &cell.gate));
+        std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The version-3 collection of `receipt`, from its public projection in
+/// `run_root` when there is one, else from the retained reports.
+fn test_collection(
+    first: &FirstContext, receipt: &[u8], home: PathBuf, projected: Option<&(Json, public_staging::PublicListings)>,
+    run_root: &Path,
+) -> Result<Vec<u8>, String> {
+    let plan = std::fs::read(&first.raw_plan).map_err(|error| format!("cannot read {}: {error}", first.raw_plan.display()))?;
+    let options = AdapterOptions { package_features: hook_features(&plan), ..AdapterOptions::default() };
+    let adapted = match projected {
+        Some((receipt, _)) => adapt_receipt_with(receipt, &public_staging::PublicReports(run_root.to_path_buf()), &options),
+        None => {
+            let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
+            adapt_receipt_with(&parsed, &HostReportReader::new(home), &options)
+        }
+    };
+    adapted
+        .map(|adapted| adapted.canonical.into_bytes())
+        .map_err(|problems| problems_text("the receipt's collection", &problems))
+}
+
+/// The lint and check commands and the companion suites the gates recorded
+/// for the session's cells (`just ci-local`'s [`COMMANDS_DIRECTORY`] and
+/// [`COMPANIONS_DIRECTORY`]), with every public member they cite written
+/// into `run_root`. Each command's observation
+/// names the capture session as its run. One that cannot be recorded is
+/// reported and left out, so its cell stays unproved instead of the whole run
+/// going unrecorded.
+fn local_activities(
+    flow: &mut Flow<'_, '_>, run: &Run<'_>, run_root: &Path, writes: ProofWrites,
+) -> (Vec<CommandCapture>, Vec<CompanionOutcome>) {
+    let place = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        let path = run_root.join(name);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut commands = Vec::new();
+    let mut companions = Vec::new();
+    let mut problems = Vec::new();
+    for cell in &run.session.document().cells {
+        let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+        let name = format!("{}-{}", cell.package, cell.gate);
+        let results = [
+            run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json")),
+            run.reports.join(evidence_client::qualification::maintenance::results_path(&cell.package, &cell.gate)),
+        ];
+        match evidence_client::recording::capture::staged_companions(run.session, cell, &results, run_root) {
+            Ok(outcomes) => companions.extend(outcomes),
+            Err(error) => problems.push(format!("the companion suites of {label}: {error}")),
+        }
+        let directory = run.reports.join(COMMANDS_DIRECTORY).join(&name);
+        let Ok(status) = std::fs::read(directory.join("status.json")) else { continue };
+        let completion = std::fs::read(directory.join("completion.json")).ok();
+        let recorded = std::fs::read(directory.join("argv.json"))
+            .map_err(|error| format!("its argv: {error}"))
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).map_err(|error| format!("its argv: {error}")))
+            .and_then(|argv| Ok((argv, capture::command_build(run.reports, run.session, writes, &cell.gate)?)))
+            .and_then(|(argv, build)| {
+                flow.bucket
+                    .local_command(&mut *flow.session, run.session, cell, &status, completion.as_deref(), argv, Some(build))
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|local| {
+                for (member, bytes) in &local.members {
+                    place(member, bytes)?;
+                }
+                Ok(local.capture)
+            });
+        match recorded {
+            Ok(command) => commands.push(command),
+            Err(problem) => problems.push(format!("the {} of {label}: {problem}", cell.gate)),
+        }
+    }
+    if !problems.is_empty() {
+        flow.say(Diagnostic::Advisory(format!(
+            "Some activities are not recorded, so their cells stay unproved: {}.",
+            problems.join("; ")
+        )));
+    }
+    (commands, companions)
+}
+
+/// Each package's plan `test_args`, the
+/// feature arguments its hook-run cells ran with.
+fn hook_features(plan: &[u8]) -> Vec<(String, String)> {
+    let Ok(plan) = serde_json::from_slice::<serde_json::Value>(plan) else {
+        return Vec::new();
+    };
+    plan.get("packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|package| {
+            let name = package.get("package")?.as_str()?;
+            let arguments = package.get("test_args").and_then(serde_json::Value::as_str).unwrap_or_default();
+            Some((name.to_owned(), arguments.to_owned()))
+        })
+        .collect()
+}
+
+fn problems_text(what: &str, problems: &[evidence_client::canonical::Problem]) -> String {
+    let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    format!("{what} is invalid: {}", problems.join("; "))
 }
 
 /// The first reason the gate run is not exact-tree, complete-run evidence
@@ -263,7 +653,9 @@ fn withhold_reason(
     flow: &mut Flow<'_, '_>,
     review: &PushReview,
     gates: &GateRun,
+    capture: &Capture,
     staging: &Path,
+    staged: &Staged,
 ) -> Option<WithholdReason> {
     let reports = staging.join(REPORTS_DIRECTORY);
     if gates.interrupted || reports.join(INTERRUPTED_MARKER).exists() {
@@ -278,11 +670,16 @@ fn withhold_reason(
     if review.initial_dirty {
         return Some(WithholdReason::InitialDirty);
     }
-    if flow.session.head().map(|head| head.commit).ok() != Some(review.head) {
-        return Some(WithholdReason::HeadChanged);
-    }
-    if flow.session.is_dirty().unwrap_or(true) {
-        return Some(WithholdReason::FinalDirty);
+    // A run in a private worktree never read the checkout, so a checkout
+    // edited or moved meanwhile does not touch it; the worktree's own
+    // checks follow in `publish_validation`.
+    if capture.private_root().is_none() {
+        if flow.session.head().map(|head| head.commit).ok() != Some(review.head) {
+            return Some(WithholdReason::HeadChanged);
+        }
+        if flow.session.is_dirty().unwrap_or(true) {
+            return Some(WithholdReason::FinalDirty);
+        }
     }
     if gates.incomplete {
         return Some(WithholdReason::Incomplete);
@@ -293,10 +690,53 @@ fn withhold_reason(
     if !nonempty(&staging.join(GATE_PLAN_FILE)) {
         return Some(WithholdReason::NoLocalPlan);
     }
-    if !nonempty(&reports.join(MANIFEST)) {
+    if !staged.tests && !staged.commands {
         return Some(WithholdReason::EmptyManifest);
     }
     None
+}
+
+/// What the gates staged that can be recorded. Each half is evidence without
+/// the other.
+struct Staged {
+    /// A result a receipt records, or a manifest the recorder must refuse.
+    tests: bool,
+    /// A lint or check result.
+    commands: bool,
+}
+
+impl Staged {
+    fn read(reports: &Path) -> Self {
+        let records = staged_records(reports);
+        let tests = !matches!(records, Ok(records) if records.is_empty()) || staged_maintenance_result(reports);
+        // The directories are `<package>-<gate>`.
+        let commands = std::fs::read_dir(reports.join(COMMANDS_DIRECTORY)).into_iter().flatten().flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let carried = name.ends_with("-lint") || name.ends_with("-check");
+            carried && nonempty(&entry.path().join("status.json"))
+        });
+        Self { tests, commands }
+    }
+}
+
+/// Whether the gates staged a maintenance attachment's case listing or case
+/// results (`companions/<gate>/<package>/`) for a gate a receipt records: the
+/// whole report of a companion-only cell, which runs no nextest and stages no
+/// manifest record. A lint cell's attachment is no test result.
+/// A listing without results is a run that proves nothing, recorded as such.
+fn staged_maintenance_result(reports: &Path) -> bool {
+    let Ok(gates) = std::fs::read_dir(reports.join(COMPANIONS_DIRECTORY)) else {
+        return false;
+    };
+    let recordable = |gate: &std::fs::DirEntry| RECORDABLE_GATES.iter().any(|known| gate.file_name() == *known);
+    gates.flatten().filter(|gate| recordable(gate) && gate.path().is_dir()).any(|gate| {
+        std::fs::read_dir(gate.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|package| MAINTENANCE_FILES.iter().any(|file| nonempty(&package.path().join(file))))
+    })
 }
 
 fn withhold(flow: &mut Flow<'_, '_>, reason: WithholdReason) -> bool {

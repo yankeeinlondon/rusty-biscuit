@@ -47,6 +47,7 @@ mod remote_observation;
 #[cfg(feature = "remote")]
 mod remote_providers;
 mod remote_resolution;
+mod repo_contents;
 mod test_layout;
 mod uv_with_install_plan;
 #[cfg(target_os = "windows")]

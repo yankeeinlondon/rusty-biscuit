@@ -1,0 +1,3 @@
+#[allow(clippy::duplicate_mod)]
+#[path = "source_scan.rs"]
+mod source_scan;

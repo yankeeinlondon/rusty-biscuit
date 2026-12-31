@@ -1,0 +1,6 @@
+#[path = "../../benches/support/fixtures.rs"]
+mod fixtures;
+#[test]
+#[test]
+#[test]
+#[test]

@@ -1,0 +1,12 @@
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[path = "../common/type_scope_guard.rs"]
+mod engine;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

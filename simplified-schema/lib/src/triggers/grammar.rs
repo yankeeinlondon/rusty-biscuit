@@ -138,7 +138,7 @@ impl PathGlobs {
     pub fn new(patterns: Vec<String>) -> Result<Self, SchemaError> {
         if patterns.is_empty() {
             return Err(SchemaError::TriggerMatch {
-                rule: TriggerMatchRule::Empty,
+                rule: Box::new(TriggerMatchRule::Empty),
                 message: "$path must have at least one glob pattern".into(),
                 span: None,
                 field: None,
@@ -253,7 +253,7 @@ fn glob_error_reason(error: &GlobReferenceError) -> String {
 
 fn path_error(rule: TriggerMatchRule, pattern: Option<&str>, reason: &str) -> SchemaError {
     SchemaError::TriggerMatch {
-        rule,
+        rule: Box::new(rule),
         message: match pattern {
             Some(pattern) => format!("$path pattern `{pattern}` {reason}"),
             None => format!("$path {reason}"),
@@ -319,14 +319,14 @@ pub fn parse_match_conditions(value: &YamlValue) -> Result<MatchConditions, Sche
 
 /// A [`SchemaError::TriggerMatch`] whose message starts with the field `at`.
 fn located(rule: TriggerMatchRule, at: &str, message: String) -> SchemaError {
-    SchemaError::TriggerMatch { message: format!("`{at}`: {message}"), span: None, rule, field: Some(at.to_string()) }
+    SchemaError::TriggerMatch { message: format!("`{at}`: {message}"), span: None, rule: Box::new(rule), field: Some(at.to_string()) }
 }
 
 /// Re-locates an unlocated [`SchemaError::TriggerMatch`] at `at`; any other
 /// error, or one already located, is returned unchanged.
 fn relocate(at: &str, error: SchemaError) -> SchemaError {
     match error {
-        SchemaError::TriggerMatch { message, rule, field: None, .. } => located(rule, at, message),
+        SchemaError::TriggerMatch { message, rule, field: None, .. } => located(*rule, at, message),
         other => other,
     }
 }
@@ -539,7 +539,7 @@ fn parse_property_condition_atom(name: &str, value: &YamlValue) -> Result<Proper
             Ok(atom)
         }
         PropertyDef::Union(_) => Err(SchemaError::TriggerMatch {
-            rule: TriggerMatchRule::UnionNotAllowed,
+            rule: Box::new(TriggerMatchRule::UnionNotAllowed),
             message: format!(
                 "property `{name}` in a match condition may not be a property-level union; use \
                  a `group:` of conditions instead"
@@ -563,7 +563,7 @@ fn parse_property_condition_def(name: &str, value: &YamlValue) -> Result<Propert
         }
         YamlValue::Sequence(_) => Ok(PropertyDef::Union(parse_union_atoms(name, value)?)),
         other => Err(SchemaError::TriggerMatch {
-            rule: TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) },
+            rule: Box::new(TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) }),
             message: format!(
                 "property `{name}` value must be a type-expression string or a nested mapping, \
                  got {}",
@@ -586,7 +586,7 @@ fn single_shape_from_yaml(
     match parse_yaml_schema(value)? {
         SchemaRoot::Single(shape) => Ok(shape),
         SchemaRoot::Union(_) => Err(SchemaError::TriggerMatch {
-            rule: TriggerMatchRule::UnionNotAllowed,
+            rule: Box::new(TriggerMatchRule::UnionNotAllowed),
             message: format!(
                 "property `{name}` inline object must be a single mapping shape",
             ),
@@ -609,7 +609,7 @@ fn parse_union_atoms(name: &str, value: &YamlValue) -> Result<Vec<PropertyAtom>,
                 }
                 SchemaRoot::Union(_) => {
                     return Err(SchemaError::TriggerMatch {
-                        rule: TriggerMatchRule::UnionNotAllowed,
+                        rule: Box::new(TriggerMatchRule::UnionNotAllowed),
                         message: format!("property `{name}` union arm must be a single shape",),
                         span: None,
                         field: None,
@@ -618,7 +618,7 @@ fn parse_union_atoms(name: &str, value: &YamlValue) -> Result<Vec<PropertyAtom>,
             },
             other => {
                 return Err(SchemaError::TriggerMatch {
-                    rule: TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) },
+                    rule: Box::new(TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) }),
                     message: format!(
                         "property `{name}` union arm must be a string or mapping, got {}",
                         yaml_kind(other)
@@ -631,7 +631,7 @@ fn parse_union_atoms(name: &str, value: &YamlValue) -> Result<Vec<PropertyAtom>,
     }
     if atoms.is_empty() {
         return Err(SchemaError::TriggerMatch {
-            rule: TriggerMatchRule::Empty,
+            rule: Box::new(TriggerMatchRule::Empty),
             message: format!("property `{name}` union must have at least one arm"),
             span: None,
             field: None,

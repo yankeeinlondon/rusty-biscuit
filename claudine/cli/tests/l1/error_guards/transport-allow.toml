@@ -317,7 +317,7 @@ The registered trigger payloads during artifact generation. The snapshot refusal
 
 [[allow]]
 shape = "format_context"
-file = "lib/src/composition/schema/shipped.rs"
+file = "lib/src/composition/schema/shipped/kinds.rs"
 symbol = "prepare_kinds"
 tag = "retained"
 reason = """

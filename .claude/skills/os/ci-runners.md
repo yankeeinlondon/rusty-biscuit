@@ -61,12 +61,20 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 - No L2 or browser cells: no terminal backend or headless browser is
   provisioned (`capabilities` in `environments.json`). This is a provisioning
   gap, not a design decision; see the standing rule in [SKILL.md](SKILL.md).
+- The planner (`ci-planner`) ships **no Windows asset**: `setup-ci-planner`
+  fails at once with `no Windows asset` on a Windows runner, and a native
+  Windows host builds the planner from source (the hook links it in process;
+  `scripts/ci/ci-planner.sh` builds `ci-planner.exe`). This is by design, not a
+  missing release target ([installation](../../../ci-planner/docs/installation.md)).
 
 ### WSL2 (`wsl2-ubuntu`)
 
 - A VM behind a bash wrapper on a `windows-latest` host. Actions cannot run in
   the guest, so every tool there is installed by script, which is where the
   anonymous API limit bites ([wsl.md](wsl.md)).
+- Anything that needs the planner inside the guest runs `install.py` with the
+  guest's Linux Python and gets the x86_64 GNU Linux asset; it never builds the
+  planner and never uses a Windows asset.
 - Runs the Linux-built archive, L1 only, never its own build. A test red only
   here is almost always an archive-mode failure; reproduce it with the
   builder's target directory hidden ([wsl.md](wsl.md)).
@@ -77,12 +85,11 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 
 ## Cross-cutting
 
-- **Python floor: 3.9 for anything a workflow step runs, 3.11 only for the
-  planner.** `scripts/ci/companion_suites.py` runs on every native environment
-  and imports `affected_scope`, so the planner must stay importable on macOS's
-  3.9; it imports `tomllib` defensively and refuses by name only when it
-  actually needs it. The planner itself runs only on `ubuntu-latest` and
-  developer hosts. `ast.parse(source, feature_version=(3, 9))` catches new
+- **Python floor: 3.9 for anything a workflow step runs.**
+  `scripts/ci/companion_suites.py` runs on every native environment, so it
+  must stay importable on macOS's 3.9; it reads the planner's frozen suite
+  registry and no longer imports a planner (the planner is the Rust
+  `ci-planner`). `ast.parse(source, feature_version=(3, 9))` catches new
   grammar but not new stdlib imports; check those by hand.
 - **The working tree is LF on every OS** (`.gitattributes`: `* text=auto
   eol=lf`, overriding `core.autocrlf`), so a tracked file hashes the same on
@@ -90,10 +97,9 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 - **Test worker budgets** follow the shared policy in the `rust-devops` skill
   ([ci-cd.md](../rust-devops/ci-cd.md)): on CI, all cores up to four. Per
   runner that means L1 uses 4 on Linux/Windows and 3 on macOS; L2 uses 2 on
-  `ubuntu-latest` and 1 on `macos-latest`. Resource groups in
-  `.config/nextest.toml` still cap Claudine L1 at four and Sniff Windows L1 at
-  one; never add a package-wide Claudine CLI L1 cap, which would serialize
-  thousands of tests on every runner.
+  `ubuntu-latest` and 1 on `macos-latest`. A resource group in
+  `.config/nextest.toml` still caps Sniff Windows L1 at one; never add a
+  package-wide Claudine cap, which slows thousands of tests on every runner.
 - **Caches do not warm across runs.** The 10 GB repository cache quota cannot
   hold per-package, per-environment caches, so only the build owner, `check`,
   and `lint` cache; test tiers consume a verified archive and restore nothing.
@@ -103,10 +109,15 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
   gate-input identity is unchanged:** the `git ls-tree` entries of the
   package's build closure plus that gate's global inputs, recomputed over both
   trees rather than read from the receipt.
-- **A push to `main` cancels the in-flight `main` run**
-  (`concurrency.group` in `.github/workflows/ci.yml` is keyed on the ref, and
-  `main`'s ref is constant). Pull requests use their own merge ref and the
-  nightly its own group, so they are unaffected; queue merges.
+- **A push to `main` never cancels the in-flight `main` run.** Pushes and
+  main re-checks share the `ci-post-merge` group without cancellation: the
+  active run finishes, GitHub keeps one pending request and replaces it on
+  the next arrival, and the run that starts tests `main`'s tip then, so a
+  replaced request's open entries are started by its successor. A Windows or WSL2
+  failure after merge is read in the push run on `main` (and its
+  `ci-post-merge-record-<attempt>` artifact), then fixed forward. Pull
+  requests and `mode: full` dispatches keep per-ref groups that do cancel
+  superseded runs.
 - **Merge-gate bypass.** The `protect-your-bacon` ruleset requires `ci-gate`;
   its bypass actors are recorded in `.github/ci/README.md`. Using or granting a
   bypass (`gh pr merge --admin`) is Ken's decision, never an agent's.

@@ -1,0 +1,93 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/commits/cccccccccccccccccccccccccccccccccccccccc/pulls?per_page=100"
+          ],
+          "result": [
+            {
+              "base": {
+                "ref": "main",
+                "repo": {
+                  "full_name": "owner/repo"
+                },
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "head": {
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              },
+              "merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+              "merged_at": "2026-09-08T00:00:00Z",
+              "number": 70
+            }
+          ]
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&per_page=20"
+          ],
+          "result": {
+            "workflow_runs": [
+              {
+                "conclusion": null,
+                "event": "pull_request",
+                "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "id": 295,
+                "path": ".github/workflows/ci.yml",
+                "pull_requests": [
+                  {
+                    "number": 70
+                  }
+                ],
+                "repository": {
+                  "full_name": "owner/repo"
+                },
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repo": "owner/repo",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd",
+    "wait": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [],
+          "result": false
+        }
+      ]
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.find_validation",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "ValidationTests.test_an_unfinished_run_past_the_wait_budget_runs_ci-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      "",
+      "The latest PR CI run has not completed successfully."
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ValidationTests.test_an_unfinished_run_past_the_wait_budget_runs_ci-000",
+  "suite": "test_reuse_validation",
+  "test_id": "ValidationTests.test_an_unfinished_run_past_the_wait_budget_runs_ci",
+  "test_outcome": "pass"
+}

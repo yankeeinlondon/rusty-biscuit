@@ -591,13 +591,11 @@ struct KeyResponse {
     keys: Vec<String>,
 }
 
-/// The planned build key of one canonical input string.
-///
-/// Sixteen lowercase hex digits of XXH64 through `biscuit-hash`. The same
-/// boundary already names the counter's event files, so a build key and an
-/// event digest cannot come from two hashing implementations.
+/// The planned build key of one canonical input string: the shared
+/// `biscuit_hash::planned_build_key`, which the Rust planner also calls, so a
+/// helper key and a planner key cannot come from two implementations.
 fn planned_key(material: &str) -> String {
-    format!("{:016x}", xx_hash(material))
+    biscuit_hash::planned_build_key(material)
 }
 
 fn keys(request: &KeyRequest) -> Result<KeyResponse> {

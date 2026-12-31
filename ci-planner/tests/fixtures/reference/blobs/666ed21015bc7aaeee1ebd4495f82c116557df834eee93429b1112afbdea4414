@@ -1,0 +1,7 @@
+#[test]
+#[test]
+#[test]
+#[test]
+/// Generates module `$module` with one `#[test]` per case, gated on
+            #[test]
+#[test]

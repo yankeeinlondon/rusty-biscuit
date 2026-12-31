@@ -1,0 +1,311 @@
+# How the CI planner works
+
+`ci-planner` answers one question for CI: given a change, which
+`{package, environment, gate}` cells must run, which can reuse earlier
+passing evidence, and which rows the workflows should dispatch. A *cell* is
+one unit of work, for example "run `sniff`'s Level 1 tests on
+`ubuntu-latest`". A *resolved plan* (also called a *selection*) is the JSON
+document that lists every cell and how it will be satisfied.
+
+## Where the planner runs
+
+Every caller that plans CI scope uses this planner:
+
+| Caller | How it runs the planner |
+| --- | --- |
+| The pre-push hook (`ci-push`) | links the library and plans each reviewed push in process |
+| `just ci-local`, `just cross-check` | run the CLI through `scripts/ci/ci-planner.sh`, which builds it from the checkout first |
+| repo-deps' tests that read a real plan (`ci-build`, `ci-rollup`) | run the launcher with `BISCUIT_CI_PLANNER` set by the `build-ci-planner` Nextest setup script, which builds the checkout's planner before any test starts; without it they fail rather than build |
+| `ci.yml`'s scope job | starts the entries of a stored list with `ci-planner start`; it selects only for `mode: full`, and for a pull request while evidence is in Git notes |
+| `just ci-seed` | starts `main`'s open entries for this machine's operating system; it selects nothing |
+| Hosted CI (`ci.yml` scope, release publication) | installs the pinned release with the `setup-ci-planner` action ([installation](installation.md)) |
+
+`scripts/ci/ci-planner.sh calc ARGS…` runs a fresh calculation and keeps the
+binary in step with the checkout (`cargo build --release --locked`, a no-op when
+nothing changed). `scripts/ci/ci-planner.sh carried ARGS…` operates on an
+already-resolved plan and needs no Cargo: it runs a built binary whose
+`compatibility --json` reads the plan's generation. `BISCUIT_CI_PLANNER`
+names the binary for both modes; a `ci-planner` on `PATH` is never used.
+
+```sh
+bash scripts/ci/ci-planner.sh calc select --resolved-plan -- sniff/lib/src/lib.rs
+bash scripts/ci/ci-planner.sh carried project --plan plan.json
+```
+
+Under the `r2` authority the hook stores the selection it calculated as the
+commit's one [list of tests](../../docs/topics/ci-cd.md#one-list-of-tests-per-commit).
+What every caller looks up and publishes, and how to recover when a lookup
+or the pinned planner fails, is in [Operating the CI planner](operations.md).
+
+The hosted path is built but not yet live: no planner release has been
+published, so no pin is committed. Until the first release is pinned, the
+scope job builds the planner from its own checkout, and the other hosted jobs
+that install it fail at the install step
+([Pin the first release](operations.md#pin-the-first-release)).
+
+## What you can do with it
+
+| Task | Library call | CLI |
+| --- | --- | --- |
+| Prepare a planning context and its lookup key | `ci_planner::prepare_context`, `ci_planner::adapter::prepare` | `ci-planner context …` |
+| Admit a recorded selection, or calculate one | `ci_planner::admit`, `ci_planner::resolve_selection`, `ci_planner::adapter::resolve` | `ci-planner resolve …` |
+| Build the claim a producer publishes | `ci_planner::selection_claim` | `ci-planner resolve --claim-out FILE` |
+| Select the cells a change requires | `ci_planner::select` | `ci-planner select …` |
+| Search for the tests a shipped change reaches, without changing the plan | `ci_planner::selection::test_code::shipped::candidate_selection` | `ci-planner select --candidate-out FILE …` |
+| Check selection bytes before trusting them | `ci_planner::validate_selection` | — |
+| Ask the evidence client which cells can reuse evidence | `ci_planner::verify_selection` | — |
+| Apply those verified decisions to the selection | `ci_planner::apply_evidence` | — |
+| Apply an `evidence-client verify` decision, bound to the selection and context | `ci_planner::adapter::apply_bound` | `ci-planner apply --verification FILE --scope SCOPE …` |
+| Start the entries of a stored list, or what `main` still owes, without selecting | `ci_planner::start::start_list`, `ci_planner::start::start_open_work` | `ci-planner start --list FILE --event EVENT [--all-environments] --plan-out FILE`, `ci-planner start --open-work FILE --plan-out FILE` |
+| Re-project an existing plan onto workflow rows | `ci_planner::project_workflow` | `ci-planner project --plan FILE` |
+| Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
+| Print what an install check pins (the `ci_planner_compatibility` report) | — | `ci-planner compatibility --json` |
+
+`select` and `apply` take the same flags the retired Python planner
+(`affected_scope.py`) took, so its callers moved over without changing
+their arguments. `--help` on each lists them.
+`apply --context FILE` also reads a `ci_planning_context` document and
+refuses a carried selection that contradicts it. Reusing a selection another
+planner calculated, and the `context`, `resolve`, and `apply --verification`
+commands that do it across separate processes, are described in
+[plan-reuse.md](plan-reuse.md).
+
+## The planning flow
+
+```mermaid
+flowchart LR
+    change["changed paths<br/>+ event"] --> select
+    select --> bytes["selection bytes<br/>(canonical JSON)"]
+    bytes --> validate[validate_selection]
+    validate --> verify[verify_selection]
+    ctx["repository, scope,<br/>head, context digest"] --> verify
+    verify -->|VerifiedDecisions| apply[apply_evidence]
+    ctx --> apply
+    validate --> apply
+    apply --> plan["applied plan<br/>(rows recomputed)"]
+```
+
+1. **Select.** `select` reads the checkout through the `Workspace` trait and
+   runs external tools (`cargo metadata`, `git`, the release guard) through
+   the `Tools` trait. Production passes `FsWorkspace` and `ProcessTools`;
+   tests pass in-memory versions.
+2. **Validate.** `validate_selection(bytes, today)` accepts only bytes that
+   load strictly, carry a readable `schema_version` (14 or 15, or the
+   predecessors 10 to 13), pass the full
+   resolved-plan validation as of `today`, and are exactly the plan's
+   canonical text. One plan therefore has exactly one byte form, and its
+   SHA-256 identifies it.
+   The context digest that `verify_selection` and `apply_evidence` bind to
+   comes from `PreparedContext::verification_context`, recomputed by the
+   receiving command from its own request.
+3. **Verify.** `verify_selection` builds the evidence client's
+   `VerificationRequest` for every cell of the selection, in plan order, and
+   calls the verifier you pass in. It returns `VerifiedDecisions`, which only
+   this function can create.
+4. **Apply.** `apply_evidence` checks every binding below, then reuses each
+   cell whose own decision is `Accepted`, overlays verified known failures and
+   blocking dispositions, and recomputes the rows, outcome fields, and owner
+   accounting.
+
+```rust
+use ci_planner::{VerificationContext, apply_evidence, validate_selection, verify_selection};
+
+let selection = validate_selection(&bytes, today)?;
+let context = VerificationContext { repository, scope, head, context_digest };
+let decisions = verify_selection(&selection, &context, &|request| decide(request))?;
+let applied = apply_evidence(&selection, &context, &decisions, today)?;
+```
+
+## Finding the packages that compile a changed file
+
+A changed file selects the package whose directory holds it. It must also
+select any other package that compiles it: if `beta`'s library embeds
+`docs/guide.md`, an edit of that document changes `beta`. `select` answers
+this for every plan that compares two commits, whatever the event.
+[A file that a package compiles](../../docs/cicd/test-inputs.md#a-file-that-a-package-compiles)
+shows what a developer sees.
+
+1. **Read both sides.** `Tools::source_tree` gives the files of the base commit
+   and of the checkout, with an index of which Cargo targets compile each file.
+   When the checkout has uncommitted changes, they are laid over the head
+   commit. Each side is read once per plan. Anchored environments each compare
+   with their own base.
+2. **Classify.** `selection::changes` decides what each changed file is to each
+   package that compiles it: shipped, unknown, or test-only. Shipped or unknown
+   gives the package ordinary selection. A file that is not Rust and that only
+   tests embed becomes a test input.
+3. **Keep the owners.** Selection by directory still applies. The step above
+   only adds packages, so an unreadable commit loses the added ones and
+   nothing else; the plan is then withheld from sharing.
+
+`Tools::source_tree` answers `None` by default. A test or a replay that does
+not override it therefore gets selection by directory alone. An implementation
+that wraps `ProcessTools`, as the pre-push hook does, must forward `source_tree`
+*and* `files`, or it plans less than CI would.
+
+## Narrowing a change to its tests
+
+For a pull request that changes only test code, `select` plans just the tests
+that use the change. What that means for a developer, with an example of each
+outcome, is in
+[When only test code changed](../../docs/cicd/test-inputs.md#when-only-test-code-changed).
+It starts from the classification above, before any cell exists:
+
+1. **Check the list.** If a file differs between the two sides and is not in
+   the caller's list, or a side cannot be read, nothing is narrowed.
+2. **Search.** For each package whose changed Rust files are all test-only,
+   `selection::test_code` asks Tree Hugger which tests each edit reaches, and
+   turns the answer into selectors for each tier.
+
+### Searching a shipped change
+
+The same search can run for a change to shipped code, but its answer only goes
+into a separate document. `select` writes the plan first; then, with
+`--candidate-out FILE`, `selection::test_code::shipped` describes the plan it
+wrote. It has its own 120-second budget, writes a reason instead of an answer
+for a package it cannot search, and cannot change the plan. How to read the
+result is in [Candidate selections](operations.md#candidate-selections).
+
+## Which systems get which cells
+
+| Cell | Planned on |
+| --- | --- |
+| `lint`, `check` | each scheduled environment that has a toolchain: Linux, macOS, and Windows. The Linux cell also answers for WSL2, which runs what Linux builds |
+| L1 cells for a [changed test input](../../docs/cicd/test-inputs.md#what-a-changed-test-input-schedules) | every scheduled environment that runs the package's L1 |
+| repository-wide script checks, such as the archive-path guard | Linux alone |
+
+For example, a pull request that changes `alpha`'s library plans
+`alpha/ubuntu-latest/lint` and `alpha/macos-latest/lint`, and each is satisfied
+only by a lint on its own system. Plan versions 10 to 13 keep lint, `check`, and
+changed test inputs on Linux alone.
+
+## Rules for applying evidence
+
+`apply_evidence` refuses a request with an error that starts with
+`evidence-binding:`. It refuses before it changes anything, and it never
+modifies the selection it is given. It refuses when:
+
+- the decisions were verified against other selection bytes;
+- they were verified under another context digest, repository, scope, or
+  head;
+- they are not one decision per cell in the selection's cell order;
+- they carry no gate-input policy digest, or one other than the policy
+  compiled into the evidence client;
+- an `Accepted` decision has no evidence, or its evidence names another cell;
+- the verifier accepted a pending cell that the selection marks not reusable
+  (for example, a `check` that compiles unchanged dependents);
+- accepted evidence carries a different test filter than its cell.
+
+Some decisions are allowed but have no effect:
+
+- An `Accepted` decision for a cell the selection already settled (a
+  governed gap, an omission, or an existing reuse) leaves that cell as it is.
+- A `Rejected`, `Missing`, or `Unavailable` decision never reuses a cell,
+  even when the verifier's accepted-evidence list still shows an earlier
+  pass.
+- A companion L1 pass does not reuse a `check` cell on its own. The `check`
+  is reused only when its own decision is `Accepted` (with evidence marked
+  `covered_by: "L1"`).
+
+`verify_selection` refuses a verifier result that leaves out a cell,
+reorders cells, answers for another head or scope, or blocks a cell that was
+not requested.
+
+The reference-compatible `apply_carried_evidence` (the CLI's `apply`
+without `--verification`) still reads raw `--accepted-cells` files. It is
+kept for parity with the retired Python planner's `--apply-to` and for local
+tools.
+`apply --verification` is the bound path above across a process boundary:
+the planner reads the decision document and binds it itself before calling
+`verify_selection` and `apply_evidence`.
+
+## Byte parity with the Python planner
+
+The planner is a port of the retired Python planner, so its main test is
+the frozen corpus in `ci-planner/tests/fixtures/reference/`. Each case
+records the argv, every file the Python planner read, every tool it ran, and
+the plan and stdout it produced. The replay test answers those reads from
+the recording and fails on any read the case did not record.
+
+```sh
+just reference-replay   # the Rust planner against every frozen case
+```
+
+The corpus can only be recaptured, or replayed through the Python planner,
+from a checkout that still has it
+([historical tools](../tests/fixtures/reference/README.md#historical-tools-capturepy-and-harnesspy)).
+
+A plan is written as its canonical text: keys sorted by code point, no
+whitespace, non-ASCII escaped as `\uXXXX` (astral characters as surrogate
+pairs), and no trailing newline. The stdout document keeps member insertion
+order instead, as Python's `json.dumps` does without `sort_keys`.
+
+## Replay a real change
+
+`tests/fixtures/example/` holds the changes one real branch made: test code,
+Just files, prompts, documents, and a helper script. Run this after changing
+what selects a cell, to see the effect on a realistic pull request:
+
+```sh
+just example-replay
+```
+
+It applies the changes to your working files in a temporary repository, plans a
+pull request there, and prints one line for each cell that would run. It never
+touches your checkout. It fails when a cell differs from the recorded
+`case.json`, or when the plan breaks one of the example's fixed expectations,
+such as planning a compile check. If you meant to change the outcome, record it
+and review the difference in the commit:
+
+```sh
+just example-replay --record
+```
+
+A run takes about a minute. CI does not run it, because it needs the whole
+source tree; the planner's own tests cover each rule on small fixtures.
+
+If the patch no longer applies because the repository moved on, the recipe names
+the files that conflict. Resolve them in `change.patch`, keeping its meaning, or
+drop a file that no longer matters.
+
+## Module map
+
+| Module | Owns |
+| --- | --- |
+| `discovery` | Cargo metadata, workspace members, the member dependency graph |
+| `diff` | committed diffs and NUL-separated argument files |
+| `inputs` | path ownership, change inventory, test-input scanning, and whether an edited Just file altered the recipes a test or a suite names (`recipes`, [details](../../docs/cicd/test-inputs.md#a-test-of-one-just-recipe-just-recipes)) |
+| `maintenance` | maintenance-script registrations: their exact triggers, the paths removed from directory ownership, the checks they attach, and the check that refuses a plan when a bound file is missing ([details](../../docs/cicd/test-inputs.md#registered-maintenance-scripts)) |
+| `policy` | the environment table, skip baseline, sidecars, package CI policy, and the suite ownership check that refuses a plan when a companion or maintenance suite is not claimed exactly once, by its owner |
+| `selection` | cells, scheduling, post-merge anchors, release readiness, builds; which changed files only tests compile (`changes`) and the tests that use them (`test_code`), or that a shipped change reaches (`test_code::shipped`) |
+| `decisions` | validated selections and decisions bound to them |
+| `context` | planning contexts, the implementation and policy digests, approval state, selection claims |
+| `admission` | lookup admission, named misses, `resolve_selection` |
+| `adapter` | the `context`, `resolve`, and bound `apply` steps: context files, lookup snapshot files, decision documents |
+| `apply` | the evidence overlay shared by both apply paths |
+| `projection` | rows, preflight, owner matrix, slices, the legacy scope document |
+
+## Paths on Windows
+
+The planner compares paths the way the Python planner does on the host it
+runs on: on Windows, case is folded and both separators are accepted. Paths
+inside the checkout are still read with the spelling the workspace stores,
+so a case-sensitive source such as a committed Git tree finds `Cargo.toml`
+even when the comparison spelling is `cargo.toml`. Error messages quote
+paths as Python's `repr` does, so a Windows path shows doubled backslashes.
+
+## Dependencies
+
+| Crate | Why |
+| --- | --- |
+| `evidence-client` | the JSON model, the shared plan contract, and verification types |
+| `biscuit-hash` (`xx_hash`, `sha256`) | planned build keys; the context's policy and approval digests, and (as a build dependency) the embedded implementation digest |
+| `sniff` | the package-area name of a manifest directory; uncommitted changes and their line endings |
+| `tree-hugger` (`lang-rust` only) | which tests a change to test code reaches |
+| `gix` | committed diffs without running `git` |
+| `toml` | manifests, Cargo configuration, `release-plz.toml` |
+| `regex` | test-input scanning |
+| `tempfile` | atomic plan-file writes |
+| `thiserror` | `PlanError` |
+
+The CLI adds `clap` and `biscuit-file`.

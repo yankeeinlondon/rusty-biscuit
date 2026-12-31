@@ -523,6 +523,7 @@ fn without_pool_references(value: &mut Value) {
         }
     }
     for (position, kind) in value["payload"]["kind_definitions"].as_array_mut().unwrap().iter_mut().enumerate() {
+        kind["definitions"] = json!([]);
         if position % 2 == 0 {
             kind["json_schema"].as_object_mut().unwrap().shift_remove("$defs");
         } else {
@@ -683,7 +684,8 @@ fn assert_falls_back(bytes: Option<&[u8]>, lower: [LowerArtifact; 2], reason: Fa
 fn a_pool_entry_of_the_wrong_shape_is_refused_where_it_is_written() {
     // A typed pool pair missing its definition is malformed at that entry,
     // with the parser's coordinates, and the registered view that names it
-    // reports the pool's refusal unchanged while kinds still serve.
+    // reports the pool's refusal unchanged; the kinds, which name it too,
+    // prepare from text.
     let mut digest = String::new();
     let bytes = edited(|value| {
         let pool = value["payload"]["typed_definitions"].as_object_mut().unwrap();
@@ -1290,8 +1292,8 @@ fn a_kind_reference_to_no_entry_falls_back_for_kinds_alone() {
 }
 
 #[test]
-fn a_typed_entry_under_another_digest_falls_back_for_triggers_alone() {
-    assert_views(typed_entry_under_another_digest(), TRIGGERS, Some(FallbackReason::UnusableRecord));
+fn a_typed_entry_under_another_digest_falls_back_for_triggers_and_kinds() {
+    assert_views(typed_entry_under_another_digest(), TRIGGERS_AND_KINDS, Some(FallbackReason::UnusableRecord));
 }
 
 #[test]
@@ -1300,8 +1302,8 @@ fn a_json_entry_under_another_digest_falls_back_for_triggers_and_kinds() {
 }
 
 #[test]
-fn a_typed_pool_that_is_not_json_falls_back_for_triggers_alone() {
-    assert_views(pool_that_is_not_json("typed_definitions"), TRIGGERS, Some(FallbackReason::MalformedArtifact));
+fn a_typed_pool_that_is_not_json_falls_back_for_triggers_and_kinds() {
+    assert_views(pool_that_is_not_json("typed_definitions"), TRIGGERS_AND_KINDS, Some(FallbackReason::MalformedArtifact));
 }
 
 #[test]
@@ -1310,8 +1312,8 @@ fn a_json_pool_that_is_not_json_falls_back_for_triggers_and_kinds() {
 }
 
 #[test]
-fn a_repeated_key_in_a_typed_entry_falls_back_for_triggers_alone() {
-    assert_views(repeated_key_in_a_typed_identity(), TRIGGERS, Some(FallbackReason::MalformedArtifact));
+fn a_repeated_key_in_a_typed_entry_falls_back_for_triggers_and_kinds() {
+    assert_views(repeated_key_in_a_typed_identity(), TRIGGERS_AND_KINDS, Some(FallbackReason::MalformedArtifact));
 }
 
 #[test]
@@ -1320,8 +1322,8 @@ fn a_repeated_key_in_a_lowered_entry_falls_back_for_triggers_and_kinds() {
 }
 
 #[test]
-fn a_refused_typed_pool_falls_back_for_triggers_alone() {
-    assert_views(first_entry_as("typed_definitions", |_| Value::Null), TRIGGERS, Some(FallbackReason::MalformedArtifact));
+fn a_refused_typed_pool_falls_back_for_triggers_and_kinds() {
+    assert_views(first_entry_as("typed_definitions", |_| Value::Null), TRIGGERS_AND_KINDS, Some(FallbackReason::MalformedArtifact));
 }
 
 #[test]
@@ -1630,8 +1632,8 @@ fn a_refused_pool_stops_every_mode_and_publishes_nothing() {
 // ── Pooled single-use definitions ───────────────────────────────────────────
 
 /// The size cap of Claudine's artifact once every value-reachable structured
-/// named type is stored once.
-const ARTIFACT_CAP: usize = 1_300_000;
+/// named type is stored once and every kind record is complete.
+const ARTIFACT_CAP: usize = 1_400_000;
 
 /// The artifact the pooled assertions read: the checked-in bytes, which
 /// `shipped_artifact_is_fresh` requires to equal the fresh generation.

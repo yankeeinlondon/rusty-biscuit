@@ -1,0 +1,3 @@
+proptest! {
+    #[test]
+    #[test]

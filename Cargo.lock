@@ -607,9 +607,9 @@ dependencies = [
 
 [[package]]
 name = "async-executor"
-version = "1.14.1"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
+checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
 dependencies = [
  "async-task",
  "concurrent-queue",
@@ -1306,6 +1306,7 @@ dependencies = [
  "rand 0.8.6",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "xxhash-rust",
 ]
@@ -2166,6 +2167,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "change-detection"
+version = "0.1.0"
+dependencies = [
+ "biscuit-file",
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "cap-primitives",
+ "change-detection",
+ "gix",
+ "glob",
+ "jsonschema",
+ "memchr",
+ "serde",
+ "serde_json",
+ "similar",
+ "sniff",
+ "tempfile",
+ "test-toolkit",
+ "tree-hugger",
+]
+
+[[package]]
+name = "change-detection-cli"
+version = "0.1.0"
+dependencies = [
+ "biscuit-terminal",
+ "biscuit-test-harness",
+ "change-detection",
+ "clap 4.6.1",
+ "renderable",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-toolkit",
+]
+
+[[package]]
 name = "chromiumoxide"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2253,6 +2291,38 @@ checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
 dependencies = [
  "chrono",
  "phf 0.12.1",
+]
+
+[[package]]
+name = "ci-planner"
+version = "0.1.0"
+dependencies = [
+ "biscuit-file",
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "evidence-client",
+ "gix",
+ "regex",
+ "serde_json",
+ "sniff",
+ "tempfile",
+ "test-toolkit",
+ "thiserror 2.0.21",
+ "toml 1.1.2+spec-1.1.0",
+ "tree-hugger",
+]
+
+[[package]]
+name = "ci-planner-cli"
+version = "0.1.0"
+dependencies = [
+ "biscuit-file",
+ "biscuit-test-harness",
+ "ci-planner",
+ "clap 4.6.1",
+ "evidence-client",
+ "tempfile",
+ "test-toolkit",
 ]
 
 [[package]]
@@ -2559,9 +2629,9 @@ dependencies = [
 
 [[package]]
 name = "clipboard-win"
-version = "5.4.3"
+version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
+checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
 dependencies = [
  "error-code",
  "windows-win",
@@ -2967,6 +3037,16 @@ name = "crc-catalog"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
+
+[[package]]
+name = "crc-fast"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
+dependencies = [
+ "digest 0.10.7",
+ "spin 0.10.1",
+]
 
 [[package]]
 name = "crc32fast"
@@ -4298,6 +4378,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "evidence-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "biscuit-file",
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "bytes",
+ "evidence-client",
+ "flate2",
+ "futures-core",
+ "futures-util",
+ "gix",
+ "http 1.4.0",
+ "libc",
+ "object_store",
+ "quick-xml 0.38.4",
+ "reqwest 0.13.2",
+ "roxmltree 0.21.1",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "test-toolkit",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.1.2+spec-1.1.0",
+ "unicode-general-category",
+ "uuid",
+ "webpki-roots",
+ "windows 0.62.2",
+ "zip",
+]
+
+[[package]]
+name = "evidence-client-cli"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "biscuit-terminal",
+ "biscuit-test-harness",
+ "clap 4.6.1",
+ "evidence-client",
+ "release",
+ "renderable",
+ "reqwest 0.13.2",
+ "serde_json",
+ "sniff",
+ "tempfile",
+ "test-toolkit",
+ "tokio",
+]
+
+[[package]]
 name = "expect-json"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4571,7 +4705,7 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "nanorand",
- "spin",
+ "spin 0.9.8",
 ]
 
 [[package]]
@@ -4582,7 +4716,7 @@ checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
 dependencies = [
  "futures-core",
  "futures-sink",
- "spin",
+ "spin 0.9.8",
 ]
 
 [[package]]
@@ -6463,7 +6597,7 @@ dependencies = [
  "hash32 0.2.1",
  "rustc_version",
  "serde",
- "spin",
+ "spin 0.9.8",
  "stable_deref_trait",
 ]
 
@@ -6721,6 +6855,12 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "humantime"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
 
 [[package]]
 name = "hybrid-array"
@@ -7393,6 +7533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7773,7 +7922,7 @@ version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 dependencies = [
- "spin",
+ "spin 0.9.8",
 ]
 
 [[package]]
@@ -8154,7 +8303,7 @@ dependencies = [
  "itoa",
  "jiff 0.2.28",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "nom 8.0.0",
  "nom_locate",
  "rand 0.9.4",
@@ -8183,7 +8332,7 @@ dependencies = [
  "indexmap 2.14.2",
  "itoa",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "nom 8.0.0",
  "nom_locate",
  "rand 0.9.4",
@@ -8213,7 +8362,7 @@ dependencies = [
  "itoa",
  "jiff 0.2.28",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "nom 8.0.0",
  "nom_locate",
  "rand 0.9.4",
@@ -8565,6 +8714,16 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -9748,6 +9907,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "object_store"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1796bc93603f78c5760a69f2d58badc9618d22adade0a95385bb2adbae4eb94"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "crc-fast",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-core",
+ "futures-util",
+ "http 1.4.0",
+ "http-body-util",
+ "humantime",
+ "hyper",
+ "itertools 0.15.0",
+ "md-5 0.11.0",
+ "parking_lot",
+ "percent-encoding",
+ "quick-xml 0.41.0",
+ "rand 0.10.3",
+ "reqwest 0.13.2",
+ "ring",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wasm-bindgen-futures",
+ "web-time",
+]
+
+[[package]]
 name = "observed-mqtt"
 version = "0.1.0"
 dependencies = [
@@ -10246,7 +10444,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "image",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "js-sys",
  "libloading 0.9.0",
  "log",
@@ -10346,7 +10544,7 @@ checksum = "9cd31dcfdbbd7431a807ef4df6edd6473228e94d5c805e8cf671227a21bad068"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "rand 0.8.6",
@@ -10594,9 +10792,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.19"
+version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pin-utils"
@@ -11326,6 +11524,16 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+ "serde",
+]
+
+[[package]]
+name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
@@ -11926,6 +12134,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
 
 [[package]]
+name = "release"
+version = "0.1.0"
+dependencies = [
+ "gix",
+ "globset",
+ "pulldown-cmark",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.1.2+spec-1.1.0",
+]
+
+[[package]]
+name = "release-guard"
+version = "0.1.0"
+dependencies = [
+ "biscuit-test-harness",
+ "release",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "renderable"
 version = "0.1.0"
 dependencies = [
@@ -12024,14 +12256,20 @@ name = "repo-deps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "biscuit-file",
  "biscuit-hash",
  "biscuit-terminal",
  "biscuit-test-harness",
+ "bytes",
  "cargo_metadata 0.18.1",
  "chrono",
+ "ci-planner",
  "ctrlc",
  "dirs",
+ "evidence-client",
  "find-msvc-tools",
+ "futures-core",
  "git2",
  "gix",
  "libc",
@@ -12044,6 +12282,7 @@ dependencies = [
  "sniff",
  "tempfile",
  "test-toolkit",
+ "tokio",
  "toml 1.1.2+spec-1.1.0",
  "windows-sys 0.61.2",
 ]
@@ -13219,9 +13458,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.230"
+version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
+checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -13299,18 +13538,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.230"
+version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
+checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.230"
+version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
+checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -14031,12 +14270,18 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.9.9"
+version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
 dependencies = [
  "lock_api",
 ]
+
+[[package]]
+name = "spin"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "spki"
@@ -14176,7 +14421,7 @@ dependencies = [
  "hmac",
  "itoa",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "memchr",
  "once_cell",
  "percent-encoding",
@@ -14217,7 +14462,7 @@ dependencies = [
  "home",
  "itoa",
  "log",
- "md-5",
+ "md-5 0.10.6",
  "memchr",
  "once_cell",
  "rand 0.8.6",
@@ -15229,6 +15474,7 @@ dependencies = [
 name = "test-toolkit"
 version = "0.1.0"
 dependencies = [
+ "biscuit-hash",
  "biscuit-test-harness",
  "clap 4.6.1",
  "expectrl",

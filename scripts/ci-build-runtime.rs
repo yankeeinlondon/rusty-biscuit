@@ -90,6 +90,10 @@ fn dependencies(file: &Path, files: &[PathBuf], found: &mut BTreeMap<String, Str
         let name_path = Path::new(name);
         if files.iter().any(|p| p == name_path || (name.starts_with('@') && p.file_name() == name_path.file_name())) { continue; }
         if found.contains_key(name) { continue; }
+        // A workspace dylib is linked by its install name, an absolute path
+        // into the producer's target directory, which a consumer lacks. The
+        // archive supplies it when a shipped library declares that same name.
+        if files.iter().any(|p| p.file_name() == name_path.file_name() && install_name(p).as_deref() == Some(name)) { continue; }
         let identity = if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") {
             // These files can exist only in dyld's cache; filesystem existence
             // and otool alone cannot establish whether the host provides them.
@@ -115,6 +119,22 @@ fn dependencies(file: &Path, files: &[PathBuf], found: &mut BTreeMap<String, Str
         }
     }
     Ok(())
+}
+
+/// The install name (`LC_ID_DYLIB`) a thin 64-bit Mach-O library declares.
+#[cfg(target_os = "macos")]
+fn install_name(path: &Path) -> Option<String> {
+    use object::read::macho::{LoadCommandVariant, MachHeader};
+    let data = fs::read(path).ok()?;
+    let header = object::macho::MachHeader64::<object::Endianness>::parse(data.as_slice(), 0).ok()?;
+    let endian = header.endian().ok()?;
+    let mut commands = header.load_commands(endian, data.as_slice(), 0).ok()?;
+    while let Ok(Some(command)) = commands.next() {
+        if let Ok(LoadCommandVariant::IdDylib(dylib)) = command.variant() {
+            return command.string(endian, dylib.dylib.name).ok().map(|name| String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -150,6 +170,17 @@ fn dependencies(_: &Path, _: &[PathBuf], _: &mut BTreeMap<String, String>) -> Re
     bail!("runtime inspection is unsupported on this platform")
 }
 
+/// The LLD that rustc links with behind `cc`, where it does so by default.
+///
+/// GNU `ld` needs up to 5 GB for one `claudine-cli` test binary, and several
+/// link at once: more than a hosted runner's 16 GB, which kills the runner.
+fn bundled_lld(identity: &Identity, workspace: &Path) -> Result<Option<PathBuf>> {
+    if identity.target != "x86_64-unknown-linux-gnu" { return Ok(None); }
+    let sysroot = capture("rustc", &["--print".into(), "sysroot".into()], workspace)?;
+    let lld = Path::new(&sysroot).join("lib/rustlib").join(&identity.target).join("bin/gcc-ld/ld.lld");
+    Ok(lld.is_file().then_some(lld))
+}
+
 pub fn linker(identity: &Identity, workspace: &Path, env: &mut Vec<(String, OsString)>) -> Result<String> {
     #[allow(unused_mut)]
     let mut driver = identity.linker.clone();
@@ -160,14 +191,17 @@ pub fn linker(identity: &Identity, workspace: &Path, env: &mut Vec<(String, OsSt
         driver = tool.path().to_string_lossy().into_owned();
         env.extend(tool.env().into_iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v.clone())));
     }
-    let program = if driver == "cc" {
-        capture("cc", &["-print-prog-name=ld".into()], workspace)?
-    } else { driver.clone() };
+    let bundled = if cfg!(target_os = "linux") && driver == "cc" { bundled_lld(identity, workspace)? } else { None };
+    let program = match &bundled {
+        Some(lld) => lld.to_string_lossy().into_owned(),
+        None if driver == "cc" => capture("cc", &["-print-prog-name=ld".into()], workspace)?,
+        None => driver.clone(),
+    };
     let mut flags: Vec<String> = identity.rustflags.split_whitespace().map(str::to_owned).collect();
     flags.push(format!("-Clinker={driver}"));
-    if cfg!(target_os = "linux") && driver == "cc" {
-        // Recent Rust GNU targets otherwise choose bundled LLD behind cc.
-        // Pin the system linker that this producer probes and records.
+    if cfg!(target_os = "linux") && driver == "cc" && bundled.is_none() {
+        // Without this, rustc could pick an LLD other than the system linker
+        // that is probed and recorded here.
         flags.push("-Clinker-features=-lld".into());
     }
     env.push(("CARGO_ENCODED_RUSTFLAGS".into(), OsString::from(flags.join("\x1f"))));

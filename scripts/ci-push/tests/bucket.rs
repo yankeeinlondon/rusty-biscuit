@@ -1,0 +1,355 @@
+//! The evidence authority's two paths through `ci_push::run`: `paused`, which
+//! a document naming the retired `notes` takes too, reuses and uploads
+//! nothing, and `r2` evaluates, records, and stores through the real
+//! `evidence-client` library in an in-memory bucket.
+//!
+//! The session is the orchestration suite's fake; only the store and the
+//! checkout's Git objects are this module's.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
+use evidence_client::keys::branch_digest;
+use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, ObjectStore, PutOutcome};
+use evidence_client::{EvidenceError, RepositoryContext};
+use rstest::rstest;
+use serde_json::json;
+
+use super::orchestration::{
+    BASE_TIP, ELSEWHERE, Fake, HEAD, MAIN_TIP, OTHER, TREE, feature, main_push, push,
+};
+use crate::ci_push::{EvidenceStore, Validation, WithholdReason};
+
+pub(super) const THIS_REPOSITORY: &str = "git@github.com:yankeeinlondon/rusty-biscuit.git";
+const REPORT: &str = r#"<testsuites tests="1" failures="0" errors="0"><testsuite name="alpha" tests="1"><testcase name="suite::works"><system-out>credential-shaped-fixture</system-out></testcase></testsuite></testsuites>"#;
+
+// ------------------------------------------------------------- fixtures --
+
+/// Every fake commit has the same empty root tree, so every gate-input
+/// identity is provable and every input path is absent.
+pub(super) struct FakeGit;
+
+fn known(commit: &ObjectId) -> bool {
+    [HEAD, OTHER, MAIN_TIP, BASE_TIP].contains(&commit.0.as_str())
+}
+
+#[async_trait]
+impl GitObjects for FakeGit {
+    async fn commit_tree(&self, commit: &ObjectId) -> Result<Option<ObjectId>, EvidenceError> {
+        Ok(known(commit).then(|| ObjectId(TREE.to_owned())))
+    }
+    async fn tree(&self, tree: &ObjectId) -> Result<Option<Vec<RawTreeEntry>>, EvidenceError> {
+        Ok((tree.0 == TREE).then(Vec::new))
+    }
+    async fn blob(&self, _: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+        Ok(None)
+    }
+    async fn is_ancestor(&self, ancestor: &ObjectId, descendant: &ObjectId) -> Result<Option<bool>, EvidenceError> {
+        Ok((known(ancestor) && known(descendant)).then_some(true))
+    }
+}
+
+/// An in-memory bucket that can fail its reads or writes.
+#[derive(Default)]
+pub(super) struct MemoryStore {
+    authority: Option<&'static str>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    objects: BTreeMap<String, (Bytes, u64)>,
+    version: u64,
+    outage: bool,
+    /// The bucket refuses to write a key that contains this.
+    refuses: Option<&'static str>,
+    /// A key whose next read finds nothing, as before another writer's create.
+    hidden: Option<String>,
+    /// Every key fetched and every prefix listed.
+    reads: Vec<String>,
+    writes: Vec<String>,
+}
+
+struct Chunk(Option<Result<Bytes, EvidenceError>>);
+
+impl futures_core::Stream for Chunk {
+    type Item = Result<Bytes, EvidenceError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.take())
+    }
+}
+
+fn meta(key: &str, bytes: &Bytes, version: u64) -> ObjectMeta {
+    ObjectMeta {
+        key: ObjectKey(key.to_owned()),
+        etag: ETag(format!("\"v{version}\"")),
+        size: bytes.len() as u64,
+    }
+}
+
+pub(super) fn reading(state: &str) -> evidence_client::migration::AuthorityReading {
+    use evidence_client::contracts::CutoverState;
+    use evidence_client::migration::{Authority, AuthorityReading, AuthoritySource};
+    AuthorityReading {
+        authority: match state {
+            "r2" => Authority::R2,
+            "paused" => Authority::Paused,
+            _ => Authority::Notes,
+        },
+        repository_id: RepositoryContext::rusty_biscuit().repository_id,
+        commit: Some(ObjectId(MAIN_TIP.to_owned())),
+        source: AuthoritySource::CanonicalMain(CutoverState { state: state.to_owned(), reason: "test".to_owned() }),
+    }
+}
+
+impl MemoryStore {
+    pub(super) fn with_state(state: &'static str) -> Arc<Self> {
+        Arc::new(Self { authority: Some(state), ..Self::default() })
+    }
+
+    fn set(&self, change: impl FnOnce(&mut State)) {
+        change(&mut self.state.lock().unwrap());
+    }
+
+    pub(super) fn writes(&self) -> Vec<String> {
+        self.state.lock().unwrap().writes.clone()
+    }
+
+    /// Every result stored, oldest key first.
+    pub(super) fn records(&self) -> Vec<serde_json::Value> {
+        let keys = evidence_client::keys::Keys::new(&RepositoryContext::rusty_biscuit());
+        let state = self.state.lock().unwrap();
+        let results = state.objects.iter().filter(|(key, _)| keys.parse_revision(&ObjectKey((*key).clone())).is_some());
+        results.map(|(_, (bytes, _))| serde_json::from_slice(bytes).unwrap()).collect()
+    }
+
+    pub(super) fn refuse(&self, part: Option<&'static str>) {
+        self.set(|state| state.refuses = part);
+    }
+
+    pub(super) fn hide_once(&self, key: &str) {
+        self.set(|state| state.hidden = Some(key.to_owned()));
+    }
+
+    pub(super) fn object(&self, key: &str) -> Option<Bytes> {
+        self.state.lock().unwrap().objects.get(key).map(|(bytes, _)| bytes.clone())
+    }
+
+    pub(super) fn outage(&self) {
+        self.set(|state| state.outage = true);
+    }
+
+    pub(super) fn reads(&self) -> Vec<String> {
+        self.state.lock().unwrap().reads.clone()
+    }
+
+    fn write(&self, key: &ObjectKey, body: Bytes, expected: Option<&ETag>) -> Result<PutOutcome, EvidenceError> {
+        let mut state = self.state.lock().unwrap();
+        if state.refuses.is_some_and(|part| key.0.contains(part)) {
+            return Err(EvidenceError::Unauthorized(format!("the bucket refused {}", key.0)));
+        }
+        let current = state.objects.get(&key.0).map(|(bytes, version)| meta(&key.0, bytes, *version).etag);
+        if current.as_ref() != expected {
+            return Ok(PutOutcome::ConditionFailed);
+        }
+        state.version += 1;
+        let version = state.version;
+        let etag = meta(&key.0, &body, version).etag;
+        state.objects.insert(key.0.clone(), (body, version));
+        state.writes.push(key.0.clone());
+        Ok(PutOutcome::Written(etag))
+    }
+}
+
+#[async_trait]
+impl ObjectStore for MemoryStore {
+    async fn get(&self, key: &ObjectKey, limit: u64) -> Result<Option<ObjectBody>, EvidenceError> {
+        let mut state = self.state.lock().unwrap();
+        state.reads.push(key.0.clone());
+        if state.outage {
+            return Err(EvidenceError::Unavailable(format!("the bucket did not answer for {}", key.0)));
+        }
+        if state.hidden.as_ref() == Some(&key.0) {
+            state.hidden = None;
+            return Ok(None);
+        }
+        Ok(state.objects.get(&key.0).map(|(bytes, version)| ObjectBody {
+            meta: meta(&key.0, bytes, *version),
+            limit,
+            chunks: Box::pin(Chunk(Some(Ok(bytes.clone())))),
+        }))
+    }
+
+    async fn put_create(&self, key: &ObjectKey, body: Bytes) -> Result<PutOutcome, EvidenceError> {
+        self.write(key, body, None)
+    }
+
+    async fn put_match(&self, key: &ObjectKey, expected: &ETag, body: Bytes) -> Result<PutOutcome, EvidenceError> {
+        self.write(key, body, Some(expected))
+    }
+
+    async fn head(&self, key: &ObjectKey) -> Result<Option<ObjectMeta>, EvidenceError> {
+        let state = self.state.lock().unwrap();
+        if state.outage {
+            return Err(EvidenceError::Unavailable(format!("the bucket did not answer for {}", key.0)));
+        }
+        Ok(state.objects.get(&key.0).map(|(bytes, version)| meta(&key.0, bytes, *version)))
+    }
+
+    async fn list_page(&self, prefix: &ObjectKey, _: Option<&str>) -> Result<ListPage, EvidenceError> {
+        let mut state = self.state.lock().unwrap();
+        state.reads.push(prefix.0.clone());
+        if state.outage {
+            return Err(EvidenceError::Unavailable(format!("the bucket did not list {}", prefix.0)));
+        }
+        let objects = state
+            .objects
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix.0))
+            .map(|(key, (bytes, version))| meta(key, bytes, *version))
+            .collect();
+        Ok(ListPage { objects, continuation: None })
+    }
+
+    async fn delete(&self, key: &ObjectKey) -> Result<(), EvidenceError> {
+        self.state.lock().unwrap().objects.remove(&key.0);
+        Ok(())
+    }
+}
+
+/// A fake that pushes this repository's `feature` branch with a countable
+/// report and its selected test listing, against `store`.
+pub(super) fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
+    let mut fake = Fake::new();
+    fake.url = Some(THIS_REPOSITORY.to_owned());
+    fake.store = EvidenceStore::Configured(Arc::clone(store) as Arc<dyn ObjectStore>);
+    fake.memory = Some(Arc::clone(store));
+    fake.authority = reading(store.authority.unwrap_or("paused"));
+    fake.public_listing = true;
+    fake.gates.report = Some(("alpha-L1.xml", REPORT));
+    fake
+}
+
+pub(super) fn pending_bundles(fake: &Fake) -> Vec<PathBuf> {
+    let directory = fake.evidence_root().join("pending-upload").join("rb");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir() && !path.file_name().unwrap().to_string_lossy().starts_with('.'))
+        .collect()
+}
+
+fn feature_digest() -> String {
+    branch_digest(RepositoryContext::rusty_biscuit().repository_id, "feature")
+}
+
+pub(super) fn advised(fake: &Fake, needle: &str) -> bool {
+    fake.emitted.iter().any(|line| line.contains(needle))
+}
+
+// --------------------------------------------------------------- paused --
+
+#[rstest]
+#[case::stored("paused", false, "canonical_main: test")]
+#[case::unreadable("paused", true, "the canonical main file cannot be read")]
+#[case::retired_notes("notes", false, "canonical_main: the authority is notes, which is retired; test")]
+fn paused_accepts_nothing_and_retains_a_bundle_without_uploading_it(
+    #[case] state: &'static str,
+    #[case] unreadable: bool,
+    #[case] why: &str,
+) {
+    let store = MemoryStore::with_state(state);
+    let mut fake = bucket_fake(&store);
+    if unreadable {
+        fake.authority = evidence_client::migration::AuthorityReading::unavailable(&RepositoryContext::rusty_biscuit(), why.to_owned());
+    }
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(advised(&fake, "Evidence reuse and publication are paused"), "{:#?}", fake.emitted);
+    assert!(advised(&fake, why), "{:#?}", fake.emitted);
+    // Nothing reused: the bucket is not read, and the reviewed plan carries no evidence.
+    assert!(store.reads().is_empty());
+    assert_eq!(fake.reviewed_field("accepted_evidence"), json!([]));
+    // Recorded locally, never uploaded.
+    let bundles = pending_bundles(&fake);
+    assert_eq!(bundles.len(), 1, "{bundles:?}; {:#?}", outcome.diagnostics);
+    let report_dir = fake.evidence_root().join(HEAD).join("macos-latest");
+    assert_eq!(
+        outcome.validation,
+        Some(Validation::Paused {
+            environment: "macos-latest".to_owned(),
+            report_dir: report_dir.clone(),
+            bundle: bundles[0].clone(),
+        })
+    );
+    assert!(report_dir.join("alpha-L1.xml").is_file());
+    assert!(store.writes().is_empty());
+    assert!(advised(&fake, "are retained locally as pending bundle"));
+}
+
+// ------------------------------------------------------------------- r2 --
+
+#[test]
+fn results_are_stored_without_the_reports_private_text() {
+    let store = MemoryStore::with_state("r2");
+    let (outcome, fake) = push(bucket_fake(&store), "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(fake.gate_calls().len(), 1);
+    assert_eq!(store.records().len(), 1, "{:#?}", outcome.diagnostics);
+    assert!(matches!(outcome.validation, Some(Validation::Published { .. })));
+    assert!(pending_bundles(&fake).is_empty(), "nothing is left to send");
+    assert!(store.state.lock().unwrap().objects.values().all(|(bytes, _)| {
+        !String::from_utf8_lossy(bytes).contains("credential-shaped-fixture")
+    }));
+    let reports = fake.evidence_root().join(HEAD).join("macos-latest");
+    let original = std::fs::read_to_string(reports.join("alpha-L1.xml")).unwrap();
+    let public = std::fs::read_to_string(reports.join("public").join("alpha-L1.xml")).unwrap();
+    assert!(original.contains("credential-shaped-fixture"));
+    assert!(!public.contains("credential-shaped-fixture"));
+}
+
+#[test]
+fn r2_stores_the_list_of_a_push_to_main_and_withholds_its_results() {
+    let store = MemoryStore::with_state("r2");
+    let (outcome, fake) = push(bucket_fake(&store), "strict", None, &main_push(MAIN_TIP));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::MainDestination)));
+    assert!(pending_bundles(&fake).is_empty());
+    assert_eq!(outcome.lists.len(), 1);
+    assert!(store.records().is_empty());
+    // A push to main reads main's scope only.
+    let digest = feature_digest();
+    let reads = store.reads();
+    assert!(reads.iter().any(|key| key.starts_with("rb/main/")), "{reads:?}");
+    assert!(reads.iter().all(|key| !key.contains(&digest)), "{reads:?}");
+}
+
+#[test]
+fn r2_withholds_a_push_to_another_repository() {
+    let store = MemoryStore::with_state("r2");
+    let mut fake = bucket_fake(&store);
+    fake.url = Some(ELSEWHERE.to_owned());
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::UnverifiedDestination)));
+    assert!(pending_bundles(&fake).is_empty());
+    assert!(store.writes().is_empty());
+}
+
+#[test]
+fn r2_reads_the_pushed_branch_and_main_scopes() {
+    let store = MemoryStore::with_state("r2");
+    push(bucket_fake(&store), "scope-only", None, &feature(HEAD));
+    let reads = store.reads();
+    assert!(reads.iter().any(|key| key.contains(&feature_digest())), "{reads:?}");
+    assert!(reads.iter().any(|key| key.starts_with("rb/main/")), "{reads:?}");
+}

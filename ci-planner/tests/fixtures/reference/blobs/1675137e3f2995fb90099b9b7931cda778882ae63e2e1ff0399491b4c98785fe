@@ -1,0 +1,229 @@
+[workspace]
+resolver = "2"
+members = [
+    "biscuit-clipboard/cli",
+    "biscuit-clipboard/lib",
+    "biscuit-clipboard/service",
+    "biscuit-contract/lib",
+    "release/lib",
+    "release/guard",
+    "evidence-client/lib",
+    "evidence-client/cli",
+    "reaper/lib",
+    "reaper/cli",
+    "biscuit-file/cli",
+    "biscuit-file/lib",
+    "biscuit-hash/cli",
+    "biscuit-hash/lib",
+    "content-policy/cli",
+    "content-policy/lib",
+    "biscuit-icon/cli",
+    "biscuit-icon/lib",
+    "biscuit-location/cli",
+    "biscuit-location/lib",
+    "biscuit-speaks/cli",
+    "biscuit-speaks/lib",
+    "biscuit-terminal/cli",
+    "biscuit-terminal/lib",
+    "claudine/catalog-types",
+    "claudine/cli",
+    "claudine/contract",
+    "claudine/gen",
+    "claudine/lib",
+    "darkmatter/cli",
+    "darkmatter/lib",
+    "simplified-schema/lib",
+    "homelab/arcam-amp-integration",
+    "homelab/cli",
+    "homelab/eversolo-integration",
+    "homelab/lib",
+    "homelab/server",
+    "homelab/sony-receiver-integration",
+    "homelab/unfolded-integration-helper",
+    "model-citizen/cli",
+    "model-citizen/lib",
+    "unchained-ai/cli",
+    "unchained-ai/contract",
+    "unchained-ai/gen",
+    "unchained-ai/lib",
+    "unchained-ai/model_id",
+    "playa/cli",
+    "messenger/cli",
+    "messenger/lib",
+    "biscuit-visualized/src",
+    "worktree/lib",
+    "worktree/cli",
+    "darkmatter/dmls",
+    "darkmatter/dmls/zed-dmls-cli",
+    "tools/test-toolkit",
+    "biscuit-browser-harness",
+    "claudine/rendezvous/core",
+    "claudine/rendezvous/daemon",
+    "claudine/rendezvous/client",
+    "visualizer/src-tauri",
+    "sniff/lib",
+    "sniff/cli",
+    "renderable",
+    "biscuit-tui/lib",
+    "biscuit-tui/cli",
+    "playa/lib",
+    "queue/lib",
+    "queue/cli",
+    "research/lib",
+    "research/cli",
+    "tree-hugger/lib",
+    "tree-hugger/cli",
+    "tabby",
+    "tabby/ui",
+    "schematic/define",
+    "schematic/definitions",
+    "schematic/gen",
+    "schematic/oauth",
+    "schematic/runtime",
+    "agent-sandbox/cli",
+    "scripts",
+]
+exclude = ["schematic/schema", "darkmatter/dmls/zed-dmls"]
+
+[profile.dev]
+# Keep panic/backtrace line numbers but drop full DWARF (variables/types) -- the bulk of
+# debug-build artifact size. Shrinks target/ substantially and speeds linking. Switch to
+# `debug = true` if you need a step-debugger (lldb/gdb) with variable inspection.
+debug = "line-tables-only"
+
+# Dependency frames do not need source locations in workspace backtraces.
+# Workspace members retain the line tables configured above.
+[profile.dev.package."*"]
+debug = 0
+
+# Isolated test processes compile cold queries and traverse large syntax trees.
+# Keep the native parser optimized for cold query compilation and tree walks.
+[profile.test.package.tree-sitter]
+opt-level = 2
+
+# The generic-position boundary requires 65,536 real AST entries. Optimize
+# their analysis while preserving debug assertions and checked arithmetic.
+[profile.test.package.tree-hugger]
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+
+# A host's trigger schemas can resolve to megabytes of JSON Schema (Claudine's
+# lifecycle bundle is about 2.5 MB), which every isolated test process that
+# launches a document compiles into validators. Unoptimized, the schema
+# compiler and its regex, hashing, and JSON dependencies dominate those tests.
+[profile.test.package.jsonschema]
+opt-level = 3
+
+[profile.test.package.referencing]
+opt-level = 3
+
+[profile.test.package.regex-automata]
+opt-level = 3
+
+[profile.test.package.regex-syntax]
+opt-level = 3
+
+[profile.test.package.fancy-regex]
+opt-level = 3
+
+[profile.test.package.ahash]
+opt-level = 3
+
+[profile.test.package.serde_json]
+opt-level = 3
+
+# Evidence identities, record digests, and staged report members are SHA-256;
+# the evidence-client import over real notes hashes megabytes of report bytes,
+# which unoptimized SHA-256 made most of its time.
+[profile.test.package.sha2]
+opt-level = 3
+
+# The evidence-client differential tests import and evaluate a window of real
+# `main` history per test process. Unoptimized, one took 2.6 s alone on an
+# M4 Max and 5.4-5.7 s in the parallel native-Windows package run; 1.3 s at
+# this level and 1.8 s at `opt-level = 1`. Assertions and checked arithmetic
+# stay on.
+[profile.test.package.evidence-client]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
+# The same preparation runs in SimplifiedSchema's own code: lowering a host's
+# schema text, judging every schema document, compiling default plans, and
+# translating shapes. Unoptimized, it was most of each Claudine process (a
+# refused `claudine sequence` took 0.43 s of CPU against 0.15 s with this; one
+# schema-matrix cell, which prepares the whole bundle from edited text, 1.6 s
+# against 0.6 s), and hosts loaded far above their core count stretched such
+# tests past 10 s. `opt-level = 1` gained under a quarter of that.
+[profile.test.package.simplified-schema]
+opt-level = 3
+
+# The YAML parser behind every schema document SimplifiedSchema reads.
+[profile.test.package.unsafe-libyaml]
+opt-level = 3
+
+# Darkmatter tokenizes every composed document and transclusion with
+# markdown-rs. Unoptimized, composing a shipped review or repair prompt took
+# about 0.6 s of CPU per Claudine process, most of it in this tokenizer, so the
+# `just fix` rehearsal's three launches passed 5 s on a loaded host.
+[profile.test.package.markdown]
+opt-level = 3
+
+# Every test that measures or draws a Mermaid diagram lays it out with Merman,
+# often dozens of times (`GitGraph::plan` measures each trimming candidate),
+# and loads the host's fonts once per process. Unoptimized, the `wt list` graph
+# layout tests in `worktree-cli` took 2.0-3.7 s alone, against 1.4-2.5 s with these.
+[profile.test.package.merman]
+opt-level = 3
+
+[profile.test.package.merman-core]
+opt-level = 3
+
+[profile.test.package.merman-render]
+opt-level = 3
+
+[profile.test.package.fontdb]
+opt-level = 3
+
+[profile.test.package.ttf-parser]
+opt-level = 3
+
+# `GitGraph::plan`'s measurements each parse the rendered SVG to check text
+# contrast: CSS, path, and font-table parsing that, unoptimized, was about a
+# third of a `wt list` graph-layout test's CPU.
+[profile.test.package.usvg]
+opt-level = 3
+
+[profile.test.package.simplecss]
+opt-level = 3
+
+[profile.test.package.roxmltree]
+opt-level = 3
+
+[profile.test.package.svgtypes]
+opt-level = 3
+
+[profile.test.package.tiny-skia]
+opt-level = 3
+
+[profile.test.package.tiny-skia-path]
+opt-level = 3
+
+[profile.test.package.read-fonts]
+opt-level = 3
+
+[profile.test.package.skrifa]
+opt-level = 3
+
+# Binary distribution (`dist build`) compiles release archives with this
+# profile; ordinary developer and release builds are unaffected.
+[profile.dist]
+inherits = "release"
+strip = true
+lto = "thin"
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"

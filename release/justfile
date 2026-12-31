@@ -1,0 +1,24 @@
+set positional-arguments
+import "../just/devops.just"
+
+test *args="":
+    @just _test_all "release; release-guard" {{args}}
+
+lint:
+    @just _lint release
+    @just _lint release-guard
+
+test-version-bumps:
+    @cargo run --locked --offline -p release --example version_bump_check
+
+test-l2:
+    @echo "test-l2: not applicable for release"
+
+test-l3:
+    @echo "test-l3: not applicable for release"
+
+test-browser:
+    @echo "test-browser: not applicable for release"
+
+test-real:
+    @echo "test-real: not applicable for release"

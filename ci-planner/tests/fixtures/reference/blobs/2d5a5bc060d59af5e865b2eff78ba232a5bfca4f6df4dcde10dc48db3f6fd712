@@ -1,0 +1,6 @@
+#[path = "../../../../../darkmatter/lib/tests/common/entry_point_parity/mod.rs"]
+mod matrix;
+#[path = "../../../tests/common/fs_capability.rs"]
+mod fs_capability;
+#[test]
+#[test]

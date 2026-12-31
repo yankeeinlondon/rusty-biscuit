@@ -1106,9 +1106,9 @@ mod tests {
     use super::*;
 
     // Local interfaces only. `detect_network()` adds a live WAN IP lookup
-    // (with the `network` feature, up to two HTTP requests of 2 s each) that
-    // none of the tests below assert on; `test_detect_network_returns_info`
-    // keeps that entry point covered.
+    // (with the `network` feature, up to two HTTPS requests) that none of the
+    // tests below assert on; `test_detect_network_returns_info` covers that
+    // entry point offline and `real_detect_network_looks_up_the_wan_ip` live.
     fn local_network() -> NetworkInfo {
         detect_network_with_request(&NetworkRequest::interfaces_only()).unwrap()
     }
@@ -1118,17 +1118,36 @@ mod tests {
         retain_up_non_loopback(local_network())
     }
 
-    // The live WAN lookup is this test's first TLS handshake. Without the
-    // `network` feature there is no handshake, so it still runs on Windows.
+    // A fresh cache entry stands in for the live lookup: a debug-build HTTPS
+    // client took 10-25 s here, well past the L1 budget. Nextest runs each
+    // test in its own process, so the seeded entry reaches no other test.
+    #[test]
+    fn test_detect_network_returns_info() {
+        #[cfg(feature = "network")]
+        {
+            *WAN_IP_CACHE.lock().unwrap() = Some(WanIpCacheEntry {
+                value: Some("203.0.113.7".to_string()),
+                fetched_at: std::time::Instant::now(),
+            });
+        }
+        let info = detect_network().unwrap();
+        // Should have at least loopback, unless permission denied
+        assert!(!info.interfaces.is_empty() || info.permission_denied);
+        let expected_wan = cfg!(feature = "network").then(|| "203.0.113.7".to_string());
+        assert_eq!(info.wan_ip_address, expected_wan, "the full request carries the WAN IP");
+    }
+
+    // The live WAN lookup is this test's first TLS handshake.
     #[test]
     #[cfg_attr(
         all(windows, feature = "network"),
         ignore = "native Windows: aws-lc's CPU-jitter entropy setup aborts the process (0xc0000409) under parallel load; tracked by fix 2026-10-12-windows-aws-lc-entropy-abort"
     )]
-    fn test_detect_network_returns_info() {
+    fn real_detect_network_looks_up_the_wan_ip() {
         let info = detect_network().unwrap();
-        // Should have at least loopback, unless permission denied
         assert!(!info.interfaces.is_empty() || info.permission_denied);
+        #[cfg(feature = "network")]
+        assert!(info.wan_ip_address.is_some(), "a live endpoint answers");
     }
 
     #[test]

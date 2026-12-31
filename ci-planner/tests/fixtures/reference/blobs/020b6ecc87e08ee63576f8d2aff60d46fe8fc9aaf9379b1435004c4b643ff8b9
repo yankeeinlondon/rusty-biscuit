@@ -1,0 +1,13 @@
+//! `#[test]`; the whole declaration table goes through one validate run.
+#[test]
+            #[test]
+#[test]
+#[test]
+            #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

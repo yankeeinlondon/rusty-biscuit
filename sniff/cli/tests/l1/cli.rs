@@ -5631,8 +5631,8 @@ fn create_test_repo() -> (tempfile::TempDir, PathBuf) {
     let mut config = repo.config().unwrap();
     config.set_str("user.email", "test@test.com").unwrap();
     config.set_str("user.name", "Test").unwrap();
-    // git2 reads the system configuration, where Git for Windows sets this to
-    // true; the `sniff` child does not and would see its checkouts as changed.
+    // Git for Windows turns it on system-wide; libgit2's checkout would then
+    // write line endings that `sniff`, run without that configuration, reports.
     config.set_bool("core.autocrlf", false).unwrap();
 
     let sig = repo.signature().unwrap();

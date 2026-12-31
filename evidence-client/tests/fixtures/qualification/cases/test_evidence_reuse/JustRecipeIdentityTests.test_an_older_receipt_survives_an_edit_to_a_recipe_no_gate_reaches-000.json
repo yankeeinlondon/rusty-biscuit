@@ -1,0 +1,76 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "78d845bc6c1eaa8dc350e93d89f8de071be2ceaf",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/cb77f1fc7e329f72fb9f411c347d9d7c51656c25b59ced6ba3bb91e9c3eeab83.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/3914ef23f4a92755262b46203a4a637d701cfee34fbfe8a1ace1ede378c2d627.json",
+    "refs": {
+      "refs/heads/main": "78d845bc6c1eaa8dc350e93d89f8de071be2ceaf",
+      "refs/notes/ci-local/macos-latest": "7255766bdce3493f948c214181d72380341fb885"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "JustRecipeIdentityTests.test_an_older_receipt_survives_an_edit_to_a_recipe_no_gate_reaches-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt039-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "3ec63a1ca3c3e961ced2ebf643cdac52cf04a281",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "JustRecipeIdentityTests.test_an_older_receipt_survives_an_edit_to_a_recipe_no_gate_reaches-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "JustRecipeIdentityTests.test_an_older_receipt_survives_an_edit_to_a_recipe_no_gate_reaches",
+  "test_outcome": "pass"
+}

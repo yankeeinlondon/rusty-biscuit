@@ -414,6 +414,61 @@ mod windows {
     }
 }
 
+/// This host's Git for Windows as an installation with one build.
+///
+/// An installation can hold a second build's prefix directory, as the one on
+/// GitHub's Windows runners does, and that layout is deliberately not
+/// recognized.
+#[cfg(all(test, windows))]
+pub(crate) mod test_installation {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    pub(crate) struct OneBuild {
+        top: tempfile::TempDir,
+        prefix: &'static str,
+    }
+
+    impl OneBuild {
+        /// A copy of the host's launcher, which finds its installation from
+        /// its own resolved path, beside junctions to the tools and one build.
+        pub(crate) fn of_host() -> Self {
+            let found = which::which("git").expect("git on PATH");
+            let (host, _, named) = super::installation_top(&found)
+                .unwrap_or_else(|| panic!("expected a Git for Windows installation around {}", found.display()));
+            let prefix = named
+                .or_else(|| super::PREFIXES.iter().map(|(prefix, _)| *prefix).find(|prefix| host.join(prefix).join("bin").join("git.exe").is_file()))
+                .expect("a build of Git");
+            // The launcher reports resolved paths, never an 8.3 short name.
+            let temp = biscuit_file::canonicalize_simplified(&std::env::temp_dir()).unwrap();
+            let top = tempfile::tempdir_in(temp).unwrap();
+            std::fs::create_dir(top.path().join("cmd")).unwrap();
+            std::fs::copy(host.join("cmd").join("git.exe"), top.path().join("cmd").join("git.exe")).unwrap();
+            for folder in ["usr", prefix] {
+                let linked = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(top.path().join(folder)).arg(host.join(folder)).output().unwrap();
+                assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+            }
+            Self { top, prefix }
+        }
+
+        pub(crate) fn launcher_dir(&self) -> PathBuf {
+            self.top.path().join("cmd")
+        }
+
+        pub(crate) fn binary_dir(&self) -> PathBuf {
+            self.top.path().join(self.prefix).join("bin")
+        }
+    }
+
+    /// The process's `PATH` with `dir` ahead of it.
+    pub(crate) fn path_with(dir: &Path) -> std::ffi::OsString {
+        let mut path = dir.as_os_str().to_owned();
+        path.push(";");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+        path
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -664,29 +719,23 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::process::Command;
 
+        use super::super::test_installation::{OneBuild, path_with};
         use super::super::{Entry, command, name_installation_for_gix, windows};
 
         /// Set by [`in_child`] to the entry the child must resolve.
         const ROLE: &str = "SNIFF_GIT_PROGRAM_TEST_ENTRY";
 
         fn in_child(child: &str, entry: Entry) {
-            let Some(host) = windows::resolved() else {
-                let found = which::which("git").expect("git on PATH");
-                panic!("expected a Git for Windows installation around {}", found.display());
-            };
-            let top = host.executable.ancestors().nth(3).expect("<top>\\<prefix>\\bin\\git.exe");
+            let host = OneBuild::of_host();
             let entry_dir = match entry {
-                Entry::Launcher => top.join("cmd"),
-                Entry::Direct => host.executable.parent().expect("bin").to_path_buf(),
+                Entry::Launcher => host.launcher_dir(),
+                Entry::Direct => host.binary_dir(),
             };
-            let mut path = entry_dir.into_os_string();
-            path.push(";");
-            path.push(std::env::var_os("PATH").unwrap_or_default());
             let module = module_path!().split_once("::").expect("crate::module").1;
             let output = Command::new(std::env::current_exe().expect("test binary"))
                 .args([format!("{module}::{child}").as_str(), "--exact", "--nocapture", "--test-threads=1"])
                 .env(ROLE, format!("{entry:?}"))
-                .env("PATH", path)
+                .env("PATH", path_with(&entry_dir))
                 .env_remove("EXEPATH")
                 .env_remove("GIT_EXEC_PATH")
                 .output()

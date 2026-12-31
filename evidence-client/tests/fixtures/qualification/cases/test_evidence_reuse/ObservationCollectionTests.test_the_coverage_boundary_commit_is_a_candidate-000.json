@@ -1,0 +1,77 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/8406bd00d57a61b6c9d520bde74e36125769d47fed7fb6e614c34ac1664aca17.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/f584549085d4a153e7d53de7afd8a63db5665d96501adf476a1072a58b5eaf00.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "7daf8aaefff20af7d3bac11e1ecd181122cf825d"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationCollectionTests.test_the_coverage_boundary_commit_is_a_candidate-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt074-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "6e623047e40d653c65da09740e01079a08839488",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "df5b3c61fafdc97872fb4479bf669e0a40dc30e3a12a354c94ef3a5936b990fc",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationCollectionTests.test_the_coverage_boundary_commit_is_a_candidate-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationCollectionTests.test_the_coverage_boundary_commit_is_a_candidate",
+  "test_outcome": "pass"
+}

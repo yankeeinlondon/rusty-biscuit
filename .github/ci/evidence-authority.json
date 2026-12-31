@@ -1,1 +1,1 @@
-{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"Bootstrap and migration staging"}
+{"kind":"cutover_state","schema_version":1,"state":"r2","reason":"Each pushed commit has one stored list of tests, and results live in Cloudflare R2"}

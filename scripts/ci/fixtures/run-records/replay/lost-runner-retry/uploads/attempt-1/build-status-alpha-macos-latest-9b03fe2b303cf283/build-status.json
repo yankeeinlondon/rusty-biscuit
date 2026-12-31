@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "key": "9b03fe2b303cf283",
+  "package": "alpha",
+  "producer": "macos-latest",
+  "artifact": "build-alpha-macos-latest-9b03fe2b303cf283",
+  "result": "success",
+  "stage": "publish",
+  "digest": "41c46f3c725bd3ebf916d3c7ce4d90400dc9f29ecf2f9fa50d2501cddeb7ac6d"
+}

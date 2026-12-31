@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run a command with PYTHON naming a temporary interpreter that holds exactly
-# scripts/ci/requirements-distribution.txt, then remove the environment.
+# scripts/ci/requirements-distribution.txt (and, on macOS and Linux, the uv
+# pinned in scripts/distribution/requirements-uv.txt), then remove the
+# environment.
 #
 #   pinned-python.sh <command> [args...]
 #
@@ -26,5 +28,13 @@ PYTHON="${venv}/bin/python"
 [ -x "${PYTHON}" ] || PYTHON="${venv}/Scripts/python.exe"
 "${PYTHON}" -m pip install --quiet --disable-pip-version-check --no-input \
     -r scripts/ci/requirements-distribution.txt
+# The PyPI install checks run the pinned uv beside this interpreter; its
+# hashes cover the macOS and GNU Linux hosts only.
+case "$(uname -s)" in
+    Darwin | Linux)
+        "${PYTHON}" -m pip install --quiet --disable-pip-version-check --no-input \
+            --require-hashes --only-binary :all: -r scripts/distribution/requirements-uv.txt
+        ;;
+esac
 export PYTHON
 "$@"

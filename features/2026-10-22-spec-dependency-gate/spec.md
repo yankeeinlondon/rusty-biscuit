@@ -3,6 +3,8 @@ kind: feature
 name: spec-dependency-gate
 date: 2026-10-22
 status: draft-spec
+related:
+  - 2026-11-13-r2-evidence
 $schema:
   status: |-
     enum(

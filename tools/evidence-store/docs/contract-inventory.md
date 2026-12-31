@@ -2,9 +2,11 @@
 
 The evidence store accepts the same JSON documents the repository's CI tooling
 already writes: version-2 _receipts_ (one pre-push run's results) and version-3
-_observation collections_ (immutable per-cell results published as Git notes).
-The rules for those documents live in Python, in `scripts/ci/schema.py` and
-`scripts/ci/observation_notes.py`. The TypeScript contract in `src/contracts/`
+_observation collections_ (immutable per-cell results).
+The rules for those documents live in Python, in `scripts/ci/schema.py`. The
+receipt adapter and the hosted builder this page names (`observation_notes`,
+`hosted_observations`, `local_evidence`) are deleted; the parity fixtures keep
+their answers. The TypeScript contract in `src/contracts/`
 must answer exactly as the Python does: the same accept/reject decision, the
 same canonical bytes, and the same SHA-256 identities.
 
@@ -25,43 +27,13 @@ drift as the file changes; the function name is the stable reference.
 
 A _parity fixture_ is a recorded question-and-answer pair: an input exactly as
 written (raw bytes, so number spellings such as `1E+5` survive), and what the
-real Python answered for it. They live in `tests/fixtures/parity/`, indexed by
+real Python answered for it. The set is frozen: nothing regenerates it. They live in `tests/fixtures/parity/`, indexed by
 `manifest.json`.
-
-### Regenerating and checking
-
-```sh
-# Re-run the Python and rewrite tests/fixtures/parity/ (deterministic).
-pnpm --dir tools/evidence-store exec tsx cli/capture-parity.ts
-
-# Re-run the Python and only compare; exits 1 and names each differing file.
-pnpm --dir tools/evidence-store exec tsx cli/capture-parity.ts --check
-```
-
-`cli/capture-parity.ts` contains the Python program as a string and pipes it to
-`python3 -I` (isolated mode: no user site-packages, no `PYTHON*` variables). The
-program imports the real modules from `scripts/ci/`, writes every answer into a
-fresh temporary directory, and the TypeScript side then mirrors that directory
-onto `tests/fixtures/parity/`. Nothing else is written. `HOME` and
-`USERPROFILE` point at a temporary directory so that `~` in a receipt's
-`report_dir` expands the same way on every machine, and `GIT_DIR` points at a
-missing directory so no Git command can read this repository.
-
-```mermaid
-flowchart LR
-    TS[capture-parity.ts] -- program on stdin --> PY["python3 -I"]
-    PY -- imports --> S[schema.py / observation_notes.py / hosted_observations.py]
-    PY -- writes --> TMP[(temporary directory)]
-    TMP -- compare --> FIX[(tests/fixtures/parity)]
-    TMP -- "mirror (without --check)" --> FIX
-```
 
 `tests/node/parity-fixtures.test.ts` checks the fixture set without any port:
 the manifest lists exactly the files present, every recorded identity is the
-SHA-256 of its canonical file, collection ids are sorted, canonical files are
-pure ASCII, and, when `python3` is on `PATH`, `--check` passes (about one
-second). Without `python3` that test is reported as skipped with the reason in
-its name.
+SHA-256 of its canonical file, collection ids are sorted, and canonical files
+are pure ASCII.
 
 ### Case kinds
 
@@ -71,10 +43,10 @@ and usually a `note`. The remaining fields depend on the kind:
 | Kind | Question it answers | Recorded answer |
 |---|---|---|
 | `canonical` | What are the canonical bytes of this JSON text? | `canonical` (a `.canonical` file, no trailing newline) and `identity` (SHA-256 hex of those bytes) |
-| `loader` | Does the strict loader accept these bytes? | `accepts`; on rejection `stage` (`decode` or `parse`), `exception`, and `error` (Python's message); on acceptance `canonical_text` |
+| `loader` | Does the strict loader accept these bytes? | `accepts`; on rejection `stage` (`decode` or `parse`), `exception` (the Python class), `category` (the port's loader code: `invalid-utf8`, `byte-order-mark`, `empty-document`, `trailing-content`, `duplicate-key`, `nonfinite-number`, or `syntax`), and, only for the loader's own `duplicate-key` and `nonfinite-number` refusals, `error` (that message); on acceptance `canonical_text` |
 | `collection` | What is this real-shape v3 collection's identity? | `canonical`, `identity`, `observation_ids` (recomputed from content), `problems` (always `[]`), and `source` (which Python producer built it) |
-| `receipt-adapter` | What v3 collection does this v2 receipt adapt to? | `home` (directory to use as `HOME`, holding the report files), `receipt_problems`, and either the adapted collection (`canonical`, `identity`, `observation_ids`, `problems`) or `error` |
-| `validator` | What problems does the validator report? | `target` (`collection` or `receipt`), `problems` (exact strings), `codes` (the text before the first `:` of each), `valid`; or `exception` when the Python validator crashes |
+| `receipt-adapter` | What v3 collection does this v2 receipt adapt to? | `home` (directory to use as `HOME`, holding the report files), `receipt_problems`, and either the adapted collection (`canonical`, `identity`, `observation_ids`, `problems`) or `error`, plus `os_error` (the Python class) when an unreadable report caused it |
+| `validator` | What problems does the validator report? | `target` (`collection` or `receipt`), `problems` (exact strings), `codes` (the text before the first `:` of each), `valid`; or `exception` (the Python class only) when the Python validator crashes |
 
 Inputs that the loader accepts are stored as `.json`; inputs it rejects are
 stored as `.txt`, byte for byte (some are deliberately invalid UTF-8). Validator
@@ -85,6 +57,17 @@ To reproduce a `receipt-adapter` case, set `HOME` (and `USERPROFILE` on
 Windows) to the case's `<name>.home` directory and adapt `<name>.json`. Report
 paths in the receipt resolve under the expanded `report_dir`. Error messages
 that contain the temporary home have it replaced by the literal `$HOME`.
+
+The manifest never records text the interpreter or the operating system
+writes: JSON syntax messages and their offsets, UTF-8 decode messages, a
+crashing validator's message, or the OS error a missing report raises. That
+wording changes between Python releases (3.12 reports a trailing comma as
+`Expecting property name enclosed in double quotes`, 3.15 as `Illegal trailing comma
+before end of object`, at a different column) and between platforms, while
+both versions still reject the same bytes. Those cases record the stage, the
+exception class, and a category decided from the input itself. Messages that `scripts/ci/` writes itself,
+such as `duplicate key 'a'` or a validator problem, are contract and stay
+recorded exactly.
 
 ## Shared validator groups
 
@@ -237,7 +220,8 @@ through an observation; the receipt cases above prove the receipt wiring.
 | `failure_detail_truncated` | no | any value | 2790-2804 | Numeric/boolean | `v-complete-fail-truncated`, `-truncated-false`, `-truncated-string`, `v-truncated-on-pass` | |
 | (failure detail) | | a `complete` `fail` needs nonempty `failed_tests` or a truthy `failure_detail_truncated` | 2789-2804 | Graph | `v-complete-fail-no-detail`, `v-interrupted-fail-no-detail` (valid) | `partial` fail without detail (valid) |
 | `build` | no | object `{key, digest}` when present; null is an error | 2772-2780 | Strict object | see Build | |
-| `test_filter` | no | nonblank string on an `L1` cell | 2744-2752 | String | `v-cell-test-filter-l1` (valid), `-blank`, `-l2` | integer |
+| `test_filter` | no | nonblank string; without a kind, on an `L1` cell only | 2744-2752 | String | `v-cell-test-filter-l1` (valid), `-blank`, `-test-input-l2`, `-test-input-browser` | integer |
+| `filter_kind` | no | `test-input` (an `L1` cell only) or `test-code` (an `L1`, `L2`, or `browser` cell), and only beside a `test_filter`; absent means `test-input` | `_narrowing` | String/enum | `v-cell-test-filter-test-code-*`, `v-cell-filter-kind-unknown`, `-alone` | null, integer, case |
 
 ### Counts (`COUNT_FIELDS`, `_counts` 3150)
 
@@ -297,8 +281,8 @@ never `utf-8-sig`), so invalid UTF-8 is a decode error before parsing.
 
 ## Receipt adaptation (version 2 to version 3)
 
-`observation_notes.receipt_observations` (`observation_notes.py` 117) with its
-defaults is the hook adapter, and `collection_of` (190) wraps its output:
+`observation_notes.receipt_observations` with its
+defaults was the hook adapter, and `collection_of` wrapped its output:
 
 1. The receipt must pass `validate_receipt`; otherwise the adapter raises with
    the first problem (`adapter-v2-empty-cells`, `adapter-v1-receipt`). The
@@ -348,7 +332,7 @@ the Python accepts.
 | Any integer `exit_code` is valid, including negative ones | 2759 | `v-exit-code-negative` |
 | A collection's `environment` only labels messages; observations and cells are not checked against it | 2997 | `v-collection-environment-cell-label` |
 | Optional producer fields (`run_id`, `workflow`, `attempt`, `seed_id`) are allowed on any kind | 2880-2888 | `v-hook-with-run-id` |
-| A `test_filter` is part of a cell's identity for retry purposes | `_cell_key` 3036 | `v-graph-retry-across-test-filter` |
+| A `test_filter` and its kind are part of a cell's identity for retry purposes | `_cell_key` 3036 | `v-graph-retry-across-test-filter`, `v-graph-retry-across-filter-kind` |
 | A retry cycle cannot be built from valid content ids (each id would have to hash the other); the id check fires first, but the cycle check must still exist | 3026-3032 | `v-graph-retry-cycle` |
 | A self-retry is reported only when `retry_of` is otherwise well formed | 2836-2842 | `v-graph-retry-self` |
 | Problem messages embed Python `repr` text (`'linux'`, `None`, `True`, `3.0`, lists as `['a', 'b']`) and the first 12 characters of `str(observation_id)` | `_member`, `_sha`, labels | all `validator` cases |
@@ -536,11 +520,5 @@ already exist. Intentional defaults:
 - **Platform-specific error text.** `adapter-v2-missing-report` records the
   POSIX `[Errno 2] No such file or directory` message; Windows words it
   differently. Ports should compare the leading sentence only.
-- **Hosted inputs built by test helpers.** The hosted cases use the plan and the
-  staged files from `scripts/ci/test_hosted_observations.py`
-  (`HostedFixture.plan` and `stage_cell`), and replace only
-  `local_evidence.revision`, which would otherwise ask Git for the checked-out
-  commit. A change to those helpers changes the hosted cases' ids, and
-  `--check` reports it.
 - **Size limits, page bounds, and service configuration.** These are store
   rules with no Python counterpart.

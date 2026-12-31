@@ -838,9 +838,9 @@ fn a_remote_member_is_refused_without_a_fetch() {
     assert!(refusal.message.contains("remote"), "{}", refusal.message);
 }
 
-/// Links `link` (a directory below the bundle) to `target`: a symbolic link
+/// Links the new directory `link` to `target`: a symbolic link
 /// on Unix, a junction on Windows, which needs no privilege.
-fn link_directory(target: &Path, link: &Path) {
+pub(crate) fn link_directory(target: &Path, link: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]

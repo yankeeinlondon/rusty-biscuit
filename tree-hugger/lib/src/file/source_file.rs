@@ -137,6 +137,22 @@ impl SourceFile {
         Self::from_identity(path, &supplied, language, source, holds_cargo_manifest)
     }
 
+    /// The file whose logical identity is `identity`, from `source` the
+    /// caller already holds. Nothing is read or resolved: `identity` need not
+    /// exist and becomes [`path`](Self::path) verbatim, so a caller analyzing
+    /// captured bytes (a Git blob, an index entry) chooses the identity its
+    /// records, IDs and qualified-name prefixes are keyed under.
+    ///
+    /// [`is_test_file`](Self::is_test_file) follows the file-name rules
+    /// only: with no tree to consult, a Rust file under a package's `tests/`
+    /// is not recognized. Use
+    /// [`from_historical_bytes`](Self::from_historical_bytes) when the
+    /// source tree's layout is known.
+    pub fn from_identified_source(identity: PathBuf, language: ProgrammingLanguage, source: String) -> Self {
+        let is_test_file = is_test_file(&identity, language, |_| false);
+        Self::with_identity(identity, language, true, is_test_file, source)
+    }
+
     /// The file [`read_with_language`](Self::read_with_language) builds from
     /// `source`, text the caller already read from `supplied`.
     pub(crate) fn from_read(
@@ -168,10 +184,20 @@ impl SourceFile {
                 }
             })?,
         };
-        let hash = format!("{:x}", xx_hash(&source));
         let is_test_file = is_test_file(&path, language, holds_cargo_manifest);
+        Ok(Self::with_identity(path, language, forced_language, is_test_file, source))
+    }
 
-        Ok(Self {
+    /// The file at identity `path` in an already-decided `language`.
+    fn with_identity(
+        path: PathBuf,
+        language: ProgrammingLanguage,
+        forced_language: bool,
+        is_test_file: bool,
+        source: String,
+    ) -> Self {
+        let hash = format!("{:x}", xx_hash(&source));
+        Self {
             path,
             language,
             forced_language,
@@ -179,7 +205,7 @@ impl SourceFile {
             source,
             experimental_semantics: false,
             is_test_file,
-        })
+        }
     }
 
     /// Enables the experimental semantic lint rules for the diagnostics this

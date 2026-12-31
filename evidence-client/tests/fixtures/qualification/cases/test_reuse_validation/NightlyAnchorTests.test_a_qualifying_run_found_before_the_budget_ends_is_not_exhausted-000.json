@@ -1,0 +1,252 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=success&per_page=2&page=1"
+          ],
+          "result": {
+            "total_count": 3,
+            "workflow_runs": [
+              {
+                "conclusion": "success",
+                "event": "schedule",
+                "head_branch": "main",
+                "head_sha": "2222222222222222222222222222222222222222",
+                "id": 100,
+                "path": ".github/workflows/ci.yml",
+                "repository": {
+                  "full_name": "owner/repo"
+                },
+                "status": "completed"
+              },
+              {
+                "conclusion": "success",
+                "event": "schedule",
+                "head_branch": "main",
+                "head_sha": "3333333333333333333333333333333333333333",
+                "id": 99,
+                "path": ".github/workflows/ci.yml",
+                "repository": {
+                  "full_name": "owner/repo"
+                },
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/100/artifacts?name=ci-coverage-v1-windows-latest-2222222222222222222222222222222222222222-9be0124ce34e6686&per_page=100"
+          ],
+          "result": {
+            "artifacts": []
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/100/artifacts?name=ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db&per_page=100"
+          ],
+          "result": {
+            "artifacts": []
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/100/artifacts?name=ci-coverage-v1-wsl2-ubuntu-2222222222222222222222222222222222222222-6d24af3fe6da74db&per_page=100"
+          ],
+          "result": {
+            "artifacts": []
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/100/artifacts?name=ci-coverage-v1-windows-latest-2222222222222222222222222222222222222222-9be0124ce34e6686&per_page=100"
+          ],
+          "result": {
+            "artifacts": []
+          }
+        },
+        {
+          "args": [
+            "repos/owner/repo/actions/runs/100/jobs?filter=latest&per_page=100&page=1"
+          ],
+          "result": {
+            "jobs": [
+              {
+                "conclusion": "success",
+                "name": "area-ci (a0) / coverage-audit"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "download": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "environments_at": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "2222222222222222222222222222222222222222"
+          ],
+          "result": [
+            {
+              "events": [
+                "pull_request",
+                "push",
+                "schedule",
+                "workflow_dispatch"
+              ],
+              "name": "ubuntu-latest"
+            },
+            {
+              "events": [
+                "pull_request",
+                "push",
+                "workflow_dispatch"
+              ],
+              "name": "windows-latest"
+            },
+            {
+              "events": [
+                "schedule",
+                "workflow_dispatch"
+              ],
+              "name": "wsl2-ubuntu"
+            }
+          ]
+        },
+        {
+          "args": [
+            "2222222222222222222222222222222222222222"
+          ],
+          "result": [
+            {
+              "events": [
+                "pull_request",
+                "push",
+                "schedule",
+                "workflow_dispatch"
+              ],
+              "name": "ubuntu-latest"
+            },
+            {
+              "events": [
+                "pull_request",
+                "push",
+                "workflow_dispatch"
+              ],
+              "name": "windows-latest"
+            },
+            {
+              "events": [
+                "schedule",
+                "workflow_dispatch"
+              ],
+              "name": "wsl2-ubuntu"
+            }
+          ]
+        }
+      ]
+    },
+    "is_ancestor": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "2222222222222222222222222222222222222222"
+          ],
+          "result": true
+        },
+        {
+          "args": [
+            "3333333333333333333333333333333333333333"
+          ],
+          "result": false
+        }
+      ]
+    },
+    "repo": "owner/repo",
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ]
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.resolve_anchors",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "NightlyAnchorTests.test_a_qualifying_run_found_before_the_budget_ends_is_not_exhausted-000",
+  "nested_in": null,
+  "patched": {
+    "reuse_validation.NIGHTLY_MAX_PAGES": 1,
+    "reuse_validation.NIGHTLY_PAGE_SIZE": 2
+  },
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors": [
+      {
+        "anchor": null,
+        "covered_cells": null,
+        "environment": "windows-latest",
+        "mode": "full",
+        "reason": "search-exhausted",
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      },
+      {
+        "anchor": "2222222222222222222222222222222222222222",
+        "covered_cells": null,
+        "environment": "wsl2-ubuntu",
+        "mode": "incremental",
+        "reason": "legacy-wsl2-ancestor",
+        "source": {
+          "head": "2222222222222222222222222222222222222222",
+          "kind": "nightly-legacy",
+          "run_id": 100
+        }
+      }
+    ],
+    "schema_version": 1
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NightlyAnchorTests.test_a_qualifying_run_found_before_the_budget_ends_is_not_exhausted-000",
+  "suite": "test_reuse_validation",
+  "test_id": "NightlyAnchorTests.test_a_qualifying_run_found_before_the_budget_ends_is_not_exhausted",
+  "test_outcome": "pass"
+}

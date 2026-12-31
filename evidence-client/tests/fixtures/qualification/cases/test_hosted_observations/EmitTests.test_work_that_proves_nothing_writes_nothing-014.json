@@ -1,0 +1,61 @@
+{
+  "arguments": {
+    "cell_id": "alpha/ubuntu-latest/L1",
+    "completion_path": {
+      "$path": "<tmp>/tmpt017-00/scratch/012-alpha-ubuntu-latest-100-1success-but-the-report-records-a-failure/completion/completion.json"
+    },
+    "gate_outcome": "success",
+    "plan": {
+      "$value": "values/2957a44883c325c2355f9aa824cd35dc3cabbf4e8608649f531a0a988d577bd5.json"
+    },
+    "run": {
+      "$dataclass": "RunContext",
+      "fields": {
+        "attempt": 1,
+        "host_kernel": "",
+        "host_os": "",
+        "run_id": "100",
+        "workflow": ".github/workflows/ci.yml"
+      }
+    },
+    "stage": {
+      "$path": "<tmp>/tmpt017-00/scratch/012-alpha-ubuntu-latest-100-1success-but-the-report-records-a-failure/stage"
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "checkout"
+  ],
+  "entry_point": "hosted_observations.build_observation",
+  "filesystem": {
+    "file": "snapshots/dcdb4b28c5147766ed540bda400ae4e57939c9b522c0f71b19730e4eb3adf99b.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9db5dbdb7cd941a7fb0fae96aceea3a7965aa5024f18e48eca992cdcfbc4d501.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "EmitTests.test_work_that_proves_nothing_writes_nothing-014",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt017-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "raised": {
+    "message": "the gate succeeded but its report records a failure; contradictory",
+    "type": "hosted_observations.HostedError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "EmitTests.test_work_that_proves_nothing_writes_nothing-014",
+  "suite": "test_hosted_observations",
+  "test_id": "EmitTests.test_work_that_proves_nothing_writes_nothing",
+  "test_outcome": "pass"
+}

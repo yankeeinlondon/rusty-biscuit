@@ -1,0 +1,8 @@
+/// One `#[test]` per state of `optional.yaml` (`None` = absent). An
+                #[test]
+            #[test]
+                #[test]
+#[test]
+#[test]
+#[test]
+                #[test]

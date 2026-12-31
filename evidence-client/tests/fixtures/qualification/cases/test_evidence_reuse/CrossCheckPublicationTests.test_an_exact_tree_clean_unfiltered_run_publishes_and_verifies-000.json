@@ -1,0 +1,42 @@
+{
+  "arguments": {
+    "head_tree": "fce3fdb921670eca643f98d3e0eab23b32c2e33a",
+    "remote_dirty": false,
+    "run_filters": "",
+    "tested_tree": "fce3fdb921670eca643f98d3e0eab23b32c2e33a"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.cross_check_rejection",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "261144bbfc961bdc5de7e804088b9024aab575a3",
+      "2d1bb31234d2e218b6d7befdb69b77ffe99e3e5c",
+      "99543555512ca7c4d5008b1ce0d6ad6c08899f03"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/7cc1efe04fc5207f8bbb7ced465859c451ddc363a7ae870fcb56c42c0f66e63d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "CrossCheckPublicationTests.test_an_exact_tree_clean_unfiltered_run_publishes_and_verifies-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt020-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": null,
+  "schema": "qualification-case/v1",
+  "state_of": "CrossCheckPublicationTests.test_an_exact_tree_clean_unfiltered_run_publishes_and_verifies-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "CrossCheckPublicationTests.test_an_exact_tree_clean_unfiltered_run_publishes_and_verifies",
+  "test_outcome": "pass"
+}

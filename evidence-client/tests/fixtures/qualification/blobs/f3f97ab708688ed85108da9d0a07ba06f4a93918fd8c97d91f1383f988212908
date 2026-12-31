@@ -1,0 +1,2 @@
+{"tier": "L1", "package": "alpha", "xml": "L1/alpha.xml", "exit_code": 0, "environment": "macos-latest", "duration_s": 12, "report_present": true}
+{"tier": "L1", "package": "beta", "xml": "L1/beta.xml", "exit_code": 0, "environment": "macos-latest", "duration_s": 12, "report_present": true}

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Inspect a finished distribution archive and the binary inside it.
 
-The archive must hold exactly one `<package>-<target>/` root with the
+A `.tar.xz` archive must hold exactly one `<package>-<target>/` root with the
 shipping command, `LICENSE`, `README.md`, `SOURCE.txt`, and
-`THIRD-PARTY-NOTICES.md`, plus the package's `CHANGELOG.md` when it has one;
-the binary must match the target's format and CPU
-and link only what `.github/distribution/build-images.json` allows (plan rules
-11-13 of `2026-10-28-publish`). Linux linkage comes from `readelf`, macOS
-linkage from `otool`; their raw output is retained as evidence.
+`THIRD-PARTY-NOTICES.md`, plus the package's `CHANGELOG.md` when it has one.
+A Windows `.zip` (dist's layout, which has no root directory) holds the same
+files at its top level, the command as `<command>.exe`. The binary must match
+the target's format and CPU and link only what
+`.github/distribution/build-images.json` allows (plan rules 11-13 of
+`2026-10-28-publish`). Linux linkage comes from `readelf`, macOS linkage from
+`otool`; their raw output is retained as evidence. A Windows binary's PE
+header is checked; its imports are not inspected.
 
 Stdlib only and Python 3.9-compatible: it runs inside the pinned Ubuntu 22.04
 build container as well as on macOS runners.
@@ -32,6 +35,7 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -55,6 +59,12 @@ MACHO_64_LE = b"\xcf\xfa\xed\xfe"
 # fat binary means something other than dist produced the file.
 MACHO_OTHER = (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
                b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf")
+# PE `Machine` values, and the optional-header magic of a 64-bit image.
+PE_MACHINES = {0x8664: "x86_64", 0xAA64: "aarch64"}
+PE32_PLUS = 0x20B
+PE_CONSOLE_SUBSYSTEM = 3
+# A Windows archive's members are stored or deflated; anything else is refused.
+ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 MACHO_DYLIB_COMMANDS = ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LAZY_LOAD_DYLIB",
                         "LC_LOAD_UPWARD_DYLIB")
 LDD_KERNEL_OBJECTS = ("linux-vdso.so.1", "linux-gate.so.1")
@@ -175,8 +185,8 @@ def load_config(path: Path) -> Dict[str, Any]:
         config_strings(config, source, strings, allow_empty=False)
     for target in config_mapping(config, source, ("targets",), allow_empty=False):
         config_mapping(config, source, ("targets", target), allow_empty=False)
-        if config_string(config, source, ("targets", target, "os")) not in ("linux", "macos"):
-            raise UsageError(f"{source}: targets.{target}.os: must be linux or macos")
+        if config_string(config, source, ("targets", target, "os")) not in ("linux", "macos", "windows"):
+            raise UsageError(f"{source}: targets.{target}.os: must be linux, macos, or windows")
         config_string(config, source, ("targets", target, "arch"))
     extras = config_mapping(config, source, ("package_extras",), allow_empty=True)
     for package in extras:
@@ -214,7 +224,7 @@ def version_tuple(text: str) -> Optional[Tuple[int, ...]]:
 
 def _executable_magic(data: bytes) -> bool:
     head = data[:4]
-    return head == b"\x7fELF" or head == MACHO_64_LE or head in MACHO_OTHER or data[:2] == b"#!"
+    return head == b"\x7fELF" or head == MACHO_64_LE or head in MACHO_OTHER or data[:2] in (b"#!", b"MZ")
 
 
 def check_source_text(text: str, tag: str, report: Report, where: str) -> None:
@@ -225,11 +235,22 @@ def check_source_text(text: str, tag: str, report: Report, where: str) -> None:
         report.fail(where, f"does not name a 40-hex commit URL under {CANONICAL_URL}/commit/")
 
 
+def is_windows(target: str) -> bool:
+    return target.endswith("-windows-msvc")
+
+
 def check_archive(archive: Path, package: str, command: str, target: str, tag: str,
-                  report: Report) -> Optional[bytes]:
+                  report: Report, *, members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
     """Validate every archive member without extracting through `tarfile`
     (which would honor links and absolute names). Returns the command's
-    bytes when it is present as a regular executable file."""
+    bytes when it is present as a regular executable file.
+
+    A caller that repackages the archive passes `members`; it receives the
+    bytes of every allowlisted regular member read, keyed by its name below
+    the root (`bh`, `LICENSE`, ...). They are trustworthy only when `report`
+    has no failures."""
+    if is_windows(target):
+        return check_zip_archive(archive, command, tag, report, members=members)
     root = f"{package}-{target}"
     expected = {f"{root}/{name}" for name in (command, *NOTICE_FILES, *OPTIONAL_FILES)}
     contents: Dict[str, bytes] = {}
@@ -288,23 +309,98 @@ def check_archive(archive: Path, package: str, command: str, target: str, tag: s
     report.data["entries"] = entries
     report.data["executables"] = sorted(e["name"] for e in entries
                                         if e["type"] == "file" and int(e["mode"], 8) & 0o111)
+    return _check_contents(contents, f"{root}/", command, tag, report, members)
+
+
+def _check_contents(contents: Dict[str, bytes], prefix: str, executable: str, tag: str,
+                    report: Report, members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
+    """The notices are present and non-empty, `SOURCE.txt` names the tag and
+    commit, and the command's bytes, if present."""
     for notice in NOTICE_FILES:
-        path = f"{root}/{notice}"
+        path = f"{prefix}{notice}"
         if path not in contents:
             report.fail(f"archive member {path!r}", "is missing")
         elif not contents[path].strip():
             report.fail(f"archive member {path!r}", "is empty")
-    source = contents.get(f"{root}/SOURCE.txt")
+    source = contents.get(f"{prefix}SOURCE.txt")
     if source and source.strip():
-        where = f"archive member '{root}/SOURCE.txt'"
+        where = f"archive member '{prefix}SOURCE.txt'"
         try:
             check_source_text(source.decode("utf-8"), tag, report, where)
         except UnicodeDecodeError as error:
             report.fail(where, f"is not UTF-8: {error}")
-    binary = contents.get(f"{root}/{command}")
+    binary = contents.get(f"{prefix}{executable}")
     if binary is None:
-        report.fail(f"archive member '{root}/{command}'", "is missing")
+        report.fail(f"archive member '{prefix}{executable}'", "is missing")
+    if members is not None:
+        for name in (executable, *NOTICE_FILES, *OPTIONAL_FILES):
+            if f"{prefix}{name}" in contents:
+                members[name] = contents[f"{prefix}{name}"]
     return binary
+
+
+def check_zip_archive(archive: Path, command: str, tag: str, report: Report, *,
+                      members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
+    """A Windows ZIP: every member a top-level regular file from the
+    allowlist, read through `zipfile` only after its name, type, size, and
+    compression are accepted, so nothing is extracted to disk. Returns the
+    `<command>.exe` bytes."""
+    executable = f"{command}.exe"
+    expected = {executable, *NOTICE_FILES, *OPTIONAL_FILES}
+    contents: Dict[str, bytes] = {}
+    entries: List[Dict[str, Any]] = []
+    try:
+        handle = zipfile.ZipFile(archive)
+    except (OSError, zipfile.BadZipFile) as error:
+        report.fail(archive.name, f"is not a readable zip archive: {error}")
+        return None
+    with handle:
+        for info in handle.infolist():
+            raw = info.filename
+            where = f"archive member {raw!r}"
+            unix_type = (info.external_attr >> 16) & 0o170000
+            kind = ("dir" if info.is_dir() else "symlink" if unix_type == 0o120000 else
+                    "file" if unix_type in (0, 0o100000) else "other")
+            entries.append({"name": raw, "type": kind, "size": info.file_size})
+            if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw) or "\\" in raw:
+                report.fail(where, "is an absolute or non-POSIX path")
+                continue
+            parts = raw.rstrip("/").split("/")
+            if any(part in ("..", ".", "") for part in parts):
+                report.fail(where, "contains a '..', '.', or empty path component")
+                continue
+            if kind != "file":
+                report.fail(where, f"is a {kind}; a Windows archive holds only top-level regular files")
+                continue
+            if len(parts) != 1:
+                report.fail(where, "is not at the archive's top level")
+                continue
+            if raw in contents:
+                report.fail(where, "appears more than once")
+                continue
+            if raw not in expected:
+                report.fail(where, f"is not one of the expected entries {sorted(expected)}")
+                continue
+            if info.flag_bits & 0x1:
+                report.fail(where, "is encrypted")
+                continue
+            if info.compress_type not in ZIP_METHODS:
+                report.fail(where, f"uses compression method {info.compress_type}; only stored and deflated are accepted")
+                continue
+            if info.file_size > MAX_MEMBER_BYTES:
+                report.fail(where, f"is larger than {MAX_MEMBER_BYTES} bytes")
+                continue
+            try:
+                data = handle.read(info)
+            except (OSError, zipfile.BadZipFile, RuntimeError) as error:
+                report.fail(where, f"cannot be read: {error}")
+                continue
+            contents[raw] = data
+            if raw != executable and _executable_magic(data):
+                report.fail(where, f"is executable; {executable} is the only executable an archive ships")
+    report.data["entries"] = entries
+    report.data["executables"] = sorted(name for name, data in contents.items() if _executable_magic(data))
+    return _check_contents(contents, "", executable, tag, report, members)
 
 
 # ---------------------------------------------------------------------------
@@ -332,13 +428,36 @@ def identify_binary(data: bytes) -> Dict[str, Any]:
         return {"format": "macho", "arch": arch}
     if data[:4] in MACHO_OTHER:
         return {"format": "macho", "error": "universal (fat) or 32-bit Mach-O; each archive ships one thin 64-bit binary"}
+    if data[:2] == b"MZ":
+        return identify_pe(data)
     return {"format": "unknown", "error": f"unrecognized header {data[:4].hex()}"}
+
+
+def identify_pe(data: bytes) -> Dict[str, Any]:
+    """A PE image's CPU from its COFF header, refusing anything but a 64-bit
+    (PE32+) console executable."""
+    if len(data) < 0x40:
+        return {"format": "pe", "error": "truncated DOS header"}
+    offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if len(data) < offset + 24 + 70 or data[offset:offset + 4] != b"PE\0\0":
+        return {"format": "pe", "error": "no PE signature at the DOS header's e_lfanew"}
+    machine, _sections, _time, _symbols, _count, _optional, characteristics = struct.unpack_from("<HHIIIHH", data, offset + 4)
+    arch = PE_MACHINES.get(machine, f"machine {machine:#x}")
+    magic = struct.unpack_from("<H", data, offset + 24)[0]
+    if magic != PE32_PLUS:
+        return {"format": "pe", "arch": arch, "error": f"optional header magic {magic:#x} is not PE32+"}
+    if characteristics & 0x2000 or not characteristics & 0x0002:
+        return {"format": "pe", "arch": arch, "error": "is not an executable image (a DLL or an unlinked object)"}
+    subsystem = struct.unpack_from("<H", data, offset + 24 + 68)[0]
+    if subsystem != PE_CONSOLE_SUBSYSTEM:
+        return {"format": "pe", "arch": arch, "error": f"subsystem {subsystem} is not the console subsystem"}
+    return {"format": "pe", "arch": arch}
 
 
 def check_binary_header(data: bytes, settings: Dict[str, Any], report: Report, where: str) -> Dict[str, Any]:
     found = identify_binary(data)
     report.data["binary"] = found
-    expected_format = "elf" if settings["os"] == "linux" else "macho"
+    expected_format = {"linux": "elf", "macos": "macho", "windows": "pe"}[settings["os"]]
     if "error" in found:
         report.fail(where, found["error"])
     elif found["format"] != expected_format:
@@ -573,9 +692,13 @@ def inspect_archive(archive: Path, package: str, command: str, target: str, tag:
     # A refused archive runs no inspection tool on its contents.
     if binary is None or report.failures:
         return report
-    where = f"{package}-{target}/{command}"
+    where = f"{command}.exe" if settings["os"] == "windows" else f"{package}-{target}/{command}"
     found = check_binary_header(binary, settings, report, where)
     if "error" in found or found.get("arch") != settings["arch"]:
+        return report
+    if settings["os"] == "windows":
+        # The format, CPU, image kind, and console subsystem are the checks;
+        # imported DLLs are not inspected, and no tool runs.
         return report
     fragments = list(config["forbidden_path_fragments"])
     if staging_root is not None:
@@ -607,7 +730,7 @@ def inspect_archive(archive: Path, package: str, command: str, target: str, tag:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="mode", required=True)
-    archive = sub.add_parser("archive", help="inspect a finished <package>-<target>.tar.xz")
+    archive = sub.add_parser("archive", help="inspect a finished <package>-<target>.tar.xz (or Windows .zip)")
     archive.add_argument("archive", type=Path)
     archive.add_argument("--command", required=True)
     archive.add_argument("--tag", required=True)

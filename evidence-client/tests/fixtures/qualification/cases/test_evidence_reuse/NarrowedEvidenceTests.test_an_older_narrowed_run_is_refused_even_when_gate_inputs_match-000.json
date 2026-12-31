@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "443d03f44d3c954117ce9d823e83931b1e597f56",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/2123b08983c32f0a216a9e7fca430617f7cde4f42999d83000ccb85fbb3611aa.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/19f4fb6cd91beaad508541087d211cc32f3d1c252052bc1ebf77ee506fd7ed77.json",
+    "refs": {
+      "refs/heads/main": "443d03f44d3c954117ce9d823e83931b1e597f56",
+      "refs/notes/ci-local/macos-latest": "5244655182f9bf6fb9880cc327d90939e233076d"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "NarrowedEvidenceTests.test_an_older_narrowed_run_is_refused_even_when_gate_inputs_match-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt053-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "gate-inputs-changed: alpha/ubuntu-latest/L1 was narrowed to its test inputs on 8fa24cff2, and a narrowed run proves only its exact tree"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NarrowedEvidenceTests.test_an_older_narrowed_run_is_refused_even_when_gate_inputs_match-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "NarrowedEvidenceTests.test_an_older_narrowed_run_is_refused_even_when_gate_inputs_match",
+  "test_outcome": "pass"
+}

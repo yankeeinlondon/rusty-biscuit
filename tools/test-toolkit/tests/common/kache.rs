@@ -7,8 +7,11 @@
 //!
 //! - `checkout/` — the recipes' working directory: a copy of the justfile and
 //!   the floor file, with `just/` symlinked from the repository and each of
-//!   [`RepoInputs::scripts`] symlinked into `scripts/`. It is not a Git
-//!   repository, so `kache-host.sh` treats it as the checkout.
+//!   [`RepoInputs::scripts`] symlinked into `scripts/`, except
+//!   `kache-config-merge.py`: a stand-in that logs its config write (see
+//!   `commands.log` below) and then runs the repository script in the same
+//!   interpreter. It is not a Git repository, so `kache-host.sh` treats it as
+//!   the checkout.
 //! - `store/` — kache's built-in default store: what the fake
 //!   `kache doctor --json` reports when the config file it loads pins no
 //!   `local_store` (a pinned one is reported instead).
@@ -23,18 +26,21 @@
 //!   `doctor-store`; each invocation's arguments are appended to
 //!   `invocations.log`. `daemon.json` is also the fake daemon's state:
 //!   `daemon install|start|restart` change it the way a service manager
-//!   would. `release` is the version the fake `cargo binstall` installs.
+//!   would. `release` is the version the fake `cargo binstall` installs, and
+//!   `clone-failures` the directory names the fake `cp` cannot clone into.
 //!   `commands.log` records, in order, every fake tool that ran — `kache`,
 //!   `cargo`, `cargo-binstall`, `codesign`, a clone through `cp`, and each
 //!   `python3 scripts/kache-config-merge.py` config write — as one
 //!   `<tool> <args>` line ([`KacheHostFixture::commands`]).
 //! - `bin/` — the fakes above plus a no-op `sleep` (the daemon waits poll
 //!   state that changes synchronously here, so a wait that times out costs
-//!   only its reads), a link to the test host's
-//!   `just` (recipes call recipes), and a logging shim over the host's
-//!   `python3` (the scripts need `tomllib`, which macOS's `/usr/bin/python3`
-//!   lacks); the child `PATH` is this directory plus `/usr/bin:/bin`, so no
-//!   host-installed kache, cargo, or codesign is reachable.
+//!   only its reads), and links to the test host's `just` (recipes call
+//!   recipes) and `python3` (the scripts need `tomllib`, which macOS's
+//!   `/usr/bin/python3` lacks); the child `PATH` is this directory plus
+//!   `/usr/bin:/bin`, so no host-installed kache, cargo, or codesign is
+//!   reachable. Each fake (and `fake-kache/kache-bin`) is a link to one copy
+//!   shared by every fixture of the test binary ([`shared_dir`]), which finds
+//!   its fixture from the path it was run by: `<root>/bin/<tool>`.
 //! - `other-kache/kache` — only after [`KacheHostFixture::install_other_kache`]:
 //!   an executable named kache that is not the one on `PATH`.
 //! - `cargo-probe/` — only after [`KacheHostFixture::cargo_check_runs_kache`]:
@@ -137,67 +143,22 @@ impl KacheHostFixture {
         fs::create_dir_all(checkout.join("scripts")).expect("checkout scripts/");
         for script in &repo.scripts {
             let name = script.file_name().expect("a script file name");
-            symlink(script, checkout.join("scripts").join(name)).expect("link a script");
+            let linked = checkout.join("scripts").join(name);
+            if name == "kache-config-merge.py" {
+                fixture.write_logging_config_merge(script, &linked);
+            } else {
+                symlink(script, linked).expect("link a script");
+            }
         }
         symlink(host_tool("just"), fixture.path("bin/just")).expect("link just");
 
         let floor = fs::read_to_string(&repo.floor_file).expect("floor file");
         let floor = floor.trim();
-        fixture.write_executable(
-            "fake-kache/kache-bin",
-            &format!(
-                r#"#!/usr/bin/env bash
-state='{state}'
-printf '%s\n' "$*" >> "$state/invocations.log"
-printf 'kache %s\n' "$*" >> "$state/commands.log"
-case "${{1:-}}" in
-    --version) echo "kache $(<"$state/version")" ;;
-    # kache's resolution with no KACHE_* store variable: the `local_store` of
-    # the config file it loads (a non-empty KACHE_CONFIG selects that file),
-    # else the built-in default, the fixture store.
-    doctor)
-        config="${{KACHE_CONFIG:-${{XDG_CONFIG_HOME:-$HOME/.config}}/kache/config.toml}}"
-        store="$(sed -n 's/^local_store = "\(.*\)"$/\1/p' "$config" 2> /dev/null | head -1)"
-        store="${{store:-{store}}}"
-        [[ -e "$state/doctor-store" ]] && store="$(<"$state/doctor-store")"
-        printf '{{"version":"%s","checks":[{{"label":"Cache dir","pass":true,"detail":"%s"}}]}}\n' "$(<"$state/version")" "$store" ;;
-    daemon)
-        case "${{2:-}}" in
-            --json) printf '%s' "$(<"$state/daemon.json")" ;;
-            install) python3 "$state/daemon.py" "$state/daemon.json" install - ;;
-            start | restart)
-                if [[ "$2" == restart && -e "$state/fail-daemon-restart" ]]; then
-                    echo "fake kache: daemon restart failed" >&2
-                    exit 1
-                fi
-                if [[ "$2" == restart && -e "$state/stale-daemon-restart" ]]; then
-                    exit 0
-                fi
-                python3 "$state/daemon.py" "$state/daemon.json" "$2" "$(<"$state/version")" ;;
-            *) exit 64 ;;
-        esac ;;
-    # `kache rustc ARGS` runs the `rustc` on PATH — the passthrough probe's
-    # stub compiler. Model both modes explicitly: the host's Bash may strip
-    # DYLD_* at startup or preserve it, depending on the executable.
-    rustc)
-        if [[ "${{2:-}}" == DYLD_FALLBACK_LIBRARY_PATH && "$(<"$state/passthrough")" == forward ]]; then
-            echo ".kache-host-dyld-survivor"
-            exit 0
-        fi
-        unset DYLD_FALLBACK_LIBRARY_PATH
-        exec "$@" ;;
-    *) echo "fake kache: unsupported invocation: $*" >&2; exit 64 ;;
-esac
-"#,
-                state = fixture.path("fake-kache").display(),
-                store = fixture.store().display(),
-            ),
-        );
-        fs::write(fixture.path("fake-kache/daemon.py"), FAKE_DAEMON_PY).expect("write fake daemon");
+        fixture.write_executable("fake-kache/kache-bin", FAKE_KACHE_SH);
         fixture.install_fake_tools(&host_tool("python3"));
-        fs::copy(
-            fixture.path("fake-kache/kache-bin"),
-            fixture.path("bin/kache"),
+        symlink(
+            fs::read_link(fixture.path("fake-kache/kache-bin")).expect("shared fake kache"),
+            fixture.kache_bin(),
         )
         .expect("install fake kache");
         fixture.set_daemon_service_config(&fixture.kache_config());
@@ -433,7 +394,7 @@ esac
     }
 
     /// Puts the logging fakes of `cargo`, `cargo-binstall`, `codesign`,
-    /// `sleep`, and the `python3` shim on the fixture `PATH`.
+    /// and `sleep` on the fixture `PATH`, and links the host's `python3` there.
     ///
     /// `cargo binstall` installs `fake-kache/kache-bin` at the `release`
     /// version when kache is absent or another version, as a hardened build
@@ -442,23 +403,19 @@ esac
     /// forward `DYLD_*`; on any other file it runs the host's codesign (the
     /// passthrough probe signs its stub compiler).
     fn install_fake_tools(&self, host_python: &Path) {
-        let state = self.path("fake-kache");
-        let state = state.display();
-        let bin = self.path("bin");
-        let bin = bin.display();
         self.write_executable(
             "bin/cargo",
-            &format!(
-                r#"#!/usr/bin/env bash
-state='{state}'
+            r#"#!/usr/bin/env bash
+root="${0%/*/*}"
+state="$root/fake-kache"
 printf 'cargo %s\n' "$*" >> "$state/commands.log"
-case "${{1:-}}" in
+case "${1:-}" in
     binstall)
         release="$(<"$state/release")"
-        if [[ -x '{bin}/kache' && "$(<"$state/version")" == "$release" ]]; then
+        if [[ -x "$root/bin/kache" && "$(<"$state/version")" == "$release" ]]; then
             echo "fake binstall: kache $release is already the latest"
         else
-            /bin/cp "$state/kache-bin" '{bin}/kache'
+            /bin/ln -sf "$state/kache-bin" "$root/bin/kache"
             printf '%s' "$release" > "$state/version"
             printf strip > "$state/passthrough"
             echo "fake binstall: installed kache $release"
@@ -466,42 +423,66 @@ case "${{1:-}}" in
     install) ;;
     *) exit 64 ;;
 esac
-"#
-            ),
+"#,
         );
         self.write_executable(
             "bin/cargo-binstall",
-            &format!(
-                "#!/usr/bin/env bash\nprintf 'cargo-binstall %s\\n' \"$*\" >> '{state}/commands.log'\n"
-            ),
+            r#"#!/usr/bin/env bash
+printf 'cargo-binstall %s\n' "$*" >> "${0%/*/*}/fake-kache/commands.log"
+"#,
         );
+        // The probe's stub is a fresh copy of `printenv` each run; signing it
+        // and running a never-run binary cost two calls into macOS's code
+        // signing services. The re-sign's effect, a runnable stub, comes
+        // from one copy signed once for every fixture of this test binary.
+        let signed_printenv = signed_printenv();
         self.write_executable(
             "bin/codesign",
             &format!(
                 r#"#!/usr/bin/env bash
-state='{state}'
+root="${{0%/*/*}}"
+state="$root/fake-kache"
 printf 'codesign %s\n' "$*" >> "$state/commands.log"
-if [[ "${{@: -1}}" == '{bin}/kache' ]]; then
+target="${{@: -1}}"
+if [[ "$target" == "$root/bin/kache" ]]; then
     printf forward > "$state/passthrough"
     exit 0
 fi
+signed='{signed}'
+if [[ -n "$signed" && "$*" == "--force -s - $target" ]] && /usr/bin/cmp -s "$target" /usr/bin/printenv; then
+    exec /bin/ln -sf "$signed" "$target"
+fi
 exec /usr/bin/codesign "$@"
-"#
+"#,
+                signed = signed_printenv
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
             ),
         );
         symlink("/usr/bin/true", self.path("bin/sleep")).expect("link a no-op sleep");
-        self.write_executable(
-            "bin/python3",
-            &format!(
-                r#"#!/usr/bin/env bash
-case "${{1:-}}" in
-    *kache-config-merge.py) printf 'config-merge %s\n' "${{*:2}}" >> '{state}/commands.log' ;;
-esac
-exec '{python}' "$@"
+        symlink(host_python, self.path("bin/python3")).expect("link python3");
+    }
+
+    /// Puts at `linked` a stand-in for `kache-config-merge.py` that appends
+    /// `config-merge <args>` to [`Self::commands`] and then runs `script` in
+    /// the same interpreter with its arguments unchanged — the log line
+    /// without a shell shim launched in front of every `python3`.
+    fn write_logging_config_merge(&self, script: &Path, linked: &Path) {
+        let quote = |path: &Path| serde_json::json!(path.to_str().expect("utf-8 path")).to_string();
+        fs::write(
+            linked,
+            format!(
+                r#"import runpy, sys
+with open({log}, "a") as log:
+    log.write("config-merge " + " ".join(sys.argv[1:]) + "\n")
+runpy.run_path({script}, run_name="__main__")
 "#,
-                python = host_python.display(),
+                log = quote(&self.path("fake-kache/commands.log")),
+                script = quote(script),
             ),
-        );
+        )
+        .expect("write the logging config-merge script");
     }
 
     /// The version the fake `cargo binstall` treats as the latest release.
@@ -528,6 +509,8 @@ exec '{python}' "$@"
     pub fn install_other_kache(&self) -> PathBuf {
         fs::create_dir_all(self.path("other-kache")).expect("other kache directory");
         let other = self.path("other-kache/kache");
+        // A copy, not a link: the recipes compare real paths, and a link's
+        // would be the shared fake's, the same as the `kache` on `PATH`.
         fs::copy(self.path("fake-kache/kache-bin"), &other).expect("install other kache");
         other
     }
@@ -649,16 +632,11 @@ exec '{python}' "$@"
     /// other clone succeeds as a plain copy, whatever the host filesystem, and
     /// every non-clone `cp` runs `/bin/cp` unchanged.
     pub fn fail_clones_into(&self, dir_names: &[&str]) {
-        let failing = dir_names.join("|");
-        let case_arm = if failing.is_empty() {
-            String::new()
-        } else {
-            format!("        {failing}) exit 1 ;;\n")
-        };
+        let names: String = dir_names.iter().map(|name| format!("{name}\n")).collect();
+        fs::write(self.path("fake-kache/clone-failures"), names).expect("write clone failures");
         self.write_executable(
             "bin/cp",
-            &format!(
-                r#"#!/usr/bin/env bash
+            r#"#!/usr/bin/env bash
 args=() clone=0
 for arg in "$@"; do
     case "$arg" in
@@ -667,16 +645,16 @@ for arg in "$@"; do
     esac
 done
 if [[ $clone -eq 1 ]]; then
-    destination="${{args[${{#args[@]}}-1]}}"
-    printf 'clone %s\n' "$destination" >> '{log}'
-    parent="${{destination%/*}}"
-    case "${{parent##*/}}" in
-{case_arm}    esac
+    state="${0%/*/*}/fake-kache"
+    destination="${args[${#args[@]}-1]}"
+    printf 'clone %s\n' "$destination" >> "$state/commands.log"
+    parent="${destination%/*}"
+    while IFS= read -r failing; do
+        [[ "${parent##*/}" == "$failing" ]] && exit 1
+    done < "$state/clone-failures"
 fi
-exec /bin/cp "${{args[@]}}"
+exec /bin/cp "${args[@]}"
 "#,
-                log = self.path("fake-kache/commands.log").display(),
-            ),
         );
     }
 
@@ -699,10 +677,6 @@ exec /bin/cp "${{args[@]}}"
         fs::create_dir_all(self.local_app_data()).expect("LOCALAPPDATA");
         self.set_windows_checkout_fstype("ReFS");
         self.place_off_device(&[]);
-        let state = self.path("fake-host");
-        let state = state.display();
-        let volume = self.windows_volume_root();
-        let volume = volume.display();
         self.write_executable(
             "bin/uname",
             r#"#!/usr/bin/env bash
@@ -712,22 +686,20 @@ exec /usr/bin/uname "$@"
         );
         self.write_executable(
             "bin/powershell.exe",
-            &format!(
-                r#"#!/usr/bin/env bash
+            r#"#!/usr/bin/env bash
 case "$*" in
-    *"-DriveLetter B)"*) cat '{state}/fstype' ;;
+    *"-DriveLetter B)"*) cat "${0%/*/*}/fake-host/fstype" ;;
     *"-DriveLetter "*) echo NTFS ;;
     *) exit 1 ;;
 esac
-"#
-            ),
+"#,
         );
         let off_device = OFF_DEVICE_SH;
         self.write_executable(
             "bin/cygpath",
             &format!(
                 r#"#!/usr/bin/env bash
-STATE='{state}'
+STATE="${{0%/*/*}}/fake-host"
 {off_device}
 mode=identity
 case "${{1:-}}" in -u | -w | -m) mode="$1"; shift ;; esac
@@ -739,7 +711,7 @@ if [[ "$mode" == -w ]]; then
     exit 0
 fi
 case "$path" in
-    B:/ | 'B:\') echo '{volume}/' ;;
+    B:/ | 'B:\') echo "${{0%/*/*}}/volume/" ;;
     ?:/ | ?:\\) exit 1 ;;
     *) printf '%s\n' "$path" ;;
 esac
@@ -750,7 +722,7 @@ esac
             "bin/stat",
             &format!(
                 r#"#!/usr/bin/env bash
-STATE='{state}'
+STATE="${{0%/*/*}}/fake-host"
 {off_device}
 [[ "${{1:-}}" == -L ]] && shift
 [[ "${{1:-}}" == -c && "${{2:-}}" == %d && $# -eq 3 ]] || exec /usr/bin/stat "$@"
@@ -795,12 +767,11 @@ if off_device "$3"; then echo 999999; exit 0; fi
         fs::create_dir_all(self.path("fake-host")).expect("fake host state");
         fs::write(self.path("fake-host/off-device"), lines).expect("write off-device paths");
         if !self.windows {
-            let state = self.path("fake-host");
             self.write_executable(
                 "bin/stat",
                 &format!(
                     r#"#!/usr/bin/env bash
-STATE='{state}'
+STATE="${{0%/*/*}}/fake-host"
 {OFF_DEVICE_SH}
 args=("$@")
 [[ "${{1:-}}" == -L ]] && shift
@@ -810,7 +781,6 @@ if [[ ( "${{1:-}}" == -c || "${{1:-}}" == -f ) && "${{2:-}}" == %d && $# -eq 3 &
 fi
 exec /usr/bin/stat "${{args[@]}}"
 "#,
-                    state = state.display(),
                 ),
             );
         }
@@ -877,11 +847,100 @@ exec /usr/bin/stat "${{args[@]}}"
         command
     }
 
+    /// Links `relative` to the shared executable holding `body`, replacing
+    /// whatever was there.
     fn write_executable(&self, relative: &str, body: &str) {
         let path = self.path(relative);
-        fs::write(&path, body).expect("write fake executable");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("remove {}: {error}", path.display()),
+        }
+        symlink(shared_executable(body), path).expect("link a fake executable");
     }
+}
+
+/// This test binary's directory of executables shared by every fixture it
+/// creates, beside the binary (so `cargo clean` removes it) and keyed by the
+/// binary's path, size, and modification time. Earlier builds' directories
+/// are removed when a new one is made.
+///
+/// Sharing is the point: macOS checks an executable file the first time it
+/// is run, which costs a fresh fake about 30–60 ms per tool per fixture, and
+/// a fake that is run already costs a few. So the fakes carry no fixture
+/// path — they find their fixture from the path they were run by.
+fn shared_dir() -> PathBuf {
+    let exe = std::env::current_exe().expect("test binary path");
+    let metadata = fs::metadata(&exe).expect("test binary metadata");
+    let key = biscuit_hash::xx_hash(&format!(
+        "{}\n{}\n{:?}",
+        exe.display(),
+        metadata.len(),
+        metadata.modified().expect("test binary mtime"),
+    ));
+    let parent = exe
+        .parent()
+        .expect("test binary directory")
+        .join("kache-fixture-tools")
+        .join(exe.file_name().expect("test binary name"));
+    let dir = parent.join(format!("{key:016x}"));
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir).expect("shared fixture tools");
+        for entry in fs::read_dir(&parent)
+            .expect("shared fixture tools")
+            .flatten()
+        {
+            if entry.file_name() != dir.file_name().expect("key") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    dir
+}
+
+/// The shared executable whose contents are `body`, created on first use.
+/// It is written under a temporary name and renamed into place, so a racing
+/// test process never runs a partial file.
+fn shared_executable(body: &str) -> PathBuf {
+    let dir = shared_dir();
+    let path = dir.join(format!("{:016x}", biscuit_hash::xx_hash(body)));
+    if !path.is_file() {
+        let staged = tempfile::NamedTempFile::new_in(&dir).expect("stage a fake executable");
+        fs::write(staged.path(), body).expect("write fake executable");
+        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755)).expect("chmod");
+        staged
+            .persist(&path)
+            .expect("put a fake executable in place");
+    }
+    path
+}
+
+/// On macOS, a copy of `/usr/bin/printenv` signed ad hoc once for this test
+/// binary — what the passthrough probe's `codesign --force -s -` makes of
+/// its stub — or `None` off macOS, where the probe never signs.
+fn signed_printenv() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let path = shared_dir().join("printenv-signed");
+    if !path.is_file() {
+        let staged = tempfile::NamedTempFile::new_in(shared_dir()).expect("stage printenv");
+        fs::copy("/usr/bin/printenv", staged.path()).expect("copy printenv");
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "-s", "-"])
+            .arg(staged.path())
+            .output()
+            .expect("codesign must spawn");
+        assert!(
+            signed.status.success(),
+            "ad hoc signing printenv failed: {}",
+            String::from_utf8_lossy(&signed.stderr)
+        );
+        staged
+            .persist(&path)
+            .expect("put the signed printenv in place");
+    }
+    Some(path)
 }
 
 impl Drop for KacheHostFixture {
@@ -911,24 +970,60 @@ const OFF_DEVICE_SH: &str = r#"off_device() {
     return 1
 }"#;
 
-/// The fake daemon's state transitions over `daemon.json`:
-/// `daemon.py FILE install -` registers the service without starting it;
-/// `daemon.py FILE start|restart VERSION` runs the daemon at the binary's
-/// VERSION, loading the config named in `service-config` beside FILE, and
-/// fails when no service is installed.
-const FAKE_DAEMON_PY: &str = r#"import json, os, sys
-path, action, version = sys.argv[1:4]
-with open(path) as handle:
-    state = json.load(handle)
-if action == "install":
-    state["service_installed"] = True
-else:
-    if not state.get("service_installed"):
-        sys.exit(1)
-    state["daemon_running"] = True
-    state["daemon_version"] = version
-    with open(os.path.join(os.path.dirname(path), "service-config")) as handle:
-        state["daemon_config_path"] = handle.read()
-with open(path, "w") as handle:
-    json.dump(state, handle)
+/// The fake `kache`. It answers for the host two directories above the path
+/// it was run by (`<root>/bin/kache`, `<root>/other-kache/kache`), so one
+/// shared copy serves every fixture ([`shared_executable`]).
+const FAKE_KACHE_SH: &str = r#"#!/usr/bin/env bash
+root="${0%/*/*}"
+state="$root/fake-kache"
+printf '%s\n' "$*" >> "$state/invocations.log"
+printf 'kache %s\n' "$*" >> "$state/commands.log"
+case "${1:-}" in
+    --version) echo "kache $(<"$state/version")" ;;
+    # kache's resolution with no KACHE_* store variable: the `local_store` of
+    # the config file it loads (a non-empty KACHE_CONFIG selects that file),
+    # else the built-in default, the fixture store.
+    doctor)
+        config="${KACHE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/kache/config.toml}"
+        store="$(sed -n 's/^local_store = "\(.*\)"$/\1/p' "$config" 2> /dev/null | head -1)"
+        store="${store:-$root/store}"
+        [[ -e "$state/doctor-store" ]] && store="$(<"$state/doctor-store")"
+        printf '{"version":"%s","checks":[{"label":"Cache dir","pass":true,"detail":"%s"}]}\n' "$(<"$state/version")" "$store" ;;
+    # `daemon.json` is the fake daemon's state, always written compact, so
+    # its fields are matched as text rather than parsed by a Python launch.
+    daemon)
+        doc="$(<"$state/daemon.json")"
+        case "${2:-}" in
+            --json) printf '%s' "$doc" ;;
+            # Registers the service without starting it.
+            install)
+                from='"service_installed":false' to='"service_installed":true'
+                printf '%s' "${doc/$from/$to}" > "$state/daemon.json" ;;
+            start | restart)
+                if [[ "$2" == restart && -e "$state/fail-daemon-restart" ]]; then
+                    echo "fake kache: daemon restart failed" >&2
+                    exit 1
+                fi
+                if [[ "$2" == restart && -e "$state/stale-daemon-restart" ]]; then
+                    exit 0
+                fi
+                # Runs the daemon at the binary's version, loading the config
+                # its service environment selects; fails with no service.
+                [[ "$doc" == *'"service_installed":true'* ]] || exit 1
+                printf '{"schema_version":1,"command":"daemon-status","daemon_running":true,"service_installed":true,"socket":"%s","daemon_version":"%s","daemon_config_path":"%s"}' \
+                    "$root/store/daemon.sock" "$(<"$state/version")" "$(<"$state/service-config")" > "$state/daemon.json" ;;
+            *) exit 64 ;;
+        esac ;;
+    # `kache rustc ARGS` runs the `rustc` on PATH — the passthrough probe's
+    # stub compiler. Model both modes explicitly: the host's Bash may strip
+    # DYLD_* at startup or preserve it, depending on the executable.
+    rustc)
+        if [[ "${2:-}" == DYLD_FALLBACK_LIBRARY_PATH && "$(<"$state/passthrough")" == forward ]]; then
+            echo ".kache-host-dyld-survivor"
+            exit 0
+        fi
+        unset DYLD_FALLBACK_LIBRARY_PATH
+        exec "$@" ;;
+    *) echo "fake kache: unsupported invocation: $*" >&2; exit 64 ;;
+esac
 "#;

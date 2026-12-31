@@ -89,6 +89,24 @@ pub fn xx_hash(data: &str) -> u64 {
     xxh64(data.as_bytes(), 0)
 }
 
+/// The CI planner's planned build key of one canonical input string.
+///
+/// Sixteen lowercase hex digits of [`xx_hash`]. The planner, `ci-build key`,
+/// and the producer's realized manifest compare keys by string equality, so
+/// all of them must spell a key through this function (build-key schema
+/// version 1).
+///
+/// ## Examples
+///
+/// ```rust
+/// use biscuit_hash::planned_build_key;
+///
+/// assert_eq!(planned_build_key(""), "ef46db3751d8e999");
+/// ```
+pub fn planned_build_key(material: &str) -> String {
+    format!("{:016x}", xx_hash(material))
+}
+
 /// Computes XXH64 hash of the input bytes.
 ///
 /// This is a direct hash with no preprocessing.

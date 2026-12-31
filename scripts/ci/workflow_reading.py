@@ -49,12 +49,38 @@ class WorkflowLayoutError(AssertionError):
 
 
 class JobStep:
-    """One `run:` step of a job: its name, script, and whether failure is fatal."""
+    """One `run:` step of a job: its name, script, and whether failure is fatal.
 
-    def __init__(self, name: str, script: str, continue_on_error: bool) -> None:
+    `id` is the step's `id:` (`None` without one) and `env` its `env:`
+    mapping with each value verbatim, expressions unevaluated, so a caller
+    that runs the job can feed one step's outputs to a later step's
+    `${{ steps.<id>.outputs.<key> }}` as Actions does.
+
+    Only [`job_steps`] fills the rest: `condition` is the step's `if:`
+    verbatim (`None` without one), `uses` its action reference (a `uses:`
+    step's `script` is empty), and `with_` its `with:` mapping, read like
+    `env`.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        script: str,
+        continue_on_error: bool,
+        id: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        condition: Optional[str] = None,
+        uses: Optional[str] = None,
+        with_: Optional[Dict[str, str]] = None,
+    ) -> None:
         self.name = name
         self.script = script
         self.continue_on_error = continue_on_error
+        self.id = id
+        self.env = dict(env or {})
+        self.condition = condition
+        self.uses = uses
+        self.with_ = dict(with_ or {})
 
 
 def _lines(source: Source) -> List[str]:
@@ -225,6 +251,8 @@ def job_run_steps(source: Source, job: str) -> List[JobStep]:
                 name=_step_key(step, "name") or "",
                 script=script,
                 continue_on_error=" " * KEY_INDENT + "continue-on-error: true" in step,
+                id=_step_key(step, "id"),
+                env=_step_env(step),
             )
         )
     if not steps:
@@ -232,6 +260,62 @@ def job_run_steps(source: Source, job: str) -> List[JobStep]:
             "{}: job {!r} yields no `run:` step".format(described, job)
         )
     return steps
+
+
+def job_steps(source: Source, job: str) -> List[JobStep]:
+    """Every step of one job, in order, `uses:` steps included.
+
+    For a caller that decides which steps run, as Actions does from each
+    `if:`, rather than running every `run:` step ([`job_run_steps`]).
+    """
+    described = _describe(source)
+    steps: List[JobStep] = []
+    for step in _step_blocks(_steps_body(job_block(source, job), described, job)):
+        script = _step_run_script(step)
+        uses = _step_key(step, "uses")
+        if script is None and uses is None:
+            raise WorkflowLayoutError(
+                "{}: job {!r} has a step declaring neither `run:` nor "
+                "`uses:` at {} spaces: {!r}".format(described, job, KEY_INDENT, step[0])
+            )
+        steps.append(
+            JobStep(
+                name=_step_key(step, "name") or "",
+                script=script or "",
+                continue_on_error=" " * KEY_INDENT + "continue-on-error: true" in step,
+                id=_step_key(step, "id"),
+                env=_step_env(step),
+                condition=_step_key(step, "if"),
+                uses=uses,
+                with_=_step_env(step, "with"),
+            )
+        )
+    return steps
+
+
+def _step_env(step: Sequence[str], key: str = "env") -> Dict[str, str]:
+    """One step's `env:` (or other `key:`) mapping: each `NAME: value` one
+    level below the key.
+
+    A value is kept verbatim; a block-scalar value (`NAME: |`) is not read,
+    since no expression it holds could name a step output on one line.
+    """
+    opener = " " * KEY_INDENT + key + ":"
+    entry = re.compile(r"^ {%d}([A-Za-z_][A-Za-z0-9_-]*): (.*)$" % BLOCK_INDENT)
+    env: Dict[str, str] = {}
+    inside = False
+    for line in step:
+        if line.rstrip() == opener:
+            inside = True
+            continue
+        if not inside:
+            continue
+        if line.strip() and len(line) - len(line.lstrip()) <= KEY_INDENT:
+            break
+        match = entry.match(line)
+        if match:
+            env[match.group(1)] = match.group(2)
+    return env
 
 
 def _step_run_script(step: Sequence[str]) -> Optional[str]:

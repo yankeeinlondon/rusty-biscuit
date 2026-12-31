@@ -12,18 +12,35 @@ name: ci-infra-retry
 #
 # This workflow runs once `ci` has completed and asks `runner_loss.py` the same
 # question each area's rollup asks for attribution: did every failed producer
-# lose its runner? If so — and only on attempt 1 — it reruns the failed jobs,
-# which keeps every passing job's evidence and re-runs the area rollups as
-# attempt 2. A genuine test failure never matches; a second loss is left for a
-# human.
+# lose its runner? If so — and only on attempt 1 — it retries once. A genuine
+# test failure never matches; a second loss is left for a human.
+#
+# How it retries depends on what the run was (`runner_loss.retry_route`):
+#
+# - a pull request, or a dispatch positively identified as `mode: full` (the
+#   attempt's `Admit CI request` job shows its `mode-full` step `success`),
+#   reruns the failed jobs, keeping every passing job's evidence;
+# - a scoped request (a push to main, or a re-check dispatch whose `mode-full`
+#   step was skipped) reruns its ORIGINAL admission job, so GitHub reruns
+#   admission and everything after it. The failed-jobs endpoint would keep the
+#   old admission's outputs and skip the fence below. `decide` first reads the
+#   `ci-admission-<attempt>` artifact, binds it to that attempt's GitHub run
+#   facts, and takes the ADMITTED head, never the triggering SHA; the last step
+#   reads main's tip immediately before the POST and reruns only while the two
+#   are equal. A stale head, or no trusted admission, declines: the next push
+#   or re-check carries the unproved coverage forward, and no new dispatch is
+#   ever synthesized;
+# - a dispatch with missing or ambiguous mode evidence, or any other event,
+#   declines rather than being taken for a full run.
 #
 # The classification is job-level, from each failed job's check-run
 # annotations, so it survived the area restructure — but the job NAMES did not.
 # `runner_loss.parse_job_name` reads the composite
 # `area-ci (<area>) / <package> / <gate> (<environment>)` label from the tail,
 # and every job that judges rather than produces (each area's `rollup`, the
-# advisory `ci-reporting`, and the `ci-gate` fold) is excluded, because its failure
-# follows from the lost producer's and would otherwise veto this retry.
+# advisory reporting and post-merge record jobs, and the `ci-gate` fold) is
+# excluded, because its failure follows from the lost producer's and would
+# otherwise veto this retry.
 #
 # `workflow_run` executes this file from the default branch, so a change here
 # takes effect only after it merges.
@@ -41,13 +58,20 @@ permissions:
 jobs:
   retry:
     name: rerun failed jobs after a lost runner
-    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 }}
+    if: >-
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
     runs-on: ubuntu-latest
     # Room for `runner_loss.py` to wait out a rate limit (15 min at most)
     # rather than fail the decision it exists to make.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
       - name: Decide
         id: decide
         shell: bash
@@ -55,23 +79,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -euo pipefail
           python3 scripts/ci/runner_loss.py decide \
             --repo "$GITHUB_REPOSITORY" \
             --run-id "$RUN_ID" \
             --attempt "$ATTEMPT" \
+            --event "$EVENT" \
             --out decision.json
           echo "rerun=$(jq -r '.rerun' decision.json)" >>"$GITHUB_OUTPUT"
+          echo "route=$(jq -r '.route // ""' decision.json)" >>"$GITHUB_OUTPUT"
           {
-            echo "## Lost-runner retry for run $RUN_ID (attempt $ATTEMPT)"
+            echo "## Lost-runner retry for run $RUN_ID (attempt $ATTEMPT, $EVENT)"
             echo ""
             echo "**$(jq -r '.reason' decision.json)**"
             echo ""
             jq -r '.runner_lost[] | "- `\(.name)` — interrupted during `\(.step // "(no step reported)")`"' decision.json
           } >>"$GITHUB_STEP_SUMMARY"
       - name: Rerun the failed jobs once
-        if: ${{ steps.decide.outputs.rerun == 'true' }}
+        if: ${{ steps.decide.outputs.rerun == 'true' && steps.decide.outputs.route == 'failed-jobs' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,3 +107,26 @@ jobs:
           set -euo pipefail
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
           echo "Requested rerun of failed jobs for run $RUN_ID." >>"$GITHUB_STEP_SUMMARY"
+      - name: Rerun the admission job once while its head is main's tip
+        if: ${{ steps.decide.outputs.rerun == 'true' && steps.decide.outputs.route == 'admission' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # Read main's tip as late as possible: a push after this read can
+          # still leave the rerun stale, and the rerun's own admission check
+          # then dispatches nothing.
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          status=0
+          endpoint="$(python3 scripts/ci/runner_loss.py fence --decision decision.json --main-tip "$tip" 2>fence.err)" || status=$?
+          if [ "$status" -eq 3 ]; then
+            echo "Not rerun: $(cat fence.err)" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          elif [ "$status" -ne 0 ]; then
+            cat fence.err >&2
+            exit "$status"
+          fi
+          gh api -X POST "$endpoint"
+          echo "Requested rerun of the admission job and its dependents for run $RUN_ID (\`$endpoint\`)." >>"$GITHUB_STEP_SUMMARY"

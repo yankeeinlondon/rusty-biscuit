@@ -1,0 +1,13 @@
+//! Plain `#[test]`s, as for `open_pull_requests`: the function under test
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

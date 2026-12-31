@@ -639,7 +639,7 @@ pub enum TransclusionError {
         key: &'static str,
         ctx: Box<SourceContext>,
         line: usize,
-        supplier: Option<crate::markdown::compose::Supplier>,
+        supplier: Option<Box<crate::markdown::compose::Supplier>>,
     },
 
     #[error(

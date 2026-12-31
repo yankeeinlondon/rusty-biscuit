@@ -1,0 +1,13 @@
+#[path = "../../../lib/tests/common/entry_point_parity/mod.rs"]
+mod matrix;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

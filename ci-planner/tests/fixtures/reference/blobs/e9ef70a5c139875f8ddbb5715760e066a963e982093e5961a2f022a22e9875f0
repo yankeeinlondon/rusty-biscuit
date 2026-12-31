@@ -1,0 +1,3 @@
+                 #[tokio::test]\npub async unsafe fn later() { let text = \"const unsafe mut\"; unsafe {} }\n\
+#[test]
+#[test]

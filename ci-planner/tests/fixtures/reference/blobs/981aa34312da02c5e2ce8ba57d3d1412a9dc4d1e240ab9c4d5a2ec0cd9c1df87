@@ -1,0 +1,9 @@
+//! Rows that spawn nothing heavy are generated one `#[test]` per row by
+mod support;
+mod budget;
+mod docs_corpus;
+mod grammar;
+mod pipeline;
+mod provenance;
+mod scope_schedule;
+mod types_values;

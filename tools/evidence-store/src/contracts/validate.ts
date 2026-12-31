@@ -9,7 +9,7 @@
 //! used as a dictionary key) this port reports a located problem or skips the
 //! check that would raise; `docs/contract-inventory.md` lists each case.
 
-import { compareCodePoints, canonical, formatPythonFloat, formatPythonNumber, observationIdentity } from "./canonical.ts";
+import { compareCodePoints, canonical, formatPythonFloat, formatPythonNumber, identity, observationCanonical } from "./canonical.ts";
 import {
   childPointer,
   isJsonNumber,
@@ -22,11 +22,14 @@ import {
   type JsonValue,
 } from "./json.ts";
 import {
+  CARGO_REPORTS,
   COLLECTION_SCHEMA_VERSION,
   COMPLETIONS,
   ENVIRONMENTS,
   FAILURE_DETAIL_LIMIT,
+  FILTER_KINDS,
   GATES,
+  TEST_GATES,
   LEGACY_RECEIPT_SCHEMA_VERSION,
   OUTCOMES,
   PRODUCER_KINDS,
@@ -62,6 +65,7 @@ const RECEIPT_CELL_FIELDS: Fields = [
   ["failure_detail_truncated", false],
   ["build", false],
   ["test_filter", false],
+  ["filter_kind", false],
 ];
 const RECEIPT_BUILD_FIELDS: Fields = [
   ["key", true],
@@ -168,8 +172,13 @@ export function pythonStr(value: JsonValue | undefined): string {
   return typeof value === "string" ? value : pythonRepr(value);
 }
 
+/** A surrogate unit; without one, code points and UTF-16 units coincide. */
+const SURROGATE_UNIT = /[\ud800-\udfff]/;
+
 /** Python `text[:count]`, which slices code points, not UTF-16 units. */
 function head(text: string, count: number): string {
+  // `count` code points span at most `2 * count` units.
+  if (!SURROGATE_UNIT.test(text.slice(0, 2 * count))) return text.slice(0, count);
   return Array.from(text).slice(0, count).join("");
 }
 
@@ -240,13 +249,30 @@ function problem(location: string, message: string): ContractProblem {
   return { code: colon === -1 ? message : message.slice(0, colon), location, message };
 }
 
+const KNOWN_FIELDS = new WeakMap<Fields, ReadonlySet<string>>();
+
+function knownFields(fields: Fields): ReadonlySet<string> {
+  let known = KNOWN_FIELDS.get(fields);
+  if (known === undefined) {
+    known = new Set(fields.map(([name]) => name));
+    KNOWN_FIELDS.set(fields, known);
+  }
+  return known;
+}
+
 function keys(where: string, value: JsonValue | undefined, fields: Fields, pointer: string): ContractProblem[] {
   if (!isJsonObject(value)) return [problem(pointer, `malformed-receipt: ${where} must be an object`)];
-  const problems = fields
-    .filter(([name, required]) => required && !Object.hasOwn(value, name))
-    .map(([name]) => problem(childPointer(pointer, name), `malformed-receipt: ${where} is missing required field '${name}'`));
-  const known = new Set(fields.map(([name]) => name));
-  for (const name of Object.keys(value).sort(compareCodePoints)) {
+  const problems: ContractProblem[] = [];
+  for (const [name, required] of fields) {
+    if (required && !Object.hasOwn(value, name)) {
+      problems.push(problem(childPointer(pointer, name), `malformed-receipt: ${where} is missing required field '${name}'`));
+    }
+  }
+  const known = knownFields(fields);
+  const present = Object.keys(value);
+  // Sorting is needed only to order the unknown-field problems.
+  if (present.every((name) => known.has(name))) return problems;
+  for (const name of present.sort(compareCodePoints)) {
     if (!known.has(name)) {
       problems.push(problem(childPointer(pointer, name), `malformed-receipt: ${where} has unknown field '${name}'`));
     }
@@ -349,13 +375,23 @@ export function receiptCellProblems(entry: JsonValue | undefined, environment: J
   const label = `receipt cell ${pkg}/${pythonStr(environment)}/${gate}`;
   if (Object.hasOwn(entry, "test_filter")) {
     const filter = entry["test_filter"];
-    if (typeof filter !== "string" || PYTHON_SPACE.test(filter) || gate !== "L1") {
+    const testCode = memberOf(entry, "filter_kind") === "test-code";
+    const gates: readonly string[] = testCode ? TEST_GATES : ["L1"];
+    if (typeof filter !== "string" || PYTHON_SPACE.test(filter) || !gates.includes(gate)) {
+      const name = testCode ? "test-code test_filter" : "test_filter";
+      const tiers = testCode ? "L1, L2 or browser" : "L1";
       problems.push(
         problem(
           at("test_filter"),
-          `malformed-receipt: ${label} carries a test_filter, which only a non-empty L1 narrowing may be`,
+          `malformed-receipt: ${label} carries a ${name}, which only a non-empty ${tiers} narrowing may be`,
         ),
       );
+    }
+  }
+  if (Object.hasOwn(entry, "filter_kind")) {
+    problems.push(...member(`${label} filter_kind`, entry["filter_kind"], FILTER_KINDS, "malformed-receipt", at("filter_kind")));
+    if (!Object.hasOwn(entry, "test_filter")) {
+      problems.push(problem(at("filter_kind"), `malformed-receipt: ${label} carries filter_kind and no test_filter`));
     }
   }
   problems.push(...member(`${label} gate`, gate, GATES, "unknown-gate", at("gate")));
@@ -420,6 +456,29 @@ export function receiptCellProblems(entry: JsonValue | undefined, environment: J
 // --- Receipt ----------------------------------------------------------------
 
 /** `validate_receipt`: every reason `document` is not a valid version-2 receipt. */
+/**
+ * `_cargo_reports_problems`: a receipt cell's optional `CARGO_REPORTS`, and
+ * the cell without it, which is the observation cell the adapter writes and
+ * is checked as one.
+ */
+function cargoReportsProblems(entry: JsonValue, pointer: string): [ContractProblem[], JsonValue] {
+  if (!isJsonObject(entry) || !Object.hasOwn(entry, CARGO_REPORTS)) return [[], entry];
+  const reports = entry[CARGO_REPORTS];
+  const wellFormed =
+    Array.isArray(reports) &&
+    reports.length > 0 &&
+    reports.every((path) => typeof path === "string" && path !== "" && path !== memberOf(entry, "report"));
+  const problems = wellFormed
+    ? []
+    : [
+        problem(
+          childPointer(pointer, CARGO_REPORTS),
+          `malformed-receipt: receipt cell ${CARGO_REPORTS} must be a non-empty list of report paths other than its report`,
+        ),
+      ];
+  return [problems, Object.fromEntries(objectKeys(entry).filter((key) => key !== CARGO_REPORTS).map((key) => [key, entry[key] as JsonValue]))];
+}
+
 export function validateReceipt(document: JsonValue): ContractProblem[] {
   if (!isJsonObject(document) || !Object.hasOwn(document, "schema_version")) {
     return keys("receipt", document, RECEIPT_FIELDS, "");
@@ -463,7 +522,9 @@ export function validateReceipt(document: JsonValue): ContractProblem[] {
   const seen = new Map<string, JsonObject>();
   cells.forEach((entry, index) => {
     const pointer = childPointer("/cells", index);
-    problems.push(...receiptCellProblems(entry, environment, pointer));
+    const [reportsProblems, cell] = cargoReportsProblems(entry, pointer);
+    problems.push(...reportsProblems);
+    problems.push(...receiptCellProblems(cell, environment, pointer));
     if (!isJsonObject(entry) || !Object.hasOwn(entry, "package") || !Object.hasOwn(entry, "gate")) return;
     const pkg = entry["package"] as JsonValue;
     const gate = entry["gate"] as JsonValue;
@@ -486,7 +547,17 @@ export function validateReceipt(document: JsonValue): ContractProblem[] {
 // --- Observation ------------------------------------------------------------
 
 /** `validate_observation`. `environment` is `str()` of the collection's environment. */
-export function validateObservation(observation: JsonValue | undefined, environment: string, pointer: string): ContractProblem[] {
+/**
+ * Every reason `observation` is not a valid collection member. When `rendered`
+ * is given and the observation has a hex `observation_id`, its canonical text
+ * (computed for the identity check anyway) is stored in `rendered.text`.
+ */
+export function validateObservation(
+  observation: JsonValue | undefined,
+  environment: string,
+  pointer: string,
+  rendered?: { text?: string },
+): ContractProblem[] {
   const problems = keys("observation", observation, OBSERVATION_FIELDS, pointer);
   if (problems.length > 0 || !isJsonObject(observation)) return problems;
   const at = (name: string): string => childPointer(pointer, name);
@@ -495,7 +566,9 @@ export function validateObservation(observation: JsonValue | undefined, environm
   if (typeof id !== "string" || !fullmatch(IDENTITY, id)) {
     return [problem(at("observation_id"), `malformed-receipt: ${label} has no hex observation_id`)];
   }
-  if (id !== observationIdentity(observation)) {
+  const forms = observationCanonical(observation);
+  if (rendered !== undefined) rendered.text = forms.text;
+  if (id !== identity(forms.identityText)) {
     problems.push(problem(at("observation_id"), `observation-id-mismatch: ${label} is not the identity of its own content`));
   }
   if (Object.hasOwn(observation, "retry_of")) {
@@ -650,12 +723,17 @@ export function validateObservation(observation: JsonValue | undefined, environm
 // --- Collection -------------------------------------------------------------
 
 function cellKey(cell: JsonObject): string {
-  // `cell.get("test_filter", "")`: a cell without a filter is the unfiltered cell.
-  return JSON.stringify([cell["package"], cell["gate"], memberOf(cell, "test_filter") ?? ""]);
+  // A cell without a filter is the unfiltered cell; a filter without a kind is a `test-input` one.
+  const kind = Object.hasOwn(cell, "test_filter") ? (memberOf(cell, "filter_kind") ?? "test-input") : null;
+  return JSON.stringify([cell["package"], cell["gate"], memberOf(cell, "test_filter") ?? "", kind]);
 }
 
-/** `validate_collection`: every reason `document` is not a valid version-3 collection. */
-export function validateCollection(document: JsonValue): ContractProblem[] {
+/**
+ * `validate_collection`: every reason `document` is not a valid version-3
+ * collection. When `rendered` is given and no problem is found, it receives
+ * each observation's canonical text in collection order.
+ */
+export function validateCollection(document: JsonValue, rendered?: string[]): ContractProblem[] {
   if (!isJsonObject(document) || !Object.hasOwn(document, "schema_version")) {
     return keys("observation collection", document, COLLECTION_FIELDS, "");
   }
@@ -680,9 +758,12 @@ export function validateCollection(document: JsonValue): ContractProblem[] {
   }
   const environment = pythonStr(document["environment"]);
   const ids = new Map<string, { observation: JsonObject; pointer: string }>();
+  const texts: string[] = [];
   observations.forEach((observation, index) => {
     const pointer = childPointer("/observations", index);
-    const found = validateObservation(observation, environment, pointer);
+    const text: { text?: string } = {};
+    const found = validateObservation(observation, environment, pointer, text);
+    texts.push(text.text ?? "");
     problems.push(...found);
     if (found.length > 0 || !isJsonObject(observation)) return;
     const id = observation["observation_id"] as string;
@@ -725,5 +806,6 @@ export function validateCollection(document: JsonValue): ContractProblem[] {
       cursor = typeof link === "string" ? link : undefined;
     }
   }
+  if (problems.length === 0) rendered?.push(...texts);
   return problems;
 }

@@ -1,0 +1,79 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "scope": {
+      "matrix": [
+        {
+          "gates": [
+            "lint",
+            "check",
+            "test"
+          ],
+          "l2_environments": [],
+          "native_environments": [
+            "macos-latest"
+          ],
+          "package": "alpha",
+          "tiers": [
+            "L1"
+          ],
+          "wsl": false
+        }
+      ],
+      "reverse_dependencies": [],
+      "source_packages": [
+        "alpha"
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.expected_evidence",
+  "filesystem": {
+    "file": "snapshots/b9b85697da402126846bf5f386ab6097edf6676d26e38c55f7c8293bd558dd66.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "62d28e80a6edefe8054775c93ed9fdfa084dfd56",
+      "6cc0e302831b9dd94620c45e4f891c5dc4fb201f",
+      "df172f7a68034689fd2e78f4e56b214d9fece632"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ac3ff7039343446687ae71fada84c121899a0116a3238f439e5308348b351243.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "LegacyReceiptTests.test_the_v1_note_the_hook_writes_today_is_still_understood-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt047-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "l1_packages": [
+      "alpha"
+    ],
+    "l2_packages": [],
+    "reverse_dependencies": [],
+    "schema_version": 1,
+    "source_packages": [
+      "alpha"
+    ],
+    "tree": "fce3fdb921670eca643f98d3e0eab23b32c2e33a"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "LegacyReceiptTests.test_the_v1_note_the_hook_writes_today_is_still_understood-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "LegacyReceiptTests.test_the_v1_note_the_hook_writes_today_is_still_understood",
+  "test_outcome": "pass"
+}

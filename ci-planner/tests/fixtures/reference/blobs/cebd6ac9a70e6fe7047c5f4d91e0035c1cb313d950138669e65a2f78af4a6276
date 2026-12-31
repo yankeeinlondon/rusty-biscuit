@@ -1,0 +1,24 @@
+mod inputs;
+mod reapproval;
+mod shape;
+mod containers;
+pub mod providers;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(crate) mod runtime_fixture;
+#[cfg(test)]
+#[path = "tests/scaling.rs"]
+mod scaling_tests;
+#[cfg(test)]
+#[path = "tests/scoped_graph.rs"]
+mod scoped_graph_tests;
+#[cfg(test)]
+#[path = "tests/template_owner_values.rs"]
+mod template_owner_values_tests;
+#[cfg(test)]
+#[path = "tests/prepared_shell_values.rs"]
+mod prepared_shell_values_tests;
+#[cfg(test)]
+#[path = "tests/provider_dependencies.rs"]
+mod provider_dependencies_tests;

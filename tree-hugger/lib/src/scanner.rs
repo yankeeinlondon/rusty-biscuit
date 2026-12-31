@@ -499,7 +499,7 @@ fn read_ignore_file(
     let path = git_path(directory, Some(name))?;
     let entry = base.read_git_path(&path).map_err(|source| ChangeRequestError::BaseRead {
         path: path.escaped(),
-        source,
+        source: Box::new(source),
     })?;
     match entry {
         CommittedEntry::Blob { bytes, .. } => {

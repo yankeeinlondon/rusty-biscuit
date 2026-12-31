@@ -1,0 +1,143 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            {
+              "bytes": 36,
+              "path": "alpha-L1-pass-12.xml",
+              "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+              "store": "artifact"
+            },
+            {
+              "base": "6e623047e40d653c65da09740e01079a08839488",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 4,
+                  "skipped": 0,
+                  "total": 4
+                },
+                "duration_s": 12,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "aabbccddeeff",
+                "outcome": "pass",
+                "package": "alpha",
+                "report": "alpha-L1-pass-12.xml"
+              },
+              "completion": "complete",
+              "observation_id": "8f715a2573cc234ca9392426e94a46132516587721f193c18dfd314ed4a96b18",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27",
+                  "os": "Darwin",
+                  "report_dir": "<root>/retained"
+                },
+                "kind": "hosted",
+                "run_id": "424242",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "795e20e8ff45d839bd7fb9e8f4bc6bf021330ee2bb105529a726a149218f704a",
+                "expected_listing_digest": "f98608c81d601cab903f2a7c02459fc208faf33e36a7597528493c80e366340f",
+                "nextest_version": "0.9.99",
+                "target": "aarch64-apple-darwin"
+              },
+              "reports": [
+                {
+                  "bytes": 36,
+                  "path": "alpha-L1-pass-12.xml",
+                  "sha256": "b7c897e32303a84e1035ddd0fdcb776bef6bcad4781e03992923b7540f977bfa",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "00112233445566778899aabb"
+            }
+          ],
+          "result": false
+        }
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/15404ab0517ec382c4bf786b221f5d99fa20dcc1312e81dde9e0007390889d6c.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/434e7493068899f7aefe94ef60b23ae766a3a75121a2b4f095453fe8cf62037c.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "52a1f66183e1a45f0466452175373d0f9d35bcf7",
+      "refs/notes/ci-local/wsl2-ubuntu": "6d359026f927f5a039e32e5eb938ec8b2e34e91d"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_a_hosted_pass_whose_artifacts_expired_executes_while_the_rig_pass_stays_reusable-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt099-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/rig-alpha-0"
+            },
+            "observation": "4a59d10ac5d7003f933fd783f9eeb66f3d6e4e6966148a6791c0511050853409",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1-pass-12.xml"
+        }
+      ],
+      [
+        "observation-report-unavailable: alpha/L1 observation 8f715a2573cc cites artifact 'alpha-L1-pass-12.xml', which cannot be retrieved (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_a_hosted_pass_whose_artifacts_expired_executes_while_the_rig_pass_stays_reusable-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_a_hosted_pass_whose_artifacts_expired_executes_while_the_rig_pass_stays_reusable",
+  "test_outcome": "pass"
+}

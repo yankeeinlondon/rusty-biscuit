@@ -1,0 +1,44 @@
+pub mod apple_terminal;
+pub mod bin_exe;
+pub mod cliclick;
+pub mod kitty;
+pub mod layout_invariants;
+pub mod shared;
+pub mod tmux;
+pub mod wezterm;
+pub mod win_input;
+pub mod xdotool;
+#[cfg(target_os = "linux")]
+pub mod xvfb;
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+    #[test]

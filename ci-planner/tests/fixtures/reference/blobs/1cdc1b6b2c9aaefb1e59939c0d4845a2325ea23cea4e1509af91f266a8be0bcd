@@ -1,0 +1,15 @@
+mod common;
+mod drift;
+mod errors;
+mod month;
+mod repos;
+mod sessions;
+mod sync;
+mod today;
+mod tools;
+mod trends;
+mod week;
+    #[test]
+    #[test]
+    #[test]
+    #[test]

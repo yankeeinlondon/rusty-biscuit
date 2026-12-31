@@ -1,0 +1,30 @@
+{
+  "arguments": {
+    "gate": "L1"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_global_inputs",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "OrchestrationExclusionTests.test_no_gates_identity_includes_a_scheduling_workflow-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": [
+    ".cargo",
+    ".config/nextest.toml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "OrchestrationExclusionTests.test_no_gates_identity_includes_a_scheduling_workflow-000",
+  "suite": "test_local_evidence",
+  "test_id": "OrchestrationExclusionTests.test_no_gates_identity_includes_a_scheduling_workflow",
+  "test_outcome": "pass"
+}

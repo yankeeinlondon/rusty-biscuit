@@ -354,6 +354,19 @@ fn a_hosted_root_literal_in_a_raw_string_is_still_a_violation() {
     assert_eq!(found(source), vec![(1, HOSTED_ROOT_REMEDY)]);
 }
 
+#[test]
+fn a_form_whose_literal_is_a_raw_string_is_still_a_violation() {
+    // The needle prefilter reads the file's text, and a raw literal spells the
+    // variable name verbatim, so these must still reach the tokenizer.
+    let source = "fn a() -> &'static str { env!(r\"CARGO_MANIFEST_DIR\") }\nfn b() -> &'static str { env!(r#\"CARGO_BIN_EXE_md\"#) }\n";
+
+    assert_eq!(
+        found(source),
+        vec![(1, MANIFEST_REMEDY), (2, BIN_EXE_REMEDY)]
+    );
+    assert_eq!(raw_forms(source).len(), 2);
+}
+
 // ---------------------------------------------------------------------------
 // Exemption maintenance reads raw forms, not violations
 // ---------------------------------------------------------------------------

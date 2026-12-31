@@ -1,0 +1,68 @@
+name: Draft release notes
+description: >-
+  Ask the notes provider for each calculated package's release notes, then
+  splice the validated notes into the calculation checkout's new changelog
+  sections. Every failure falls back, per package, to release-plz's notes.
+
+# Only the `Draft` step receives the provider key, and it receives no other
+# credential: the calling job passes `zai-api-key` and nothing else reaches
+# this action. Requests carry only the trusted prompt at H and committed,
+# package-scoped history the calculation exported (`notes.ts`). The result is
+# review material: `release_path.py draft-content --notes` checks every
+# spliced byte and guards the commit before anything is proposed.
+#
+# A failed step never stops the draft: `draft-content --notes` keeps
+# release-plz's sections when the notes document is missing or unusable.
+
+inputs:
+  checkout:
+    description: The disposable calculation checkout whose HEAD is the deterministic release commit.
+    required: true
+  base:
+    description: H, the full commit ID the draft was calculated from.
+    required: true
+  report:
+    description: The release-plz draft report.
+    required: true
+  content:
+    description: The deterministic content document `release_path.py draft-content` wrote.
+    required: true
+  notes:
+    description: Where to write the notes result document.
+    required: true
+  zai-api-key:
+    description: The provider key; empty selects deterministic notes without a request.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@v6
+      with:
+        node-version: 22
+
+    - name: Draft
+      shell: bash
+      env:
+        ZAI_API_KEY: ${{ inputs.zai-api-key }}
+        CHECKOUT: ${{ inputs.checkout }}
+        BASE: ${{ inputs.base }}
+        REPORT: ${{ inputs.report }}
+        NOTES: ${{ inputs.notes }}
+      run: |
+        set -euo pipefail
+        node --experimental-strip-types "${GITHUB_ACTION_PATH}/notes.ts" draft \
+          --repo "$CHECKOUT" --base "$BASE" --report "$REPORT" --output "$NOTES"
+
+    - name: Splice
+      shell: bash
+      env:
+        CHECKOUT: ${{ inputs.checkout }}
+        CONTENT: ${{ inputs.content }}
+        NOTES: ${{ inputs.notes }}
+      run: |
+        set -euo pipefail
+        node --experimental-strip-types "${GITHUB_ACTION_PATH}/notes.ts" splice \
+          --repo "$CHECKOUT" --content "$CONTENT" --notes "$NOTES"

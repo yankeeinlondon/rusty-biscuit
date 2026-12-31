@@ -1,0 +1,39 @@
+#[cfg(feature = "file-reference")]
+mod boundary_containment;
+#[cfg(feature = "file-reference")]
+mod completion_round_trip;
+#[cfg(feature = "file-reference")]
+mod detailed_resolution;
+#[cfg(feature = "file-reference")]
+mod file_tree;
+#[cfg(feature = "file-reference")]
+mod finalized_reference_resolution;
+mod data_locations;
+mod format_detection;
+#[cfg(feature = "file-reference")]
+mod glob_reference;
+#[cfg(feature = "file-reference")]
+mod implicit_relative;
+mod json_lines;
+#[cfg(feature = "file-reference")]
+mod magic_local_roots;
+mod path_lookup_guard;
+mod parse_count;
+#[cfg(feature = "file-reference")]
+mod portable_path;
+#[cfg(feature = "file-reference")]
+mod precedence_flip;
+mod reference_grammar;
+mod reference_syntax_only;
+mod repository_scope_catalog;
+#[cfg(feature = "file-reference")]
+mod resolution_context;
+#[cfg(all(feature = "toml", feature = "json5"))]
+mod round_trip;
+mod source_position;
+mod span_compat;
+mod structural_validation;
+mod test_layout;
+mod yaml_corpus;
+mod yaml_mutation;
+mod yaml_safety;

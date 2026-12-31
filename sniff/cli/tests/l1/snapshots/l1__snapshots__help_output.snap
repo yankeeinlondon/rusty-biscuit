@@ -2,7 +2,7 @@
 source: sniff/cli/tests/snapshots.rs
 expression: "normalize_text(&run_stdout(&[\"--help\"]))"
 ---
-sniff 0.1.0
+sniff <version>
 Detect system and repository information
 
 Usage: sniff [OPTIONS] [COMMAND]

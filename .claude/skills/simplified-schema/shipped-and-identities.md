@@ -42,22 +42,22 @@ a wire contract — changing them needs a wire-version bump and regeneration
 offending `index()`, `$defs` key checked before identity); hosts rebuilding
 a table from their own records call it too.
 
-Claudine is the one pooling owner (revision 9; records and views in
+Claudine is the one pooling owner (revision 13; records and views in
 `claudine/lib/src/composition/schema/shipped.rs`, pool writing and reading
-in its child `shipped/pool.rs`): payload members
+in its child `shipped/pool.rs`, the kind records in `shipped/kinds.rs`): payload members
 `registered`, `globals`, `kind_definitions`, then the pools
 `typed_definitions` (`[DefKey, Definition]`) and `json_schema_definitions`
 (`[$defs key, body]`), each keyed by `Digest::of` the pair's compact bytes in
 first-use order. Records hold ordered digest lists (a payload's
 `definitions`; a root `$defs`, absent stays absent, `[]` restores `{}`); the
 reader fingerprints each entry from its raw bytes once and rebuilds tables
-with `try_from_ordered_entries`. Registered reads both pools, kinds read only
-the JSON pool, globals none; a refused pool is the referrer's refusal
+with `try_from_ordered_entries`. Registered and kinds read both pools,
+globals none; a refused pool is the referrer's refusal
 verbatim, a missing pool member refuses the whole artifact. Darkmatter
 (revision 7) and this crate keep inline layouts. Sizes at version 2, with
 every value-reachable structured named type stored once: 7,003 B,
-1,221,372 B, 1,132,181 B (Darkmatter's `inline_baseline` value 439,721 B,
-prepared with `Sharing::Off`). Claudine's 1,300,000 B cap is
+1,221,372 B, 1,366,853 B (Darkmatter's `inline_baseline` value 439,721 B,
+prepared with `Sharing::Off`). Claudine's 1,400,000 B cap is
 `claudine/lib/tests/l1/shipped_artifacts.rs::the_artifact_is_within_its_size_cap`,
 read from the checked-in bytes beside its pooled `loop`/`bundle` assertions.
 A storage-rule change moves pool entries, so Claudine's fixture helpers pick

@@ -1,0 +1,38 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "before": "0000000000000000000000000000000000000000",
+    "repo": "owner/repo",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "tree": "dddddddddddddddddddddddddddddddddddddddd"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [
+    "wait"
+  ],
+  "entry_point": "reuse_validation.find_validation",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "ValidationTests.test_new_branch_does_not_query_github-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      "",
+      "A new main branch requires normal CI."
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ValidationTests.test_new_branch_does_not_query_github-000",
+  "suite": "test_reuse_validation",
+  "test_id": "ValidationTests.test_new_branch_does_not_query_github",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,5 @@
+#[path = "ci-build-runtime.rs"]
+mod runtime;
+#[cfg(test)]
+#[path = "ci-build-archive-tests.rs"]
+mod tests;

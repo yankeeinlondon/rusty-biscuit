@@ -1,0 +1,62 @@
+{
+  "argument_files": {
+    "accepted.json": "a9b3dada406a1ce192ba2aa7ddaeaa639a74bdb08d2e5dab1c043da2d12d6d6b",
+    "carried.json": "3cd380d331914e3b1d8d5a6323b0468bb4fbd476291d8ea2888554c9697f87a9",
+    "rejected.json": "8ef7eabbf09a8434ba322b683681f9221b18d62ad7e3efafdeaadecbb0e4dcc1"
+  },
+  "argv": [
+    "--repo",
+    "{root}",
+    "--apply-to",
+    "{out}/carried.json",
+    "--accepted-cells",
+    "{out}/accepted.json",
+    "--evidence-rejections",
+    "{out}/rejected.json",
+    "--resolved-plan",
+    "--plan-out",
+    "{out}/plan.json"
+  ],
+  "canned": {},
+  "description": "the hook's evidence overlay on the documents pull request's carried plan: two verified passes and one coded rejection; nothing is read from the checkout",
+  "environment": {
+    "BISCUIT_EVIDENCE_CLIENT": "evidence-client",
+    "CARGO_NET_OFFLINE": "true",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_AUTHOR_EMAIL": "ci@example.com",
+    "GIT_AUTHOR_NAME": "CI Test",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_EMAIL": "ci@example.com",
+    "GIT_COMMITTER_NAME": "CI Test",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C.UTF-8",
+    "PYTHONHASHSEED": "0",
+    "TZ": "UTC"
+  },
+  "expected": {
+    "error": null,
+    "exit": 0,
+    "plan_sha256": "b7973c13dbb434ad4a437b05f329e1eafb6596a02ebecacda2a757cd9303d2df",
+    "stderr": "",
+    "stdout_sha256": "09081d6608601241d2c5427feafb3c084250d2290df6c93753390f86718deb2b"
+  },
+  "inputs": {
+    "files": {},
+    "listings": {},
+    "minimization": "structure",
+    "stats": {
+      ".": "dir"
+    }
+  },
+  "name": "apply-hook-evidence",
+  "path_lists": null,
+  "policy_date": "2026-11-25",
+  "tapes": [],
+  "tree": {
+    "base": "7eecfdf8c710a346b6b16c21bd8107c00b5d70af",
+    "head": "67a05ebea9419b08405552e50c606437d963ec0c",
+    "kind": "real"
+  }
+}

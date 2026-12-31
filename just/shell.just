@@ -23,7 +23,15 @@
 # The backtick holds no backslash because Cygwin re-parses the command line a
 # native program such as `just` passes it, collapsing `\\`; `?` stands in for
 # the separator before `bash.exe`.
-_recipe_bash_bin := if os_family() == "windows" { `exe=""; if [[ -r /proc/$$/winexename ]]; then read -r exe < /proc/$$/winexename || true; fi; printf '%s' "${exe%?bash.exe}"` } else { "" }
+#
+# A nested `just` (a recipe running `just <recipe>`) inherits the value through
+# `BISCUIT_RECIPE_BASH_BIN` and skips the backtick: its recipes run under the
+# same bash, found first on the PATH exported here, and the backtick's shell
+# was about half of each nested call's 0.25 s on native Windows. Only the
+# selected branch of a `just` conditional is evaluated.
+_recipe_bash_bin := if os_family() != "windows" { "" } else if env("BISCUIT_RECIPE_BASH_BIN", "") != "" { env("BISCUIT_RECIPE_BASH_BIN") } else { `exe=""; if [[ -r /proc/$$/winexename ]]; then read -r exe < /proc/$$/winexename || true; fi; printf '%s' "${exe%?bash.exe}"` }
+
+export BISCUIT_RECIPE_BASH_BIN := _recipe_bash_bin
 
 export PATH := if _recipe_bash_bin == "" { env("PATH") } else { _recipe_bash_bin + ";" + trim_start_match(env("PATH"), _recipe_bash_bin + ";") }
 
@@ -47,17 +55,21 @@ _test_run_scope:
         echo '_test_run_finish() { :; }'
         exit 0
     fi
+    # No `$(...)` where bash can answer itself (`EPOCHSECONDS`, bash 5; the
+    # `date` fallback serves bash 3.2): each is a process start, 15-30 ms
+    # under Cygwin or MSYS bash on native Windows.
     cat <<'SCOPE'
-    BISCUIT_TEST_RUN_STARTED="$(date +%s)"
+    BISCUIT_TEST_RUN_STARTED="${EPOCHSECONDS:-$(date +%s)}"
     export BISCUIT_TEST_RUN_STARTED
     _test_run_finish() {
-        local elapsed minutes seconds
-        elapsed=$(( $(date +%s) - BISCUIT_TEST_RUN_STARTED ))
+        local elapsed minutes seconds minute_unit=minutes second_unit=seconds
+        elapsed=$(( ${EPOCHSECONDS:-$(date +%s)} - BISCUIT_TEST_RUN_STARTED ))
         minutes=$(( elapsed / 60 ))
         seconds=$(( elapsed % 60 ))
-        printf '🕖 this test run took %d minute%s, %d second%s\n' \
-            "${minutes}" "$( (( minutes == 1 )) || echo s )" \
-            "${seconds}" "$( (( seconds == 1 )) || echo s )"
+        (( minutes != 1 )) || minute_unit=minute
+        (( seconds != 1 )) || second_unit=second
+        printf '🕖 this test run took %d %s, %d %s\n' \
+            "${minutes}" "${minute_unit}" "${seconds}" "${second_unit}"
     }
     trap _test_run_finish EXIT
     SCOPE

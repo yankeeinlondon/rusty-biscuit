@@ -10,13 +10,14 @@
 //! Conventional Cargo target paths can affect root selection even when their
 //! source is ignored, so the inventory also captures their path metadata.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use super::config::{CONFIG_FILES, ConfigFile, ConfigLimit, GO_WORK, PackageConfig};
+use super::config::{CONFIG_FILES, ConfigFile, ConfigLimit, GO_WORK, PackageConfig, unreadable};
 use crate::analysis::counters::{count_base_inventory_walk, count_base_source_read, count_inventory_source_read};
+use crate::blast_radius::snapshot::SnapshotView;
 use crate::package::capture::{BaseTree, LocalProbe, LocalReadObserver, LocalReadOutcome, historical_source};
 use crate::package::checkout::{ChangeRequestError, CommittedEntry, CommittedEntryKind, GitPath};
 use crate::error::TreeHuggerError;
@@ -24,6 +25,7 @@ use crate::file::extract::live_cargo_manifest;
 use crate::file::source_file::{SourceFile, file_identity};
 use crate::package::manifest::{ManifestError, ManifestFacts, PackageBoundary, classify_package_root};
 use crate::package::tree_package::MANIFESTS;
+use crate::shared::ProgrammingLanguage;
 use crate::scanner::{HistoricalIgnores, SourceSelection};
 
 pub(super) const CARGO_TARGET_DIRS: [&str; 4] = ["src/bin", "tests", "examples", "benches"];
@@ -84,6 +86,11 @@ fn live_cargo_target_paths(root: &Path, boundaries: &mut BoundaryCache) -> std::
     paths.sort_unstable();
     Ok(paths)
 }
+
+/// Why a committed source is left out for its name.
+pub(crate) const UNPLACEABLE: &str = "its name holds a character that is path syntax on Windows";
+
+const CARGO: &str = "Cargo.toml";
 
 /// The message of a path the read observer refused.
 const REFUSED: &str = "refused by the read observer";
@@ -441,7 +448,7 @@ impl PackageInventory {
         let prefix = git_path_of(relative)?;
         let entries = snapshot.entries_under(prefix.as_ref()).map_err(|error| ChangeRequestError::BaseRead {
             path: relative.display().to_string(),
-            source: error,
+            source: Box::new(error),
         })?;
         let native = |entry: &GitPath| entry.to_native_path().ok().map(|path| tree.root().join(path));
         // Directories below the root that start another package or checkout.
@@ -489,7 +496,7 @@ impl PackageInventory {
                     count_base_source_read();
                     match snapshot.read_git_path(&entry.path).map_err(|error| ChangeRequestError::BaseRead {
                         path: entry.path.escaped(),
-                        source: error,
+                        source: Box::new(error),
                     })? {
                         CommittedEntry::Blob { bytes, .. } => bytes,
                         _ => continue,
@@ -513,7 +520,7 @@ impl PackageInventory {
             let Some(git_path) = git_path_of(relative)? else { return Ok(None) };
             let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
                 path: git_path.escaped(),
-                source: error,
+                source: Box::new(error),
             })?;
             match entry {
                 CommittedEntry::Absent => Ok(None),
@@ -532,6 +539,150 @@ impl PackageInventory {
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(Self { scope, files, inaccessible, config })
     }
+
+    /// The Rust sources of a committed package with its `Cargo.toml` and the
+    /// workspace manifest an inherited edition comes from, read from its view
+    /// and nowhere else.
+    pub(crate) fn capture_committed(package: &CommittedPackage<'_>) -> Self {
+        let mut config = PackageConfig::default();
+        let manifest = package.root.join(CARGO);
+        let has_manifest = package.packages.contains(&package.root);
+        if has_manifest {
+            match package.read_listed(&package.repository_path(&manifest).unwrap_or_default()) {
+                Ok(bytes) => {
+                    config.files.insert(CARGO.to_string(), ConfigFile { path: manifest.clone(), bytes });
+                }
+                Err(error) => config.unreadable.push(unreadable(manifest.clone(), &error)),
+            }
+        }
+        let Ok(()) = config.capture_cargo_workspace(&package.root, Some(&package.repository), |path, _| {
+            let read = package.repository_path(path).map_or(Ok(None), |path| package.view.read(&path));
+            Ok::<_, std::convert::Infallible>(match read {
+                Ok(bytes) => bytes.map(Ok),
+                Err(error) => Some(Err(unreadable(path.to_path_buf(), &error))),
+            })
+        });
+        let sources: Vec<(&PathBuf, &String)> = package.sources.iter().collect();
+        let read: Vec<Result<InventoryFile, InaccessibleSource>> = sources
+            .into_par_iter()
+            .map(|(placed, path)| {
+                let source = package.read_listed(path).and_then(|bytes| {
+                    SourceFile::from_historical_bytes(placed.clone(), bytes, None, |dir| package.packages.contains(dir))
+                        .map_err(|error| error.to_string())
+                });
+                match source {
+                    Ok(source) => Ok(InventoryFile { path: placed.clone(), source }),
+                    Err(message) => Err(InaccessibleSource { path: placed.clone(), message }),
+                }
+            })
+            .collect();
+        let mut files = Vec::new();
+        let mut inaccessible = Vec::new();
+        for outcome in read {
+            match outcome {
+                Ok(file) => files.push(file),
+                Err(error) => inaccessible.push(error),
+            }
+        }
+        inaccessible.extend(package.unplaceable.iter().map(|path| InaccessibleSource {
+            // A name of its own: joining the real one could leave the root.
+            path: package.root.join(path.replace(['\\', ':', '/'], "_")),
+            message: UNPLACEABLE.to_string(),
+        }));
+        let scope = PackageScope {
+            kind: ScopeKind::Package,
+            root: package.root.clone(),
+            name: None,
+            manifest: has_manifest.then_some(manifest),
+        };
+        Self { scope, files, inaccessible, config }
+    }
+}
+
+/// One committed side of a package, placed under a repository root that no
+/// disk holds. Which files it has is decided from the view's paths alone:
+/// every Rust source below the package directory and outside nested packages,
+/// with no ignore rule applied.
+pub(crate) struct CommittedPackage<'a> {
+    view: &'a dyn SnapshotView,
+    /// The stand-in for the repository root.
+    repository: PathBuf,
+    root: PathBuf,
+    /// Repository-relative path of each source, by its place under the root.
+    sources: BTreeMap<PathBuf, String>,
+    /// Sources whose names some host cannot spell as one path.
+    unplaceable: Vec<String>,
+    /// Directories holding a `Cargo.toml`.
+    packages: HashSet<PathBuf>,
+}
+
+impl<'a> CommittedPackage<'a> {
+    pub(crate) fn new(view: &'a dyn SnapshotView, repository: &Path, directory: &str) -> Self {
+        let place = |path: &str| {
+            let mut placed = repository.to_path_buf();
+            placed.extend(path.split('/').filter(|part| !part.is_empty()));
+            placed
+        };
+        let root = place(directory);
+        let files = view.files_under(directory);
+        let mut nested: HashSet<&str> = HashSet::new();
+        let mut packages = HashSet::new();
+        for path in &files {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            if name == "Cargo.toml" {
+                packages.insert(place(parent));
+            }
+            if parent != directory && MANIFESTS.contains(&name) {
+                nested.insert(parent);
+            }
+        }
+        let mut sources = BTreeMap::new();
+        let mut unplaceable = Vec::new();
+        for path in &files {
+            let in_nested = path.match_indices('/').any(|(at, _)| nested.contains(&path[..at]));
+            if in_nested || ProgrammingLanguage::from_path(Path::new(path)) != Some(ProgrammingLanguage::Rust) {
+                continue;
+            }
+            // Refused on every host, so a report never depends on which one
+            // produced it: Windows reads both characters as path syntax.
+            if path.contains(['\\', ':']) {
+                unplaceable.push(path.clone());
+            } else {
+                sources.insert(place(path), path.clone());
+            }
+        }
+        Self { view, repository: repository.to_path_buf(), root, sources, unplaceable, packages }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn packages(&self) -> &HashSet<PathBuf> {
+        &self.packages
+    }
+
+    /// The package's sources by their places, with their repository-relative
+    /// paths.
+    pub(crate) fn sources(&self) -> &BTreeMap<PathBuf, String> {
+        &self.sources
+    }
+
+    pub(crate) fn unplaceable(&self) -> &[String] {
+        &self.unplaceable
+    }
+
+    /// The bytes of a file the view listed; a file it then does not have is
+    /// a failure, never an absence.
+    pub(crate) fn read_listed(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.view.read(path)?.ok_or_else(|| "is listed but could not be found".to_string())
+    }
+
+    /// The repository-relative path of `placed`.
+    pub(crate) fn repository_path(&self, placed: &Path) -> Option<String> {
+        let relative = placed.strip_prefix(&self.repository).ok()?;
+        Some(relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"))
+    }
 }
 
 /// The nearest base [`GO_WORK`] above `root`, up to the checkout root, when
@@ -548,7 +699,7 @@ fn capture_base_go_work(root: &Path, tree: &BaseTree, config: &mut PackageConfig
         let Some(git_path) = git_path_of(&relative)? else { break };
         let entry = snapshot.read_git_path(&git_path).map_err(|error| ChangeRequestError::BaseRead {
             path: git_path.escaped(),
-            source: error,
+            source: Box::new(error),
         })?;
         let path = tree.root().join(&relative);
         match entry {
@@ -577,6 +728,6 @@ fn git_path_of(relative: &Path) -> Result<Option<GitPath>, ChangeRequestError> {
     let text: Vec<String> = relative.iter().map(|part| part.to_string_lossy().into_owned()).collect();
     GitPath::new(text.join("/").into_bytes()).map(Some).map_err(|error| ChangeRequestError::BaseRead {
         path: relative.display().to_string(),
-        source: error,
+        source: Box::new(error),
     })
 }

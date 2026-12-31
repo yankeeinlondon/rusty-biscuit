@@ -37,7 +37,7 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, 'evidence/inbox/**']
 
 permissions:
   contents: read

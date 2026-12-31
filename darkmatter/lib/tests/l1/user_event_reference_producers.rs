@@ -136,6 +136,22 @@ fn a_missing_link_names_its_nearby_files_from_the_template() {
     assert!(event.message().contains("guide.md"), "{}", event.message());
 }
 
+/// The composed file keeps the spelling it was reached by, and the files it
+/// includes resolve to another: a link here, a short name on Windows.
+#[test]
+fn a_cycle_names_its_files_relative_to_the_first_whichever_way_they_are_spelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, alias) = (dir.path().join("real"), dir.path().join("alias"));
+    std::fs::create_dir_all(real.join("parts")).unwrap();
+    crate::host_registration_snapshot::link_directory(&real, &alias);
+    let outside = dir.path().join("outside.md");
+    let chain = [alias.join("a.md"), real.join("parts/b.md"), outside.clone(), real.join("a.md")];
+
+    let shown = darkmatter::user_events::document_reference::cycle_chain(chain.iter().map(std::path::PathBuf::as_path));
+
+    assert_eq!(shown, ["a.md", "parts/b.md", &biscuit_file::to_forward_slash_string(&outside), "a.md"]);
+}
+
 #[test]
 fn composition_reference_failures_send_a_token_and_their_operands() {
     let producer = "darkmatter.document_events.references";

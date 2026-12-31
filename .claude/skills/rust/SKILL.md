@@ -187,7 +187,7 @@ The generic advice above is overridden here by rusty-biscuit conventions.
 
 - No `# H1` inside `///` — rustdoc already titles the item.
 - `## H2` sections, in order: `Examples` → `Returns` → `Errors` → `Panics` → `Safety` → `Notes`.
-- Comments should carry what the code cannot (contracts, invariants, the surprising *why*). Remove on sight: HOW-narration, tautological examples, format/glyph narration, and stale comments. Full rules: [`docs/comment-quality.md`](../../../docs/comment-quality.md) and the rustdoc section of the repo `CLAUDE.md`.
+- Comments should carry what the code cannot (contracts, invariants, the surprising *why*). Remove on sight: HOW-narration, tautological examples, format/glyph narration, and stale comments. Full rules: [`docs/comment-quality.md`](../../../docs/comment-quality.md).
 
 ### Hashing
 

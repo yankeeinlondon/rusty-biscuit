@@ -1,0 +1,6 @@
+mod auth_endpoints;
+mod banned_endpoints;
+mod client_endpoints;
+mod messaging_endpoints;
+mod monitoring_endpoints;
+mod rules_endpoints;

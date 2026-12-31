@@ -1,6 +1,6 @@
 //! The request every `md` route resolves file references against.
 //!
-//! `main` reads the process once ([`RequestSnapshot::from_process`]), adds the
+//! `main` reads the process once ([`process_snapshot`]), adds the
 //! `--magic-root` directories ([`with_magic_roots`]), and hands the resulting
 //! [`MdRequest`] to every route. A route never reads the current
 //! directory, home directory, or environment itself: document arguments,
@@ -48,6 +48,30 @@ impl fmt::Display for MagicRootError {
 
 impl std::error::Error for MagicRootError {}
 
+/// The running process's snapshot, with its launch directory as the filesystem
+/// spells it.
+///
+/// macOS and Linux already report the resolved directory. Windows reports the
+/// spelling the parent process used (an 8.3 short name, a junction), while the
+/// files a run resolves below it are spelled in full, so one file would have
+/// two paths.
+///
+/// ## Errors
+///
+/// Returns the I/O error when the current directory cannot be read.
+pub fn process_snapshot() -> std::io::Result<RequestSnapshot> {
+    let snapshot = RequestSnapshot::from_process()?;
+    Ok(snapshot.at_request_dir(resolved_spelling(snapshot.request_dir())))
+}
+
+/// `directory` as the filesystem spells it; unchanged when that spelling is
+/// unusable as a working directory (a mapped network drive resolves to a
+/// verbatim share path).
+fn resolved_spelling(directory: &Path) -> PathBuf {
+    let verbatim = |path: &Path| matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if prefix.kind().is_verbatim());
+    biscuit_file::canonicalize_simplified(directory).ok().filter(|resolved| !verbatim(resolved)).unwrap_or_else(|| directory.to_path_buf())
+}
+
 /// `snapshot` with each `--magic-root` directory registered as an extra `@`
 /// root, in the order given, ahead of its tier's default roots.
 ///
@@ -80,7 +104,7 @@ pub fn with_magic_roots(
 /// A directory that does not exist yet is left out, because completion never
 /// reports a problem. `None` when the current directory cannot be read.
 pub fn completion_request(magic_roots: &[PathBuf]) -> Option<MdRequest> {
-    let snapshot = RequestSnapshot::from_process().ok()?;
+    let snapshot = process_snapshot().ok()?;
     let usable: Vec<PathBuf> = magic_roots.iter().filter(|root| snapshot.request_dir().join(root).is_dir()).cloned().collect();
     with_magic_roots(snapshot, &usable).ok().map(MdRequest::new)
 }
@@ -379,6 +403,21 @@ impl MdRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_directory_reached_through_a_link_has_its_resolved_spelling() {
+        let temp = tempfile::tempdir().unwrap();
+        let (real, alias) = (temp.path().join("real"), temp.path().join("alias"));
+        std::fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&alias).arg(&real).status().unwrap().success());
+
+        assert_eq!(resolved_spelling(&alias), biscuit_file::canonicalize_simplified(&real).unwrap());
+        let missing = temp.path().join("missing");
+        assert_eq!(resolved_spelling(&missing), missing);
+    }
 
     #[test]
     fn magic_roots_resolve_from_the_launch_directory_in_order() {

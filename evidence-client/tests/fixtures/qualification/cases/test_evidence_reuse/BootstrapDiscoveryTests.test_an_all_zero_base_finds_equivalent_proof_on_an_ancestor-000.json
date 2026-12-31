@@ -1,0 +1,77 @@
+{
+  "arguments": {
+    "base": "0000000000000000000000000000000000000000",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/8406bd00d57a61b6c9d520bde74e36125769d47fed7fb6e614c34ac1664aca17.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/caf293c057fe3ef59db3eacb77310cecfd111fb5aad0bad3bca020f69200477f.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "6ab9feb0947847bb328aabcd17e985f3b056026d"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt006-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "macos-latest",
+          "evidence": {
+            "commit": "6e623047e40d653c65da09740e01079a08839488",
+            "host": {
+              "kernel": "Darwin 27",
+              "os": "Darwin",
+              "report_dir": "<root>/retained"
+            },
+            "observation": "f61bda927453736535b5ccf5201c51e25bd4b54cad74a22ca4e9880552643f22",
+            "ref": "refs/notes/ci-local/macos-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor",
+  "test_outcome": "pass"
+}

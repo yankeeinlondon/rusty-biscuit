@@ -84,7 +84,8 @@ fn a_refused_gate_write_warns_once_naming_target_and_root_and_the_loop_completes
     assert_eq!(event["detail"]["reason"], "outside_mutation_root", "{event:#}");
     assert_eq!(event["detail"]["path"], biscuit_file::to_forward_slash_string(&target), "names the target: {event:#}");
     assert_eq!(event["detail"]["root"], biscuit_file::to_forward_slash_string(&root), "names the root: {event:#}");
-    let message = event["message"].as_str().unwrap();
+    // The message is Markdown: a `~` in a path (a Windows short name) is escaped.
+    let message = event["message"].as_str().unwrap().replace('\\', "");
     assert!(message.contains("is outside the folder this run may change") && message.contains(&biscuit_file::to_forward_slash_string(&target)), "{event:#}");
     assert!(!target.exists());
 }

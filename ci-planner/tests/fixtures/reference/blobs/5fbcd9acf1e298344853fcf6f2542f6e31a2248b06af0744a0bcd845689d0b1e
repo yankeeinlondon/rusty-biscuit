@@ -1,0 +1,9 @@
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[path = "../common/dependency_graph.rs"]
+mod dependency_graph;
+#[test]
+#[test]
+#[test]
+#[test]

@@ -1,0 +1,4 @@
+#[path = "../fixtures/scoped_import_lexical.rs"]
+mod corpus;
+macro_rules! lexical_tests { ($($name:ident => $ext:literal),+ $(,)?) => { $(#[test] fn $name(){run($ext);})+ }; }
+#[test]

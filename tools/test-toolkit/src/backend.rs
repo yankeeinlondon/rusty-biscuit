@@ -6,7 +6,7 @@
 //! while WezTerm-backed tests still skip cleanly.
 //!
 //! The identifier spellings here are shared vocabulary, not free choices.
-//! `scripts/ci/affected_scope.py::KNOWN_L2_BACKENDS` and the `backends` arrays
+//! ci-planner's `tables::KNOWN_L2_BACKENDS` and the `backends` arrays
 //! in each package's `[package.metadata.ci.tests]` use the same strings, and
 //! CI's per-package L2 legs set `BISCUIT_TEST_REQUIRED_BACKENDS` to the
 //! package's declared backends intersected with the provisioned (CI-hostable)
@@ -52,7 +52,7 @@ impl Backend {
     ];
 
     /// The stable machine identifier, shared with the package manifests and
-    /// `affected_scope.py`.
+    /// ci-planner.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

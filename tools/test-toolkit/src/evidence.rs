@@ -37,7 +37,7 @@ pub const BACKEND_EXECUTIONS_FILE: &str = "backend-executions.jsonl";
 /// File name, inside the staging directory, of the per-backend verdict
 /// `backend-proof verify` writes for `scripts/ci/completion.py
 /// --backend-proofs`: `{"<backend>": {"executed": <run count>, "proven": <bool>}}`
-/// for every required backend. Mirrored by `scripts/ci/local_evidence.py`.
+/// for every required backend.
 pub const BACKEND_PROOFS_FILE: &str = "backend-proofs.json";
 
 /// Staging-root path relative to the workspace root, used when
@@ -320,6 +320,19 @@ pub fn unproven_backends(
             })
         })
         .collect()
+}
+
+/// [`unproven_backends`] of a run narrowed to selected tests, which leaves out
+/// a backend that `records` never mentions: no selected test asked for it.
+/// One a test asked for and did not get is still unproven.
+#[must_use]
+pub fn unproven_backends_asked_for(
+    required: &BTreeSet<Backend>,
+    records: &[ExecutionRecord],
+) -> BTreeSet<Backend> {
+    let mut unproven = unproven_backends(required, records);
+    unproven.retain(|backend| records.iter().any(|record| record.backend == backend.as_str()));
+    unproven
 }
 
 /// Count records for `backend` with each decision, as `(run, skip, panic)`.

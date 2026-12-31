@@ -4,7 +4,7 @@ Use the [SimplifiedSchema catalog](../../schemas/ci-evidence.yaml) to inspect
 the evidence CI currently records. It describes existing records, not a new
 release-readiness format. The executable authority remains
 [`scripts/ci/schema.py`](../../scripts/ci/schema.py), together with the reuse
-verifier in [`local_evidence.py`](../../scripts/ci/local_evidence.py).
+verifier in the [evidence client](../../evidence-client/docs/qualification.md).
 
 ## Choose a record type
 
@@ -12,7 +12,7 @@ The catalog exposes two document types and their component types:
 
 | Type | Version | What it records |
 |---|---|---|
-| `observation_collection` | 3 | One commit and environment's independently produced observations, stored in Git notes under `refs/notes/ci-local/<environment>` |
+| `observation_collection` | 3 | One commit and environment's independently produced observations |
 | `validation_receipt` | 2 | One host run containing measured results for one or more package/gate cells; also the input used to create hook observations |
 
 An observation records one attempt at one **cell**: a Cargo package, an
@@ -26,7 +26,7 @@ another observation and explicitly names the observation it retries.
 
 Version-1 receipts remain readable under legacy rules but are not described
 by this catalog. Plans, scope receipts, expected-test manifests, completion
-records, and nightly coverage certifications are separate documents; their
+records, and per-environment coverage certifications are separate documents; their
 owners and versions are listed in [CI schema versions](schema-versions.md).
 
 ## Read and use the grammar
@@ -71,7 +71,12 @@ validators or prove that a record qualifies for reuse. In particular:
   and trailing content.
 - Counts must satisfy `total = passed + failed + skipped + errored`. A complete
   failing cell needs failing test names or a true `failure_detail_truncated`.
-  `test_filter` is permitted only for an L1 cell and cannot be blank.
+  `test_filter`, the selection of a run of only some tests, cannot be blank.
+  `filter_kind` beside it says why they were selected: `test-code` is
+  permitted for an L1, L2, or browser cell, `test-input` for an L1 cell only.
+  An absent `filter_kind` means `test-input`, and writers leave it out for
+  that kind, so older records keep their bytes and IDs. A `filter_kind`
+  without a `test_filter` is refused.
 - A `hosted` producer must name `workflow`, `run_id`, and `attempt`; a `seed`
   producer must name `seed_id`. A hook observation must omit `proof`. A
   passing non-hook observation requires proof including a completion record
@@ -87,9 +92,18 @@ validators or prove that a record qualifies for reuse. In particular:
 - Reuse requires qualifying passing evidence and complete execution, matching
   inputs, features, and applicable backend requirements. Input equivalence is
   recomputed rather than accepted from the stored identity. Narrowed
-  test-input evidence requires the same filter and exact tree; it can qualify
-  across hosts as described in [test inputs](test-inputs.md).
+  evidence requires the same filter and kind, and the exact tree or, from plan
+  version 14, unchanged inputs including every path the selected tests name.
+  `test-input` evidence can qualify across hosts; `test-code` evidence
+  qualifies only in its own environment, as described in [test inputs](test-inputs.md).
 - Retry links and commit ancestry determine supersession. Timestamps do not.
+  A deliberate retry at the same commit is a `just cross-check` leg: before
+  it runs it names the earlier `main` observation it retries, and its
+  publication carries that observation and its reports unchanged into the
+  new collection, so the link resolves. A predecessor it cannot carry (a
+  hosted run's, or one whose reports are gone) is not named, and the leg is
+  recorded unlinked, so it clears nothing. A pre-push hook run retries
+  nothing: a same-head hook attempt stays unordered beside the earlier one.
   A newer qualifying failure or an unordered pass/fail conflict prevents an
   older passing result from silently satisfying coverage.
 
@@ -106,10 +120,377 @@ describes storage and verification in more detail. Release readiness must use
 those checks and the canonical coverage plan; schema validation alone is not
 a release approval.
 
+## When a result is reused on a later commit
+
+A cell that passed on one commit does not run again on a later one when
+nothing it reads has changed. Each result records a **gate-input identity**, a
+digest of the source files, shared configuration, and Just recipes the cell
+depends on, and a later commit computes its own to compare.
+
+For example, editing `biscuit-file/lib/tests/l1/main.rs` runs `biscuit-file`'s
+tests again but leaves an earlier `sniff` pass valid, because no
+`sniff` build compiles that file. Editing `biscuit-file/lib/src/lib.rs`
+invalidates both. [Input identity](../../evidence-client/docs/input-identity.md)
+explains exactly what counts.
+
+If a digest cannot be computed, for example because a shallow clone lacks a
+commit, the older result is not reused and the cell runs.
+
+**Who computes it.** Only the Rust evidence client does, from committed Git
+objects, when it records, ingests, or checks a result.
+
 ## The evidence store service
 
 The [evidence store](evidence-store.md) is an optional, private service that
 can hold copies of these records and the report files they cite. It is a
 tool, not part of CI: evidence reaches it only when someone sends it
-explicitly, and nothing reads it to decide reuse or coverage. Git notes
-remain the authoritative evidence store.
+explicitly, and nothing reads it to decide reuse or coverage.
+
+## Evidence authority and expiry
+
+Read `python3 scripts/ci/evidence_client.py authority` before diagnosing a
+reuse result. The authority is the committed file
+`.github/ci/evidence-authority.json` on the canonical repository's current
+`main`; a missing, denied, or invalid read prints `paused`, and the launcher
+says why on stderr. The committed value is `r2`. A document that still says
+`notes` counts as `paused`. In `paused`, CI retains artifact inputs for recovery and grants no
+reuse. In `r2`, the client checks the private bucket and qualified public inbox
+refs, and a push stores its [list of tests](../topics/ci-cd.md#one-list-of-tests-per-commit)
+and results in the bucket. An expired report cannot qualify a result. See
+[ingestion and recovery](evidence-ingestion.md) and the
+[R2 operator guide](../../evidence-client/docs/operations.md).
+
+The local callers also read the activation decision, which says which
+generations they write. Run it to see what a push, a rig leg, or `just ci-seed`
+will do:
+
+```bash
+python3 scripts/ci/evidence_client.py activation
+# {"authority":"r2","credit":true,...,"plan_generation":15,"proof_writes":"attempt-proof","reason":"pin-absent","state":"active","writes":true}
+```
+
+The decision is made from two things read at the same canonical `main`
+commit, the authority and the committed client pin
+(`.github/ci/evidence-client-pin.json`), plus what the running client itself
+advertises:
+
+```mermaid
+flowchart TD
+    A{"Authority on main"} -->|notes or paused| L[legacy]
+    A -->|r2| P{"Pin on main"}
+    P -->|absent| C
+    P -->|not read| L
+    P -->|unreadable or malformed| R[refused]
+    P -->|advertises fewer than the required generations| L
+    P -->|advertises all of them| C{"This client advertises them?"}
+    C -->|no| R
+    C -->|yes| G[active]
+```
+
+When the client cannot answer at all (it is too old to have the command, it
+fails, or it prints anything but a valid decision), the launcher
+(`scripts/ci/evidence_client.py`) decides only what this rule decides
+without a client: `legacy` for `notes` and `paused`; otherwise `refused` with
+the reason `client-unavailable`, so the work runs, earns no credit, and records
+nothing.
+
+| State | Pre-push hook, `just cross-check`, `just ci-seed`, `just test-evidence`, hosted CI |
+| --- | --- |
+| `legacy` | Plan generation 14 (the default) and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 15` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The hook refuses a push to this repository; elsewhere the gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
+
+Once main commits a pin, only that pin can select `active`: building a branch
+whose client advertises the new generations changes nothing until main's pin
+does. While main commits none, each client is built from its checkout and
+decides from what it advertises itself. Passing
+tests prove the decision and the capture path against fixture pins and fake
+stores; they say nothing about what is deployed. Whether the new generations
+are live is decided only by what `main` commits, so read it with the two
+commands above rather than inferring it from a green build. See
+[activating the attempt-proof generations](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations)
+and the [rollout order](schema-versions.md#attempt-proof-generations-and-their-rollout).
+
+## A lint you already ran
+
+CI lints a package on Linux, macOS, and Windows, because each system can
+compile different code. When you push, the pre-push hook records the lints it
+ran, and CI uses a passing one in place of its own for that system. You do
+nothing extra. For example, after a push from a Mac, CI lints `alpha` on Linux
+but not on macOS.
+
+A lint counts only for the system it ran on. The one shared answer is Linux's:
+it also covers WSL2, which runs what Linux builds and has no lint of its own.
+
+A lint cell can hold more than Clippy, such as the archive-path guard. When
+Clippy already passed and other checks remain, `just test-evidence` says so:
+
+```text
+Lint partly satisfied by a recorded run
+  beta/ubuntu-latest: Clippy already passed (local); still to run: archive-path-guard
+```
+
+```mermaid
+flowchart TD
+    A["just _lint passes on your machine"] --> B{"Cell for the<br/>same system?"}
+    B -->|no| R["CI runs that lint"]
+    B -->|yes| D{"Same code, compiler,<br/>flags, and features?"}
+    D -->|no| R
+    D -->|yes| E["CI skips Clippy and runs<br/>only the cell's other checks"]
+```
+
+| Situation | What CI does |
+| --- | --- |
+| your lint failed | runs it. A newer failure also cancels an older pass |
+| you lint `beta` on a Mac | skips Clippy for `beta` on macOS, and lints it on Linux |
+| the lint cell also runs the archive-path guard or a script syntax check | runs those checks, without Clippy |
+| the evidence authority is `paused` | runs it |
+
+A lint does not need a test beside it. Suppose every test of `alpha` was
+already proved, so your push runs only its lint. The hook still records the
+result, passed or failed, and prints what it published:
+
+```text
+Published 1 macos-latest lint or check result(s) for 4f0c2ab19 (base 9d31e7705). Reports retained under …
+```
+
+The same holds when the tests ran but could not be recorded, for example
+because a report is unreadable. The hook says the tests are not recorded, CI
+runs them again, and the lint counts on its own.
+
+When the hook can tell beforehand that nothing could be recorded, it stops
+before the first test: it cannot make its private copy of the commit, or the
+client refuses the plan. It says `no test was run` and names the reason.
+
+## Worked examples
+
+Each example names the command a developer runs, what it prints, and what is
+recorded. They assume the authority is `r2` and the activation decision is
+`active` unless they say otherwise; under `legacy` the same commands write
+version-1 records without attempt proofs, and under `paused` every attempt is
+kept as a local pending bundle and nothing is stored. Output is abridged
+with `…`; host names, keys, and commit IDs are placeholders.
+
+A rig leg (`just cross-check`) publishes
+only for a clean checkout of a committed head. Where that head is decides its
+scope, exactly as for a pre-push hook run, and the rig decides nothing:
+
+- a head `origin/main` reaches records under `main`'s scope;
+- an unmerged head on a branch (`git switch feature && just cross-check alpha
+  --os windows`) records under that branch's scope, which the branch's pull
+  request reads; protected ingestion moves it to `main` only once `main`
+  reaches the commit, or through promotion after its pull request merges;
+- a detached head `origin/main` does not reach, or a local `main` ahead of
+  `origin/main`, is declined with "… has no verified scope …" or "… is not
+  main's history …".
+
+A run of an uncommitted tree is shipped as a throwaway commit and declined
+with "the remote tested tree … is not this head's tree …". `just ci-seed` runs
+no rig: it tests the machine you are on, at a commit `origin/main` already holds.
+
+### A qualified native Windows run
+
+Native Windows is native-capable: a native run there can satisfy the
+`windows-latest` L1 cell without building an archive.
+
+```sh
+git switch --detach origin/main
+just cross-check biscuit-hash --os windows --mode native
+```
+
+```text
+evidence generations: active (enabled): canonical main's authority is r2 and its pin advertises the attempt-proof generations
+mode: native — the native recipes with the default features:
+  windows  native windows-latest
+
+== windows (build-win, native) ==
+capture: cells biscuit-hash/windows-latest/L1
+capture: mode native
+capture: reusable
+…
+cross-check: published a passing windows-latest observation for biscuit-hash at 1a2b3c4d5.
+
+cross-check summary for biscuit-hash:
+  windows  pass
+```
+
+The remote runs `capture begin` before and after the tests, and the
+orchestrating host judges the leg by those two sessions. The leg's report,
+expected-test listing, and completion record are kept under
+`$BISCUIT_CI_EVIDENCE_DIR/<head>/windows-latest/biscuit-hash-L1-<run id>/`,
+and a version-2 cell record whose attempt proof says the run was native, on
+Windows, for `x86_64-pc-windows-msvc`, is staged as a pending bundle and
+submitted to the public inbox. A later run whose `biscuit-hash/windows-latest/L1`
+cell has the same [gate inputs](#when-a-result-is-reused-on-a-later-commit) can reuse it once the verifier reads that
+proof.
+
+The proof's compiler, flags, Cargo configuration, linker, and runner tools
+are what the Windows host itself reported: before the tests, the remote runs
+`evidence-client capture observe` in the checkout and prints the result as a
+`cross-check-observed:` line. On a Windows host with nothing configured that
+is `link.exe`, no flags, and no Cargo configuration, which is what the
+`windows-latest` record says, so the proof qualifies. The verifier also
+compares the compiler with the plan's `rust_toolchain` (the committed
+`rust-toolchain.toml` channel): a leg built by another Rust release is
+recorded, but refused with `execution-toolchain`. A host whose environment
+or Cargo home changes the build (a `CARGO_TARGET_…_LINKER`, a
+`CARGO_PROFILE_…` variable, a `[target]` table in `~/.cargo/config.toml`)
+withholds the build settings, and the leg is declined with "the remote
+established no build settings". See
+[Observing the execution](../../evidence-client/docs/recording.md#observing-the-execution)
+for every rule.
+
+### An archive WSL2 run
+
+`wsl2-ubuntu` is archive-only: CI runs only a verified archive that
+`ubuntu-latest` built, so only an archive run can satisfy its cell. Archive is
+the default mode.
+
+```sh
+just cross-check biscuit-hash --os wsl
+```
+
+```text
+mode: archive — planned keys:
+  wsl      <key> produced on ubuntu-latest, consumed as wsl2-ubuntu
+
+== wsl (build-wsl, archive <key> from ubuntu-latest) ==
+capture: cells biscuit-hash/wsl2-ubuntu/L1
+capture: mode archive
+capture: reusable
+…
+cross-check: published a passing wsl2-ubuntu observation for biscuit-hash at 1a2b3c4d5.
+```
+
+The attempt proof records archive mode, the archive's build key and SHA-256,
+and the `verified` verdict; a leg without a verified archive is declined. A
+native run on the same host is announced as smoke before it starts and is
+never published:
+
+```sh
+just cross-check biscuit-hash --os wsl --mode native
+```
+
+```text
+mode: native — the native recipes with the default features:
+  wsl      smoke: wsl2-ubuntu runs only a verified archive
+
+== wsl (build-wsl, native, smoke: wsl2-ubuntu runs only a verified archive) ==
+capture: smoke: native-on-archive-only: biscuit-hash/wsl2-ubuntu/L1 runs only a verified archive, and this run is native
+…
+cross-check: publishing no wsl2-ubuntu observation - the run was smoke and proves nothing: native-on-archive-only: …
+```
+
+The tests still run, so the leg is useful feedback, but nothing reusable is
+recorded. A WSL2 result never stands in for native Windows, nor the reverse.
+
+### Finishing what `main` owes on this machine
+
+After a merge, `main` may still owe Windows tests. On a Windows machine with a
+[writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host),
+run them before GitHub does:
+
+```sh
+git fetch origin && git switch --detach origin/main
+just ci-seed --plan      # list this machine's open entries
+just ci-seed             # run them and store each result
+```
+
+It starts the [open entries](../../evidence-client/docs/open-work.md) of this
+system only, and stores each result under `main`'s scope, so the next push or
+re-check does not start them. On a Mac there is nothing to run, because a merge
+starts no macOS tests. For another system, use `just cross-check`. The full
+requirements are in
+[run main's open entries](../topics/ci-cd.md#run-mains-open-entries-on-this-machine).
+
+### A dirty tree is a smoke run
+
+A run that cannot be tied to a committed tree still runs its tests but records
+nothing reusable. A push from a checkout with uncommitted changes replans
+from the working tree, runs the gates there, and then prints:
+
+```text
+No validation receipt: the checkout had uncommitted changes when the push started, so the run is not this tree's.
+```
+
+A standalone `just ci-local` earns reuse only as the pre-push hook's own
+validation of the branch's head. On a clean, committed branch with an
+`origin` remote, a bare `just ci-local` hands itself to the hook with the
+update line `git push origin <branch>` would send, so the run uses the hook's
+review, private worktree, `target/ci-push` cache, and recorder, and the
+activation decides whether anything is written (`refused` writes nothing):
+
+```text
+Evidence: reusable: validating 1a2b3c4d5 on my-branch exactly as its push would
+```
+
+Anything else is smoke, runs in this checkout, records nothing, and says why:
+
+```text
+Evidence: none (smoke): the checkout has uncommitted or untracked changes, so no commit is the tree under test; this run reads this checkout and records nothing
+```
+
+The reasons are `--smoke`, `--dry-run` or `--plan`, `--plan-in` (a supplied
+plan is not the one the push's review resolves), package selectors or
+`--all`, a narrowing flag (`--lint-only`, `--test-only`, `--scope-out`,
+`--plan-out`, `--constraints`), `--base`, a dirty checkout, a detached
+HEAD, no `.githooks/pre-push`, and no `origin` remote.
+
+What the hook's run records goes beyond test cells. Each lint and check it
+runs is recorded as a command observation whose run is the capture session
+(`local:capture`, never a CI workflow), built as CI builds it (`dev`, and
+for lint `-D warnings`). Each planned companion suite of an executed cell
+runs too, and its outcome is part of the cell's proof. A cell whose
+companion suite did not run or did not pass here stays unproved, and CI
+runs it. A lint is the exception: if Clippy passed and a companion suite did
+not, CI runs only that suite.
+
+Commit, then run `just ci-local` or push (or rerun `just cross-check`) to
+produce evidence CI can reuse.
+
+### Results that could not be stored
+
+The pre-push hook, a rig leg, and `just ci-seed` store results directly in
+Cloudflare R2 with this machine's
+[writer key](../../evidence-client/docs/recording.md#the-writer-key-of-a-host).
+When a write fails (the network drops, or the machine has no key), the results
+stay on the machine and are not reported as stored:
+
+- **The hook** refuses the push, even though the tests passed.
+- **A rig leg** prints "cross-check: recorded a passing … observation for
+  biscuit-hash locally; it could not be stored (…)", and its publisher exits `4`.
+
+Each keeps the results under
+`$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/<bundle id>/` and prints the bundle's
+ID. Store them without running the tests again, then push again:
+
+```sh
+python3 scripts/ci/evidence_client.py exec -- publish-bundle --bundle <bundle id>
+```
+
+Storing the same bundle twice is safe. The second time changes nothing.
+
+### Advisory results during an outage
+
+When an evidence source cannot be read, reuse stops for the cells that depend
+on it, and nothing else changes:
+
+- **The inbox cannot be listed in full.** The verifier accepts nothing, keeps
+  every durable failure it read, and marks the inbox `unavailable` with
+  `read-failed`. The affected cells stay scheduled and execute, and the run
+  report's **Evidence coverage (advisory)** section shows the inbox as
+  unavailable beside the typed outcomes, failures included.
+- **The bucket cannot be reached.** `evidence-client verify` exits `7`; the
+  scope job of a pull request warns and starts every entry of the list, writes
+  no advisory, and the report's evidence section says it is unavailable with
+  `verifier-failed`.
+- **A list, or what `main` still owes, cannot be read.** The run starts no test
+  and fails with the reason. Re-run it when the bucket answers: nothing is lost,
+  because [open work](../../evidence-client/docs/open-work.md) is worked out
+  again each time.
+
+In the first two cases every planned cell runs on a hosted runner. The advisory is
+reporting only: `ci-reporting` is not in `ci-gate`'s needs, so an outage
+never changes what is dispatched or what the merge gate decides. Locally,
+the pre-push hook schedules every planned cell when the bucket cannot
+answer, and still enforces execution constraints on that plan.

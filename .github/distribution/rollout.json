@@ -108,6 +108,16 @@
       "reason": "docs/deployment.yaml does not approve claudine-cli"
     },
     {
+      "name": "bootstrap",
+      "package": "evidence-client-cli",
+      "reason": "evidence-client-cli-v0.1.0 has not been published: the bootstrap dispatch (docs/distribution.md) has not run"
+    },
+    {
+      "name": "live-release",
+      "package": "ci-planner-cli",
+      "reason": "no ci-planner-cli release has been published; its first release follows the merge that registers it, and CI pins it only after that"
+    },
+    {
       "name": "brew-description",
       "package": "darkmatter-cli",
       "reason": "the Cargo description fails brew audit; shorten it in the release proposal that enables brew"

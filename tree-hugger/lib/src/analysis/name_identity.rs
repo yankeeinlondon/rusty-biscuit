@@ -4,14 +4,30 @@ use std::borrow::Cow;
 use unicode_normalization::UnicodeNormalization;
 use crate::shared::ProgrammingLanguage;
 
+/// The semantic name of one Rust identifier, without its raw prefix and in
+/// Unicode NFC. Source records retain the written spelling.
+pub fn rust_identifier_key(written: &str) -> Cow<'_, str> {
+    let bare = written.strip_prefix("r#").unwrap_or(written);
+    if bare.is_ascii() {
+        return Cow::Borrowed(bare);
+    }
+    let normalized: String = bare.nfc().collect();
+    if normalized == bare { Cow::Borrowed(bare) } else { Cow::Owned(normalized) }
+}
+
+/// Whether a Rust attribute name is `test` or a path ending in `::test`.
+pub fn is_rust_test_attribute(written: &str) -> bool {
+    written.rsplit("::").next().is_some_and(|name| rust_identifier_key(name) == "test")
+}
+
+/// Whether a Rust attribute name is the built-in `cfg` or `cfg_attr`.
+pub fn is_rust_conditional_attribute(written: &str) -> bool {
+    matches!(rust_identifier_key(written).as_ref(), "cfg" | "cfg_attr")
+}
+
 pub(crate) fn key(language: ProgrammingLanguage, written: &str) -> Cow<'_, str> {
     match language {
-        ProgrammingLanguage::Rust => {
-            let bare = written.strip_prefix("r#").unwrap_or(written);
-            if bare.is_ascii() { return Cow::Borrowed(bare); }
-            let normalized: String = bare.nfc().collect();
-            if normalized == written { Cow::Borrowed(written) } else { Cow::Owned(normalized) }
-        }
+        ProgrammingLanguage::Rust => rust_identifier_key(written),
         ProgrammingLanguage::TypeScript | ProgrammingLanguage::JavaScript if written.contains('\\') => {
             Cow::Owned(decode(written).unwrap_or_else(|| written.to_string()))
         }

@@ -1,0 +1,3501 @@
+{
+  "argument_files": {
+    "anchors.json": "321fada909b6bcb32729aed2721824a864ffca4fddb484736c3d2b5ce23d85f2"
+  },
+  "argv": [
+    "--repo",
+    "{root}",
+    "--plan-out",
+    "{out}/plan.json",
+    "--base",
+    "0000000000000000000000000000000000000000",
+    "--head",
+    "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+    "--event",
+    "push",
+    "--anchors",
+    "{out}/anchors.json"
+  ],
+  "canned": {},
+  "description": "an anchor document naming one environment twice stops planning: exit 1, no plan",
+  "environment": {
+    "BISCUIT_CI_EVIDENCE_AUTHORITY": "paused",
+    "BISCUIT_EVIDENCE_CLIENT": "evidence-client",
+    "CARGO_NET_OFFLINE": "true",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_AUTHOR_EMAIL": "ci@example.com",
+    "GIT_AUTHOR_NAME": "CI Test",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_EMAIL": "ci@example.com",
+    "GIT_COMMITTER_NAME": "CI Test",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C.UTF-8",
+    "PYTHONHASHSEED": "0",
+    "TZ": "UTC"
+  },
+  "expected": {
+    "error": "RuntimeError: invalid anchor input: malformed-receipt: anchor input names 'wsl2-ubuntu' twice",
+    "exit": 1,
+    "plan_sha256": null,
+    "stderr": "",
+    "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "inputs": {
+    "files": {
+      ".github/ci/environments.json": "de36412ad162595f8fc5e0f33a165ac04b12cc09704cd818e3f86fdddf5e7c0d",
+      ".github/ci/sidecars.json": "57bb657e2492ca45cc42a93a89f0c48bd9982b16b2aa383a3be78bf038cf269e",
+      "biscuit-browser-harness/Cargo.toml": "5cdc9e3a276a93210929357746d5588303d031aa84d5cba777cd42d02d4777b0",
+      "biscuit-test-harness/Cargo.toml": "132ab89d910851360f67da5b0edadfc094bb707efadc57c469eddfc3f424f0ef",
+      "homelab/justfile": "d1bf11c13adfd33c2c7863c5c3933798c189bb00bd681454fd3b9fee3c02b6fc",
+      "just/ai.just": "3a695bd99274c40e8fc0185d93d715190427a7fb59bf0c3715b165c8bc21d911",
+      "just/ci-local.just": "a9f8356423b7970a309b62c969c358f9c037b0207faa2342af5b857699bc2d83",
+      "just/color.just": "0d98dce48d6f542a7cf9652f826519bf83161bbb074e6b995719b53fce380614",
+      "just/coverage.just": "b0feedf4f886882db35eb5f76d509274767e25adc2f27d01c53416a29a8c09ef",
+      "just/devops.just": "6b9d54345324f686e93e012e1761685145d2db8e04732b53ed2e484c4bd69c48",
+      "just/distribution.just": "da065ecc18a70ed7ad58a811eac15133fb11d15b1d61f16f0ec58e241fb8363a",
+      "just/lifecycle.just": "527c603aa89dcda054d1f847a51cfefa1d05c6e3a7a1e46911cbdf4ade7ec528",
+      "just/notify.just": "17ccd267344282fd9b70892057bc88f16495133e17d171d793cc2a5972169f37",
+      "just/plan.just": "91bd948b5193fbd6c8e8d955f9366f9887de23809658689ecb141ea85da1cf71",
+      "just/review.just": "89acbb222f10650353a8aac03fa6de2091f8d372d3fd037bbab82a2420d3a51f",
+      "just/shell.just": "54f3ba4f52bc1d1340be9de0c10f47abc6679a0498f2a56395fd4393e5014d65",
+      "just/skills.just": "45b7b292e72b6b2cbcbc608d0f04dc816f66dc17f143f00584a37b9a00d71fc2",
+      "just/spec.just": "d979eedcd14cf30b72600f475c2ab7f3583a6fbe2159d3c784d5662872243501",
+      "just/util.just": "c29d26f13dadcc7081888e73e23dd1211462801de79e4d93aebd46e704f25d54",
+      "justfile": "03e4eb3e9725b330913ae30450414f02c3982557407ccb02955265a6f3da6875",
+      "renderable/Cargo.toml": "9d644e1a60211514b1694d65c25be3d1220ef5a532b8b0573e825984f3bf3a9c",
+      "scripts/Cargo.toml": "d99b364413d0e5b2821a3850f3ec18ad6e6f1c84c91346df92c6822cf4b81932",
+      "tabby/Cargo.toml": "c9214b9a9bbe4ffb53f3d73812313221833ee4b073d4a2b9458bae7954540f28",
+      "tools/test-toolkit/justfile": "88b5564f190901ff7d6d11c0b074d624937a62003b06737821ab68447ab1cb4f"
+    },
+    "listings": {
+      ".": [
+        [
+          ".claude",
+          "dir"
+        ],
+        [
+          ".claudine",
+          "dir"
+        ],
+        [
+          ".codebook.toml",
+          "file"
+        ],
+        [
+          ".codex",
+          "dir"
+        ],
+        [
+          ".config",
+          "dir"
+        ],
+        [
+          ".darkmatter.yaml",
+          "file"
+        ],
+        [
+          ".darkmatter.yaml.darkmatter-lock",
+          "file"
+        ],
+        [
+          ".dockerignore",
+          "file"
+        ],
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".gemini",
+          "dir"
+        ],
+        [
+          ".git",
+          "dir"
+        ],
+        [
+          ".gitattributes",
+          "file"
+        ],
+        [
+          ".githooks",
+          "dir"
+        ],
+        [
+          ".github",
+          "dir"
+        ],
+        [
+          ".gitignore",
+          "file"
+        ],
+        [
+          ".gitnexusignore",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".opencode",
+          "dir"
+        ],
+        [
+          ".qwen",
+          "dir"
+        ],
+        [
+          ".roo",
+          "dir"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".shell-whitelist",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          ".zed",
+          "dir"
+        ],
+        [
+          "AGENTS.md",
+          "file"
+        ],
+        [
+          "CLAUDE.md",
+          "file"
+        ],
+        [
+          "Cargo.lock",
+          "file"
+        ],
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "GEMINI.md",
+          "file"
+        ],
+        [
+          "LICENSE",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "_",
+          "dir"
+        ],
+        [
+          "about.toml",
+          "file"
+        ],
+        [
+          "agent-sandbox",
+          "dir"
+        ],
+        [
+          "assets",
+          "dir"
+        ],
+        [
+          "biscuit-browser-harness",
+          "dir"
+        ],
+        [
+          "biscuit-clipboard",
+          "dir"
+        ],
+        [
+          "biscuit-contract",
+          "dir"
+        ],
+        [
+          "biscuit-file",
+          "dir"
+        ],
+        [
+          "biscuit-hash",
+          "dir"
+        ],
+        [
+          "biscuit-icon",
+          "dir"
+        ],
+        [
+          "biscuit-location",
+          "dir"
+        ],
+        [
+          "biscuit-markdown",
+          "dir"
+        ],
+        [
+          "biscuit-speaks",
+          "dir"
+        ],
+        [
+          "biscuit-terminal",
+          "dir"
+        ],
+        [
+          "biscuit-test-harness",
+          "dir"
+        ],
+        [
+          "biscuit-tui",
+          "dir"
+        ],
+        [
+          "biscuit-visualized",
+          "dir"
+        ],
+        [
+          "checks",
+          "dir"
+        ],
+        [
+          "claudine",
+          "dir"
+        ],
+        [
+          "clippy.toml",
+          "file"
+        ],
+        [
+          "codebook.toml",
+          "file"
+        ],
+        [
+          "content-policy",
+          "dir"
+        ],
+        [
+          "darkmatter",
+          "dir"
+        ],
+        [
+          "db.svg",
+          "file"
+        ],
+        [
+          "dist-workspace.toml",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "docs.yaml",
+          "file"
+        ],
+        [
+          "evidence-client",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "homelab",
+          "dir"
+        ],
+        [
+          "just",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "knowledge-box",
+          "dir"
+        ],
+        [
+          "memory",
+          "dir"
+        ],
+        [
+          "messenger",
+          "dir"
+        ],
+        [
+          "model-citizen",
+          "dir"
+        ],
+        [
+          "notable",
+          "dir"
+        ],
+        [
+          "package-lock.json",
+          "file"
+        ],
+        [
+          "package.json",
+          "file"
+        ],
+        [
+          "playa",
+          "dir"
+        ],
+        [
+          "pnpm-lock.yaml",
+          "file"
+        ],
+        [
+          "pnpm-workspace.yaml",
+          "file"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "queue",
+          "dir"
+        ],
+        [
+          "reaper",
+          "dir"
+        ],
+        [
+          "release",
+          "dir"
+        ],
+        [
+          "release-plz.toml",
+          "file"
+        ],
+        [
+          "renderable",
+          "dir"
+        ],
+        [
+          "research",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "rust-toolchain.toml",
+          "file"
+        ],
+        [
+          "rustfmt.toml",
+          "file"
+        ],
+        [
+          "schemas",
+          "dir"
+        ],
+        [
+          "schematic",
+          "dir"
+        ],
+        [
+          "scripts",
+          "dir"
+        ],
+        [
+          "seedling",
+          "dir"
+        ],
+        [
+          "simplified-schema",
+          "dir"
+        ],
+        [
+          "sniff",
+          "dir"
+        ],
+        [
+          "system-prompt.md",
+          "file"
+        ],
+        [
+          "tabby",
+          "dir"
+        ],
+        [
+          "tools",
+          "dir"
+        ],
+        [
+          "tree-hugger",
+          "dir"
+        ],
+        [
+          "unchained-ai",
+          "dir"
+        ],
+        [
+          "visualizer",
+          "dir"
+        ],
+        [
+          "worktree",
+          "dir"
+        ]
+      ],
+      ".claude": [
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "commands",
+          "dir"
+        ],
+        [
+          "memory",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      ".claudine": [
+        [
+          "config.json.bak",
+          "file"
+        ],
+        [
+          "config.yaml",
+          "file"
+        ],
+        [
+          "config.yaml.darkmatter-lock",
+          "file"
+        ],
+        [
+          "frontmatter-prompt.md",
+          "file"
+        ],
+        [
+          "inline-compose.md",
+          "file"
+        ],
+        [
+          "mcp.json",
+          "file"
+        ],
+        [
+          "memory",
+          "dir"
+        ],
+        [
+          "non-interactive.md",
+          "file"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "schemas",
+          "dir"
+        ],
+        [
+          "scripts",
+          "dir"
+        ]
+      ],
+      ".codex": [
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      ".config": [
+        [
+          "nextest.toml",
+          "file"
+        ]
+      ],
+      ".gemini": [
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      ".git": [
+        [
+          "HEAD",
+          "file"
+        ],
+        [
+          "config",
+          "file"
+        ],
+        [
+          "description",
+          "file"
+        ],
+        [
+          "hooks",
+          "dir"
+        ],
+        [
+          "index",
+          "file"
+        ],
+        [
+          "info",
+          "dir"
+        ],
+        [
+          "logs",
+          "dir"
+        ],
+        [
+          "objects",
+          "dir"
+        ],
+        [
+          "refs",
+          "dir"
+        ]
+      ],
+      ".githooks": [
+        [
+          "pre-push",
+          "file"
+        ],
+        [
+          "pre-push-dispatcher",
+          "file"
+        ]
+      ],
+      ".github": [
+        [
+          "actions",
+          "dir"
+        ],
+        [
+          "ci",
+          "dir"
+        ],
+        [
+          "distribution",
+          "dir"
+        ],
+        [
+          "kache-min-version",
+          "file"
+        ],
+        [
+          "workflows",
+          "dir"
+        ]
+      ],
+      ".opencode": [
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "commands",
+          "dir"
+        ],
+        [
+          "skill",
+          "dir"
+        ],
+        [
+          "tmp",
+          "dir"
+        ]
+      ],
+      ".qwen": [
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "commands",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      ".roo": [
+        [
+          "commands",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      ".sentrux": [
+        [
+          "baseline.json",
+          "file"
+        ]
+      ],
+      ".vscode": [
+        [
+          "extensions",
+          "dir"
+        ],
+        [
+          "settings.json",
+          "file"
+        ],
+        [
+          "skill-frontmatter.schema.json",
+          "file"
+        ]
+      ],
+      ".zed": [
+        [
+          "settings.json",
+          "file"
+        ]
+      ],
+      "_": [
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "agents",
+          "dir"
+        ],
+        [
+          "claudine",
+          "dir"
+        ],
+        [
+          "commands",
+          "dir"
+        ],
+        [
+          "just",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "skills",
+          "dir"
+        ]
+      ],
+      "agent-sandbox": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ]
+      ],
+      "assets": [
+        [
+          "Linux.afphoto",
+          "file"
+        ],
+        [
+          "Worktree-512.png",
+          "file"
+        ],
+        [
+          "Worktree.afphoto",
+          "file"
+        ],
+        [
+          "Worktree.png",
+          "file"
+        ],
+        [
+          "biscuit-512.png",
+          "file"
+        ],
+        [
+          "biscuit-and-crab.png",
+          "file"
+        ],
+        [
+          "biscuit-hash-512.png",
+          "file"
+        ],
+        [
+          "biscuit-hash-icon.png",
+          "file"
+        ],
+        [
+          "biscuit-hash.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-hash.png",
+          "file"
+        ],
+        [
+          "biscuit-located-512.png",
+          "file"
+        ],
+        [
+          "biscuit-located.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-located.png",
+          "file"
+        ],
+        [
+          "biscuit-location-512.png",
+          "file"
+        ],
+        [
+          "biscuit-location-icon.png",
+          "file"
+        ],
+        [
+          "biscuit-location.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-location.png",
+          "file"
+        ],
+        [
+          "biscuit-speaks-512.png",
+          "file"
+        ],
+        [
+          "biscuit-speaks.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-speaks.png",
+          "file"
+        ],
+        [
+          "biscuit-speaks2.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-terminal-512.png",
+          "file"
+        ],
+        [
+          "biscuit-terminal.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-terminal.png",
+          "file"
+        ],
+        [
+          "biscuit-typing-512.png",
+          "file"
+        ],
+        [
+          "biscuit-typing.afphoto",
+          "file"
+        ],
+        [
+          "biscuit-typing.png",
+          "file"
+        ],
+        [
+          "biscuit.afphoto",
+          "file"
+        ],
+        [
+          "biscuit.png",
+          "file"
+        ],
+        [
+          "claudine-512.png",
+          "file"
+        ],
+        [
+          "claudine-closeup.png",
+          "file"
+        ],
+        [
+          "claudine-standing.afphoto",
+          "file"
+        ],
+        [
+          "claudine-standing.png",
+          "file"
+        ],
+        [
+          "claudine.afphoto",
+          "file"
+        ],
+        [
+          "claudine.png",
+          "file"
+        ],
+        [
+          "darkmatter-512.png",
+          "file"
+        ],
+        [
+          "darkmatter-icon.png",
+          "file"
+        ],
+        [
+          "darkmatter-old-512.png",
+          "file"
+        ],
+        [
+          "darkmatter-old-icon.png",
+          "file"
+        ],
+        [
+          "darkmatter-old.afphoto",
+          "file"
+        ],
+        [
+          "darkmatter-old.png",
+          "file"
+        ],
+        [
+          "darkmatter.afphoto",
+          "file"
+        ],
+        [
+          "darkmatter.png",
+          "file"
+        ],
+        [
+          "homelab-512.png",
+          "file"
+        ],
+        [
+          "homelab.afphoto",
+          "file"
+        ],
+        [
+          "homelab.png",
+          "file"
+        ],
+        [
+          "i'm-dating-other-agents-now.mp3",
+          "file"
+        ],
+        [
+          "macOS.afphoto",
+          "file"
+        ],
+        [
+          "messenger-512.png",
+          "file"
+        ],
+        [
+          "messenger.afphoto",
+          "file"
+        ],
+        [
+          "messenger.png",
+          "file"
+        ],
+        [
+          "model-citizen-512.png",
+          "file"
+        ],
+        [
+          "model-citizen.afphoto",
+          "file"
+        ],
+        [
+          "model-citizen.png",
+          "file"
+        ],
+        [
+          "observer.png",
+          "file"
+        ],
+        [
+          "playa.png",
+          "file"
+        ],
+        [
+          "renderer-512.png",
+          "file"
+        ],
+        [
+          "renderer-square.png",
+          "file"
+        ],
+        [
+          "renderer.afphoto",
+          "file"
+        ],
+        [
+          "renderer.png",
+          "file"
+        ],
+        [
+          "research-512.png",
+          "file"
+        ],
+        [
+          "research-icon.png",
+          "file"
+        ],
+        [
+          "research.afphoto",
+          "file"
+        ],
+        [
+          "research.png",
+          "file"
+        ],
+        [
+          "schematic-2.png",
+          "file"
+        ],
+        [
+          "schematic-floor-512.png",
+          "file"
+        ],
+        [
+          "schematic-floor.afphoto",
+          "file"
+        ],
+        [
+          "schematic-floor.png",
+          "file"
+        ],
+        [
+          "schematic-icon.png",
+          "file"
+        ],
+        [
+          "schematic.png",
+          "file"
+        ],
+        [
+          "sniff-512.png",
+          "file"
+        ],
+        [
+          "sniff-icon.png",
+          "file"
+        ],
+        [
+          "sniff.afphoto",
+          "file"
+        ],
+        [
+          "sniff.png",
+          "file"
+        ],
+        [
+          "tree-hugger-512.png",
+          "file"
+        ],
+        [
+          "tree-hugger-icon.png",
+          "file"
+        ],
+        [
+          "tree-hugger.afphoto",
+          "file"
+        ],
+        [
+          "tree-hugger.png",
+          "file"
+        ],
+        [
+          "windows.png",
+          "file"
+        ],
+        [
+          "worktree-icon.png",
+          "file"
+        ]
+      ],
+      "biscuit-browser-harness": [
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ]
+      ],
+      "biscuit-clipboard": [
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "service",
+          "dir"
+        ]
+      ],
+      "biscuit-contract": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "biscuit-file": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "plans",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "test.json",
+          "file"
+        ]
+      ],
+      "biscuit-hash": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lcov-biscuit-hash-cli.info",
+          "file"
+        ],
+        [
+          "lcov-biscuit-hash.info",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "biscuit-icon": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "assets",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "biscuit-location": [
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "biscuit-markdown": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "features",
+          "dir"
+        ]
+      ],
+      "biscuit-speaks": [
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "biscuit-terminal": [
+        [
+          ".agents",
+          "dir"
+        ],
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "skills-lock.json",
+          "file"
+        ]
+      ],
+      "biscuit-test-harness": [
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ],
+        [
+          "tests",
+          "dir"
+        ]
+      ],
+      "biscuit-tui": [
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "components.yaml",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "images",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ]
+      ],
+      "biscuit-visualized": [
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "bench",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ]
+      ],
+      "checks": [
+        [
+          "cargo-machete.txt",
+          "file"
+        ]
+      ],
+      "claudine": [
+        [
+          ".darkmatter-shell-whitelist",
+          "file"
+        ],
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".gitnexusignore",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".name",
+          "file"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "LICENSE",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "agent-output",
+          "dir"
+        ],
+        [
+          "catalog-types",
+          "dir"
+        ],
+        [
+          "claudine-output",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "contract",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "gen",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "models.json",
+          "file"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "rendezvous",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "schemas",
+          "dir"
+        ],
+        [
+          "test.md",
+          "file"
+        ]
+      ],
+      "content-policy": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "schemas",
+          "dir"
+        ]
+      ],
+      "darkmatter": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".gitignore",
+          "file"
+        ],
+        [
+          ".ignore",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "benchmarks",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "design",
+          "dir"
+        ],
+        [
+          "dmls",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "example-docs",
+          "dir"
+        ],
+        [
+          "examples",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "plans",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "schemas",
+          "dir"
+        ],
+        [
+          "tests",
+          "dir"
+        ],
+        [
+          "topics",
+          "dir"
+        ]
+      ],
+      "docs": [
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "cicd",
+          "dir"
+        ],
+        [
+          "cli-best-practices.md",
+          "file"
+        ],
+        [
+          "comment-quality.md",
+          "file"
+        ],
+        [
+          "dependencies.md",
+          "file"
+        ],
+        [
+          "deployment.yaml",
+          "file"
+        ],
+        [
+          "distribution.md",
+          "file"
+        ],
+        [
+          "initialization.md",
+          "file"
+        ],
+        [
+          "kache-strategy.md",
+          "file"
+        ],
+        [
+          "kind-documents.md",
+          "file"
+        ],
+        [
+          "releases.md",
+          "file"
+        ],
+        [
+          "research",
+          "dir"
+        ],
+        [
+          "shell-completions.md",
+          "file"
+        ],
+        [
+          "system-prompt.xml",
+          "file"
+        ],
+        [
+          "testing-strategy.md",
+          "file"
+        ],
+        [
+          "topics",
+          "dir"
+        ]
+      ],
+      "evidence-client": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "tests",
+          "dir"
+        ]
+      ],
+      "features": [
+        [
+          "2026-10-22-spec-dependency-gate",
+          "dir"
+        ],
+        [
+          "2026-10-26-change-detection",
+          "dir"
+        ],
+        [
+          "2026-10-27-release-process",
+          "dir"
+        ],
+        [
+          "2026-11-06-any-host-evidence",
+          "dir"
+        ],
+        [
+          "2026-11-06-merge-triggered-os-runs",
+          "dir"
+        ],
+        [
+          "2026-11-06-os-failure-reports",
+          "dir"
+        ],
+        [
+          "2026-11-06-publish-more-channels",
+          "dir"
+        ],
+        [
+          "2026-11-06-python-retirement",
+          "dir"
+        ],
+        [
+          "2026-11-06-rust-ci-planner",
+          "dir"
+        ],
+        [
+          "2026-11-06-rust-evidence-client",
+          "dir"
+        ],
+        [
+          "2026-11-13-r2-evidence",
+          "dir"
+        ],
+        [
+          "2026-11-18-evidence-pipeline-readiness",
+          "dir"
+        ],
+        [
+          "_completed",
+          "dir"
+        ]
+      ],
+      "fixes": [
+        [
+          "2026-10-06-archive-guard-full-tree",
+          "dir"
+        ],
+        [
+          "2026-11-17-too-much-work",
+          "dir"
+        ],
+        [
+          "_completed",
+          "dir"
+        ]
+      ],
+      "homelab": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "arcam-amp-integration",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "eversolo-integration",
+          "dir"
+        ],
+        [
+          "icons",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "plans",
+          "dir"
+        ],
+        [
+          "server",
+          "dir"
+        ],
+        [
+          "sony-receiver-integration",
+          "dir"
+        ],
+        [
+          "unfolded-integration-helper",
+          "dir"
+        ]
+      ],
+      "just": [
+        [
+          "ai.just",
+          "file"
+        ],
+        [
+          "ci-local.just",
+          "file"
+        ],
+        [
+          "color.just",
+          "file"
+        ],
+        [
+          "coverage.just",
+          "file"
+        ],
+        [
+          "devops.just",
+          "file"
+        ],
+        [
+          "distribution.just",
+          "file"
+        ],
+        [
+          "lifecycle.just",
+          "file"
+        ],
+        [
+          "notify.just",
+          "file"
+        ],
+        [
+          "plan.just",
+          "file"
+        ],
+        [
+          "review.just",
+          "file"
+        ],
+        [
+          "shell.just",
+          "file"
+        ],
+        [
+          "skills.just",
+          "file"
+        ],
+        [
+          "spec.just",
+          "file"
+        ],
+        [
+          "util.just",
+          "file"
+        ]
+      ],
+      "knowledge-box": [
+        [
+          "README.md",
+          "file"
+        ]
+      ],
+      "memory": [
+        [
+          "implement-new-message-platforms.md",
+          "file"
+        ],
+        [
+          "just.md",
+          "file"
+        ]
+      ],
+      "messenger": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ]
+      ],
+      "model-citizen": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "plans",
+          "dir"
+        ]
+      ],
+      "notable": [
+        [
+          "README.md",
+          "file"
+        ]
+      ],
+      "playa": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "audio-reset.sh",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "effects",
+          "dir"
+        ],
+        [
+          "hi.txt",
+          "file"
+        ],
+        [
+          "hi.wav",
+          "file"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "system-prompt.md",
+          "file"
+        ]
+      ],
+      "prompts": [
+        [
+          ".darkmatter-shell-whitelist",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "_add",
+          "dir"
+        ],
+        [
+          "_agent-skills.md",
+          "file"
+        ],
+        [
+          "_clarify",
+          "dir"
+        ],
+        [
+          "_context.md",
+          "file"
+        ],
+        [
+          "_dependency-risk.md",
+          "file"
+        ],
+        [
+          "_docs.md",
+          "file"
+        ],
+        [
+          "_finish-before-exit.md",
+          "file"
+        ],
+        [
+          "_fix",
+          "dir"
+        ],
+        [
+          "_frontmatter_edits.md",
+          "file"
+        ],
+        [
+          "_headless-orchestration.md",
+          "file"
+        ],
+        [
+          "_implement",
+          "dir"
+        ],
+        [
+          "_input-robustness.md",
+          "file"
+        ],
+        [
+          "_interactive-prompting.md",
+          "file"
+        ],
+        [
+          "_no_formatting.md",
+          "file"
+        ],
+        [
+          "_os.md",
+          "file"
+        ],
+        [
+          "_pr",
+          "dir"
+        ],
+        [
+          "_prompt.md",
+          "file"
+        ],
+        [
+          "_ready.md",
+          "file"
+        ],
+        [
+          "_repo-context.md",
+          "file"
+        ],
+        [
+          "_repo-skills.md",
+          "file"
+        ],
+        [
+          "_reviews",
+          "dir"
+        ],
+        [
+          "_rulings.md",
+          "file"
+        ],
+        [
+          "_senior-reviewer.md",
+          "file"
+        ],
+        [
+          "_set_spec_schema.md",
+          "file"
+        ],
+        [
+          "_slow-tests-fail.md",
+          "file"
+        ],
+        [
+          "_test-rigor.md",
+          "file"
+        ],
+        [
+          "_test-scope.md",
+          "file"
+        ],
+        [
+          "_test-tiers.md",
+          "file"
+        ],
+        [
+          "_testing-anti-patterns.md",
+          "file"
+        ],
+        [
+          "_writing-clearly.md",
+          "file"
+        ],
+        [
+          "agent-skills.md",
+          "file"
+        ],
+        [
+          "blast-radius.md",
+          "file"
+        ],
+        [
+          "brainstorm.md",
+          "file"
+        ],
+        [
+          "clarify.md",
+          "file"
+        ],
+        [
+          "cli-best-practices.md",
+          "file"
+        ],
+        [
+          "code-comment-quality.md",
+          "file"
+        ],
+        [
+          "commit.md",
+          "file"
+        ],
+        [
+          "complete.yaml",
+          "file"
+        ],
+        [
+          "dependency-upgrade.md",
+          "file"
+        ],
+        [
+          "dream.md",
+          "file"
+        ],
+        [
+          "feature.md",
+          "file"
+        ],
+        [
+          "fix.md",
+          "file"
+        ],
+        [
+          "format.md",
+          "file"
+        ],
+        [
+          "implement.md",
+          "file"
+        ],
+        [
+          "lineage.md",
+          "file"
+        ],
+        [
+          "make-it-markdown.md",
+          "file"
+        ],
+        [
+          "merge-conflicts.md",
+          "file"
+        ],
+        [
+          "plan.md",
+          "file"
+        ],
+        [
+          "pr.md",
+          "file"
+        ],
+        [
+          "release.md",
+          "file"
+        ],
+        [
+          "review.md",
+          "file"
+        ],
+        [
+          "slow.md",
+          "file"
+        ],
+        [
+          "snippets",
+          "dir"
+        ],
+        [
+          "you-are-non-interactive.md",
+          "file"
+        ]
+      ],
+      "queue": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "assets",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "reaper": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "release": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "guard",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ],
+      "renderable": [
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "benches",
+          "dir"
+        ],
+        [
+          "blocks.md",
+          "file"
+        ],
+        [
+          "build.rs",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ],
+        [
+          "test.md",
+          "file"
+        ],
+        [
+          "tests",
+          "dir"
+        ]
+      ],
+      "research": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "images",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "plans",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ]
+      ],
+      "reviews": [
+        [
+          "2026-04-03-better-types",
+          "dir"
+        ],
+        [
+          "2026-04-29-performance-review",
+          "dir"
+        ],
+        [
+          "2026-09-15-python-test-code",
+          "dir"
+        ]
+      ],
+      "schemas": [
+        [
+          "ci-evidence.yaml",
+          "file"
+        ],
+        [
+          "feature-review.yaml",
+          "file"
+        ],
+        [
+          "kind.yaml",
+          "file"
+        ],
+        [
+          "suggestion-review.yaml",
+          "file"
+        ]
+      ],
+      "schematic": [
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "asyncapi",
+          "dir"
+        ],
+        [
+          "define",
+          "dir"
+        ],
+        [
+          "definitions",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "gen",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "oauth",
+          "dir"
+        ],
+        [
+          "openapi",
+          "dir"
+        ],
+        [
+          "postman",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "runtime",
+          "dir"
+        ],
+        [
+          "schema",
+          "dir"
+        ],
+        [
+          "skill",
+          "dir"
+        ],
+        [
+          "specs",
+          "dir"
+        ]
+      ],
+      "scripts": [
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "cargo-path.sh",
+          "file"
+        ],
+        [
+          "check-comments-tests.sh",
+          "file"
+        ],
+        [
+          "check-comments.sh",
+          "file"
+        ],
+        [
+          "check-evidence-bucket.sh",
+          "file"
+        ],
+        [
+          "check-lifecycle-doc-facets.sh",
+          "file"
+        ],
+        [
+          "ci",
+          "dir"
+        ],
+        [
+          "ci-build-archive-tests.rs",
+          "file"
+        ],
+        [
+          "ci-build-archive.rs",
+          "file"
+        ],
+        [
+          "ci-build-runtime.rs",
+          "file"
+        ],
+        [
+          "ci-build-tests.rs",
+          "file"
+        ],
+        [
+          "ci-build.rs",
+          "file"
+        ],
+        [
+          "ci-change-inventory.rs",
+          "file"
+        ],
+        [
+          "ci-plan-render.rs",
+          "file"
+        ],
+        [
+          "ci-plan-tests.rs",
+          "file"
+        ],
+        [
+          "ci-plan.rs",
+          "file"
+        ],
+        [
+          "ci-push",
+          "dir"
+        ],
+        [
+          "ci-push-test-tool.rs",
+          "file"
+        ],
+        [
+          "ci-push.rs",
+          "file"
+        ],
+        [
+          "ci-rollup-advisory-tests.rs",
+          "file"
+        ],
+        [
+          "ci-rollup-tests.rs",
+          "file"
+        ],
+        [
+          "ci-rollup.rs",
+          "file"
+        ],
+        [
+          "cross-check-hosts-tests.sh",
+          "file"
+        ],
+        [
+          "cross-check-hosts.sh",
+          "file"
+        ],
+        [
+          "cross-check-refresh.sh",
+          "file"
+        ],
+        [
+          "cross-check.sh",
+          "file"
+        ],
+        [
+          "dependency-report",
+          "dir"
+        ],
+        [
+          "distribution",
+          "dir"
+        ],
+        [
+          "drift.rs",
+          "file"
+        ],
+        [
+          "ensure-ci-tools.sh",
+          "file"
+        ],
+        [
+          "ensure-host-tools.sh",
+          "file"
+        ],
+        [
+          "ensure-repo-cli-tests.sh",
+          "file"
+        ],
+        [
+          "ensure-repo-cli.sh",
+          "file"
+        ],
+        [
+          "feature-attribution-tests.rs",
+          "file"
+        ],
+        [
+          "feature-attribution.rs",
+          "file"
+        ],
+        [
+          "fixtures",
+          "dir"
+        ],
+        [
+          "init.ps1",
+          "file"
+        ],
+        [
+          "kache-config-merge.py",
+          "file"
+        ],
+        [
+          "kache-host.sh",
+          "file"
+        ],
+        [
+          "lib.rs",
+          "file"
+        ],
+        [
+          "linux-cargo-sweep.sh",
+          "file"
+        ],
+        [
+          "repo-deps.rs",
+          "file"
+        ],
+        [
+          "shipped_schemas.py",
+          "file"
+        ],
+        [
+          "slow-tests-tests.rs",
+          "file"
+        ],
+        [
+          "slow-tests.rs",
+          "file"
+        ],
+        [
+          "storage-preflight.sh",
+          "file"
+        ],
+        [
+          "sweep.sh",
+          "file"
+        ],
+        [
+          "sync-recipe.sh",
+          "file"
+        ],
+        [
+          "windows-cargo-sweep.ps1",
+          "file"
+        ],
+        [
+          "wsl-vhdx-compact.ps1",
+          "file"
+        ]
+      ],
+      "seedling": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ]
+      ],
+      "simplified-schema": [
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "schemas",
+          "dir"
+        ]
+      ],
+      "sniff": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          ".sentrux",
+          "dir"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "just.md",
+          "file"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "reviews",
+          "dir"
+        ],
+        [
+          "system-prompt.md",
+          "file"
+        ]
+      ],
+      "tabby": [
+        [
+          "Cargo.toml",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "src",
+          "dir"
+        ],
+        [
+          "ui",
+          "dir"
+        ]
+      ],
+      "tools": [
+        [
+          "evidence-store",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "test-audit",
+          "dir"
+        ],
+        [
+          "test-toolkit",
+          "dir"
+        ]
+      ],
+      "tree-hugger": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          "Cargo.lock",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "prompts",
+          "dir"
+        ]
+      ],
+      "unchained-ai": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".gitattributes",
+          "file"
+        ],
+        [
+          ".vscode",
+          "dir"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "artifacts",
+          "dir"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "contract",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "gen",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ],
+        [
+          "model_id",
+          "dir"
+        ]
+      ],
+      "visualizer": [
+        [
+          ".gitignore",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "dist",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "src-tauri",
+          "dir"
+        ]
+      ],
+      "worktree": [
+        [
+          ".editorconfig",
+          "file"
+        ],
+        [
+          ".markdownlint.jsonc",
+          "file"
+        ],
+        [
+          "README.md",
+          "file"
+        ],
+        [
+          "cli",
+          "dir"
+        ],
+        [
+          "docs",
+          "dir"
+        ],
+        [
+          "features",
+          "dir"
+        ],
+        [
+          "fixes",
+          "dir"
+        ],
+        [
+          "justfile",
+          "file"
+        ],
+        [
+          "lib",
+          "dir"
+        ]
+      ]
+    },
+    "minimization": "structure",
+    "stats": {
+      ".": "dir",
+      ".github/ci/environments.json": "file",
+      ".github/ci/sidecars.json": "file",
+      "agent-sandbox/cli": "dir",
+      "biscuit-browser-harness": "dir",
+      "biscuit-browser-harness/Cargo.toml": "file",
+      "biscuit-clipboard/cli": "dir",
+      "biscuit-clipboard/lib": "dir",
+      "biscuit-clipboard/service": "dir",
+      "biscuit-contract/lib": "dir",
+      "biscuit-file/cli": "dir",
+      "biscuit-file/cli/Cargo.toml": "file",
+      "biscuit-file/lib": "dir",
+      "biscuit-file/lib/Cargo.toml": "file",
+      "biscuit-file/lib/src/file_reference/glob/parse.rs": "file",
+      "biscuit-file/lib/src/file_reference/glob/roots.rs": "file",
+      "biscuit-hash/cli": "dir",
+      "biscuit-hash/lib": "dir",
+      "biscuit-hash/lib/src/json.rs": "file",
+      "biscuit-hash/lib/src/xx.rs": "file",
+      "biscuit-icon/cli": "dir",
+      "biscuit-icon/lib": "dir",
+      "biscuit-location/cli": "dir",
+      "biscuit-location/lib": "dir",
+      "biscuit-speaks/cli": "dir",
+      "biscuit-speaks/lib": "dir",
+      "biscuit-terminal/cli": "dir",
+      "biscuit-terminal/lib": "dir",
+      "biscuit-terminal/lib/tests/l1/parity_helpers.rs": "file",
+      "biscuit-terminal/lib/tests/layout_matrix_support/mod.rs": "file",
+      "biscuit-test-harness": "dir",
+      "biscuit-test-harness/Cargo.toml": "file",
+      "biscuit-tui/cli": "dir",
+      "biscuit-tui/lib": "dir",
+      "biscuit-visualized/src": "dir",
+      "biscuit-visualized/src/Cargo.toml": "file",
+      "claudine/catalog-types": "dir",
+      "claudine/cli": "dir",
+      "claudine/cli/Cargo.toml": "file",
+      "claudine/contract": "dir",
+      "claudine/features/_completed/2026-10-20-lifecycle-grammar/spike/gen-action-schema.py": "file",
+      "claudine/gen": "dir",
+      "claudine/gen/Cargo.toml": "file",
+      "claudine/lib": "dir",
+      "claudine/lib/Cargo.toml": "file",
+      "claudine/lib/tests/common/lifecycle_ownership_scan.rs": "file",
+      "claudine/rendezvous/client": "dir",
+      "claudine/rendezvous/core": "dir",
+      "claudine/rendezvous/daemon": "dir",
+      "content-policy/cli": "dir",
+      "content-policy/lib": "dir",
+      "darkmatter/cli": "dir",
+      "darkmatter/cli/Cargo.toml": "file",
+      "darkmatter/cli/tests/common/context_guard.rs": "file",
+      "darkmatter/cli/tests/common/path_lookup_guard.rs": "file",
+      "darkmatter/cli/tests/common/source_scan.rs": "file",
+      "darkmatter/dmls": "dir",
+      "darkmatter/dmls/Cargo.toml": "file",
+      "darkmatter/dmls/src/overlay/schema.rs": "file",
+      "darkmatter/dmls/src/workspace/discover.rs": "file",
+      "darkmatter/dmls/zed-dmls-cli": "dir",
+      "darkmatter/lib": "dir",
+      "darkmatter/lib/Cargo.toml": "file",
+      "darkmatter/lib/src/lifecycle/action_shape.rs": "file",
+      "darkmatter/lib/src/lifecycle/actions.rs": "file",
+      "darkmatter/lib/src/lifecycle/control.rs": "file",
+      "darkmatter/lib/src/lifecycle/executor.rs": "file",
+      "darkmatter/lib/src/lifecycle/executor/host.rs": "file",
+      "darkmatter/lib/src/lifecycle/executor/outcome.rs": "file",
+      "darkmatter/lib/src/lifecycle/executor/shell.rs": "file",
+      "darkmatter/lib/src/lifecycle/md_host.rs": "file",
+      "darkmatter/lib/src/lifecycle/parse.rs": "file",
+      "darkmatter/lib/src/lifecycle/policy.rs": "file",
+      "darkmatter/lib/src/lifecycle/preflight.rs": "file",
+      "darkmatter/lib/src/lifecycle/preflight/candidates.rs": "file",
+      "darkmatter/lib/src/lifecycle/preflight/shell_walk.rs": "file",
+      "darkmatter/lib/src/lifecycle/registry.rs": "file",
+      "darkmatter/lib/src/lifecycle/run.rs": "file",
+      "darkmatter/lib/src/lifecycle/run/protocol.rs": "file",
+      "darkmatter/lib/src/lifecycle/run_guard.rs": "file",
+      "darkmatter/lib/src/lifecycle/runtime.rs": "file",
+      "darkmatter/lib/src/lifecycle/signatures.rs": "file",
+      "darkmatter/lib/src/lifecycle/source_map.rs": "file",
+      "darkmatter/lib/src/lifecycle/validate.rs": "file",
+      "darkmatter/lib/src/markdown/schemas/catalog.rs": "file",
+      "darkmatter/lib/src/markdown/schemas/embedded.rs": "file",
+      "darkmatter/lib/src/markdown/schemas/resolve.rs": "file",
+      "darkmatter/lib/src/markdown/schemas/shipped.rs": "file",
+      "darkmatter/lib/tests/common/clean_parity/mod.rs": "file",
+      "darkmatter/lib/tests/common/dependency_graph.rs": "file",
+      "darkmatter/lib/tests/common/entry_point_parity/mod.rs": "file",
+      "darkmatter/lib/tests/common/type_scope_cases.rs": "file",
+      "darkmatter/lib/tests/common/type_scope_guard.rs": "file",
+      "darkmatter/lib/tests/content_policy_fixtures/mod.rs": "file",
+      "darkmatter/lib/tests/host_fixtures/mod.rs": "file",
+      "darkmatter/lib/tests/position_fixtures/mod.rs": "file",
+      "darkmatter/lib/tests/union_fixtures/mod.rs": "file",
+      "evidence-client/cli": "dir",
+      "evidence-client/lib": "dir",
+      "evidence-client/lib/Cargo.toml": "file",
+      "homelab/arcam-amp-integration": "dir",
+      "homelab/cli": "dir",
+      "homelab/eversolo-integration": "dir",
+      "homelab/justfile": "file",
+      "homelab/lib": "dir",
+      "homelab/server": "dir",
+      "homelab/sony-receiver-integration": "dir",
+      "homelab/unfolded-integration-helper": "dir",
+      "just": "dir",
+      "just/ai.just": "file",
+      "just/ci-local.just": "file",
+      "just/color.just": "file",
+      "just/coverage.just": "file",
+      "just/devops.just": "file",
+      "just/distribution.just": "file",
+      "just/lifecycle.just": "file",
+      "just/notify.just": "file",
+      "just/plan.just": "file",
+      "just/review.just": "file",
+      "just/shell.just": "file",
+      "just/skills.just": "file",
+      "just/spec.just": "file",
+      "just/util.just": "file",
+      "justfile": "file",
+      "messenger/cli": "dir",
+      "messenger/cli/Cargo.toml": "file",
+      "messenger/lib": "dir",
+      "messenger/lib/Cargo.toml": "file",
+      "model-citizen/cli": "dir",
+      "model-citizen/lib": "dir",
+      "playa/cli": "dir",
+      "playa/lib": "dir",
+      "queue/cli": "dir",
+      "queue/lib": "dir",
+      "reaper/cli": "dir",
+      "reaper/lib": "dir",
+      "release/guard": "dir",
+      "release/lib": "dir",
+      "renderable": "dir",
+      "renderable/Cargo.toml": "file",
+      "renderable/tests/support/adjacent_code_matrix.rs": "file",
+      "research/cli": "dir",
+      "research/lib": "dir",
+      "schematic/define": "dir",
+      "schematic/definitions": "dir",
+      "schematic/gen": "dir",
+      "schematic/gen/Cargo.toml": "file",
+      "schematic/oauth": "dir",
+      "schematic/runtime": "dir",
+      "scripts": "dir",
+      "scripts/Cargo.toml": "file",
+      "scripts/ci-rollup.rs": "file",
+      "scripts/ci/distribution.py": "file",
+      "scripts/ci/integration_release.py": "file",
+      "scripts/ci/release_path.py": "file",
+      "scripts/ci/schema.py": "file",
+      "scripts/distribution/build.sh": "file",
+      "scripts/distribution/install_check.sh": "file",
+      "scripts/distribution/installers.py": "file",
+      "scripts/distribution/licenses.sh": "file",
+      "scripts/distribution/pinned-python.sh": "file",
+      "scripts/distribution/publish-tap.sh": "file",
+      "scripts/distribution/tap.py": "file",
+      "scripts/distribution/verify_binstall.py": "file",
+      "scripts/kache-config-merge.py": "file",
+      "scripts/kache-host.sh": "file",
+      "scripts/shipped_schemas.py": "file",
+      "simplified-schema/lib": "dir",
+      "simplified-schema/lib/Cargo.toml": "file",
+      "simplified-schema/lib/src/claims.rs": "file",
+      "simplified-schema/lib/src/coercion/error.rs": "file",
+      "simplified-schema/lib/src/coercion/mod.rs": "file",
+      "simplified-schema/lib/src/embedded.rs": "file",
+      "simplified-schema/lib/src/envelope.rs": "file",
+      "simplified-schema/lib/src/example.rs": "file",
+      "simplified-schema/lib/src/expression/ast.rs": "file",
+      "simplified-schema/lib/src/expression/lexer.rs": "file",
+      "simplified-schema/lib/src/expression/parser.rs": "file",
+      "simplified-schema/lib/src/file_match.rs": "file",
+      "simplified-schema/lib/src/format.rs": "file",
+      "simplified-schema/lib/src/json_shape.rs": "file",
+      "simplified-schema/lib/src/numeric.rs": "file",
+      "simplified-schema/lib/src/numeric/ingress.rs": "file",
+      "simplified-schema/lib/src/origin.rs": "file",
+      "simplified-schema/lib/src/resolve.rs": "file",
+      "simplified-schema/lib/src/resolve/graph.rs": "file",
+      "simplified-schema/lib/src/resolve/recursive.rs": "file",
+      "simplified-schema/lib/src/shipped/mod.rs": "file",
+      "simplified-schema/lib/src/shipped/records.rs": "file",
+      "simplified-schema/lib/src/shipped/wire.rs": "file",
+      "simplified-schema/lib/src/shipped/wire_support.rs": "file",
+      "simplified-schema/lib/src/simplified/convert.rs": "file",
+      "simplified-schema/lib/src/simplified/definitions.rs": "file",
+      "simplified-schema/lib/src/simplified/grammar.rs": "file",
+      "simplified-schema/lib/src/simplified/mod.rs": "file",
+      "simplified-schema/lib/src/simplified/query.rs": "file",
+      "simplified-schema/lib/src/simplified/serialize.rs": "file",
+      "simplified-schema/lib/src/simplified/source.rs": "file",
+      "simplified-schema/lib/src/simplified/standalone.rs": "file",
+      "simplified-schema/lib/src/simplified/subtype.rs": "file",
+      "simplified-schema/lib/src/simplified/types.rs": "file",
+      "simplified-schema/lib/src/simplified/yaml_scalar.rs": "file",
+      "simplified-schema/lib/src/triggers/assemble.rs": "file",
+      "simplified-schema/lib/src/triggers/envelope.rs": "file",
+      "simplified-schema/lib/src/triggers/grammar.rs": "file",
+      "simplified-schema/lib/src/triggers/prepared.rs": "file",
+      "simplified-schema/lib/src/validate.rs": "file",
+      "simplified-schema/lib/src/yaml_documents/registry.rs": "file",
+      "sniff/cli": "dir",
+      "sniff/lib": "dir",
+      "sniff/lib/src/remote/check_status.rs": "file",
+      "tabby": "dir",
+      "tabby/Cargo.toml": "file",
+      "tabby/ui": "dir",
+      "tools/test-toolkit": "dir",
+      "tools/test-toolkit/Cargo.toml": "file",
+      "tools/test-toolkit/justfile": "file",
+      "tree-hugger/cli": "dir",
+      "tree-hugger/cli/Cargo.toml": "file",
+      "tree-hugger/lib": "dir",
+      "tree-hugger/lib/tests/fixtures/lint/undefined_symbol.py": "file",
+      "unchained-ai/cli": "dir",
+      "unchained-ai/contract": "dir",
+      "unchained-ai/gen": "dir",
+      "unchained-ai/lib": "dir",
+      "unchained-ai/model_id": "dir",
+      "visualizer/src-tauri": "dir",
+      "worktree/cli": "dir",
+      "worktree/lib": "dir"
+    }
+  },
+  "name": "refuse-malformed-anchors",
+  "path_lists": null,
+  "policy_date": "2026-11-25",
+  "tapes": [
+    {
+      "argv": [
+        "cargo",
+        "metadata",
+        "--no-deps",
+        "--offline",
+        "--format-version",
+        "1"
+      ],
+      "cwd": "{root}",
+      "returncode": 0,
+      "stderr": "",
+      "stdin": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "7572d4ea99b192ead6976acb2645650347f5b2d7d75cb5474d136a32142b604c",
+      "stdout_text": true
+    }
+  ],
+  "tree": {
+    "base": "0000000000000000000000000000000000000000",
+    "head": "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+    "kind": "real"
+  }
+}

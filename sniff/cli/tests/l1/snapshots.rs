@@ -52,6 +52,13 @@ fn normalize_text(output: &str) -> String {
     strip_ansi(output).trim().to_string()
 }
 
+fn normalize_help_output(output: &str) -> String {
+    let cleaned = normalize_text(output);
+    let (banner, rest) = cleaned.split_once('\n').expect("help includes a banner");
+    assert_eq!(banner, concat!("sniff ", env!("CARGO_PKG_VERSION")));
+    format!("sniff <version>\n{rest}")
+}
+
 fn normalize_topics_table(output: &str) -> String {
     let cleaned = normalize_text(output);
 
@@ -159,7 +166,7 @@ fn normalized_os_summary(output: &str) -> Value {
 fn help_output_snapshot() {
     insta::assert_snapshot!(
         "help_output",
-        normalize_text(&run_stdout(&["--help"]))
+        normalize_help_output(&run_stdout(&["--help"]))
     );
 }
 

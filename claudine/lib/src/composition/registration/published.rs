@@ -175,26 +175,20 @@ pub struct RegistrationInventory {
 
 impl RegistrationInventory {
     /// The format 3 inventory compiled into this binary
-    /// ([`crate::composition::inventory`]), verified once per process: what
-    /// setup publishes into a fresh home.
+    /// ([`crate::composition::inventory`]): what setup publishes into a fresh
+    /// home. That it loads as a registered host is proved by the L1 suite for
+    /// the compiled bytes, not checked again in each process.
     #[must_use]
     pub fn claudine() -> &'static Self {
-        crate::composition::schema::bundle::compiled_fresh_profile();
         Self::compiled_claudine()
     }
 
     /// The format 4 inventory compiled into this binary: [`Self::claudine`]
     /// with the generated `list-rendering` on [`SEQUENCE_KIND_MEMBER`],
-    /// verified once per process. `claudine registrations publish` installs
-    /// it.
-    ///
-    /// The verification prepares the profile that
-    /// [`crate::composition::schema::bundle::claudine_hosts`] serves, so it
-    /// is done once whichever is asked first, and adds the YAML kind
-    /// preparation and declared-type check that profile puts off.
+    /// proved as [`Self::claudine`] is. `claudine registrations publish`
+    /// installs it.
     #[must_use]
     pub fn claudine_lists() -> &'static Self {
-        crate::composition::schema::bundle::verified_compiled_profile();
         Self::compiled_claudine_lists()
     }
 

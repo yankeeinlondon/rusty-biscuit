@@ -1,13 +1,87 @@
 {
   "resolved_plan": {
-    "schema_version": 7,
+    "schema_version": 14,
+    "reporting_schema_version": 15,
+    "predecessor_schema_version": 12,
+    "predecessor_reporting_schema_version": 13,
+    "readable_schema_versions": [
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "reporting_schema_versions": [
+      11,
+      13,
+      15
+    ],
+    "maintenance_schema_versions": [
+      12,
+      13,
+      14,
+      15
+    ],
+    "maintenance_shapes": {
+      "cell": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "companion": [
+        "maintenance"
+      ],
+      "reporting_coverage": [
+        "companions_only",
+        "cargo_gap"
+      ],
+      "coverage_anchor": [
+        "component_coverage"
+      ],
+      "coverage_required_cell": [
+        "components"
+      ]
+    },
+    "refined_schema_versions": [
+      14,
+      15
+    ],
+    "refined_shapes": {
+      "document": [
+        "reductions"
+      ],
+      "package": [
+        "input_exclusions",
+        "input_additions",
+        "selected_test_reads"
+      ],
+      "cell": [
+        "filter_kind",
+        "selectors",
+        "clippy_evidence"
+      ],
+      "reporting_coverage": [
+        "filter_kind",
+        "selectors"
+      ]
+    },
+    "earlier_schema_version": 10,
+    "earlier_reporting_schema_version": 11,
+    "historical_schema_versions": [
+      7,
+      8,
+      9
+    ],
+    "historical_reporting_schema_version": 9,
+    "historical_document": {
+      "archive_guard": true
+    },
     "document": {
       "schema_version": true,
       "base": true,
       "head": true,
       "change_class": true,
       "change_inventory": true,
-      "archive_guard": true,
       "full_scope": true,
       "full_scope_gates": true,
       "areas": true,
@@ -28,11 +102,85 @@
       "preflight_reason": true,
       "flags": true,
       "event": false,
+      "rust_toolchain": false,
       "deferred_environments": false,
       "proven_environments": false,
       "producing_environments": false,
-      "coverage_anchors": false
+      "coverage_anchors": false,
+      "release_scope": false,
+      "release_comparison": false
     },
+    "reporting_document": {
+      "reporting_environments": true,
+      "reporting_requirements": true,
+      "fresh_output_guards": true
+    },
+    "refined_document": {
+      "reductions": true
+    },
+    "selector": {
+      "binary_id": true,
+      "match": true,
+      "test": false
+    },
+    "selector_matches": [
+      "exact",
+      "family",
+      "binary"
+    ],
+    "filter_kinds": [
+      "test-input",
+      "test-code"
+    ],
+    "test_filter_limit": 16384,
+    "reduction": {
+      "package": true,
+      "environment": true,
+      "gate": true,
+      "state": true,
+      "reasons": true
+    },
+    "reduction_states": [
+      "filtered",
+      "omitted"
+    ],
+    "reporting_requirement": {
+      "package": true,
+      "area": true,
+      "environment": true,
+      "gate": true,
+      "coverage": true
+    },
+    "reporting_coverage": {
+      "mode": true,
+      "target_kinds": true,
+      "features": true,
+      "invocation": true,
+      "companions": true,
+      "gap": true,
+      "profile": false,
+      "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
+      "backends": false,
+      "dependents": false,
+      "companions_only": false,
+      "cargo_gap": false
+    },
+    "reporting_invocation": {
+      "check_args": true,
+      "runner_tools": true
+    },
+    "reporting_modes": [
+      "native-or-archive",
+      "archive",
+      "native"
+    ],
+    "fresh_output_guard": {
+      "producer": true,
+      "native": true
+    },
+    "fresh_output_package": "schematic-gen",
     "area": {
       "area": true,
       "selection_reason": true,
@@ -58,8 +206,12 @@
       "requires_toolchain": false,
       "exclusion": false,
       "input_paths": false,
+      "input_exclusions": false,
+      "input_additions": false,
+      "selected_test_reads": false,
       "dependent_seam": false,
-      "unimplemented": false
+      "unimplemented": false,
+      "reporting_only": false
     },
     "cell": {
       "package": true,
@@ -74,16 +226,22 @@
       "compile_coverage_from": true,
       "selection_reason": true,
       "evidence": false,
+      "failure_reason": false,
+      "blocking_evidence": false,
       "gap": false,
       "prohibition": false,
       "dependents": false,
       "companions": false,
       "companions_only": false,
+      "cargo_gap": false,
       "build": false,
       "profile": false,
       "requires_node": false,
       "backends": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false,
+      "selectors": false,
+      "clippy_evidence": false
     },
     "build": {
       "key": true,
@@ -153,12 +311,6 @@
       "lint",
       "wsl"
     ],
-    "archive_guard": {
-      "selected": true,
-      "mode": false,
-      "paths": false,
-      "reason": true
-    },
     "coverage_anchor": {
       "environment": true,
       "mode": true,
@@ -168,16 +320,81 @@
       "policy_delta": true,
       "inherited_cells": true,
       "reopened_cells": true,
-      "required_cells": true
+      "required_cells": true,
+      "inherited_probe": false,
+      "component_coverage": false
     },
     "coverage_source": {
       "kind": true,
       "run_id": true,
-      "head": true
+      "head": true,
+      "certification_sha256": false,
+      "plan_sha256": false
+    },
+    "inherited_probe": {
+      "packages": true,
+      "cells": true,
+      "builds": true
+    },
+    "release_scope": {
+      "packages": true,
+      "ineligible_packages": true,
+      "environments_without_cells": true
+    },
+    "release_comparison": {
+      "head": true,
+      "outcome": true,
+      "reason": true,
+      "applied_environments": true,
+      "pr": false,
+      "base": false,
+      "verdict": false,
+      "path": false
+    },
+    "release_comparison_reasons": {
+      "conforming": [
+        "verified"
+      ],
+      "rejected": [
+        "guard-rejected",
+        "package-selection",
+        "changelog-input"
+      ],
+      "unavailable": [
+        "record-missing",
+        "record-invalid",
+        "association-mismatch",
+        "stale-base",
+        "tree-mismatch",
+        "comparison-unavailable"
+      ]
+    },
+    "release_verdict": {
+      "schema_version": true,
+      "base": true,
+      "head": true,
+      "base_tree": true,
+      "head_tree": true,
+      "outcome": true,
+      "packages": true,
+      "paths": true,
+      "violations": true
+    },
+    "release_verdict_package": {
+      "name": true,
+      "manifest": true,
+      "changelog": true,
+      "from": true,
+      "to": true
+    },
+    "release_verdict_violation": {
+      "path": true,
+      "code": true,
+      "detail": true
     }
   },
   "certification": {
-    "schema_version": 1,
+    "schema_version": 2,
     "coverage_policy_version": 1,
     "document": {
       "schema_version": true,
@@ -218,13 +435,29 @@
       "policy-uncertified",
       "no-qualifying-ancestor",
       "certified-ancestor",
-      "legacy-wsl2-ancestor"
+      "legacy-wsl2-ancestor",
+      "open-work"
     ],
     "anchor_source_kinds": [
       "nightly-certified",
       "nightly-legacy",
       "none"
-    ]
+    ],
+    "anchor": {
+      "environment": true,
+      "mode": true,
+      "anchor": true,
+      "reason": true,
+      "source": true,
+      "policy_delta": true,
+      "inherited_cells": true,
+      "reopened_cells": true
+    },
+    "anchor_source": {
+      "kind": true,
+      "run_id": true,
+      "head": true
+    }
   },
   "receipt": {
     "schema_version": 2,
@@ -254,7 +487,8 @@
       "failed_tests": false,
       "failure_detail_truncated": false,
       "build": false,
-      "test_filter": false
+      "test_filter": false,
+      "filter_kind": false
     },
     "cell_build": {
       "key": true,
@@ -324,6 +558,23 @@
         "artifact"
       ]
     },
+    "command_collection": {
+      "schema_version": 4,
+      "size_limit": 1048576,
+      "document": {
+        "schema_version": true,
+        "environment": true,
+        "head": true,
+        "tree": true,
+        "observations": true,
+        "commands": true
+      },
+      "record": {
+        "observation": true,
+        "proof": true,
+        "members": true
+      }
+    },
     "counts": [
       "total",
       "passed",
@@ -351,12 +602,14 @@
     "selection": {
       "filter": true,
       "profile": true,
-      "test_args": true
+      "test_args": true,
+      "selectors": false
     },
     "package": {
       "tests": true,
       "ignored": true,
-      "excluded": true
+      "excluded": true,
+      "binaries": false
     }
   },
   "completion_record": {
@@ -495,7 +748,8 @@
       "pending",
       "reused",
       "accepted-gap",
-      "prohibited"
+      "prohibited",
+      "known-failure"
     ],
     "execution_paths": [
       "rows"
@@ -506,10 +760,6 @@
       "documentation",
       "source",
       "other"
-    ],
-    "archive_guard_modes": [
-      "changed",
-      "full"
     ],
     "accepted_gap_state": "ACCEPTED GAP",
     "completions": [

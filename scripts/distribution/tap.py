@@ -12,6 +12,8 @@ The formula is a projection of dist's own `<formula>.rb` (plan rule 16):
   byte-identical to the local asset, compares versions with the tap by SemVer
   (`distribution.select_tap_update`), and writes only `Formula/<name>.rb`
   with one GraphQL `createCommitOnBranch` guarded by `expectedHeadOid`.
+  Immediately before that commit it reads canonical main's policy afresh
+  (`--current-root`) and refuses if approval or the `brew` name changed.
   GitHub signs that commit; the signature is then checked twice: GitHub's
   returned `isValid`, and `git verify-commit` against the pinned web-flow key
   in an isolated GPG home. A head conflict or signature failure fails once;
@@ -61,6 +63,7 @@ from distribution import (  # noqa: E402
     Fields,
     FormulaVersion,
     PendingSetup,
+    Policy,
     RemoteAsset,
     Selection,
     parse_version,
@@ -511,7 +514,10 @@ def publish(
     fetch: Callable[[RemoteAsset], Iterator[bytes]] = distribution.download,
     verify: Callable[[Path, str], str] = verify_signature,
     dry_run: bool = False,
+    read_policy: Callable[[], Policy] | None = None,
 ) -> dict[str, Any]:
+    """`read_policy` returns canonical main's current policy; it is required
+    unless `dry_run`, and read immediately before the commit."""
     if check_selection(selection):
         return _report("skip", selection, f"{selection.version} is a prerelease; the stable formula is unchanged", current=False)
     if selection.record.get("formula_update") is not True:
@@ -523,6 +529,8 @@ def publish(
     if not author:
         raise PendingSetup(AUTHOR_ENV, "set the repository variable to the login that owns "
                            f"{TOKEN_ENV}; the publisher never falls back to GITHUB_TOKEN")
+    if read_policy is None and not dry_run:
+        raise DistributionError("--current-root", "is required to publish: the commit is authorized by canonical main's current policy")
     client = client_factory(token)
     viewer = client.viewer_login()
     if viewer != author:
@@ -544,6 +552,7 @@ def publish(
     if dry_run:
         return _report("dry-run", selection, f"would {decision.action}: {decision.reason}", current=False)
 
+    distribution._recheck_policy(selection, read_policy(), ("brew",))
     result = client.create_commit(BRANCH, head, path, prepared, f"{selection.channels['brew']} {selection.version}")
     where = f"{HOMEBREW_TAP}@{result.oid}"
     if not result.signature_valid:
@@ -766,6 +775,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     publish_cmd.add_argument("--assets-dir", type=Path, required=True)
     publish_cmd.add_argument("--dry-run", action="store_true")
     publish_cmd.add_argument("--report", type=Path)
+    publish_cmd.add_argument("--current-root", type=Path,
+                             help="a Git checkout into which canonical main is fetched before the commit; required unless --dry-run")
+    publish_cmd.add_argument("--current-metadata", type=Path, help="cargo metadata JSON instead of running cargo (tests)")
     prepare_cmd = commands.add_parser("prepare", help="validate and transform dist's formula (no network)")
     prepare_cmd.add_argument("--selection", type=Path, required=True)
     prepare_cmd.add_argument("--assets-dir", type=Path, required=True)
@@ -812,8 +824,12 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
             elif args.command == "install-check":
                 result = install_check(selection, args.target, env=env, run=run, host=host)
             else:
+                read_policy = None
+                if args.current_root is not None:
+                    root, metadata = args.current_root, args.current_metadata
+                    read_policy = lambda: distribution.read_main_policy(root, metadata=metadata).policy  # noqa: E731
                 result = publish(selection, args.assets_dir, env=env, client_factory=client_factory,
-                                 fetch=fetch, verify=verify, dry_run=args.dry_run)
+                                 fetch=fetch, verify=verify, dry_run=args.dry_run, read_policy=read_policy)
     except PendingSetup as error:
         print(f"tap: {error}", file=sys.stderr)
         code, result = 3, {"status": "pending-setup", "reason": str(error), "commit": None}

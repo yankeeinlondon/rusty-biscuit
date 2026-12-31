@@ -1,0 +1,204 @@
+{
+  "arguments": {
+    "existing": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 12,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "L1/alpha.xml"
+        },
+        "completion": "complete",
+        "observation_id": "cf7f18e0be9666605f9cec87e09eadd230bcb4c5aacf8dfbb507c56f5aaf1e1e",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27.2.0",
+            "os": "Darwin",
+            "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/macos-latest"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 242,
+            "path": "L1/alpha.xml",
+            "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "0bd41215be38a5f4e1e3e755b330f1afe1c566721959f944548aef5e367b752c"
+      }
+    ],
+    "new": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        },
+        "completion": "complete",
+        "observation_id": "468cf20e70ecc86874c3ac9b9df1ac1f4ddf6cdebed989b8684372684b7590f3",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 35,
+            "path": "beta-L1-pass-12.xml",
+            "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/d265c19aa7faba56d86b616a401cc6cb309dbe61c5bfaccecd630000f1105084.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "6e72c2d3d363c90b90306635d5e252e05dff3752",
+      "828b14fd714d9eaed42bfdb2648090c9387771f2",
+      "88b6b08900be9d37646c0b7360bf64fad4cb1106"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/231295aff435a6463f7bca77d061cf12e41af7f076c2dbe29d699e75ce377329.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "00decbf975a64d494d253c50a5e35f2a56fdec7f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecorderPublicationTests.test_an_existing_version_two_note_is_carried_not_overwritten-003",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt134-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 12,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "beta",
+        "report": "beta-L1-pass-12.xml"
+      },
+      "completion": "complete",
+      "observation_id": "468cf20e70ecc86874c3ac9b9df1ac1f4ddf6cdebed989b8684372684b7590f3",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 35,
+          "path": "beta-L1-pass-12.xml",
+          "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    },
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 3,
+          "skipped": 0,
+          "total": 3
+        },
+        "duration_s": 12,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+        "outcome": "pass",
+        "package": "alpha",
+        "report": "L1/alpha.xml"
+      },
+      "completion": "complete",
+      "observation_id": "cf7f18e0be9666605f9cec87e09eadd230bcb4c5aacf8dfbb507c56f5aaf1e1e",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27.2.0",
+          "os": "Darwin",
+          "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/macos-latest"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 242,
+          "path": "L1/alpha.xml",
+          "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "0bd41215be38a5f4e1e3e755b330f1afe1c566721959f944548aef5e367b752c"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "RecorderPublicationTests.test_an_existing_version_two_note_is_carried_not_overwritten-003",
+  "suite": "test_evidence_reuse",
+  "test_id": "RecorderPublicationTests.test_an_existing_version_two_note_is_carried_not_overwritten",
+  "test_outcome": "pass"
+}

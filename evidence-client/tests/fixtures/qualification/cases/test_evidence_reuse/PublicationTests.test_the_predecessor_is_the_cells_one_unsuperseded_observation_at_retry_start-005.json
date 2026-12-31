@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "environment": "macos-latest",
+    "gate": "L1",
+    "package": "alpha"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "repo"
+  ],
+  "entry_point": "observation_notes.retry_predecessor",
+  "filesystem": {
+    "file": "snapshots/40b2d05542a9858180bdc566337e6f2cf8d24185bc0129e4e98bdeb2d00e587d.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "2e9f42368a1f7174c946d3f8f995ae477e555278",
+      "b36ec682b8cecff06483fec18c594c1d09048151",
+      "fa8829d3d56e16fd78a81c059cad65bcef197b77"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/08bdd67a1ae0c2e41d308c321c5db20450d6c5865e1ad2ed05a5aeb1de4e70f9.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "7b307c1157f6383a03d9783b74688ed527c49479",
+      "refs/notes/ci-remote/macos-latest": "2d2e84bce6ab34ab8121bdb45ce5b17b943c61cb",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_the_predecessor_is_the_cells_one_unsuperseded_observation_at_retry_start-005",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt115-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "040373198c116256dce3b363e58bc32a9473f3776a3bb16d1c6cf921f4f7f452",
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_the_predecessor_is_the_cells_one_unsuperseded_observation_at_retry_start-005",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_the_predecessor_is_the_cells_one_unsuperseded_observation_at_retry_start",
+  "test_outcome": "pass"
+}

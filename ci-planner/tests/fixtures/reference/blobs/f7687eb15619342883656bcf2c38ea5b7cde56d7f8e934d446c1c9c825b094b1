@@ -1,0 +1,12 @@
+//! gives each test its own process — `#[test]` here means "own process", so an
+    #[test]
+    #[test]
+    #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

@@ -1,0 +1,17 @@
+#[test]
+#[test]
+            ("tests/l1/windows_only.rs", "#[test]\nfn case() {}\n"),
+    let stray = layout_violations(MANIFEST, &tree(&[("tests/wrap_env.rs", "#[test]\nfn a() {}\n")]));
+            ("tests/l1/guard/orphan.rs", "#[test]\nfn case() {}\n"),
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+    #[test]
+#[test]
+    let unix = "fn live() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn case() {}\n}\n";
+#[test]
+#[test]
+#[test]
+#[test]

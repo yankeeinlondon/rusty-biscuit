@@ -1,0 +1,12 @@
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+            $(#[test] fn $test() { assert_switch_is_unrecognized($switch, $command); })*
+            #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

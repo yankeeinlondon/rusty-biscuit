@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "base": "0000000000000000000000000000000000000000",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/4bd8f548bc8d7392ec57a3a0c10e0003cc4620b05d380abfa680c4640f2025cb.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1acf1b07ab700db3fa66f0c2e0416fa13fae27148af56319fbf5878fd0103df7.json",
+    "refs": {
+      "refs/heads/elsewhere": "9d6366c35e14c0a8b709737bb6a6e33a2470bc3d",
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "b63fd1c36fc0436c216654279b75dc969013b434"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BootstrapDiscoveryTests.test_an_all_zero_base_ignores_proof_that_is_not_an_ancestor-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt007-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: the resolved plan is unreadable: [Errno 2] No such file or directory: '<root>/plan.json'"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "BootstrapDiscoveryTests.test_an_all_zero_base_ignores_proof_that_is_not_an_ancestor-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "BootstrapDiscoveryTests.test_an_all_zero_base_ignores_proof_that_is_not_an_ancestor",
+  "test_outcome": "pass"
+}

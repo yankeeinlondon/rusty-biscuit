@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "key": "6feae03f235965b7",
+  "package": "beta",
+  "producer": "macos-latest",
+  "artifact": "build-beta-macos-latest-6feae03f235965b7",
+  "result": "success",
+  "stage": "publish",
+  "digest": "21597e8d4a4c372d59750904f81f019182ee581d6361c294655bb9f090630727"
+}

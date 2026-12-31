@@ -1,0 +1,43 @@
+{
+  "arguments": {
+    "paths": [
+      "a",
+      "b/z",
+      "missing",
+      "c",
+      "alpha",
+      "file"
+    ],
+    "ref": "979237ae0b361da7933222b04ff6152bc9c80fa4"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "gate"
+  ],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": null,
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/f634808b5c86d021e0412c768bba577a65a91eb0faede2182ffd5d96c3acb8cb.json",
+    "refs": {
+      "refs/heads/main": "979237ae0b361da7933222b04ff6152bc9c80fa4"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BatchedGitReadTests.test_a_batched_identity_is_the_union_of_per_path_listings-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt000-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": "1e4b035fb80d871af33c84c0e99fa7039fd5c228cf992f285a22c8f95175bd6b",
+  "schema": "qualification-case/v1",
+  "state_of": "BatchedGitReadTests.test_a_batched_identity_is_the_union_of_per_path_listings-002",
+  "suite": "test_local_evidence",
+  "test_id": "BatchedGitReadTests.test_a_batched_identity_is_the_union_of_per_path_listings",
+  "test_outcome": "pass"
+}

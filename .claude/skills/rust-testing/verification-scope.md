@@ -25,13 +25,12 @@ A changed public API is a reason to include its actual consumers, not every
 workspace member. Run workspace-wide only when the user asks for it or a
 documented repository-wide invariant cannot be verified from the derived
 scope, and record that reason first. A non-comment change to a global path
-such as `.config/nextest.toml` already selects the whole workspace in
-`ci-local` and CI; budget for that before touching runner configuration.
+such as `rust-toolchain.toml` already selects the whole workspace in
+`ci-local` and CI; budget for that before touching one. `.config/nextest.toml` selects nothing.
 
 How CI derives and gates its scope (package metadata, per-package cells,
-evidence reuse, the pre-push hook) is owned by the `rust-devops` skill and
-the repository `CLAUDE.md`; a test author needs only that a test added to a
-package runs in that package's own cell. CI's own suites follow the same rule:
+evidence reuse, the pre-push hook) is owned by the `rust-devops` skill; a
+test author needs only that a test added to a package runs in that package's own cell. CI's own suites follow the same rule:
 `repo-deps` (`scripts/`) owns the planner and `scripts/ci/test_*.py`
 contracts, and `test-toolkit` owns `ci_workflow_contracts`.
 

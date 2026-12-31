@@ -1,0 +1,3 @@
+#[cfg(test)]
+#[path = "persist_tests.rs"]
+mod tests;

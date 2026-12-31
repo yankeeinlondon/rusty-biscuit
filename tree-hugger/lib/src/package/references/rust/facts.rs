@@ -119,6 +119,8 @@ pub(super) struct ModDecl {
     /// The written outer attributes, which tell same-named declarations
     /// apart across checkouts (see [`FileFacts::twin`]).
     pub attributes: String,
+    /// See [`listing::conditions`](super::listing::conditions).
+    pub conditions: Vec<String>,
     pub no_implicit_prelude: bool,
     pub path: ModulePath,
     /// The inline module's index in [`FileFacts::modules`]; `None` for
@@ -212,6 +214,9 @@ pub(super) struct ModFacts {
     /// A path inside a module controls the directory of its descendants.
     pub inner_path: ModulePath,
     pub inner_cfg: bool,
+    /// The [conditions](super::listing::conditions) of the module's inner
+    /// attributes.
+    pub inner_conditions: Vec<String>,
 }
 
 /// One step of an inline module's authored route: the declared name and its
@@ -226,6 +231,10 @@ pub(super) struct FileFacts {
     pub impl_clauses: Vec<ImplClause>,
     pub block_items: Vec<BlockItem>,
     pub no_std: bool,
+    /// Names written in attributes and format strings.
+    pub text_uses: Vec<super::text_uses::TextUse>,
+    /// Every `type Alias = Aliased;`, as (last segment of Aliased, Alias).
+    pub type_aliases: Vec<(String, String)>,
     /// A type parameter binds throughout the item that declares it.
     type_parameters: HashMap<String, Vec<(u32, u32)>>,
 }
@@ -371,6 +380,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                     let module = &mut facts.modules[at];
                     module.inner_path = std::mem::take(&mut module.inner_path).followed_by(path);
                     module.inner_cfg |= cfg;
+                    module.inner_conditions.extend(super::listing::conditions(attribute, source));
                 }
             }
             "function_item" | "function_signature_item" => push(facts, ItemKind::Fn, VALUE, Vec::new()),
@@ -418,6 +428,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 // The first active path takes precedence over any later paths.
                 let attributes: Vec<_> = rust_outer_attribute_nodes(node).collect();
                 let written = attributes.iter().map(|&attribute| text(attribute, source)).collect::<Vec<_>>().join("\n");
+                let conditions = attributes.iter().rev().flat_map(|&attribute| super::listing::conditions(attribute, source)).collect();
                 for attribute in attributes.into_iter().rev() {
                     let (attribute_path, conditional_item) = rust_module_attribute(attribute, source);
                     path = path.followed_by(attribute_path);
@@ -438,7 +449,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 let no_implicit_prelude = crate::file::extract::attributes::rust_has_outer_attribute(
                     node, source, |name| name == "no_implicit_prelude",
                 );
-                facts.modules[at].mods.push(ModDecl { name, name_start, vis, cfg, attributes: written, no_implicit_prelude, path, inline });
+                facts.modules[at].mods.push(ModDecl { name, name_start, vis, cfg, attributes: written, conditions, no_implicit_prelude, path, inline });
             }
             "use_declaration" => {
                 let mut entries = Vec::new();
@@ -731,7 +742,7 @@ fn struct_namespaces(body: Option<Node<'_>>) -> u8 {
     if body.is_some_and(|body| body.kind() == "field_declaration_list") { TYPE } else { TYPE | VALUE }
 }
 
-/// Block bindings and type parameters.
+/// Block bindings, type parameters, type aliases and names written in text.
 fn body_facts(
     root: Node<'_>,
     source: &str,
@@ -740,6 +751,10 @@ fn body_facts(
 ) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
+        super::text_uses::record(node, source, &mut facts.text_uses);
+        if node.kind() == "type_item" {
+            facts.type_aliases.extend(super::text_uses::type_alias(node, source));
+        }
         if let Some(scopes) = macro_scopes.as_deref_mut() {
             match node.kind() {
                 "token_tree" => scopes.record(node, source),

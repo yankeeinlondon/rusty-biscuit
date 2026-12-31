@@ -1,0 +1,7 @@
+{"tier":"L1","package":"change-detection","xml":"L1/change-detection.xml","exit_code":0,"environment":"","duration_s":65,"report_present":true}
+{"tier":"L1","package":"ci-planner","xml":"L1/ci-planner.xml","exit_code":0,"environment":"","duration_s":53,"report_present":true}
+{"tier":"L2","package":"darkmatter-cli","xml":"L2/darkmatter-cli.xml","exit_code":0,"environment":"","duration_s":10,"report_present":true}
+{"tier":"browser","package":"archive-portability","xml":"browser/archive-portability.xml","exit_code":0,"environment":"","duration_s":1,"report_present":false}
+{"tier":"L1","package":"archive-portability","xml":"L1/archive-portability.xml","exit_code":0,"environment":"","duration_s":1,"report_present":false}
+{"tier":"L2","package":"archive-portability","xml":"L2/archive-portability.xml","exit_code":0,"environment":"","duration_s":0,"report_present":false}
+{"tier":"L1","package":"repo-deps","xml":"L1/repo-deps.xml","exit_code":0,"environment":"","duration_s":140,"report_present":true}

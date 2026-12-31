@@ -1,0 +1,8 @@
+mod config;
+mod error;
+pub mod gguf;
+pub mod huggingface;
+mod model;
+pub mod registry;
+pub mod scanner;
+pub mod sharing;

@@ -24,6 +24,7 @@ import {
   type JsonValue,
   type ReportReader,
 } from "../../src/contracts/index.ts";
+import { canonicalWith, identity, observationCanonical } from "../../src/contracts/canonical.ts";
 import { createNodeReportReader, nodeReportReader } from "../../src/contracts/node-report-reader.ts";
 
 const DIRECTORY = new URL("../fixtures/parity/", import.meta.url);
@@ -224,6 +225,14 @@ describe("strict object/version", () => {
   });
 });
 
+/** The control's L1 cell narrowed to one test, with `kind` as its `filter_kind`. */
+function narrowedAs(kind: JsonValue): (document: JsonObject) => void {
+  return (document) => {
+    set(CELL, "test_filter", "tests::one")(document);
+    set(CELL, "filter_kind", kind)(document);
+  };
+}
+
 describe("string/enum/identity", () => {
   it.each([
     ["environment empty", set([], "environment", ""), "unknown-environment", "/environment"],
@@ -240,6 +249,12 @@ describe("string/enum/identity", () => {
     ["gate_input_identity short", set(CELL, "gate_input_identity", "abc"), "malformed-receipt", `${PC}/gate_input_identity`],
     ["test_filter integer", set(CELL, "test_filter", n("5")), "malformed-receipt", `${PC}/test_filter`],
     ["test_filter Python-whitespace only", set(CELL, "test_filter", "\u001c\u0085"), "malformed-receipt", `${PC}/test_filter`],
+    ["filter_kind null", narrowedAs(null), "malformed-receipt", `${PC}/filter_kind`],
+    ["filter_kind empty", narrowedAs(""), "malformed-receipt", `${PC}/filter_kind`],
+    ["filter_kind integer", narrowedAs(n("1")), "malformed-receipt", `${PC}/filter_kind`],
+    ["filter_kind of another case", narrowedAs("Test-Code"), "malformed-receipt", `${PC}/filter_kind`],
+    ["filter_kind list", narrowedAs(["test-code"]), "malformed-receipt", `${PC}/filter_kind`],
+    ["filter_kind without a test_filter", set(CELL, "filter_kind", "test-code"), "malformed-receipt", `${PC}/filter_kind`],
     ["host os null", set(HOST, "os", null), "malformed-receipt", `${PO}/producer/host/os`],
     ["report path null", set([...OBS, "reports", 0], "path", null), "malformed-receipt", `${PO}/reports/0/path`],
     ["report sha256 of 65 characters", set([...OBS, "reports", 0], "sha256", "a".repeat(65)), "malformed-receipt", `${PO}/reports/0/sha256`],
@@ -264,6 +279,8 @@ describe("string/enum/identity", () => {
     ["hosted workflow empty", "v-control-hosted.json", set([...OBS, "producer"], "workflow", "")],
     ["hosted run_id empty", "v-control-hosted.json", set([...OBS, "producer"], "run_id", "")],
     ["test_filter on L1", HOOK, set(CELL, "test_filter", "tests::one")],
+    ["filter_kind test-input on L1", HOOK, narrowedAs("test-input")],
+    ["filter_kind test-code on L1", HOOK, narrowedAs("test-code")],
   ])("accepts %s", (_name, base, edit) => {
     expect(located(collection(base, edit))).toEqual([]);
   });
@@ -508,5 +525,46 @@ describe("adapter", () => {
     expect(located(adaptReceipt(receiptWith(set([], "schema_version", n("1"))), nodeReportReader))).toEqual([
       ["v1-requires-exact-tree", "/schema_version"],
     ]);
+  });
+});
+
+describe("canonical rendering shortcuts", () => {
+  // Built by the strict loader, as every service input is.
+  const load = (text: string) => {
+    const loaded = loadStrict(new TextEncoder().encode(text));
+    if (!loaded.ok) throw new Error("fixture does not load");
+    return loaded.value as JsonObject;
+  };
+
+  it("renders an observation and its identity text as canonical() does, wherever observation_id sorts", () => {
+    for (const text of [
+      '{"z":1,"observation_id":"ab","a":[{"observation_id":"nested"}]}',
+      '{"observation_id":"ab","b":true}',
+      '{"zz":"only"}',
+      '{"\\ud83d\\ude00":1,"\\uffff":2,"observation_id":"ab","2":3,"10":4}',
+    ]) {
+      const observation = load(text);
+      const { text: full, identityText } = observationCanonical(observation);
+      expect(full).toBe(canonical(observation));
+      const body = load(text);
+      delete body["observation_id"];
+      expect(identityText).toBe(canonical(body));
+    }
+  });
+
+  it("sorts keys by code point when a key holds a surrogate", () => {
+    // U+1F600 is a surrogate pair (0xD83D…), which UTF-16 order puts before U+FFFF; code point order puts it after.
+    expect(canonical(load('{"\\ud83d\\ude00":1,"\\uffff":2}'))).toBe('{"\\uffff":2,"\\ud83d\\ude00":1}');
+  });
+
+  it("splices pre-rendered members exactly where canonical() would render them", () => {
+    const document = load('{"b":[1.0,2],"a":"x","c":null}');
+    expect(canonicalWith(document, new Map([["b", "[1.0,2]"]]))).toBe(canonical(document));
+  });
+
+  it("hashes text as its UTF-8 bytes, a lone surrogate as U+FFFD", () => {
+    for (const text of ["", "ascii", "é", "😀", "lone \ud800 surrogate"]) {
+      expect(identity(text)).toBe(createHash("sha256").update(new TextEncoder().encode(text)).digest("hex"));
+    }
   });
 });

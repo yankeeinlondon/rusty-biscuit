@@ -934,8 +934,8 @@ never repeat what has already been proven.
 
 ### Lever one: select narrowly, per gate
 
-`scripts/ci/affected_scope.py` is the single deterministic calculator used by
-both CI and the local hook, so both agree on what a change affects. Its policy
+The Rust planner, `ci-planner` (`ci-planner/`), is the single deterministic
+calculator used by both CI and the local hook, so both agree on what a change affects. Its policy
 is deliberately tight:
 
 - A package that owns a changed source file gets lint, Level 1, and any higher
@@ -954,7 +954,8 @@ is deliberately tight:
 Selection is also **per gate**, which matters more than it sounds. The three
 gates are lint, check, and test, and a shared input widens only the gates it
 can actually change. Editing `clippy.toml` widens lint alone. Editing
-`.config/nextest.toml` widens test alone. Editing a `just` file widens a gate
+`.config/nextest.toml` widens nothing: it schedules and times tests, and does
+not change what they check. Editing a `just` file widens a gate
 only when the recipe that changed is reachable from that gate's entry recipe,
 so touching the `pre-push` or planning recipes gates nothing. A package
 selected for lint alone schedules exactly one job: no test tiers, no
@@ -987,13 +988,13 @@ replaces the computed scope with a fixed selection and prevents reusable
 validation publication.
 
 For a clean outgoing tree the hook uses the reviewed plan for local gates,
-skipping cells covered by qualifying passing evidence. It publishes a Git-note
-receipt with each completed package, environment, and tier outcome, including
+skipping cells covered by qualifying passing evidence. It records
+each completed package, environment, and tier outcome, including
 failures. CI verifies exact identity or unchanged gate inputs on an older head,
 combines receipts across environments, and omits only proven passing cells.
-Lint and check always remain CI-origin. Failures remain available for diagnosis
+Failures remain available for diagnosis
 but are rejected for reuse and rerun; other environments continue running.
-Incomplete or rejected evidence leaves its cells scheduled. `just ci-local --plan` shows execution, evidence, and
+Incomplete or rejected evidence leaves its cells scheduled. `just test-evidence` shows execution, evidence, and
 persistent constraints before any gates run; the hook enforces those
 constraints against each pushed branch's committed trigger plan.
 
@@ -1187,7 +1188,7 @@ visible without blocking anyone.
 - `worktree/docs/performance-testing.md` as the model performance contract.
 - `.claude/skills/os/SKILL.md` for which host can produce which operating
   system's evidence, and the traps specific to each.
-- `scripts/ci/affected_scope.py` for the scope calculator itself, and
+- `ci-planner/README.md` for the scope calculator itself, and
   `just/ci-local.just` for the local stand-in for the CI gates.
 - `.github/ci/environments.json` for the registry of platform capabilities and
   policy gaps, each with an owner and an expiry.

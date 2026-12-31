@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "key": "14cb953530ea2927",
+  "package": "alpha",
+  "producer": "ubuntu-latest",
+  "artifact": "build-alpha-ubuntu-latest-14cb953530ea2927",
+  "result": "success",
+  "stage": "publish",
+  "digest": "9586d90c6a54ee97228d250ae28ebb34f8aac33c1099e031581086e9a1b26699"
+}

@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "event": {},
+    "event_name": "workflow_dispatch",
+    "ref": "refs/heads/main",
+    "repo": "owner/repo",
+    "sha": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [
+    "wait"
+  ],
+  "entry_point": "reuse_validation.check_validation",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "ValidationTests.test_manual_pr_and_other_branch_runs_never_reuse-000",
+  "nested_in": null,
+  "patched": {
+    "reuse_validation.git_revision": {
+      "$callable": "<MagicMock name='git_revision' id='<id>'>",
+      "tape": []
+    }
+  },
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      "",
+      "PR and manual runs always perform normal CI."
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ValidationTests.test_manual_pr_and_other_branch_runs_never_reuse-000",
+  "suite": "test_reuse_validation",
+  "test_id": "ValidationTests.test_manual_pr_and_other_branch_runs_never_reuse",
+  "test_outcome": "pass"
+}

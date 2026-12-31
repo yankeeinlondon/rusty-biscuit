@@ -591,7 +591,7 @@ fn duplicate_name_finding(source: TriggerSource, text: &str, label: &str, others
     let rule = crate::errors::TriggerMatchRule::DuplicateName { value: label.to_string(), others: others.to_vec() };
     let others = others.iter().map(|other| format!("`{other}`")).collect::<Vec<_>>().join(", ");
     let cause = SchemaError::TriggerMatch {
-        rule,
+        rule: Box::new(rule),
         message: format!("`name`: `{label}` is also declared by {others} in the same schema source; every file declaring it is ignored"),
         span: None,
         field: Some("name".to_string()),
@@ -1605,7 +1605,7 @@ mod tests {
         let err = SchemaError::TriggerLoad {
             path: PathBuf::from("/repo/schemas/bad.trigger.yaml"),
             source: Box::new(SchemaError::TriggerMatch {
-                rule: crate::errors::TriggerMatchRule::MissingKey { key: "match" },
+                rule: Box::new(crate::errors::TriggerMatchRule::MissingKey { key: "match" }),
                 message: "missing match key".into(),
                 span: None,
                 field: None,

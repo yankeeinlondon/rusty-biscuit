@@ -1,0 +1,100 @@
+name: Set up the evidence client
+description: >-
+  Install the evidence-client release asset .github/ci/evidence-client-pin.json
+  names for this runner, verified by size and SHA-256 before extraction and by
+  its --version and compatibility output after. While the checkout commits no
+  pin, use the client built from the checkout instead. Either way it is put on
+  PATH and named in BISCUIT_EVIDENCE_CLIENT.
+
+# A pin that exists decides alone: an invalid pin, an unavailable asset, or any
+# verification mismatch fails this step, and nothing is built instead. The
+# installer is install.py beside this file (standard-library Python, so no Rust
+# toolchain is needed); evidence-client/docs/installation.md explains it.
+#
+# Without a pin (no client release exists yet), one job per operating system
+# builds the client, and with `share: true` keeps it as this run's artifact
+# `ci-evidence-client-<os>-<arch>`; later jobs of the same run download that. A
+# job that finds none builds its own.
+
+inputs:
+  pin:
+    description: "The pin file. Default: the pin of the checkout that holds this action."
+    default: ""
+  token:
+    description: "Sent as the download's Authorization header; never printed."
+    default: ${{ github.token }}
+  share:
+    description: "`true` keeps a client this job built for the run's other jobs."
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned evidence client
+      id: pinned
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PIN: ${{ inputs.pin }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        # Windows runners have `python`; `python3` there can be a Store alias.
+        if [[ "${RUNNER_OS:-}" == Windows ]] || ! command -v python3 >/dev/null 2>&1; then
+          python=python
+        else
+          python=python3
+        fi
+        # Relative to the action, so a checkout under `current/` uses its own pin.
+        pin="${PIN:-${ACTION_PATH}/../../ci/evidence-client-pin.json}"
+        if [[ -z "$PIN" && ! -e "$pin" && ! -L "$pin" ]]; then
+          echo "present=false" >>"$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "present=true" >>"$GITHUB_OUTPUT"
+        "${python}" -I "${ACTION_PATH}/install.py" --pin "${pin}"
+    - name: Look for this run's evidence client
+      if: steps.pinned.outputs.present == 'false'
+      continue-on-error: true
+      uses: actions/download-artifact@v7
+      with:
+        name: ci-evidence-client-${{ runner.os }}-${{ runner.arch }}
+        path: ${{ runner.temp }}/ci-evidence-client
+    - name: Use or build this checkout's evidence client
+      id: built
+      if: steps.pinned.outputs.present == 'false'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        RUSTC_WRAPPER: ""
+      run: |
+        set -euo pipefail
+        exe=""
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then exe=".exe"; fi
+        directory="$RUNNER_TEMP/ci-evidence-client"
+        client="$directory/evidence-client$exe"
+        built=false
+        if [[ ! -f "$client" ]]; then
+          echo "::notice title=evidence client::no client release is pinned, so this job builds the client from its checkout"
+          # Outside the checkout, whose tree the evidence of a run describes.
+          (cd "$ACTION_PATH/../../.." && cargo build --locked --release -p evidence-client-cli --bin evidence-client \
+            --target-dir "$RUNNER_TEMP/evidence-client-build")
+          mkdir -p "$directory"
+          cp "$RUNNER_TEMP/evidence-client-build/release/evidence-client$exe" "$client"
+          built=true
+        fi
+        # An artifact keeps no execute permission.
+        chmod +x "$client"
+        "$client" --version
+        echo "$directory" >>"$GITHUB_PATH"
+        echo "BISCUIT_EVIDENCE_CLIENT=$client" >>"$GITHUB_ENV"
+        echo "built=$built" >>"$GITHUB_OUTPUT"
+    - name: Keep the evidence client for this run's other jobs
+      if: inputs.share == 'true' && steps.built.outputs.built == 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@v6
+      with:
+        name: ci-evidence-client-${{ runner.os }}-${{ runner.arch }}
+        path: ${{ runner.temp }}/ci-evidence-client
+        retention-days: 1
+        if-no-files-found: error

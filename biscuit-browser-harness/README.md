@@ -68,9 +68,9 @@ stderr when no browser is found and returns `false`. Tests then return
 | `CHROME` | Path to a specific Chrome / Chromium executable. Overrides discovery. |
 | `BISCUIT_BROWSER_REQUIRED=1` | Convert a missing browser from a skip into a hard panic. CI jobs that provision Chrome should set this. |
 
-`find_chrome()` searches the platform's usual install locations and the
-Playwright cache (`~/Library/Caches/ms-playwright`, `~/.cache/ms-playwright`)
-when `CHROME` is unset.
+`find_chrome()` searches the platform's usual install locations and then
+Playwright's macOS cache (`~/Library/Caches/ms-playwright`) when `CHROME`
+does not name an existing file.
 
 ## Test Tier
 

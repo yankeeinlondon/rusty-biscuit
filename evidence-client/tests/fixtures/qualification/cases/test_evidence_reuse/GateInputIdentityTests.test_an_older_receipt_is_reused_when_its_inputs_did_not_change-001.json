@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/669ad64e6cd5b2f9a09398eb823f11a7791d636fe1d6435abcabbdba58050dab.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/26d7589ca58acd516cf9925b8415a050fbe249087e54b4fa3aed50a42bf66358.json",
+    "refs": {
+      "refs/heads/main": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+      "refs/notes/ci-local/macos-latest": "c21427d889217ca9c60c45afbfa00e3c7b22deff"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateInputIdentityTests.test_an_older_receipt_is_reused_when_its_inputs_did_not_change-001",
+  "nested_in": "GateInputIdentityTests.test_an_older_receipt_is_reused_when_its_inputs_did_not_change-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt031-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "GateInputIdentityTests.test_an_older_receipt_is_reused_when_its_inputs_did_not_change-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateInputIdentityTests.test_an_older_receipt_is_reused_when_its_inputs_did_not_change",
+  "test_outcome": "pass"
+}

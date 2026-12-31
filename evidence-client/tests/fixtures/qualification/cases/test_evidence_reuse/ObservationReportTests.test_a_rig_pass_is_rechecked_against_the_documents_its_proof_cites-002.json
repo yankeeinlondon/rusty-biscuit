@@ -1,0 +1,51 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/0434195e17b3838ec1887e6e85b86ec8ca9c7dfeceafd16a3be258114d7854bf.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0f6e85632fc5e1d52a2753a37f8c2d4d3fc6efa8",
+      "183e03aad33e5bc57eafc53577347a9dfe474cd7",
+      "b68a67503ca8024d2241bd47b65ddb0472725e50"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/74ed798997003470559259d5c9a38b3c8b569db1c0f0c87a59746aa010b1e791.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "9f1dcffb0fa164e53252a981bb3f910995bd81fc"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationReportTests.test_a_rig_pass_is_rechecked_against_the_documents_its_proof_cites-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt090-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation-report-unavailable: alpha/L1 observation dac57103794b cites 'alpha-L1.completion.json' as its completion_record_digest, which <root>/record-missing no longer retains (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationReportTests.test_a_rig_pass_is_rechecked_against_the_documents_its_proof_cites-002",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationReportTests.test_a_rig_pass_is_rechecked_against_the_documents_its_proof_cites",
+  "test_outcome": "pass"
+}

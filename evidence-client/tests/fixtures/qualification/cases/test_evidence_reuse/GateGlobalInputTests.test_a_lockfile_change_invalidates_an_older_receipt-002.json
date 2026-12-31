@@ -1,0 +1,43 @@
+{
+  "arguments": {
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "7377d05e6cc807d5f5dbbdd9d412580fc0194347"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "gate"
+  ],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": null,
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/59d459f3e908e90558323055f99672c4b5dae4756227a3b850e41c05ed2f8c03.json",
+    "refs": {
+      "refs/heads/main": "7377d05e6cc807d5f5dbbdd9d412580fc0194347"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt-002",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt023-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "c376269c2d4ccd9bba70a70a19c0b8f36d1f868561fdd0d1acfe2e77086d9e1f",
+  "schema": "qualification-case/v1",
+  "state_of": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt-002",
+  "suite": "test_evidence_reuse",
+  "test_id": "GateGlobalInputTests.test_a_lockfile_change_invalidates_an_older_receipt",
+  "test_outcome": "pass"
+}

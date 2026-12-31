@@ -908,7 +908,7 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             reason("trigger_match");
             if let Some(field) = error.trigger_match_field() { detail["field"] = field.into(); }
             detail["rule"] = rule.token().into();
-            match rule {
+            match &**rule {
                 Rule::UnknownKeys { keys, allowed } => {
                     detail["keys"] = keys.clone().into();
                     detail["allowed"] = allowed.to_vec().into();

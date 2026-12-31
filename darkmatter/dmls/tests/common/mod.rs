@@ -45,6 +45,12 @@ use serde_json::{Value, json};
 /// twenty still reports the stall before the runner's 30 s ceiling.
 pub const MESSAGE_BOUND: Duration = Duration::from_secs(20);
 
+/// Deadline for one host presentation, a background job that prepares every
+/// type of a registered host and that no protocol message waits for. It takes
+/// up to 10 s in a debug build on a loaded Windows runner; with a host's load
+/// before it, this still ends inside the runner's 30 s ceiling.
+const PRESENTATION_BOUND: Duration = Duration::from_secs(18);
+
 /// Completion bound for the server worker during teardown.
 ///
 /// `JoinHandle` has no timed join, so the bound cannot live on `join()`. It
@@ -368,7 +374,8 @@ impl<'workspace> LspFixture<'workspace> {
     /// Like [`LspFixture::start_with_slot_gate`] (without a gate unless
     /// `gated`), with the slot worker answering remote reads from the
     /// transport cache under `cache_root` and the server timed by `clock`
-    /// (wall and monotonic time together, for observation expiry).
+    /// (wall and monotonic time together, for observation expiry). Prepares no
+    /// host presentation, as [`LspFixture::start_unpresented`].
     pub fn start_with_slot_options(
         workspace: &'workspace LspWorkspace,
         snapshot: RequestSnapshot,
@@ -380,6 +387,7 @@ impl<'workspace> LspFixture<'workspace> {
         let hooks = dmls::StartupHooks {
             slot_gate: gated.then_some(gate_rx),
             slot_cache_root: cache_root,
+            skip_presentations: true,
             ..dmls::StartupHooks::default()
         };
         let mut fixture = Self::spawn_with_clock(workspace, Duration::ZERO, snapshot, hooks, clock);
@@ -768,7 +776,11 @@ impl<'workspace> LspFixture<'workspace> {
 
     /// The next startup event, noting every job count it carries.
     fn next_event(&mut self) -> Result<dmls::StartupEvent, crossbeam_channel::RecvTimeoutError> {
-        let event = self.startup_events.recv_timeout(MESSAGE_BOUND)?;
+        self.next_event_within(MESSAGE_BOUND)
+    }
+
+    fn next_event_within(&mut self, bound: Duration) -> Result<dmls::StartupEvent, crossbeam_channel::RecvTimeoutError> {
+        let event = self.startup_events.recv_timeout(bound)?;
         match event {
             dmls::StartupEvent::RegistryJobsOutstanding(outstanding) => self.registry_jobs = outstanding,
             dmls::StartupEvent::PresentationJobsOutstanding(outstanding) => self.presentation_jobs = outstanding,
@@ -808,8 +820,8 @@ impl<'workspace> LspFixture<'workspace> {
     /// unless the fixture holds the presentation gate.
     pub fn wait_for_presentations(&mut self) {
         while self.awaits_presentations() {
-            if let Err(error) = self.next_event() {
-                panic!("{} presentations still outstanding after {MESSAGE_BOUND:?}: {error}", self.presentation_jobs);
+            if let Err(error) = self.next_event_within(PRESENTATION_BOUND) {
+                panic!("{} presentations still outstanding after {PRESENTATION_BOUND:?}: {error}", self.presentation_jobs);
             }
         }
     }

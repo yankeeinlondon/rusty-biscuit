@@ -1,0 +1,34 @@
+{
+  "$comment": "Which shared files and Just recipes each CI gate reads. The Rust gate-input identity (evidence-client git_inputs) embeds this file and is the only implementation of the identity; scripts/ci/local_evidence.py loads the global-path tables from it. identity_algorithm names the rules the digest is computed by. evidence-client binds its SHA-256 into every decision, and ci-planner hashes it into the planning context. Rationale for each table: evidence-client/docs/input-identity.md, section The shared policy file.",
+  "schema_version": 2,
+  "identity_algorithm": 2,
+  "global_paths_all_gates": [
+    ".github/ci/environments.json",
+    ".github/workflows/_area-ci.yml",
+    ".github/workflows/_package-ci.yml",
+    ".github/workflows/ci.yml",
+    "Cargo.toml",
+    "rust-toolchain.toml"
+  ],
+  "global_prefixes_all_gates": [".cargo/", ".github/actions/"],
+  "global_paths_by_gate": {
+    "lint": ["clippy.toml"],
+    "check": [],
+    "test": []
+  },
+  "ci_recipes_by_gate": {
+    "lint": ["_lint"],
+    "check": [],
+    "test": ["_test", "_test_l2", "_test_browser", "_expected_manifest"]
+  },
+  "ci_recipes_all_gates": ["_ensure-native-libs"],
+  "orchestration_paths": [
+    ".github/ci/environments.json",
+    ".github/workflows/_area-ci.yml",
+    ".github/workflows/_package-ci.yml",
+    ".github/workflows/_wsl-ci.yml",
+    ".github/workflows/ci.yml"
+  ],
+  "orchestration_prefixes": [".github/actions/"],
+  "lockfile_path": "Cargo.lock"
+}

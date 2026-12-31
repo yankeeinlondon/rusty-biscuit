@@ -121,8 +121,12 @@ while :; do /bin/sleep 1; done
         .iter()
         .map(|(k, v)| format!("{k}='{}' ", v.replace('\'', "'\\''")))
         .collect();
+    // The pane opens in the checkout. Launched there, claudine creates
+    // `.claudine/tmp/` in it, which makes the pre-push hook withhold the
+    // run's evidence.
     let cmd = format!(
-        "{env_prefix}{claudine} compose --opencode {md}",
+        "cd '{cwd}' && {env_prefix}{claudine} compose --opencode {md}",
+        cwd = workspace.path().display(),
         md = md_file.display(),
     );
     harness.send_command_with_env(&cmd, &[]).expect("send wrapper command");

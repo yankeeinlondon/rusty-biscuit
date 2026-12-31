@@ -1,0 +1,166 @@
+# Anchored patch for dist 0.34.0's npm `binary.js`, applied by
+# scripts/distribution/npm_package.py. Format: each `==== patch NAME` block has
+# an `==== anchor` text and an `==== replacement` text (both verbatim, up to the
+# next `====` line) and closes with `==== end`. Every anchor must occur exactly
+# once in the generated file; anything else refuses the package.
+#
+# platform-selection: accept only the four published targets, require Darwin
+# 24 (macOS 15.0) or newer and glibc 2.35 or newer, and refuse every other host
+# with the host and the supported set named, before any download.
+
+==== patch platform-selection
+==== anchor
+const getPlatform = () => {
+  const rawOsType = os.type();
+  const rawArchitecture = os.arch();
+
+  // We want to use rust-style target triples as the canonical key
+  // for a platform, so translate the "os" library's concepts into rust ones
+  let osType = "";
+  switch (rawOsType) {
+    case "Windows_NT":
+      osType = "pc-windows-msvc";
+      break;
+    case "Darwin":
+      osType = "apple-darwin";
+      break;
+    case "Linux":
+      osType = "unknown-linux-gnu";
+      break;
+  }
+
+  let arch = "";
+  switch (rawArchitecture) {
+    case "x64":
+      arch = "x86_64";
+      break;
+    case "arm64":
+      arch = "aarch64";
+      break;
+  }
+
+  if (rawOsType === "Linux") {
+    if (libc.familySync() == "musl") {
+      osType = "unknown-linux-musl-dynamic";
+    } else if (libc.isNonGlibcLinuxSync()) {
+      console.warn(
+        "Your libc is neither glibc nor musl; trying static musl binary instead",
+      );
+      osType = "unknown-linux-musl-static";
+    } else {
+      let libcVersion = libc.versionSync();
+      let splitLibcVersion = libcVersion.split(".");
+      let libcMajorVersion = splitLibcVersion[0];
+      let libcMinorVersion = splitLibcVersion[1];
+      if (
+        libcMajorVersion != builderGlibcMajorVersion ||
+        libcMinorVersion < builderGlibcMinorVersion
+      ) {
+        // We can't run the glibc binaries, but we can run the static musl ones
+        // if they exist
+        console.warn(
+          "Your glibc isn't compatible; trying static musl binary instead",
+        );
+        osType = "unknown-linux-musl-static";
+      }
+    }
+  }
+
+  // Assume the above succeeded and build a target triple to look things up with.
+  // If any of it failed, this lookup will fail and we'll handle it like normal.
+  let targetTriple = `${arch}-${osType}`;
+  let platform = supportedPlatforms[targetTriple];
+
+  if (!platform) {
+    error(
+      `Platform with type "${rawOsType}" and architecture "${rawArchitecture}" is not supported by ${name}.\nYour system must be one of the following:\n\n${Object.keys(
+        supportedPlatforms,
+      ).join(",")}`,
+    );
+  }
+
+  return platform;
+};
+==== replacement
+// Hardened by scripts/distribution/npm_package.py: only the four published
+// targets are accepted, each at or above its platform floor, and any other host
+// is refused here, before anything is downloaded. Each supportedPlatforms entry
+// carries the release archive's SHA-256, checked before extraction.
+const { repository } = require("./package.json");
+const MIN_DARWIN_MAJOR = 24; // macOS 15.0 is Darwin 24.
+const TARGETS = {
+  Darwin: { arm64: "aarch64-apple-darwin", x64: "x86_64-apple-darwin" },
+  Linux: { arm64: "aarch64-unknown-linux-gnu", x64: "x86_64-unknown-linux-gnu" },
+};
+const SUPPORTED_HOSTS =
+  `macOS 15.0 or newer (Darwin ${MIN_DARWIN_MAJOR}+) on arm64 or x64; ` +
+  `Linux with glibc ${builderGlibcMajorVersion}.${builderGlibcMinorVersion} or newer on arm64 or x64`;
+
+const refuse = (host, reason) => {
+  error(
+    `${name} cannot be installed on this host: ${reason}.\n` +
+      `This host: ${host}.\n` +
+      `Supported hosts: ${SUPPORTED_HOSTS}.\n` +
+      `Install on a supported host, or build ${name} from source: ${repository}`,
+  );
+};
+
+const getPlatform = () => {
+  const rawOsType = os.type();
+  const rawArchitecture = os.arch();
+  let host = `${rawOsType} ${rawArchitecture}`;
+
+  const byArchitecture = TARGETS[rawOsType];
+  if (!byArchitecture) {
+    refuse(host, `the operating system ${rawOsType} is not supported`);
+  }
+  const targetTriple = byArchitecture[rawArchitecture];
+  if (!targetTriple) {
+    refuse(host, `the CPU architecture ${rawArchitecture} is not supported`);
+  }
+
+  if (rawOsType === "Darwin") {
+    const release = os.release();
+    host += ` (Darwin ${release})`;
+    const match = /^(\d+)(\.|$)/.exec(release);
+    if (!match) {
+      refuse(host, `the macOS version cannot be determined from Darwin release "${release}"`);
+    }
+    if (Number(match[1]) < MIN_DARWIN_MAJOR) {
+      refuse(host, `macOS 15.0 or newer is required, and Darwin ${release} is older`);
+    }
+  } else {
+    const family = libc.familySync();
+    if (family === "musl") {
+      refuse(`${host} (musl libc)`, "musl libc is not supported; glibc is required");
+    }
+    if (family !== "glibc") {
+      refuse(`${host} (libc ${family || "unknown"})`, "the C library cannot be identified as glibc");
+    }
+    const version = libc.versionSync();
+    host += ` (glibc ${version || "unknown"})`;
+    const match = /^(\d+)\.(\d+)/.exec(version || "");
+    if (!match) {
+      refuse(host, "the glibc version cannot be determined");
+    }
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    if (
+      major < builderGlibcMajorVersion ||
+      (major === builderGlibcMajorVersion && minor < builderGlibcMinorVersion)
+    ) {
+      refuse(
+        host,
+        `glibc ${builderGlibcMajorVersion}.${builderGlibcMinorVersion} or newer is required, and glibc ${version} is older`,
+      );
+    }
+  }
+
+  const platform = supportedPlatforms[targetTriple];
+  if (!platform || !/^[0-9a-f]{64}$/.test(String(platform.sha256))) {
+    error(`${name} has no release metadata for ${targetTriple}; reinstall ${name}`);
+  }
+
+  return platform;
+};
+==== end

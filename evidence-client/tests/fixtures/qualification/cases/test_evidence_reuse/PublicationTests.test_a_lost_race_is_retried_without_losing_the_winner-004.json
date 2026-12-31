@@ -1,0 +1,206 @@
+{
+  "arguments": {
+    "existing": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 1,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-1.xml"
+        },
+        "completion": "complete",
+        "observation_id": "3048edbf158ed46279f19de418736b53f1ccc2b1e7f5712c76a6e94201114ef4",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 34,
+            "path": "beta-L1-pass-1.xml",
+            "sha256": "197f88893a9944c37d82d3185966938000a425aa5be271fb3d9f1610a9fc8f35",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ],
+    "new": [
+      {
+        "base": "6e623047e40d653c65da09740e01079a08839488",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1-pass-12.xml"
+        },
+        "completion": "complete",
+        "observation_id": "1c672b212d0d4a7a80019f761198983a26201b4b9b525f74bb58eeb867b67827",
+        "producer": {
+          "host": {
+            "kernel": "Darwin 27",
+            "os": "Darwin",
+            "report_dir": "<root>/retained"
+          },
+          "kind": "hook"
+        },
+        "reports": [
+          {
+            "bytes": 35,
+            "path": "beta-L1-pass-12.xml",
+            "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+            "store": "host-dir"
+          }
+        ],
+        "scope_identity": "00112233445566778899aabb"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/9b557b748653bfeb0a4f34162fc28021d37fd9c44068f5aaefdcc2b0de9a254c.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "44147843269cc2aaedd4cffe3a5b503722ff4088",
+      "577e5bdd4ad336e300e6eb0e4208be597647a69b",
+      "ff2f9199a1b69c19a2672e98a2d9e7b0e46c8e98"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/9f59fb67a1caaef858ea6b71d11e19ab764f2c0b0c784e1392b4b954d1b8aeb4.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "b6a9bcc212f9263a99ae2f6815588e2bda30139b",
+      "refs/notes/ci-remote/macos-latest": "192048da4810d005eb2efbafee1708c7c3591a18",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PublicationTests.test_a_lost_race_is_retried_without_losing_the_winner-004",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt105-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": [
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 12,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "beta",
+        "report": "beta-L1-pass-12.xml"
+      },
+      "completion": "complete",
+      "observation_id": "1c672b212d0d4a7a80019f761198983a26201b4b9b525f74bb58eeb867b67827",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 35,
+          "path": "beta-L1-pass-12.xml",
+          "sha256": "60e766a64ad0b31bff163ca7e0d05dbe2368d3ae4f05b711953b24e93dbc26d1",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    },
+    {
+      "base": "6e623047e40d653c65da09740e01079a08839488",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 0,
+          "passed": 4,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 1,
+        "exit_code": 0,
+        "gate": "L1",
+        "gate_input_identity": "aabbccddeeff",
+        "outcome": "pass",
+        "package": "beta",
+        "report": "beta-L1-pass-1.xml"
+      },
+      "completion": "complete",
+      "observation_id": "3048edbf158ed46279f19de418736b53f1ccc2b1e7f5712c76a6e94201114ef4",
+      "producer": {
+        "host": {
+          "kernel": "Darwin 27",
+          "os": "Darwin",
+          "report_dir": "<root>/retained"
+        },
+        "kind": "hook"
+      },
+      "reports": [
+        {
+          "bytes": 34,
+          "path": "beta-L1-pass-1.xml",
+          "sha256": "197f88893a9944c37d82d3185966938000a425aa5be271fb3d9f1610a9fc8f35",
+          "store": "host-dir"
+        }
+      ],
+      "scope_identity": "00112233445566778899aabb"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "PublicationTests.test_a_lost_race_is_retried_without_losing_the_winner-004",
+  "suite": "test_evidence_reuse",
+  "test_id": "PublicationTests.test_a_lost_race_is_retried_without_losing_the_winner",
+  "test_outcome": "pass"
+}

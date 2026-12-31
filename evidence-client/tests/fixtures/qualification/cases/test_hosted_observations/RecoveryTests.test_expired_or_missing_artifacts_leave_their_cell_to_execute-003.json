@@ -1,0 +1,49 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/69519f5a82e20a0eb142ba2ccf842cc48f32a9ed0c1b2b9bc14dc6f7ca50289f.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "45dce171dd01d00788e1dd9b9f3b04ce135bbc2d",
+      "5bcf2911e0dd1628619f6f436a5ac2ae0d737fe9",
+      "b2d3b0bc8260ea259e689bd0861e06fe8a8a5d9c"
+    ],
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "objects": "graphs/dce89be929fb1f04f359e1a113c1424cdfd8a22928cee80aea80cfa91c82fc1c.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute-003",
+  "nested_in": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute-002",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt038-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute-002",
+  "suite": "test_hosted_observations",
+  "test_id": "RecoveryTests.test_expired_or_missing_artifacts_leave_their_cell_to_execute",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,63 @@
+{
+  "arguments": {
+    "repo": {
+      "$path": "<tmp>/tmpt007-00/repo"
+    },
+    "root": {
+      "$path": "<tmp>/tmpt007-00/evidence"
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "evidence_index.collect",
+  "filesystem": {
+    "file": "snapshots/1b3ca95a23b1ecf0cef01a63ac426691d7de49c724bcf563b9d44f9bfac928a4.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/feat/listing",
+    "objects": "graphs/2f0f26a20af7e9756cc71f4c89d23a288093d9211fb68d8534a59b92fe9889c5.json",
+    "refs": {
+      "refs/heads/feat/listing": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "refs/heads/main": "afc6b5f29072991f58c744c9cd27c15bcfc23f94"
+    },
+    "repository": "<tmp>/tmpt007-00/repo",
+    "symrefs": {}
+  },
+  "id": "EvidenceIndexTests.test_render_truncates_only_the_subject-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_index/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_index"
+  },
+  "result": [
+    {
+      "branch": "feat/listing",
+      "cells": 1,
+      "commit_date": "2026-01-01T00:00:00Z",
+      "duration_s": 10,
+      "environments": [
+        {
+          "cells": 1,
+          "duration_s": 10,
+          "environment": "macos-latest",
+          "failed": 0,
+          "missing_reports": 0,
+          "recorded": "<mtime>"
+        }
+      ],
+      "failed": 0,
+      "path": "<tmp>/tmpt007-00/evidence/ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "recorded": "<mtime>",
+      "result": "pass",
+      "sha": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "subject": "second commit"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "EvidenceIndexTests.test_render_truncates_only_the_subject-000",
+  "suite": "test_evidence_index",
+  "test_id": "EvidenceIndexTests.test_render_truncates_only_the_subject",
+  "test_outcome": "pass"
+}

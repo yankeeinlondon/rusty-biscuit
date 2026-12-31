@@ -1,0 +1,55 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=success&per_page=50&page=1"
+          ],
+          "result": {
+            "total_count": 0,
+            "workflow_runs": []
+          }
+        }
+      ]
+    },
+    "repo": "owner/repo",
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      }
+    ]
+  },
+  "cwd": "<tmp>",
+  "defaulted": [
+    "is_ancestor",
+    "environments_at",
+    "download"
+  ],
+  "entry_point": "reuse_validation.resolve_anchors",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "NightlyAnchorTests.test_a_table_that_schedules_nothing_has_no_anchors-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors": [],
+    "schema_version": 1
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NightlyAnchorTests.test_a_table_that_schedules_nothing_has_no_anchors-000",
+  "suite": "test_reuse_validation",
+  "test_id": "NightlyAnchorTests.test_a_table_that_schedules_nothing_has_no_anchors",
+  "test_outcome": "pass"
+}

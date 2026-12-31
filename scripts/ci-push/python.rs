@@ -1,4 +1,4 @@
-//! Choosing the one Python interpreter every direct Python child uses.
+//! Choosing the one Python interpreter the gates' Python helpers use.
 //!
 //! A name on `PATH` proves nothing on Windows, where `python3` can be an App
 //! Execution Alias stub that exits non-zero, so each candidate is *run* with a
@@ -21,7 +21,7 @@ use super::PythonCommand;
 /// How long one candidate gets to answer the version probe.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The oldest Python the planner and evidence helpers support.
+/// The oldest Python the gates' helpers support.
 pub const MINIMUM_VERSION: (u32, u32) = (3, 10);
 
 /// Prints `major.minor`; valid in every Python old enough to be rejected.
