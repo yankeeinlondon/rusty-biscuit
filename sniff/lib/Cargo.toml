@@ -61,7 +61,7 @@ which = { version = "8.0.0", default-features = false, features = ["real-sys"] }
 default = []
 bench-internals = []
 metrics = ["dep:metrics"]
-network = ["dep:reqwest", "dep:tokio", "dep:futures", "reqwest/rustls", "biscuit-file/fetch"]
+network = ["dep:reqwest", "dep:tokio", "dep:futures", "reqwest/rustls", "biscuit-file/fetch", "dep:rustls", "dep:rustls-platform-verifier"]
 remote = ["network", "dep:schematic-schema"]
 
 [target.'cfg(unix)'.dependencies]
@@ -77,6 +77,8 @@ core-foundation = "0.10"
 zbus = "5"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

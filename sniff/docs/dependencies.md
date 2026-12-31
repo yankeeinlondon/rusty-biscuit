@@ -153,6 +153,10 @@ whether a recreated file should be analyzed.
   which depends on Sniff with `default-features = false` — compiles none of
   Sniff's own network or remote code and links no HTTP stack (`reqwest`,
   `hyper`, `tokio`). `remote` additionally enables `schematic-schema` (below).
+- On Windows, `network` also enables `rustls` 0.23 with `ring` and
+  `rustls-platform-verifier` 0.7. The WAN IP client selects `ring` explicitly
+  because AWS-LC's jitter initialization can abort under load. Windows still
+  verifies the certificate chain. Other clients keep their own TLS settings.
 
 ## Generated REST Clients (`remote::{github, gitlab, gitea, bitbucket}`)
 

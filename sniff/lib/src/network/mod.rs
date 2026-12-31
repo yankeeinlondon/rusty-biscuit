@@ -417,7 +417,23 @@ fn fetch_wan_ip(client: &reqwest::blocking::Client, url: &str) -> Option<String>
 /// Builds the one blocking client shared across every endpoint attempt.
 #[cfg(feature = "network")]
 fn build_wan_ip_client() -> Option<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder();
+    // aws-lc's jitter seeding can abort under load on Windows. Select ring
+    // for this client without changing the caller's process-wide provider.
+    #[cfg(windows)]
+    let builder = {
+        use rustls_platform_verifier::BuilderVerifierExt;
+
+        let provider = rustls::crypto::ring::default_provider();
+        let tls = rustls::ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .ok()?
+            .with_platform_verifier()
+            .ok()?
+            .with_no_client_auth();
+        builder.tls_backend_preconfigured(tls)
+    };
+    builder
         .user_agent("sniff-lib/0.1.0")
         .connect_timeout(WAN_IP_CONNECT_TIMEOUT)
         .timeout(WAN_IP_REQUEST_TIMEOUT)
@@ -1101,6 +1117,23 @@ fn retain_up_non_loopback(mut info: NetworkInfo) -> NetworkInfo {
     info
 }
 
+// Nextest isolates each test in its own process. Seed the cache so full
+// detection exercises the WAN path without contacting a public endpoint.
+#[cfg(test)]
+pub(crate) fn seed_wan_ip_cache() -> Option<String> {
+    #[cfg(feature = "network")]
+    {
+        let value = Some("203.0.113.7".to_string());
+        *WAN_IP_CACHE.lock().unwrap() = Some(WanIpCacheEntry {
+            value: value.clone(),
+            fetched_at: Instant::now(),
+        });
+        value
+    }
+    #[cfg(not(feature = "network"))]
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,31 +1151,16 @@ mod tests {
         retain_up_non_loopback(local_network())
     }
 
-    // A fresh cache entry stands in for the live lookup: a debug-build HTTPS
-    // client took 10-25 s here, well past the L1 budget. Nextest runs each
-    // test in its own process, so the seeded entry reaches no other test.
     #[test]
     fn test_detect_network_returns_info() {
-        #[cfg(feature = "network")]
-        {
-            *WAN_IP_CACHE.lock().unwrap() = Some(WanIpCacheEntry {
-                value: Some("203.0.113.7".to_string()),
-                fetched_at: std::time::Instant::now(),
-            });
-        }
+        let expected_wan = seed_wan_ip_cache();
         let info = detect_network().unwrap();
         // Should have at least loopback, unless permission denied
         assert!(!info.interfaces.is_empty() || info.permission_denied);
-        let expected_wan = cfg!(feature = "network").then(|| "203.0.113.7".to_string());
         assert_eq!(info.wan_ip_address, expected_wan, "the full request carries the WAN IP");
     }
 
-    // The live WAN lookup is this test's first TLS handshake.
     #[test]
-    #[cfg_attr(
-        all(windows, feature = "network"),
-        ignore = "native Windows: aws-lc's CPU-jitter entropy setup aborts the process (0xc0000409) under parallel load; tracked by fix 2026-10-12-windows-aws-lc-entropy-abort"
-    )]
     fn real_detect_network_looks_up_the_wan_ip() {
         let info = detect_network().unwrap();
         assert!(!info.interfaces.is_empty() || info.permission_denied);

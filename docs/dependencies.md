@@ -418,6 +418,9 @@
   the lockfile gains one edge and no package. `src/xvfb.rs` uses it to focus a
   window and press keys through XTEST on a private `Xvfb` display, which
   avoids depending on an installed `xdotool`.
+- `sniff` uses `rustls` 0.23 with `ring` and `rustls-platform-verifier` 0.7
+  for Windows WAN IP lookups under the optional `network` feature. Both
+  crates were already in the lockfile. See `sniff/docs/dependencies.md`.
 - `sniff` moves `tempfile` 3 from a dev-dependency to a regular one
   (2026-11-24) for the private profile folder of a Windows PowerShell shell
   probe. It was already in sniff's graph through `gix-odb`, so no package is

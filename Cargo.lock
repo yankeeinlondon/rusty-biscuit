@@ -14112,6 +14112,8 @@ dependencies = [
  "rayon",
  "regex",
  "reqwest 0.13.2",
+ "rustls",
+ "rustls-platform-verifier 0.7.0",
  "schematic-schema",
  "serde",
  "serde_json",

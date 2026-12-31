@@ -458,12 +458,13 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn test_detect_returns_result() {
+        let expected_wan = network::seed_wan_ip_cache();
         let original_dir = std::env::current_dir().unwrap();
         let temp_dir = tempfile::TempDir::new().unwrap();
         std::env::set_current_dir(temp_dir.path()).unwrap();
         let result = detect();
         std::env::set_current_dir(original_dir).unwrap();
-        assert!(result.is_ok());
+        assert_eq!(result.unwrap().network.unwrap().wan_ip_address, expected_wan);
     }
 
     #[test]

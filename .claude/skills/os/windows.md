@@ -1260,10 +1260,11 @@ yourself and ask the kernel who holds it.
   `Get-Process cdb, <test exe> | Stop-Process`.
 - The four loopback-TLS tests in `schematic/runtime/tests/l1/builder.rs`
   carry `#[cfg_attr(windows, ignore = "…")]`; macOS, Linux, and WSL2 run them.
-  So does sniff's `network::tests::test_detect_network_returns_info` (gated
-  on `all(windows, feature = "network")`). Its live WAN-IP HTTPS lookup
-  aborted 2 times in 240 runs when 12 copies ran in parallel, with the same
-  captured stack.
+- Sniff's live WAN-IP HTTPS lookup aborted 2 times in 240 runs when 12
+  copies ran in parallel, with the same captured stack. Its Windows WAN
+  client now selects `ring` with the platform verifier. The L1 detection
+  tests seed the WAN cache. `real_detect_network_looks_up_the_wan_ip`
+  exercises the live handshake on Windows too.
 - For a crate that chooses its own rustls provider, prefer `ring` over
   ignoring the tests: `aws-lc` then never runs, in the tests or in the shipped
   program. Turn off the dependency's default TLS feature, pass `ring`
