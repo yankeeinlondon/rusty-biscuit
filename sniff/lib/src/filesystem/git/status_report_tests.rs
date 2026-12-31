@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::filesystem::detect_repo_git_status;
+use crate::filesystem::git::BehindStatus;
 use crate::performance::{PerformanceCollector, PerformanceReport, counters, with_current_collector};
 use git2::{Repository, Signature, Time};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,9 @@ impl Fixture {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("main");
-        let repo = Repository::init(&root).unwrap();
+        // The host's `init.defaultBranch` must not name it.
+        let mut init = git2::RepositoryInitOptions::new();
+        let repo = Repository::init_opts(&root, init.initial_head("main")).unwrap();
         {
             let mut config = repo.config().unwrap();
             config.set_str("user.name", "Test").unwrap();
@@ -499,7 +502,7 @@ fn worktree_config_supplies_the_selected_worktrees_urls_over_shared_refs() {
     let worktree_git_dir = fixture.repo.path().join("worktrees").join("feature");
     std::fs::write(
         worktree_git_dir.join("config.worktree"),
-        "[remote \"origin\"]\n\turl = https://gitlab.com/wt/r.git\n",
+        "[remote \"origin\"]\n\turl = https://gitlab.com/wt/r.git\n[user]\n\temail = wt@example.com\n",
     )
     .unwrap();
 
@@ -515,7 +518,147 @@ fn worktree_config_supplies_the_selected_worktrees_urls_over_shared_refs() {
         prepared.commit_links[&pushed].commit_url.as_deref(),
         Some(format!("https://gitlab.com/wt/r/-/commit/{pushed}").as_str())
     );
+    let git = prepared.git.as_ref().unwrap();
+    assert_eq!(git.remotes[0].url.as_deref(), Some("https://gitlab.com/wt/r.git"));
+    assert_eq!((git.org.as_deref(), git.repo.as_deref()), (Some("wt"), Some("r")));
+    assert_eq!(git.config.user_email.as_deref(), Some("wt@example.com"));
     assert_eq!(counter(&report, counters::GIT_REF_WALKS), 1, "{:?}", report.counters);
+}
+
+/// `feature`, checked out in the returned directory, is two commits ahead and
+/// one behind of `origin/feature`, and three ahead of `main`. The remote has
+/// all of `main`, in `origin/feature`.
+fn feature_with_its_own_upstream() -> (Fixture, PathBuf, String) {
+    let (mut fixture, pushed, _unpushed) = pushed_and_unpushed();
+    let worktree = fixture.worktree("feature");
+    let shared = fixture.commit_in(&worktree, &[("a.txt", "a")], "shared");
+    let theirs = fixture.commit_in(&worktree, &[("theirs.txt", "t")], "theirs");
+    fixture.set_remote_tip("feature", &theirs);
+    let checkout = Repository::open(&worktree).unwrap();
+    let shared = checkout.find_object(git2::Oid::from_str(&shared).unwrap(), None).unwrap();
+    checkout.reset(&shared, git2::ResetType::Hard, None).unwrap();
+    fixture.commit_in(&worktree, &[("b.txt", "b")], "ours one");
+    fixture.commit_in(&worktree, &[("c.txt", "c")], "ours two");
+    (fixture, worktree, pushed)
+}
+
+fn feature_options(history_count: usize) -> GitStatusOptions<'static> {
+    GitStatusOptions { worktree: Some("feature"), ..options(history_count) }
+}
+
+fn branch_counts(git: &GitInfo) -> Vec<(&str, usize, usize)> {
+    git.branches.iter().map(|branch| (branch.name.as_str(), branch.ahead, branch.behind)).collect()
+}
+
+fn tracking_counts(git: &GitInfo) -> Vec<(&str, usize, usize)> {
+    git.tracking.iter().map(|remote| (remote.remote.as_str(), remote.ahead, remote.behind)).collect()
+}
+
+#[test]
+fn a_selected_worktree_supplies_branch_and_tracking_counts() {
+    let (fixture, worktree, _) = feature_with_its_own_upstream();
+    let (launch, _) = prepare(&fixture.root, &options(10));
+    let launch = launch.unwrap().git.unwrap();
+    assert_eq!(branch_counts(&launch), [("feature", 3, 0), ("main", 0, 0)], "control");
+    assert_eq!(tracking_counts(&launch), [("origin", 0, 0)], "control");
+
+    for history_count in [0, 10] {
+        let (selected, report) = prepare(&fixture.root, &feature_options(history_count));
+        let selected = selected.unwrap().git.unwrap();
+        assert_eq!(branch_counts(&selected), [("feature", 0, 0), ("main", 0, 3)]);
+        assert_eq!(tracking_counts(&selected), [("origin", 2, 1)]);
+        assert_eq!(counter(&report, counters::GIT_REF_WALKS), 1, "{:?}", report.counters);
+
+        // The same report as from inside it, but for where the reader is.
+        let (inside, _) = prepare(&worktree, &options(history_count));
+        let inside = inside.unwrap().git.unwrap();
+        assert_eq!(branch_counts(&inside), branch_counts(&selected));
+        assert_eq!(tracking_counts(&inside), tracking_counts(&selected));
+        assert_eq!(shas(&inside), shas(&selected));
+        assert_eq!((inside.in_worktree, inside.current_worktree.as_deref()), (true, Some("feature-dir")));
+        assert!(inside.base_repo_root.is_some());
+        assert_eq!((selected.in_worktree, selected.current_worktree.as_deref()), (false, None));
+        assert_eq!(selected.base_repo_root, None);
+        assert!(selected.worktrees.values().all(|info| !info.is_current));
+    }
+}
+
+/// A detached checkout has no upstream, so its snapshot may lack the remote
+/// tips that the selected worktree's counts need.
+#[test]
+fn a_detached_launch_checkout_does_not_hide_the_selected_tracking() {
+    let (fixture, _, pushed) = feature_with_its_own_upstream();
+    fixture.repo.set_head_detached(git2::Oid::from_str(&pushed).unwrap()).unwrap();
+    for include_commit_links in [false, true] {
+        let options = GitStatusOptions { include_commit_links, ..feature_options(10) };
+        let git = prepare(&fixture.root, &options).0.unwrap().git.unwrap();
+        assert_eq!(tracking_counts(&git), [("origin", 2, 1)], "links: {include_commit_links}");
+        assert!(git.recent[0].refs.iter().any(|r| r.name == "feature" && r.is_head), "{:?}", git.recent[0]);
+    }
+}
+
+#[test]
+fn a_selected_detached_worktree_has_no_current_branch() {
+    let (fixture, worktree, pushed) = feature_with_its_own_upstream();
+    Repository::open(&worktree).unwrap().set_head_detached(git2::Oid::from_str(&pushed).unwrap()).unwrap();
+    let options = GitStatusOptions { worktree: Some("feature-dir"), ..options(10) };
+    let git = prepare(&fixture.root, &options).0.unwrap().git.unwrap();
+    assert!(git.repo_root.ends_with("feature-dir"), "{:?}", git.repo_root);
+    assert_eq!(git.current_branch, None);
+    assert_eq!(tracking_counts(&git), []);
+    assert_eq!(shas(&git), [pushed.as_str()]);
+    // `main` holds one commit that the detached one does not.
+    assert!(branch_counts(&git).contains(&("main", 1, 0)), "{:?}", git.branches);
+}
+
+#[test]
+fn a_refreshed_selection_reports_its_own_remote_state() {
+    let (fixture, _, pushed) = feature_with_its_own_upstream();
+    // The remote holds what the remote-tracking refs say, so the fetch moves
+    // nothing.
+    let bare = fixture.temp_path("remote.git");
+    Repository::init_bare(&bare).unwrap();
+    fixture
+        .repo
+        .remote_anonymous(bare.to_str().unwrap())
+        .unwrap()
+        .push(&["main", "feature"].map(|b| format!("refs/remotes/origin/{b}:refs/heads/{b}")), None)
+        .unwrap();
+    let instead_of = format!("url.{}.insteadOf", bare.to_string_lossy().replace('\\', "/"));
+    fixture.repo.config().unwrap().set_str(&instead_of, ORIGIN).unwrap();
+    let is_behind = |git: &GitInfo| git.status.as_ref().unwrap().is_behind.clone();
+
+    let refreshed = GitStatusOptions { refresh_remotes: true, ..options(10) };
+    let launch = prepare(&fixture.root, &refreshed).0.unwrap().git.unwrap();
+    assert_eq!(is_behind(&launch), Some(BehindStatus::NotBehind), "control");
+
+    let refreshed = GitStatusOptions { refresh_remotes: true, ..feature_options(10) };
+    let git = prepare(&fixture.root, &refreshed).0.unwrap().git.unwrap();
+    assert_eq!(tracking_counts(&git), [("origin", 2, 1)]);
+    assert_eq!(is_behind(&git), Some(BehindStatus::Behind(vec!["origin".to_string()])));
+    let remotes = |sha: &str| git.recent.iter().find(|commit| commit.sha == sha).unwrap().remotes.clone();
+    assert_eq!(remotes(&pushed), Some(vec!["origin".to_string()]));
+    assert_eq!(remotes(&git.recent[0].sha), None, "unpushed");
+    assert!(git.remotes[0].branches.as_ref().is_some_and(|b| b.iter().any(|b| b == "feature")), "{:?}", git.remotes);
+
+    let local = prepare(&fixture.root, &feature_options(10)).0.unwrap().git.unwrap();
+    assert_eq!(is_behind(&local), None, "only a refresh answers this");
+}
+
+/// The checkout can be removed after it was listed. The enclosing repository
+/// is no substitute for it.
+#[test]
+fn a_worktree_that_vanished_after_the_listing_is_an_error() {
+    let (fixture, _, _) = feature_with_its_own_upstream();
+    let nested = fixture.root.join("nested-dir");
+    fixture.repo.worktree("nested", &nested, None).unwrap();
+    let observation = FilesystemObservation::discover(&fixture.root);
+    let detected = observation.detect_git(&GitRequest::full()).unwrap().unwrap();
+    std::fs::remove_dir_all(&nested).unwrap();
+
+    let options = GitStatusOptions { worktree: Some("nested"), ..options(10) };
+    let message = selection_error(finish_status(&observation, Some((detected, None)), None, &options));
+    assert!(message.starts_with("Worktree not found: nested (") && message.ends_with("is gone)"), "{message}");
 }
 
 #[test]

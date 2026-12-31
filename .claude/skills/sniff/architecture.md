@@ -211,10 +211,17 @@ rules:
   equal canonical common dirs, namespaces, and effective object
   replacements, neither has a private admin `refs/` directory, and the
   snapshot is `is_worktree_independent()` (its only symbolic refs are
-  `<remote>/HEAD` aliases of directly observed branches). Otherwise it takes
-  one snapshot on the selected handle; a failure there gives undecorated
-  history and no links. URLs always come from the selected handle's config,
-  so `config.worktree` remotes are honored.
+  `<remote>/HEAD` aliases of directly observed branches) and observed remote
+  tips. Otherwise it takes one snapshot on the selected handle; a failure
+  there gives undecorated history, no links, and no counts. URLs always come
+  from the selected handle's config, so `config.worktree` remotes are honored.
+- `--worktree` replaces every checkout-dependent `GitInfo` fact
+  (`status_report.rs::select_worktree`): root, branch (`None` when detached),
+  history, status, `branches` counts, `tracking`, remotes, and config. Only
+  `in_worktree`, `base_repo_root`, `current_worktree`, `is_current`, and the
+  prediction scope keep describing the launch checkout. A new field on
+  `GitInfo` must join one of the two groups. A renderer takes "where is the
+  reader" from the second group and never pairs it with `repo_root`.
 - Older single-purpose parsers remain outside linking and were deliberately
   not consolidated: `GitInfo.org`/`repo` (`types.rs::parse_org_repo`),
   provider host classification (`extract_remote_host`), and the identity

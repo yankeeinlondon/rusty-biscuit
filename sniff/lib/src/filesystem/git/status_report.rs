@@ -14,12 +14,16 @@ use super::discovery::{
     PathHistoryOptions, get_commits_for_branch_from_snapshot, get_commits_for_path_fallible,
     get_recent_commits_with_decorations,
 };
-use super::remote_refresh::{PredictionScope, RefSnapshot};
+use super::remote_refresh::{
+    PredictionScope, RefSnapshot, get_local_branches_from_snapshot, get_remotes_from_snapshot,
+    get_tracking_status_from_snapshot, populate_recent_commit_remotes_from_snapshot,
+    summarize_behind_status,
+};
 use super::types::{CommitInfo, FileStatus, GitInfo, GitRepo, WorktreeInfo};
 use crate::filesystem::FilesystemObservation;
 use crate::filesystem::repo::{Package, resolve_package_and_area};
 use crate::performance::StageTimer;
-use crate::request::{FilesystemRequest, GitRequest, RepoRequest};
+use crate::request::{FilesystemRequest, GitMetadataRequest, GitRequest, RepoRequest};
 use crate::{Result, SniffError};
 
 /// Which linked worktrees a status report predicts a merge with their base
@@ -43,9 +47,15 @@ pub enum WorktreePrediction {
 /// history with commits touching that path and narrow the working-tree
 /// changes to it; a `branch` other than the current one then replaces the
 /// history with that branch's and clears the working-tree changes; a
-/// `worktree` finally replaces history and working-tree changes with the
-/// selected linked worktree's. An empty `branch` keeps the current
+/// `worktree` finally replaces them, and every other fact of a checkout
+/// (root, branch, branch and tracking counts, remotes, configuration), with
+/// the selected linked worktree's. An empty `branch` keeps the current
 /// selection.
+///
+/// Where the detection started does not move with a selection:
+/// [`GitInfo::in_worktree`], [`GitInfo::base_repo_root`],
+/// [`GitInfo::current_worktree`], [`WorktreeInfo::is_current`], and the
+/// worktrees a prediction is made for keep describing that checkout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GitStatusOptions<'a> {
     /// Commits to display. Zero displays none and links none, though a path
@@ -86,13 +96,18 @@ pub struct PreparedGitStatus {
 
 /// The filesystem request behind a focused status report.
 pub(crate) fn status_request(options: &GitStatusOptions<'_>) -> FilesystemRequest {
-    let git = if options.refresh_remotes {
+    let mut git = if options.refresh_remotes {
         GitRequest::deep()
     } else {
         GitRequest::full()
     }
     .commit_count(options.history_count)
     .skip_worktree_conflicts(options.worktree_prediction == WorktreePrediction::Disabled);
+    // Every branch is compared with the selected worktree's `HEAD` instead,
+    // and that walk is the slowest part of the metadata.
+    if options.worktree.is_some() {
+        git = git.metadata(GitMetadataRequest::all().branch_divergence(false));
+    }
     let request = FilesystemRequest::new()
         .git(git)
         .without_docs()
@@ -121,8 +136,6 @@ pub(crate) fn prediction_scope<'a>(options: &GitStatusOptions<'a>) -> Prediction
 enum LinkSource {
     Initial(Option<RefSnapshot>),
     Worktree(Box<GitRepo>, Option<RefSnapshot>),
-    /// The selected worktree disappeared after it was listed.
-    Unavailable,
 }
 
 /// Apply the selectors to the initial detection and link the final history.
@@ -158,9 +171,7 @@ pub(crate) fn finish_status(
             LinkSource::Worktree(selected, Some(refs)) => {
                 selected.with_cached_gix(|gix| link_displayed(gix, refs, shown))
             }
-            LinkSource::Initial(None) | LinkSource::Worktree(_, None) | LinkSource::Unavailable => {
-                HashMap::new()
-            }
+            LinkSource::Initial(None) | LinkSource::Worktree(_, None) => HashMap::new(),
         })
     })?;
     Ok(PreparedGitStatus {
@@ -254,50 +265,84 @@ fn select_worktree(
         )));
     };
 
-    let source = match GitRepo::discover(&info.filepath)? {
-        Some(selected) => {
-            let refs = selected_worktree_refs(repo, &selected, refs, options);
-            // Best effort, as `GitRepo::recent_commits` and `repo_status` are:
-            // a worktree whose refs or status cannot be read still reports.
-            git.recent = selected.with_cached_gix(|gix| {
-                get_recent_commits_with_decorations(
-                    gix,
-                    options.history_count,
-                    refs.as_ref().map(RefSnapshot::decorations),
-                )
-            });
-            let (status, file_changes) = selected
-                .with_cached_gix(|gix| super::status::get_repo_status_with_changes(gix, false))
-                .unwrap_or_default();
-            git.status = Some(status);
-            git.file_changes = file_changes;
-            LinkSource::Worktree(Box::new(selected), refs)
-        }
-        None => LinkSource::Unavailable,
+    // Discovery searches upward, so for a checkout that is gone it could find
+    // the repository around it.
+    let selected = if info.filepath.join(".git").exists() { GitRepo::discover(&info.filepath)? } else { None };
+    let Some(selected) = selected else {
+        return Err(SniffError::RepositorySelection(format!(
+            "Worktree not found: {selector} (its checkout at {} is gone)",
+            info.filepath.display()
+        )));
     };
-    // Absolute file paths in the report resolve against the worktree, and the
-    // selected branch reads as the current one.
-    git.repo_root = info.filepath.clone();
-    git.current_branch = Some(info.branch.clone());
-    Ok(source)
+
+    // Best effort, as `GitRepo::recent_commits` and `repo_status` are: a
+    // worktree whose refs or status cannot be read still reports, without the
+    // facts of the checkout the detection started in.
+    let refs = selected_worktree_refs(repo, &selected, refs, options);
+    let branch = selected.current_branch();
+    selected.with_cached_gix(|gix| {
+        git.recent = get_recent_commits_with_decorations(
+            gix,
+            options.history_count,
+            refs.as_ref().map(RefSnapshot::decorations),
+        );
+        let (status, file_changes) =
+            super::status::get_repo_status_with_changes(gix, false).unwrap_or_default();
+        git.status = Some(status);
+        git.file_changes = file_changes;
+        git.branches = refs
+            .as_ref()
+            .and_then(|refs| get_local_branches_from_snapshot(gix, branch.as_deref(), true, refs).ok())
+            .unwrap_or_default();
+        git.tracking = refs
+            .as_ref()
+            .and_then(|refs| get_tracking_status_from_snapshot(gix, branch.as_deref(), refs).ok())
+            .unwrap_or_default();
+        git.remotes = get_remotes_from_snapshot(gix, options.refresh_remotes, refs.as_ref());
+    });
+    if options.refresh_remotes {
+        if let Some(status) = git.status.as_mut() {
+            status.is_behind = summarize_behind_status(&git.tracking);
+        }
+        if let Some(refs) = refs.as_ref() {
+            selected.with_cached_gix(|gix| {
+                populate_recent_commit_remotes_from_snapshot(
+                    gix,
+                    &mut git.recent,
+                    GitRequest::deep().max_remote_branches,
+                    refs,
+                );
+            });
+        }
+    }
+    (git.org, git.repo) = selected.org_and_repo();
+    git.config = selected.config();
+    // Absolute file paths in the report resolve against the worktree, and its
+    // branch, `None` when detached, reads as the current one.
+    git.repo_root = info.filepath;
+    git.current_branch = branch;
+    Ok(LinkSource::Worktree(Box::new(selected), refs))
 }
 
-/// Refs for the selected worktree's history decorations and links.
+/// Refs for the selected worktree's branch and tracking counts, history
+/// decorations, and links.
 ///
 /// The initial snapshot is reused, with `HEAD` re-marked for the selected
-/// worktree, when both handles provably read the same refs. Otherwise one
-/// snapshot is taken on the selected handle; if that fails, the worktree
-/// reports undecorated history and no links.
+/// worktree, when both handles provably read the same refs and it observed
+/// everything needed here: a detached initial checkout has no tracking to ask
+/// for remote tips. Otherwise one snapshot is taken on the selected handle; if
+/// that fails, the worktree reports undecorated history, and no links or
+/// counts.
 fn selected_worktree_refs(
     initial: &GitRepo,
     selected: &GitRepo,
     refs: Option<RefSnapshot>,
     options: &GitStatusOptions<'_>,
 ) -> Option<RefSnapshot> {
-    if options.history_count == 0 {
-        return None;
-    }
+    let decorate = options.history_count > 0;
     if let Some(refs) = refs.as_ref()
+        && refs.has_remote_branch_tips()
+        && (refs.has_decorations() || !decorate)
         && refs.is_worktree_independent()
         && initial.with_gix(|a| selected.with_gix(|b| same_ref_view(a, b)))
     {
@@ -310,7 +355,7 @@ fn selected_worktree_refs(
         return Some(refs.with_head_branch(head.as_deref()));
     }
     selected
-        .with_cached_gix(|gix| RefSnapshot::observe(gix, false, wants_link_tips(options), true))
+        .with_cached_gix(|gix| RefSnapshot::observe(gix, true, true, decorate))
         .ok()
 }
 

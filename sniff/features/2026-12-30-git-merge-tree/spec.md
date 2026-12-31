@@ -6,13 +6,13 @@ area: sniff
 owner: Ken Snyder <ken@ken.net>
 reviewed: true
 reviewed-by: codex/gpt-6.3-astra
-reviewed-on: "2026-12-30"
+reviewed-on: 2026-12-30
 needs-rulings: false
 clarified: false
 implemented: true
-implemented-by: "claude/opus"
-ready: false
-review-iterations: 0
+implemented-by: claude/opus
+ready: true
+review-iterations: 2
 packages:
     - sniff
     - sniff-detection-cli
@@ -39,6 +39,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+human-review: false
 ---
 
 # Predict Merge Conflicts with `git merge-tree`

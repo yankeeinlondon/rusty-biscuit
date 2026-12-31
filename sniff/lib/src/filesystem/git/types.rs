@@ -1364,12 +1364,16 @@ pub struct GitInfo {
     pub head_id: Option<String>,
     /// All local branches with commit hashes and ahead/behind counts.
     pub branches: Vec<LocalBranchInfo>,
-    /// Whether the current path is inside a worktree (vs main repository).
+    /// Whether the detection started inside a worktree (vs main repository).
+    ///
+    /// Unlike [`repo_root`](Self::repo_root), this, `base_repo_root`, and
+    /// `current_worktree` do not follow
+    /// [`GitStatusOptions::worktree`](super::GitStatusOptions::worktree).
     pub in_worktree: bool,
     /// Absolute path to the base repository root (only set when inside a worktree).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_repo_root: Option<PathBuf>,
-    /// Directory basename of the linked worktree being observed.
+    /// Directory basename of the linked worktree the detection started in.
     ///
     /// `None` in the main checkout or a bare repository. Every request preset
     /// fills it from the open repository handle, without enumerating

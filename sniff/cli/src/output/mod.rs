@@ -264,8 +264,9 @@ pub fn emit_stderr(text: &str, plain: bool) {
 /// `branch` is the `--branch` argument (`Some(None)` for a bare flag) and
 /// `worktree` the `--worktree` selector. The worktree heading names
 /// `git.current_branch`, which worktree selection has already replaced with
-/// that worktree's branch. `commit_links` holds captured links by full SHA;
-/// `None` renders every hash unlinked. `prediction_requested` is
+/// that worktree's branch, or with none when it is detached. `commit_links`
+/// holds captured links by full SHA; `None` renders every hash unlinked.
+/// `prediction_requested` is
 /// [`PreparedGitStatus::current_prediction_requested`](sniff::filesystem::PreparedGitStatus).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_repo_git_status(
@@ -278,7 +279,7 @@ pub(crate) fn render_repo_git_status(
     commit_links: Option<&std::collections::HashMap<String, sniff::filesystem::git::CommitLink>>,
     prediction_requested: bool,
 ) -> String {
-    let target_worktree = worktree.zip(git.current_branch.as_deref());
+    let target_worktree = worktree.map(|name| (name, git.current_branch.as_deref()));
     // Annotate the heading only for an explicit branch different from the
     // checked-out one; a bare or current `--branch` selects nothing new.
     let target_branch = match branch {

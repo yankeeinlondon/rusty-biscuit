@@ -71,7 +71,7 @@ Selectors apply in a fixed order, and a later one replaces what an earlier one c
 
 1. `-p` / `--package-area` select the path history and narrow the working-tree changes.
 2. `--branch <BRANCH>`, when it names a branch other than the current one, replaces the history with that branch's (a local branch, a remote-tracking name such as `origin/main`, or a commit SHA) and clears the working-tree changes, which belong to the checked-out branch.
-3. `--worktree <WORKTREE>` replaces the history and working-tree changes with the linked worktree's own, and the report names that worktree's path and branch.
+3. `--worktree <WORKTREE>` replaces the history and working-tree changes with the linked worktree's own, and the rest of the report follows: see [Reporting on another worktree](#reporting-on-another-worktree).
 
 ```
 sniff repo git-status -p sniff-lib --branch release   # release's history; the package scope is validated but replaced
@@ -139,13 +139,34 @@ Worktree paths render as blue OSC8 hyperlinks (href = absolute path) with a **re
 
 `<base>` is the branch checked out in the main worktree (`main` in most repositories). Detached HEAD is labeled `detached HEAD`. When the counts are unknown, for example because the main worktree is on a branch without commits, the sentence ends after the branch name and there is no merge line. All other worktrees are summarized by count only — no per-worktree ahead/behind or merge status is computed in the default mode.
 
-With `--worktree <WORKTREE>` these lines describe the selected worktree. Its counts appear only when they were computed, which for a worktree other than the one you are in means `--refresh-remotes`.
-
 #### Case B — Running inside the main worktree
 
 - **`Current Worktree:`**
   - `you are in the main worktree located at <path>`
 - **`Other Worktrees:`** `there are <N> other active worktrees in this repo`
+
+#### Reporting on another worktree
+
+`--worktree` lets you read another worktree's report without changing directory. From the main worktree, or from any linked one:
+
+```
+$ sniff --plain repo git-status --worktree login --refresh-remotes
+...
+- Selected Worktree:
+  - the login worktree is located at ~/projects/app-worktrees/login
+  - this worktree is on the feat/login branch and is 3 ahead, 1 behind of main
+- Other Worktrees:
+  - there are 2 other active worktrees in this repo
+```
+
+- The heading is `Selected Worktree:`, because you are not in it. Selecting the worktree you are in gives the usual `Current Worktree:` lines.
+- The `ahead`/`behind` counts need `--refresh-remotes`; without it the sentence ends after the branch name.
+- There is no merge line (see [Merge conflicts](#merge-conflicts)).
+- `Other Worktrees:` counts every linked worktree except the selected one.
+- The `main:` line appears only when you run the command inside a linked worktree, and its path is relative to where you are.
+- The **Meta** section is the selected worktree's too: its branch is the current one, and its remote tracking counts and Git configuration are shown.
+
+A worktree with a detached `HEAD` has no branch to select it by, so use its directory name. The report's title then says `on detached HEAD`.
 
 #### Full-detail mode
 
@@ -246,7 +267,7 @@ Shows repository metadata as a nested `UnorderedList`.
 
 #### Remotes
 
-One line per configured remote showing its name, ahead/behind tracking status (from `git.tracking`), optional default branch (only when `--refresh-remotes` was used), and a hyperlinked `owner/repo` path to the remote's browser URL.
+One line per configured remote showing its name, the current branch's ahead/behind tracking status (from `git.tracking`), optional default branch (only when `--refresh-remotes` was used), and a hyperlinked `owner/repo` path to the remote's browser URL.
 
 At `verbose > 0`, remote branches (excluding the default branch) are shown as a nested dim list under each remote.
 
@@ -378,6 +399,8 @@ Key notes on the JSON schema:
 - `recent[].remotes` — omitted unless `--refresh-remotes` was used
 - `worktrees` — keyed by branch name; empty object `{}` when no linked worktrees exist. In the default (non-`--refresh-remotes`) mode, only the **current** worktree is fully characterized: every other worktree reports `ahead`, `behind`, `merged`, `dirty`, `changed_files`, and `has_conflicts` as `null` because those probes are skipped for performance. The keys are always present, and a `0` or `false` is always a real answer. They become `null` in three independent groups: `ahead`/`behind`/`merged` when either branch has no commit, `dirty`/`changed_files` when the checkout was not examined, and `has_conflicts` as described under [Merge conflicts](#merge-conflicts). A worktree can thus have counts without a prediction. Use `--refresh-remotes` (full detail) to compute them for all worktrees. `is_current` marks the worktree the process is running from (absent — and thus `false` for all entries — when run from the main worktree).
 - `base_repo_root` — only present when `in_worktree` is `true`
+- `current_worktree` — the directory name of the linked worktree you are in; omitted in the main worktree
+- With `--worktree`, everything describes the selected worktree except the facts about where you are: `in_worktree`, `base_repo_root`, `current_worktree`, and `worktrees[].is_current`. From the main worktree, `--worktree login` thus gives `login`'s `repo_root` with `"in_worktree": false`. `current_branch` is `null` when the selected worktree is detached.
 - `file_changes[].status` — one of `"Staged"`, `"Modified"`, `"Both"`, `"Untracked"`
 - `file_changes[].action` — one of `"Created"`, `"Modified"`, `"Deleted"`
 

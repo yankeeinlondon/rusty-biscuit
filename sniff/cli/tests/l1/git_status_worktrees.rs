@@ -224,6 +224,76 @@ fn selecting_a_sibling_by_directory_shows_no_facts_of_the_launch_worktree() {
     assert!(!text.contains("ahead") && !text.contains("conflict"), "{text}");
 }
 
+const SELECTED_FEATURE: &str = "Selected Worktree: - the feature-dir worktree is located at ";
+
+/// From the main checkout, which stays the reader's own: the path is never
+/// called the main worktree's, and `feature` is not one of the others.
+fn assert_describes_feature(text: &str) {
+    assert!(text.contains(SELECTED_FEATURE), "{text}");
+    assert!(text.contains("this worktree is on the feature branch"), "{text}");
+    assert!(text.contains("there are 1 other active worktrees"), "{text}");
+    for wrong in ["you are in", "main worktree", "Current Worktree", "conflict"] {
+        assert!(!text.contains(wrong), "{wrong}: {text}");
+    }
+}
+
+#[test]
+fn selecting_from_the_main_checkout_by_branch_describes_the_selection() {
+    let text = Worktrees::new().text("main", &["--worktree", "feature"]);
+    assert_describes_feature(&text);
+    assert!(text.contains("Status (worktree: feature on feature branch)"), "{text}");
+    assert!(!text.contains("ahead"), "its counts were not gathered: {text}");
+}
+
+#[test]
+fn selecting_from_the_main_checkout_by_directory_describes_the_selection() {
+    let text = Worktrees::new().text("main", &["--worktree", "feature-dir"]);
+    assert_describes_feature(&text);
+    assert!(!text.contains("ahead"), "its counts were not gathered: {text}");
+}
+
+#[test]
+fn a_refreshed_selection_from_the_main_checkout_keeps_its_counts() {
+    let text = Worktrees::new().text("main", &["--worktree", "feature", "--refresh-remotes"]);
+    assert_describes_feature(&text);
+    assert!(text.contains(COUNTS), "{text}");
+}
+
+#[test]
+fn the_main_checkout_without_a_selection_describes_itself() {
+    let text = Worktrees::new().text("main", &[]);
+    assert!(text.contains("Current Worktree: - you are in the main worktree located at "), "{text}");
+    assert!(text.contains("there are 2 other active worktrees") && !text.contains("feature-dir"), "{text}");
+}
+
+#[test]
+fn a_selected_sibling_is_not_called_the_readers_worktree() {
+    let text = Worktrees::new().text("sibling-dir", &["--worktree", "feature"]);
+    assert!(text.contains(SELECTED_FEATURE) && !text.contains("you are in"), "{text}");
+    assert!(text.contains("there are 1 other active worktrees"), "{text}");
+}
+
+#[test]
+fn a_selected_detached_worktree_is_not_given_a_branch() {
+    let worktrees = Worktrees::new();
+    let feature = git2::Repository::open(worktrees.path("feature-dir")).unwrap();
+    feature.set_head_detached(feature.head().unwrap().target().unwrap()).unwrap();
+    let text = worktrees.text("main", &["--worktree", "feature-dir"]);
+    assert!(text.contains("Status (worktree: feature-dir on detached HEAD)"), "{text}");
+    assert!(text.contains("this worktree is on the detached HEAD branch"), "{text}");
+}
+
+/// Verbose text compares every branch with the one it calls current.
+#[test]
+fn verbose_branch_counts_are_relative_to_the_selection() {
+    let worktrees = Worktrees::new();
+    worktrees.commit("main", "more.txt", "more\n");
+    let text = worktrees.text("main", &["--worktree", "feature", "-v"]);
+    let main = text.split(" main [").nth(1).unwrap_or_else(|| panic!("{text}"));
+    let counts = main.split_once(']').unwrap().1;
+    assert!(counts.starts_with(" - 2 ahead, 1 behind"), "{text}");
+}
+
 #[test]
 fn the_history_branch_does_not_change_the_warning() {
     let text = Worktrees::new().text("feature-dir", &["--branch", "sibling"]);

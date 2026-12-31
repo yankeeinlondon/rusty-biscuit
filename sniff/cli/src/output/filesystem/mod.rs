@@ -793,7 +793,7 @@ pub fn render_git_section(
     verbose: u8,
     compact: bool,
     target_branch: Option<&str>,
-    target_worktree: Option<(&str, &str)>,
+    target_worktree: Option<(&str, Option<&str>)>,
     commit_links: Option<&HashMap<String, CommitLink>>,
     prediction_requested: bool,
 ) -> String {
@@ -803,12 +803,17 @@ pub fn render_git_section(
     // === Status Section ===
     out.push('\n');
     let status_title = match (target_worktree, target_branch) {
-        (Some((wt, branch)), _) => render_header(
-            &format!(
-                "Status (<dim>worktree: <green>{wt}</green> <i>on</i> <green><i>{branch}</i></green> <i>branch</i></dim>)"
-            ),
-            &terminal,
-        ),
+        (Some((wt, branch)), _) => {
+            let wt = Prose::escape_text(wt);
+            let head = match branch {
+                Some(branch) => format!("<green><i>{}</i></green> <i>branch</i>", Prose::escape_text(branch)),
+                None => "<i>detached HEAD</i>".to_string(),
+            };
+            render_header(
+                &format!("Status (<dim>worktree: <green>{wt}</green> <i>on</i> {head}</dim>)"),
+                &terminal,
+            )
+        }
         (None, Some(branch)) => {
             render_header(&format!("Status (branch: <i>{branch}</i>)"), &terminal)
         }
@@ -849,6 +854,7 @@ pub fn render_git_section(
     // branch checked out in the main worktree — none of which have a usable
     // entry in the linked-worktree-only `worktrees` map. Running inside a linked
     // worktree (`in_worktree`) always implies at least one worktree exists.
+    // Only `--worktree` describes a checkout other than the one we are in.
     if !git.in_worktree && git.worktrees.is_empty() {
         out.push('\n');
         let repo_link = worktree_path_link_absolute(&git.repo_root);
@@ -863,92 +869,83 @@ pub fn render_git_section(
 
         let mut wt_list = UnorderedList::empty();
 
+        // Selecting a worktree moves `repo_root` and `current_branch` to it,
+        // while `in_worktree` and `is_current` stay with the checkout the
+        // reader is in.
+        let launch = git.worktrees.values().find(|wt| wt.is_current);
+        let described = match target_worktree {
+            Some(_) => git.worktrees.values().find(|wt| wt.filepath == git.repo_root),
+            None => launch,
+        };
+        let elsewhere = target_worktree.is_some() && described.is_none_or(|wt| !wt.is_current);
+
         if git.in_worktree {
-            // Case A: running inside a linked worktree. Show where main lives,
-            // then this worktree's own details, then a count of the rest.
             let main_root = git.base_repo_root.as_deref().unwrap_or(&git.repo_root);
-            let main_path = worktree_path_link(main_root, &git.repo_root);
+            let launch_root = launch.map_or(&git.repo_root, |wt| &wt.filepath);
+            let main_path = worktree_path_link(main_root, launch_root);
             wt_list.add(Prose::new(format!(
                 "<b>main:</b> <i>the main worktree for this repo is located at </i>{main_path}"
             )));
+        }
 
-            // The current worktree's display name is its directory basename,
-            // not its branch — they routinely differ (e.g. `login-fix` on
+        let heading = if elsewhere { "Selected" } else { "Current" };
+        wt_list.add(Prose::new(format!("<b>{heading} Worktree:</b>")));
+        let path = worktree_path_link_absolute(&git.repo_root);
+        let mut described_list = UnorderedList::empty();
+        if git.in_worktree || elsewhere {
+            // A worktree's display name is its directory basename, not its
+            // branch — they routinely differ (e.g. `login-fix` on
             // `feature/login`).
-            let current_name = git
-                .repo_root
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("worktree");
-            let current_path = worktree_path_link_absolute(&git.repo_root);
-            wt_list.add(Prose::new("<b>Current Worktree:</b>".to_string()));
+            let name = Prose::escape_text(
+                git.repo_root.file_name().and_then(|n| n.to_str()).unwrap_or("worktree"),
+            );
+            described_list.add(Prose::new(if elsewhere {
+                format!("the <b>{name}</b> worktree is located at {path}")
+            } else {
+                format!("you are in the <b>{name}</b> worktree located at {path}")
+            }));
 
-            let mut current_list = UnorderedList::empty();
-            current_list.add(Prose::new(format!(
-                "you are in the <b>{current_name}</b> worktree located at {current_path}"
-            )));
-
-            // The entry of the worktree these lines describe. Selecting one
-            // moves `repo_root` to it, but `is_current` stays with the
-            // checkout detection started in.
-            let entry = git.worktrees.values().find(|wt| match target_worktree {
-                Some(_) => wt.filepath == git.repo_root,
-                None => wt.is_current,
-            });
             let branch_label = git
                 .current_branch
                 .as_deref()
                 .map_or_else(|| "detached HEAD".to_string(), Prose::escape_text);
-            let divergence = entry
+            let divergence = described
                 .and_then(|wt| Some((wt.ahead?, wt.behind?, &wt.base_branch)))
                 .map(|(ahead, behind, base)| {
                     format!(" and is {}", format_ahead_behind_of(ahead, behind, base))
                 })
                 .unwrap_or_default();
-            current_list.add(Prose::new(format!(
+            described_list.add(Prose::new(format!(
                 "this worktree is on the <b>{branch_label}</b> branch{divergence}"
             )));
-            if prediction_requested && let Some(wt) = entry {
+            if prediction_requested && let Some(wt) = described {
                 let merge = format!("merging with <b>{}</b> would conflict", Prose::escape_text(&wt.base_branch));
                 match wt.has_conflicts {
                     Some(true) => {
-                        current_list.add(Prose::new(merge));
+                        described_list.add(Prose::new(merge));
                     }
                     None => {
-                        current_list.add(Prose::new(format!("could not tell whether {merge}")));
+                        described_list.add(Prose::new(format!("could not tell whether {merge}")));
                     }
                     Some(false) => {}
                 }
             }
-            wt_list.add(current_list);
-
-            let other_count = git.worktrees.values().filter(|wt| !wt.is_current).count();
-            wt_list.add(Prose::new("<b>Other Worktrees:</b>".to_string()));
-            let mut other_list = UnorderedList::empty();
-            other_list.add(Prose::new(format!(
-                "there are {other_count} other active worktrees in this repo"
-            )));
-            wt_list.add(other_list);
         } else {
-            // Case B: running inside the main worktree. The main worktree never
-            // appears in the linked-worktree map, so every entry is "other".
-            let main_path = worktree_path_link_absolute(&git.repo_root);
-            wt_list.add(Prose::new("<b>Current Worktree:</b>".to_string()));
-
-            let mut current_list = UnorderedList::empty();
-            current_list.add(Prose::new(format!(
-                "you are in the <b>main</b> worktree located at {main_path}"
+            described_list.add(Prose::new(format!(
+                "you are in the <b>main</b> worktree located at {path}"
             )));
-            wt_list.add(current_list);
-
-            let other_count = git.worktrees.len();
-            wt_list.add(Prose::new("<b>Other Worktrees:</b>".to_string()));
-            let mut other_list = UnorderedList::empty();
-            other_list.add(Prose::new(format!(
-                "there are {other_count} other active worktrees in this repo"
-            )));
-            wt_list.add(other_list);
         }
+        wt_list.add(described_list);
+
+        // The map holds linked worktrees only, so from the main one every
+        // entry is another.
+        let other_count = git.worktrees.len() - usize::from(described.is_some());
+        wt_list.add(Prose::new("<b>Other Worktrees:</b>".to_string()));
+        let mut other_list = UnorderedList::empty();
+        other_list.add(Prose::new(format!(
+            "there are {other_count} other active worktrees in this repo"
+        )));
+        wt_list.add(other_list);
 
         writeln!(out, "{}", wt_list.render(&terminal)).unwrap();
     }
@@ -1574,10 +1571,10 @@ mod tests {
 
         /// The report of a linked worktree `feature`, whose entry is `entry`,
         /// unstyled and on one line.
-        fn worktree_text(entry: WorktreeInfo, selected: Option<(&str, &str)>, requested: bool) -> String {
+        fn worktree_text(entry: WorktreeInfo, selected: Option<(&str, Option<&str>)>, requested: bool) -> String {
             let mut git = make_git_info(vec![]);
             git.in_worktree = true;
-            git.current_branch = Some(selected.map_or("feature", |(_, branch)| branch).to_string());
+            git.current_branch = selected.map_or(Some("feature"), |(_, branch)| branch).map(str::to_string);
             git.repo_root = PathBuf::from(selected.map_or("/repo/feature", |_| "/repo/sibling"));
             git.worktrees.insert(
                 "sibling".to_string(),
@@ -1647,9 +1644,42 @@ mod tests {
 
         #[test]
         fn a_selected_sibling_never_borrows_the_launch_worktrees_facts() {
-            let text = worktree_text(diverged(Some(true)), Some(("sibling", "sibling")), false);
+            let text = worktree_text(diverged(Some(true)), Some(("sibling", Some("sibling"))), false);
+            assert!(text.contains("Selected Worktree: - the sibling worktree is located at"), "{text}");
             assert!(text.contains("this worktree is on the sibling branch"), "{text}");
             assert!(!text.contains("ahead") && !text.contains("conflict"), "{text}");
+        }
+
+        /// The label is read from the launch directory, wherever the selected
+        /// worktree is.
+        #[test]
+        fn the_main_worktrees_label_is_relative_to_the_launch_worktree() {
+            let mut git = make_git_info(vec![]);
+            git.in_worktree = true;
+            git.base_repo_root = Some(PathBuf::from("/repo/main"));
+            git.repo_root = PathBuf::from("/repo/deeper/down/sibling");
+            git.current_branch = Some("sibling".to_string());
+            git.worktrees.insert("feature".to_string(), unexamined());
+            git.worktrees.insert(
+                "sibling".to_string(),
+                WorktreeInfo {
+                    branch: "sibling".to_string(),
+                    filepath: git.repo_root.clone(),
+                    is_current: false,
+                    ..unexamined()
+                },
+            );
+            let selected = Some(("sibling", Some("sibling")));
+            let output = render_git_section(&git, 10, 0, false, None, selected, None, false);
+            let text = biscuit_terminal::prelude::strip_escape_codes(&output);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains("the main worktree for this repo is located at ../main"), "{text}");
+        }
+
+        #[test]
+        fn a_selected_detached_worktree_has_its_own_title() {
+            let text = worktree_text(diverged(None), Some(("_sib_ling", None)), false);
+            assert!(text.contains("Status (worktree: _sib_ling on detached HEAD)"), "{text}");
         }
 
         #[test]

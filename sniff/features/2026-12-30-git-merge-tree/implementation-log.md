@@ -143,8 +143,8 @@ decisions-for-review:
     - |-
         `sniff repo git-status` fails with an error when commits ahead and behind cannot be counted, for
         example because the repository's `shallow` file is damaged. Only a failed conflict prediction
-        is shown as unknown while the rest of the report appears. The spec asks for unknown predictions
-        but does not say what a failed count should do.
+        is shown as unknown while the rest of the report appears. This follows the spec's explicit
+        instruction to propagate Sniff's existing history errors when counts fail.
         Alternative: show the report without counts. It would survive a damaged repository, but the
         user would see no reason for the missing numbers.
         To change it: the comparison call in `worktree_detail` in the same file, and the test
@@ -965,6 +965,12 @@ No changed type uses `serde(default)`.
   file and line.
 
 ### Record for the final review
+
+Review correction, 2026-12-30: the failed-count entry in `decisions-for-review` previously said the
+spec left failed counts unspecified. The spec's "Share the comparison in Sniff" section explicitly
+says to propagate Sniff's existing history errors. The implementation follows that instruction;
+`filesystem::git::status_report::tests::history_that_cannot_be_counted_fails_the_report` passed in
+the review's Linux `just test-slice` run. The entry above now describes that requirement correctly.
 
 - **Git 2.37.0**, supplied by the spec and not measured here: `git merge-tree` with the exact arguments and
   two valid commit IDs ends with usage exit 129. That is one of the two results that allow the merge in memory.
