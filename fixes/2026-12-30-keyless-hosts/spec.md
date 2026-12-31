@@ -1,12 +1,10 @@
 ---
 kind: fix
 created: 2026-12-30
-status: human-in-the-loop
+status: planned
 area: ci-planner
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
-required-rulings:
-    - Decide when an administrator may publish an unpushed commit through the public inbox.
+needs-rulings: false
 reviewed: true
 reviewed-by: "codex/gpt-6.3-astra"
 reviewed-on: "2026-12-30"
@@ -195,7 +193,7 @@ stores eligible results in R2 and acknowledges them before cleanup.
 - Apply the same rules to the hook, `just cross-check`, `just ci-seed` and
   manual retries. Only administrator results may count (author, 2026-12-30).
   Before sending, verify the canonical destination, current administrator
-  permission and publication eligibility described under Open Questions.
+  permission and the rule under [When results may be published](#when-results-may-be-published).
   Never redirect a fork's or another remote's payload to this repository.
   Unknown permission means no send. The reader independently verifies the
   actual GitHub creation actor, branch restrictions and lifetime.
@@ -305,9 +303,8 @@ does not guarantee recovery.
    covering outstanding work before switching producers. Keep old list data
    readable for recovery. Publish the updated contracts with the change.
    The rule that a push matching no run needs no evidence can ship here. It does
-   not use the inbox or wait for the open question.
-3. Resolve early publication policy before enabling automatic submission.
-   Switch the hook, rig and seed command together. Report outdated tools and
+   not use the inbox.
+3. Switch the hook, rig and seed command together. Report outdated tools and
    queued bundles. Do not bulk-publish old local data.
 4. Remove host credential support. Replace every distributed writer or reader
    key in GitHub, verify protected access and revoke the old keys. Document
@@ -317,36 +314,25 @@ does not guarantee recovery.
    stop scoped post-merge runs, repair and recheck. Never restore host keys
    or mark unfinished work complete.
 
-## Open Questions
-
-### May the hook publish source before Git accepts the branch push?
+## When results may be published
 
 The [inbox format](../../evidence-client/docs/inbox.md#what-a-submission-contains)
-makes the tested commit the parent of a public commit. Even a perfectly
-filtered report exposes that source and its history. A later rejected,
-canceled or dry-run push could therefore publish code the branch never
-received. This applies to retries and rig submissions too.
+makes the tested commit the parent of a public commit, so sending results also
+publishes that commit and its history. Deleting the inbox branch does not undo it.
 
-| Choice | Benefit | Cost |
-| --- | --- | --- |
-| **Require explicit administrator consent for early publication of the specific commit and destination.** Otherwise wait for verified public reachability. | Preserves immediate reuse for intentional submissions and protects unpublished work by default. | Needs a noninteractive opt-in and a later retry for ordinary pushes. |
-| Always wait until the canonical source branch contains the commit. | Simple rule that prevents early disclosure. | The first CI run may repeat local work. Git's pre-push hook cannot confirm later acceptance, so delivery needs a subsequent eligible push or manual submission. |
-| Automatically publish eligible administrator commits after local checks pass. | Gives the first run the best chance of reusing local results. | A rejected push can still disclose source. Deleting the inbox branch cannot undo that exposure. |
+| Sender | When it may send |
+| --- | --- |
+| The pre-push hook, for an administrator's push to this repository | Automatically, once local checks finish and just before Git sends the branch (author, 2026-12-30) |
+| `just cross-check`, `just ci-seed`, and every retry | Only when this repository already contains the commit |
 
-**Reviewer's recommendation.** Require explicit consent for early publication.
-Bind it to the exact commit and destination so it cannot silently authorize
-future work. Without consent, verify reachability again before every send and
-keep unpublished commits local. Never infer consent from administrator status.
+Running `git push` to this public repository states the intent to publish that
+commit there. The accepted cost is that a push which is then rejected or canceled
+has already published it. Waiting instead would make the first CI run repeat what
+the machine just passed.
 
-**Spec author's recommendation.** Publish automatically from the hook, and wait for
-reachability everywhere else. Running `git push` to this public repository already
-states the intent to publish that commit there, so the added exposure is a push that
-is then rejected or canceled. Asking for consent, or waiting, makes the first CI run
-repeat what the machine just passed, which is the cost this evidence exists to
-avoid. `just cross-check`, `just ci-seed` and retries involve no such push, so they
-send only commits the canonical repository already contains. Git also runs the hook
-for `git push --dry-run` and does not tell it so. The hook must detect a dry run, or
-fall back to waiting when it cannot rule one out.
+Git also runs the hook for `git push --dry-run` and does not tell it so. The hook
+must detect a dry run and send nothing. When it cannot rule one out, it keeps the
+bundle and sends it on the next eligible push.
 
 ## Acceptance checks
 
@@ -354,7 +340,7 @@ fall back to waiting when it cannot rule one out.
   Include stale credential files and variables and assert no host credential
   reads or R2 requests. Test no-trigger pushes, missing `gh`, mixed updates,
   all explicit modes, constraints, failed tests and nested inbox transport.
-- Prove the chosen publication policy for a rejected source push, retries,
+- Prove the publication rule for a dry run, a rejected source push, retries,
   non-administrators and wrong destinations. A definite send rejection queues
   the bundle. The next eligible push delivers it. An ambiguous disappearance
   never recreates the ref. Check private data rejection and independent
