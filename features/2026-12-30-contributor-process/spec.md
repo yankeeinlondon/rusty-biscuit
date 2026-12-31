@@ -1,12 +1,10 @@
 ---
 kind: feature
 created: 2026-12-30
-status: human-in-the-loop
+status: finalized-spec
 area: ci
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
-required-rulings:
-    - Decide how to handle forks whose runs GitHub starts without waiting for approval.
+needs-rulings: false
 reviewed: true
 reviewed-by: "codex/gpt-6.3-astra"
 reviewed-on: "2026-12-30"
@@ -227,8 +225,8 @@ to privileged scheduling and completion handlers.
 ### 3. Run CI in off hours
 
 Set [fork workflow approval](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
-to **Require approval for all external contributors**. See Open Questions
-for forks GitHub exempts. Treat metadata checks separately from builds.
+to **Require approval for all external contributors**. See
+[Forks GitHub does not hold](#forks-github-does-not-hold) for the exceptions. Treat metadata checks separately from builds.
 The maintainer may manually start an eligible run at any time.
 
 1. Schedule a workflow on `main` with a single concurrency group that never
@@ -269,6 +267,19 @@ Keep the [infrastructure retry](../../.github/workflows/ci-infra-retry.yml)
 exclusion for forks. A maintainer can queue a fresh attempt for a transient
 failure. A first-stage pass adds `considering`.
 
+#### Forks GitHub does not hold
+
+GitHub decides whether to hold a run from the account's membership and the person
+who triggered it, so it can start some forks at once, such as one owned by a member
+of the repository. Accept those exceptions (author, 2026-12-30). The off-hours
+guarantee covers only the runs GitHub holds.
+
+Record a matching run that has already started and count it as active, so the
+scheduler releases nothing beside it. The request still needs the same screening
+and review before acceptance. The cost is that such a run can use daytime capacity
+or begin before screening. Building a separate approval step for every fork is not
+worth it for a project this small.
+
 ### 4. Review and acceptance
 
 The maintainer gives the diff and approved idea to a local AI reviewer as
@@ -303,27 +314,6 @@ real work in the same concurrency group. A complete rerun repeats Linux
 and macOS work because fork results cannot supply prior credit. This is
 an intentional pre-merge exception for reviewed contributions. It does
 not request every package or change post-merge policy.
-
-## Open Questions
-
-### How should forks that GitHub starts immediately be handled?
-
-GitHub checks account membership and the triggering actor. Its external
-contributor setting cannot promise a hold for every fork, including one
-owned by a repository member. The draft defines outside work by repository
-alone. This affects both fairness and the promised hours.
-
-- **Recommended — keep screening all forks and limit scheduling guarantees
-  to runs GitHub holds.** Record already-started matching runs and count
-  them as active. Require the same screening and review before acceptance.
-  This preserves ordinary CI and avoids another execution system for a
-  small project. The cost is that exempt runs can consume daytime capacity
-  or begin before screening.
-- **Require every fork to wait.** Introduce an independent approval step
-  before any fork build, and prove that the submitted workflow cannot
-  bypass it. This gives uniform scheduling if enforceable, but needs a
-  trusted execution design beyond the repository setting and may delay
-  member work. Keep automatic rollout disabled until that design is proven.
 
 ## Done when
 
