@@ -81,6 +81,7 @@ The valid operations we use include: fix, docs, chore, feat, refactor, style, pe
 
 - `refactor` is reserved for commits that include source code.
 - `feat` is reserved for code that ships; a new spec under `features/` is not a `feat`.
+- `planning` includes new specs, new spec reviews, planning for a spec implementation, as well as specs which have now been implemented (the spec, the plan, no source code, no documents under the "docs" folders)
 
 ::block when="!file"
 ### The `planning` operation
