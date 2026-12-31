@@ -35,16 +35,30 @@ spec: |-
 stop-before-phase: "{{ file_exists(plan) ? frontmatter(plan, 'stop-before-phase') : null }}"
 # The implementation's log file
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
-# `depends-on` entries are `{date}-{name}` directories beside the spec or under
-# its `_completed/` folder. The expression language has no list iteration, so
-# the first three are checked explicitly; a longer list only warns.
-dependency-dir: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
-dependencies: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
-dependency-0: "{{ length(dependencies) > 0 ? (file_exists(dependency-dir + '/' + dependencies[0] + '/spec.md') ? dependency-dir + '/' + dependencies[0] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[0] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[0] + '/spec.md' : null) : null }}"
-dependency-1: "{{ length(dependencies) > 1 ? (file_exists(dependency-dir + '/' + dependencies[1] + '/spec.md') ? dependency-dir + '/' + dependencies[1] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[1] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[1] + '/spec.md' : null) : null }}"
-dependency-2: "{{ length(dependencies) > 2 ? (file_exists(dependency-dir + '/' + dependencies[2] + '/spec.md') ? dependency-dir + '/' + dependencies[2] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[2] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[2] + '/spec.md' : null) : null }}"
+# A `depends-on` entry is a `{date}-{name}` directory, active or `_completed`, in
+# `features/` or `fixes/` of the spec's own area or of the repository root. A
+# spec in another area is named by its path from the repository root. The
+# expression language has no list iteration, so the first three are checked
+# explicitly; a longer list only warns.
+spec-area: "{{ spec ? dirname(dirname(dirname(absolute(spec)))) : null }}"
+dependency-list: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
+dependencies: "{{ is_string(dependency-list) ? [dependency-list] : dependency-list }}"
+dependency-name-0: "{{ length(dependencies) > 0 ? (contains(dependencies[0], '/') ? parent_dir(dependencies[0]) : dependencies[0]) : null }}"
+dependency-name-1: "{{ length(dependencies) > 1 ? (contains(dependencies[1], '/') ? parent_dir(dependencies[1]) : dependencies[1]) : null }}"
+dependency-name-2: "{{ length(dependencies) > 2 ? (contains(dependencies[2], '/') ? parent_dir(dependencies[2]) : dependencies[2]) : null }}"
+dependency-0: "{{ dependency-name-0 ? (contains(dependencies[0], '/') && file_exists(dependencies[0]) ? dependencies[0] : first(find_files(spec-area + '/features/{' + dependency-name-0 + ',_completed/' + dependency-name-0 + '}/spec.md')) || first(find_files(spec-area + '/fixes/{' + dependency-name-0 + ',_completed/' + dependency-name-0 + '}/spec.md')) || first(find_files(ctx.repo_root + '/features/{' + dependency-name-0 + ',_completed/' + dependency-name-0 + '}/spec.md')) || first(find_files(ctx.repo_root + '/fixes/{' + dependency-name-0 + ',_completed/' + dependency-name-0 + '}/spec.md'))) : null }}"
+dependency-1: "{{ dependency-name-1 ? (contains(dependencies[1], '/') && file_exists(dependencies[1]) ? dependencies[1] : first(find_files(spec-area + '/features/{' + dependency-name-1 + ',_completed/' + dependency-name-1 + '}/spec.md')) || first(find_files(spec-area + '/fixes/{' + dependency-name-1 + ',_completed/' + dependency-name-1 + '}/spec.md')) || first(find_files(ctx.repo_root + '/features/{' + dependency-name-1 + ',_completed/' + dependency-name-1 + '}/spec.md')) || first(find_files(ctx.repo_root + '/fixes/{' + dependency-name-1 + ',_completed/' + dependency-name-1 + '}/spec.md'))) : null }}"
+dependency-2: "{{ dependency-name-2 ? (contains(dependencies[2], '/') && file_exists(dependencies[2]) ? dependencies[2] : first(find_files(spec-area + '/features/{' + dependency-name-2 + ',_completed/' + dependency-name-2 + '}/spec.md')) || first(find_files(spec-area + '/fixes/{' + dependency-name-2 + ',_completed/' + dependency-name-2 + '}/spec.md')) || first(find_files(ctx.repo_root + '/features/{' + dependency-name-2 + ',_completed/' + dependency-name-2 + '}/spec.md')) || first(find_files(ctx.repo_root + '/fixes/{' + dependency-name-2 + ',_completed/' + dependency-name-2 + '}/spec.md'))) : null }}"
+missing-dependencies: "{{ (dependency-name-0 && !dependency-0 ? '- `' + dependencies[0] + '`\n' : '') + (dependency-name-1 && !dependency-1 ? '- `' + dependencies[1] + '`\n' : '') + (dependency-name-2 && !dependency-2 ? '- `' + dependencies[2] + '`\n' : '') }}"
 unimplemented-dependencies: "{{ (dependency-0 && frontmatter(dependency-0, 'implemented') != true ? '- `' + dependencies[0] + '`\n' : '') + (dependency-1 && frontmatter(dependency-1, 'implemented') != true ? '- `' + dependencies[1] + '`\n' : '') + (dependency-2 && frontmatter(dependency-2, 'implemented') != true ? '- `' + dependencies[2] + '`\n' : '') }}"
 initialize:
+    - when: "missing-dependencies"
+      then:
+          - message: |-
+                ⏸️  `{{parent_dir(spec)}}` depends on specs that were not found, so whether they are implemented is unknown:
+
+                {{missing-dependencies}}
+          - error: "the spec {{spec}} lists `depends-on` entries that were not found; correct the name, or give a spec in another area by its path from the repository root"
     # A spec built on unimplemented work would stop at its own prerequisite
     # gate only after a full Phase 1; refuse before launching an agent.
     - when: "unimplemented-dependencies"
